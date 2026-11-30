@@ -965,7 +965,7 @@ func TestApprovalDescribeKubeBody(t *testing.T) {
 				assert.Contains(t, stdout, "\n\n"+`Warning: the body repeats the key "name\n\x1b[31m\u200d" in one object; with fieldValidation=Strict, Kubernetes rejects the request.`+"\n")
 				assert.NotContains(t, stdout, "\x1b")
 				assert.NotContains(t, stdout, "\u200d")
-				assert.Contains(t, stdout, fmt.Sprintf("Body (change set, application/merge-patch+json, formatted, folded kubectl.kubernetes.io/last-applied-configuration, %d bytes as sent):\n", len(body)))
+				assert.Contains(t, stdout, fmt.Sprintf("Body (change set, application/merge-patch+json, formatted, CRLF line endings shown as LF, folded kubectl.kubernetes.io/last-applied-configuration, %d bytes as sent):\n", len(body)))
 				assert.Contains(t, stdout, `"<folded: 257 bytes>"`)
 				assert.Contains(t, stdout, "\n}\n"+saveHint)
 			},
@@ -1038,6 +1038,13 @@ func TestApprovalDescribeKubeBody(t *testing.T) {
 				t.Helper()
 				assert.Contains(t, stdout, "Body (change set, application/merge-patch+json, CRLF line endings shown as LF, 22 bytes as sent):\nspec:\n  replicas: 3\n"+saveHint)
 				assert.NotContains(t, stdout, scriptAlteredWarning)
+			},
+		},
+		{
+			name: "json with CRLF line endings", response: responseWithBody("{\r\n  \"a\": 1\r\n}\r\n"),
+			check: func(t *testing.T, stdout string) {
+				t.Helper()
+				assert.Contains(t, stdout, "Body (change set, application/merge-patch+json, formatted, CRLF line endings shown as LF, 16 bytes as sent):\n{\n  \"a\": 1\n}\n"+saveHint)
 			},
 		},
 		{

@@ -69,7 +69,8 @@ func printKubeBody(out *approvalOutput, id string, kr *approvalapi.KubeRequest) 
 	if shown != result.body {
 		details = append(details, "invisible characters escaped")
 	}
-	if !result.formatted && strings.Contains(sent, "\r\n") {
+	// JSON strings cannot hold a raw CR, so in formatted JSON a CRLF is always layout.
+	if strings.Contains(sent, "\r\n") {
 		details = append(details, "CRLF line endings shown as LF")
 	}
 	if result.folded > 0 {
