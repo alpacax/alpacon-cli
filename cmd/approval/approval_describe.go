@@ -40,7 +40,9 @@ claim is placed, the script below is printed with line numbers. Use --output
 json to print the full raw response.
 
 For a Kubernetes request, the table identifies the target and describes the
-request. A change set describes the requested edits.
+request. A change set describes the requested edits. An approval allows one
+run of this exact request, before the time in Grant expires at, which appears
+once the request is approved.
 
 The body below the table is indented when it is JSON. Only strings in the
 object's kubectl.kubernetes.io/last-applied-configuration annotation that
@@ -252,6 +254,8 @@ func kubeRequestRows(kr *approvalapi.KubeRequest) []describeRow {
 		kind += " (not the object after the change)"
 	}
 	add("Body kind", kind)
+	// The server sends no grant time before approval, so this rule stands on its own.
+	add("Approval allows", "one run of this exact request")
 	if kr.GrantExpiresAt != nil {
 		add("Grant expires at", kr.GrantExpiresAt.Local().Format(describeExpiryLayout))
 	}

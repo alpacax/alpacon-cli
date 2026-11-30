@@ -838,6 +838,7 @@ func TestDescribeKubeRequestRows(t *testing.T) {
 		{"  Query", "dryRun=All&dryRun=Other&fieldValidation=Strict"},
 		{"  Content type", "application/merge-patch+json"},
 		{"  Body kind", "change set (not the object after the change)"},
+		{"  Approval allows", "one run of this exact request"},
 		{"  Grant expires at", localTime(15)},
 		{"  Kube session", "7d0e44e4-906c-4c19-8e8c-6ebb871f9514"},
 	}, rows[heading+1:])
@@ -898,7 +899,10 @@ func TestDescribePartialKubeRequestRows(t *testing.T) {
 			t.Parallel()
 			req := decodeFixture(t, `{"kube_request":`+tt.kube+`}`)
 
-			assert.Equal(t, append([]describeRow{{"Kubernetes request", ""}}, tt.rows...), kubeRequestRows(req.KubeRequest))
+			// No case sends a grant time or session, so the one-run rule ends every table.
+			want := append([]describeRow{{"Kubernetes request", ""}}, tt.rows...)
+			want = append(want, describeRow{"  Approval allows", "one run of this exact request"})
+			assert.Equal(t, want, kubeRequestRows(req.KubeRequest))
 		})
 	}
 }
