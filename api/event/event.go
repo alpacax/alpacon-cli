@@ -404,7 +404,8 @@ func isApprovalWaitStatus(details EventDetails) bool {
 
 // pollCommandExecution polls until the command leaves the running state. With waitApproval
 // it also polls through the approval hold, which keeps the initial deadline. Running
-// starts the execution timeout. Each phase has its own throttle allowance. A failed GET that will
+// renews the execution timeout unless the final approval refresh already started it.
+// Each phase has its own throttle allowance. A failed GET that will
 // repeat, such as a 404 or an MFA refusal, is returned at once, and any other failure after
 // utils.MaxConsecutivePollFailures in a row unless seams.uncapped. A closed seams.cancel ends
 // the poll with errPollCancelled.
@@ -516,8 +517,10 @@ func pollCommandExecution(ac *client.AlpaconClient, pathID api.PathID, timeout, 
 			seenRunning = true
 			executionAfterApproval = waitApproval
 			waitApproval = false
-			deadline = seams.Now().Add(timeout)
 			budget = utils.NewThrottleBudget(timeout)
+		}
+		if !seams.executionStarted && IsRunningStatus(response.Status) {
+			deadline = seams.Now().Add(timeout)
 		}
 		if !isPollWaitStatus(response, waitApproval) {
 			return response, nil

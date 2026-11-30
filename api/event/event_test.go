@@ -912,6 +912,55 @@ func fakePollClock() (pollSeams, func() []time.Duration) {
 	return seams, func() []time.Duration { return delays }
 }
 
+func TestPollCommandExecution_RunningRenewsDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var reads atomic.Int32
+		ts := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			status := "running"
+			if reads.Add(1) > 59 {
+				status = "completed"
+			}
+			_ = json.NewEncoder(w).Encode(EventDetails{Status: status})
+		}))
+		defer ts.Close()
+
+		seams, _ := fakePollClock()
+		ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+		resp, err := pollCommandExecution(ac, testPathID(t, "cmd-1"), 100*time.Second, time.Second, false, seams)
+		require.NoError(t, err)
+		assert.Equal(t, "completed", resp.Status)
+	})
+}
+
+func TestPollCommandExecution_RunningDoesNotRefillThrottleBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var reads atomic.Int32
+		ts := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch reads.Add(1) {
+			case 1, 3:
+				_ = json.NewEncoder(w).Encode(EventDetails{Status: "running"})
+			case 2, 4:
+				w.Header().Set("Retry-After", "60")
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = io.WriteString(w, `{"detail":"Request was throttled."}`)
+			default:
+				_ = json.NewEncoder(w).Encode(EventDetails{Status: "completed"})
+			}
+		}))
+		defer ts.Close()
+
+		seams, _ := fakePollClock()
+		ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+		_, err := pollCommandExecution(ac, testPathID(t, "cmd-1"), 50*time.Second, time.Second, false, seams)
+		var timeout *ClientTimeoutError
+		require.ErrorAs(t, err, &timeout)
+		// The first 429 spent the whole allowance. The second must expire before another read.
+		assert.Equal(t, int32(4), reads.Load())
+	})
+}
+
 func TestPollCommandExecution_ThrottleBacksOff(t *testing.T) {
 	t.Parallel()
 	tick := 10 * time.Millisecond
