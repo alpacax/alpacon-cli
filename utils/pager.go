@@ -21,11 +21,11 @@ import (
 //   - If the output fits within the terminal height, prints directly to stdout.
 //   - Otherwise, pipes through the PAGER environment variable or "less -RSX".
 //   - Falls back to direct stdout if the pager cannot start.
-//   - Once the pager starts, it is the sole output path. WriteToPager discards
-//     errors from an unsuccessful pager exit. IOStreams.PagerWithError reports them.
+//   - Once the pager starts, it is the sole output path. WriteToPager reports
+//     flush errors on stderr. IOStreams.PagerWithError returns them to the caller.
 func WriteToPager() (io.Writer, func()) {
 	writer, flush := writeToStdoutPager()
-	return writer, func() { _ = flush() }
+	return writer, func() { Stdio.reportPagerFailure(flush()) }
 }
 
 func writeToStdoutPager() (io.Writer, func() error) {

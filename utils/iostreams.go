@@ -73,10 +73,16 @@ type stdoutWriter struct{}
 func (stdoutWriter) Write(p []byte) (int, error) { return os.Stdout.Write(p) }
 
 // Pager returns where a table goes: through the process pager when Out is the process's stdout
-// writer, and straight to Out for any other writer.
+// writer, and straight to Out for any other writer. The flush warns on stderr if it fails.
 func (s *IOStreams) Pager() (io.Writer, func()) {
 	writer, flush := s.PagerWithError()
-	return writer, func() { _ = flush() }
+	return writer, func() { s.reportPagerFailure(flush()) }
+}
+
+func (s *IOStreams) reportPagerFailure(err error) {
+	if err != nil {
+		s.Warning("the output may not have been shown: %s.", err)
+	}
 }
 
 // PagerWithError is Pager with a flush function that reports stdout write errors and unsuccessful pager exits.
