@@ -23,6 +23,7 @@ func TestFoldKubeBody(t *testing.T) {
 	foldedAnnotation := key + `:"` + marker + `"`
 	const metadataPath = "/metadata/annotations"
 	object := `{"metadata":{"annotations":{` + annotation + `}}}`
+	rootPatch := `[{"op":"replace","path":"","value":` + object + `}]`
 	patch := `{"op":"replace","path":"` + metadataPath + "/" + pointerKey + `","value":"` + large + `"}`
 	const yaml = "metadata:\n  name: web\n"
 	const malformed = `{"spec":{"missing":}}`
@@ -66,6 +67,13 @@ func TestFoldKubeBody(t *testing.T) {
 			folded: 1,
 		},
 		{
+			name:   "patch replacing root with a large annotation",
+			body:   rootPatch,
+			want:   strings.Replace(rootPatch, annotation, foldedAnnotation, 1),
+			folded: 1,
+		},
+		{name: "patch replacing root with a small annotation", body: strings.Replace(rootPatch, large, "short", 1)},
+		{
 			name:   "patch nested template annotations",
 			body:   `[{"op":"add","path":"/spec/template/metadata/annotations","value":{` + annotation + `}}]`,
 			want:   `[{"op":"add","path":"/spec/template/metadata/annotations","value":{` + foldedAnnotation + `}}]`,
@@ -102,6 +110,7 @@ func TestFoldKubeBody(t *testing.T) {
 			folded: 1,
 		},
 		{name: "yaml is unchanged", body: yaml, unformatted: true},
+		{name: "empty body is unchanged", unformatted: true},
 		{name: "invalid json is unchanged", body: malformed, unformatted: true},
 		{name: "trailing input leaves json unchanged", body: object + " true", unformatted: true},
 	}
@@ -124,6 +133,30 @@ func TestFoldKubeBody(t *testing.T) {
 			assert.Equal(t, tt.folded, got.folded)
 			assert.Equal(t, want, got.body)
 			assert.Equal(t, tt.duplicateKeys, got.duplicateKeys)
+		})
+	}
+}
+
+func TestEscapeInvisibleJSONRunes(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		body string
+		want string
+	}{
+		{name: "zero width joiner", body: "\"\u200d\"", want: `"\u200d"`},
+		{name: "right to left override", body: "\"\u202e\"", want: `"\u202e"`},
+		{name: "supplementary format rune", body: "\"\U000e0041\"", want: `"\udb40\udc41"`},
+		{name: "C1 control", body: "\"\u0085\"", want: `"\u0085"`},
+		{name: "DEL", body: "\"\u007f\"", want: `"\u007f"`},
+		{name: "indentation newlines", body: "[\n  1\n]", want: "[\n  1\n]"},
+		{name: "printable text", body: `"role 한"`, want: `"role 한"`},
+		{name: "invalid UTF-8", body: "\"\xff\"", want: "\"\xff\""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, escapeInvisibleJSONRunes(tt.body))
 		})
 	}
 }

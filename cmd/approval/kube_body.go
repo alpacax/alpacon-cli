@@ -7,6 +7,9 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	approvalapi "github.com/alpacax/alpacon-cli/api/approval"
 	"github.com/alpacax/alpacon-cli/utils"
@@ -38,13 +41,16 @@ func printKubeBody(out *approvalOutput, id string, kr *approvalapi.KubeRequest) 
 	}
 
 	result := foldKubeBody(*kr.Body)
+	if result.formatted {
+		result.body = escapeInvisibleJSONRunes(result.body)
+	}
 	body, altered := sanitizeScript(result.body)
 	if altered {
 		warnAboutAlteredDescribeText(out)
 	}
 	shown := min(len(result.duplicateKeys), maxDuplicateKeyWarnings)
 	for _, key := range result.duplicateKeys[:shown] {
-		_, _ = fmt.Fprintf(out, "Warning: the body repeats the key %q in one object; Kubernetes may apply only the last value.\n", utils.SanitizeTerminalOneLine(key))
+		_, _ = fmt.Fprintf(out, "Warning: the body repeats the key %q in one object; Kubernetes may apply only the last value.\n", key)
 	}
 	if more := len(result.duplicateKeys) - shown; more > 0 {
 		_, _ = fmt.Fprintf(out, "Warning: and %d more repeated keys.\n", more)
@@ -66,6 +72,30 @@ func printKubeBody(out *approvalOutput, id string, kr *approvalapi.KubeRequest) 
 		_, _ = fmt.Fprintf(out, "Run 'alpacon approval describe %s --body > FILE' to save the body exactly as sent.\n", utils.SanitizeTerminalOneLine(id))
 	}
 	return out.err
+}
+
+// escapeInvisibleJSONRunes uses equivalent JSON string escapes for control and
+// format runes, keeping distinct keys visible and safe to print. Indentation
+// newlines remain as structural whitespace.
+func escapeInvisibleJSONRunes(s string) string {
+	var escaped strings.Builder
+	escaped.Grow(len(s))
+	for len(s) > 0 {
+		r, size := utf8.DecodeRuneInString(s)
+		needsEscape := r != '\n' && (utils.IsControlRune(r) || unicode.Is(unicode.Cf, r))
+		switch {
+		case !needsEscape:
+			// Copy the original bytes so the sanitizer can still detect invalid UTF-8.
+			escaped.WriteString(s[:size])
+		case r <= 0xffff:
+			_, _ = fmt.Fprintf(&escaped, "\\u%04x", r)
+		default:
+			high, low := utf16.EncodeRune(r)
+			_, _ = fmt.Fprintf(&escaped, "\\u%04x\\u%04x", high, low)
+		}
+		s = s[size:]
+	}
+	return escaped.String()
 }
 
 // writeKubeBody writes the original body on redirected stdout and sanitizes it on a terminal.
