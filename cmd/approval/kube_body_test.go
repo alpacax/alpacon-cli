@@ -172,9 +172,11 @@ func TestWriteKubeBody(t *testing.T) {
 		want     string
 		warning  string
 	}{
-		{name: "terminal removes escapes and adds newline", body: body, terminal: true, want: "first\n\tsecond\n", warning: "Warning: " + scriptAlteredWarning + "\n"},
-		{name: "terminal warning follows stderr color", body: body, terminal: true, color: true, want: "first\n\tsecond\n", warning: "\x1b[1m\x1b[33mWarning\x1b[0m: " + scriptAlteredWarning + "\n"},
-		{name: "terminal preserves a final newline", body: "first\r\n", terminal: true, want: "first\n"},
+		{name: "terminal removes escapes and adds newline", body: body, terminal: true, want: "first\n\tsecond\n", warning: "Warning: " + scriptAlteredWarning + "\n" + saveHint},
+		{name: "terminal warning follows stderr color", body: body, terminal: true, color: true, want: "first\n\tsecond\n", warning: "\x1b[1m\x1b[33mWarning\x1b[0m: " + scriptAlteredWarning + "\n" + saveHint},
+		{name: "terminal names the redirect for CRLF alone", body: "first\r\n", terminal: true, want: "first\n", warning: saveHint},
+		{name: "terminal keeps clean text without a hint", body: "spec:\n  replicas: 3\n", terminal: true, want: "spec:\n  replicas: 3\n"},
+		{name: "terminal adds the final newline without a hint", body: `{"a":1}`, terminal: true, want: "{\"a\":1}\n"},
 		{name: "redirected output is unchanged", body: body, want: body},
 	}
 	for _, tt := range tests {
@@ -183,10 +185,36 @@ func TestWriteKubeBody(t *testing.T) {
 			ios, out, errOut := utils.TestIOStreams()
 			ios.ColorEnabled = tt.color
 
-			require.NoError(t, writeKubeBody(ios, tt.body, tt.terminal))
+			require.NoError(t, writeKubeBody(ios, kubeApprovalID, tt.body, tt.terminal))
 
 			assert.Equal(t, tt.want, out.String())
 			assert.Equal(t, tt.warning, errOut.String())
+		})
+	}
+}
+
+func TestDiffersFromSent(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name        string
+		shown, sent string
+		want        bool
+	}{
+		{name: "identical", shown: "a\n", sent: "a\n"},
+		{name: "only the final newline added", shown: "a", sent: "a"},
+		{name: "final newline trimmed", shown: "a", sent: "a\n"},
+		{name: "final newline only in the shown text", shown: "a\n", sent: "a"},
+		{name: "empty shown text for a newline", shown: "", sent: "\n"},
+		{name: "one byte longer than the shown text", shown: "a", sent: "ab", want: true},
+		{name: "two trailing newlines trimmed", shown: "a", sent: "a\n\n", want: true},
+		{name: "CRLF folded", shown: "a\nb", sent: "a\r\nb", want: true},
+		{name: "characters removed", shown: "ab", sent: "a\x1bb", want: true},
+		{name: "empty body", shown: "", sent: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, differsFromSent(tt.shown, tt.sent))
 		})
 	}
 }

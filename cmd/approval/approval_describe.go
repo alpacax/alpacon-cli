@@ -40,14 +40,16 @@ claim is placed, the script below is printed with line numbers. Use --output
 json to print the full raw response.
 
 For a Kubernetes request, the table identifies the target and describes the
-request. A change set describes the requested edits. The body below the
-table is indented when it is JSON. Only strings in the object's
-kubectl.kubernetes.io/last-applied-configuration annotation that exceed 256
-bytes as sent can be folded. A JSON Patch with any copy or move operation
-keeps every annotation value visible. A warning identifies repeated JSON keys.
-The server includes the body only for readers who can decide the request or
-open its work session, and clears it after a while. To save the exact bytes,
-use --body and redirect stdout to a file.`,
+request. A change set describes the requested edits.
+
+The body below the table is indented when it is JSON. Only strings in the
+object's kubectl.kubernetes.io/last-applied-configuration annotation that
+exceed 256 bytes as sent can be folded. A JSON Patch with any copy or move
+operation keeps every annotation value visible. A warning identifies repeated
+JSON keys. The server includes the body only for readers who can decide the request or
+open its work session, and clears it after a while. Whenever the body shown
+differs from the bytes sent, a line names --body; to save the exact bytes, use
+--body and redirect stdout to a file.`,
 		Args: cobra.ExactArgs(1),
 		Example: `  alpacon approval describe 550e8400-e29b-41d4-a716-446655440000
   alpacon approval desc 550e8400-e29b-41d4-a716-446655440000
@@ -74,6 +76,8 @@ use --body and redirect stdout to a file.`,
 			if err != nil {
 				return utils.NewExitError("Failed to retrieve approval request: %s.", err)
 			}
+			// The hint is a command to copy, so it names the ID already validated, not one from the response.
+			id := args[0]
 
 			if bodyOnly {
 				if req.KubeRequest == nil {
@@ -82,13 +86,13 @@ use --body and redirect stdout to a file.`,
 				if req.KubeRequest.Body == nil {
 					return utils.NewExitError("The body is not included in this response. %s.", kubeBodyUnavailableReason)
 				}
-				if err := writeKubeBody(ios, *req.KubeRequest.Body, ios.OutIsTerminal()); err != nil {
+				if err := writeKubeBody(ios, id, *req.KubeRequest.Body, ios.OutIsTerminal()); err != nil {
 					return utils.NewExitError("Failed to write Kubernetes request body: %s.", err)
 				}
 				return nil
 			}
 
-			if err := printApprovalDetail(ios, req); err != nil {
+			if err := printApprovalDetail(ios, id, req); err != nil {
 				return utils.NewExitError("Failed to write approval request: %s.", err)
 			}
 			return nil
@@ -98,7 +102,7 @@ use --body and redirect stdout to a file.`,
 	return cmd
 }
 
-func printApprovalDetail(ios *utils.IOStreams, req *approvalapi.ApprovalRequest) (err error) {
+func printApprovalDetail(ios *utils.IOStreams, id string, req *approvalapi.ApprovalRequest) (err error) {
 	writer, flush := ios.PagerWithError()
 	defer func() {
 		if flushErr := flush(); err == nil {
@@ -123,7 +127,7 @@ func printApprovalDetail(ios *utils.IOStreams, req *approvalapi.ApprovalRequest)
 		}
 	}
 	if req.KubeRequest != nil {
-		return printKubeBody(out, req.ID, req.KubeRequest)
+		return printKubeBody(out, id, req.KubeRequest)
 	}
 	return nil
 }
