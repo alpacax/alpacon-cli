@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	approvalapi "github.com/alpacax/alpacon-cli/api/approval"
 	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -215,6 +216,37 @@ func TestDiffersFromSent(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			assert.Equal(t, tt.want, differsFromSent(tt.shown, tt.sent))
+		})
+	}
+}
+
+func TestRejectsRepeatedKeys(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name  string
+		verb  string
+		query map[string][]string
+		want  bool
+	}{
+		{name: "absent", verb: "patch"},
+		{name: "warn", verb: "patch", query: map[string][]string{"fieldValidation": {"Warn"}}},
+		{name: "ignore", verb: "create", query: map[string][]string{"fieldValidation": {"Ignore"}}},
+		{name: "strict create", verb: "create", query: map[string][]string{"fieldValidation": {"Strict"}}, want: true},
+		{name: "strict update", verb: "update", query: map[string][]string{"fieldValidation": {"Strict"}}, want: true},
+		{name: "strict patch", verb: "patch", query: map[string][]string{"fieldValidation": {"Strict"}}, want: true},
+		{name: "strict delete", verb: "delete", query: map[string][]string{"fieldValidation": {"Strict"}}},
+		{name: "strict deletecollection", verb: "deletecollection", query: map[string][]string{"fieldValidation": {"Strict"}}},
+		{name: "first value wins", verb: "patch", query: map[string][]string{"fieldValidation": {"Warn", "Strict"}}},
+		{name: "first value strict", verb: "patch", query: map[string][]string{"fieldValidation": {"Strict", "Warn"}}, want: true},
+		{name: "lowercase is not strict", verb: "patch", query: map[string][]string{"fieldValidation": {"strict"}}},
+		{name: "empty value list", verb: "patch", query: map[string][]string{"fieldValidation": {}}},
+		{name: "read verb", verb: "get", query: map[string][]string{"fieldValidation": {"Strict"}}},
+		{name: "missing verb", query: map[string][]string{"fieldValidation": {"Strict"}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, rejectsRepeatedKeys(&approvalapi.KubeRequest{Verb: tt.verb, Query: tt.query}))
 		})
 	}
 }

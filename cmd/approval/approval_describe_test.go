@@ -934,6 +934,12 @@ func TestApprovalDescribeKubeBody(t *testing.T) {
 		require.NoError(t, err)
 		return fmt.Sprintf(kubeApprovalFixture, encodedBody)
 	}
+	// The fixture asks for fieldValidation=Strict; this drops it so the server default, Warn, applies.
+	const strictQuery = `"fieldValidation":["Strict"], `
+	require.Contains(t, kubeApprovalFixture, strictQuery)
+	responseWithoutStrict := func(body string) string {
+		return strings.Replace(responseWithBody(body), strictQuery, "", 1)
+	}
 	indentedFolded := "{\n  \"metadata\": {\n    \"annotations\": {\n      \"kubectl.kubernetes.io/last-applied-configuration\": \"" + strings.Repeat("x", 257) + "\"\n    }\n  }\n}"
 	body := `{"metadata":{"annotations":{"kubectl.kubernetes.io/last-applied-configuration":"` + strings.Repeat("x", 257) + `"}},"name\n\u001b[31m\u200d":1,"name\n\u001b[31m\u200d":2}` + " \r\n\n"
 	response := responseWithBody(body)
@@ -952,7 +958,7 @@ func TestApprovalDescribeKubeBody(t *testing.T) {
 			check: func(t *testing.T, stdout string) {
 				t.Helper()
 				assert.Contains(t, stdout, "Kubernetes request")
-				assert.Contains(t, stdout, "\n\n"+`Warning: the body repeats the key "name\n\x1b[31m\u200d" in one object; Kubernetes may apply only the last value.`+"\n")
+				assert.Contains(t, stdout, "\n\n"+`Warning: the body repeats the key "name\n\x1b[31m\u200d" in one object; with fieldValidation=Strict, Kubernetes rejects the request.`+"\n")
 				assert.NotContains(t, stdout, "\x1b")
 				assert.NotContains(t, stdout, "\u200d")
 				assert.Contains(t, stdout, fmt.Sprintf("Body (change set, application/merge-patch+json, formatted, folded kubectl.kubernetes.io/last-applied-configuration, %d bytes as sent):\n", len(body)))
@@ -1001,7 +1007,15 @@ func TestApprovalDescribeKubeBody(t *testing.T) {
 			check: func(t *testing.T, stdout string) {
 				t.Helper()
 				assert.Equal(t, 5, strings.Count(stdout, "Warning: the body repeats the key "))
-				assert.Contains(t, stdout, "Kubernetes may apply only the last value.\nWarning: and 2 more repeated keys.\nBody (")
+				assert.Contains(t, stdout, "with fieldValidation=Strict, Kubernetes rejects the request.\nWarning: and 2 more repeated keys.\nBody (")
+			},
+		},
+		{
+			name: "repeated key without fieldValidation keeps the last-value warning", response: responseWithoutStrict(`{"a":1,"a":2}`),
+			check: func(t *testing.T, stdout string) {
+				t.Helper()
+				assert.Contains(t, stdout, "\n\n"+`Warning: the body repeats the key "a" in one object; Kubernetes may apply only the last value.`+"\nBody (")
+				assert.NotContains(t, stdout, "rejects the request")
 			},
 		},
 		{

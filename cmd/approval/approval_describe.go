@@ -46,7 +46,9 @@ The body below the table is indented when it is JSON. Only strings in the
 object's kubectl.kubernetes.io/last-applied-configuration annotation that
 exceed 256 bytes as sent can be folded. A JSON Patch with any copy or move
 operation keeps every annotation value visible. A warning identifies repeated
-JSON keys. The server includes the body only for readers who can decide the request or
+JSON keys: Kubernetes may apply only the last value, and with
+fieldValidation=Strict in the query a create, update or patch is rejected.
+The server includes the body only for readers who can decide the request or
 open its work session, and clears it after a while. Whenever the body shown
 differs from the bytes sent, a line names --body; to save the exact bytes, use
 --body and redirect stdout to a file.`,

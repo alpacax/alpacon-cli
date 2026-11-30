@@ -50,9 +50,13 @@ func printKubeBody(out *approvalOutput, id string, kr *approvalapi.KubeRequest) 
 	if altered {
 		warnAboutAlteredDescribeText(out)
 	}
+	warning := "Kubernetes may apply only the last value"
+	if rejectsRepeatedKeys(kr) {
+		warning = "with fieldValidation=Strict, Kubernetes rejects the request"
+	}
 	warned := min(len(result.duplicateKeys), maxDuplicateKeyWarnings)
 	for _, key := range result.duplicateKeys[:warned] {
-		_, _ = fmt.Fprintf(out, "Warning: the body repeats the key %q in one object; Kubernetes may apply only the last value.\n", key)
+		_, _ = fmt.Fprintf(out, "Warning: the body repeats the key %q in one object; %s.\n", key, warning)
 	}
 	if more := len(result.duplicateKeys) - warned; more > 0 {
 		_, _ = fmt.Fprintf(out, "Warning: and %d more repeated keys.\n", more)
@@ -80,6 +84,20 @@ func printKubeBody(out *approvalOutput, id string, kr *approvalapi.KubeRequest) 
 		_, _ = fmt.Fprintln(out, saveExactBodyHint(id))
 	}
 	return out.err
+}
+
+// rejectsRepeatedKeys reports whether the API server refuses a body that
+// repeats a key. Strict validation covers create, update and every patch type;
+// the server reads the first fieldValidation value, matched case-sensitively,
+// and delete takes no fieldValidation at all.
+func rejectsRepeatedKeys(kr *approvalapi.KubeRequest) bool {
+	switch kr.Verb {
+	case "create", "update", "patch":
+	default:
+		return false
+	}
+	values := kr.Query["fieldValidation"]
+	return len(values) > 0 && values[0] == "Strict"
 }
 
 // differsFromSent reports whether shown, once the printer ends it with a
