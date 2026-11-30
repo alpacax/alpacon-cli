@@ -2,6 +2,7 @@ package utils
 
 import (
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -54,6 +55,33 @@ func TestIOStreamsMessagesGoToErrOutInItsColor(t *testing.T) {
 			ios.ColorEnabled = tt.color
 
 			ios.Warning("disk is %s", "full")
+
+			assert.Equal(t, tt.want, errOut.String())
+			assert.Empty(t, out.String())
+		})
+	}
+}
+
+func TestReportPagerFailure(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{name: "nil error"},
+		{
+			name: "nonzero pager exit",
+			err:  errors.New("pager false exited: exit status 1"),
+			want: "Warning: the output may not have been shown: pager false exited: exit status 1.\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ios, out, errOut := TestIOStreams()
+
+			ios.reportPagerFailure(tt.err)
 
 			assert.Equal(t, tt.want, errOut.String())
 			assert.Empty(t, out.String())
