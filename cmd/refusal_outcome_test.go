@@ -205,17 +205,25 @@ func TestExecSubmissionRecovery(t *testing.T) {
 }
 
 func TestExecRefusalWithUnreadableBody(t *testing.T) {
-	const body = `{"next_step":{"rule_body":"CANARY"},"code":"api_rate_limited"} {}`
-	server := execRefusalServer(t, http.StatusTooManyRequests, body)
-	for _, format := range []string{"table", "json"} {
-		t.Run(format, func(t *testing.T) {
-			stdout, stderr, code := runRefusalCommand(t, server.URL, "--output", format, "exec", "--detach", "my-server", "id")
-			assert.Equal(t, utils.ExitCodeGeneralError, code)
-			assert.Empty(t, stdout)
-			assert.NotContains(t, stderr, "CANARY")
-			assert.Contains(t, stderr, "HTTP 429")
-			if format == "json" {
-				assert.Contains(t, stderr, `"http_status":429`)
+	const body = `{"next_step":{"rule_body":"CANARY"},"code":"api_rate_limited"}`
+	for _, tc := range []struct{ name, body string }{
+		{"object sequence", body + " {}"},
+		{"array", "[" + body + "]"},
+		{"prefixed response", "response\n" + body},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := execRefusalServer(t, http.StatusTooManyRequests, tc.body)
+			for _, format := range []string{"table", "json"} {
+				t.Run(format, func(t *testing.T) {
+					stdout, stderr, code := runRefusalCommand(t, server.URL, "--output", format, "exec", "--detach", "my-server", "id")
+					assert.Equal(t, utils.ExitCodeGeneralError, code)
+					assert.Empty(t, stdout)
+					assert.NotContains(t, stderr, "CANARY")
+					assert.Contains(t, stderr, "HTTP 429")
+					if format == "json" {
+						assert.Contains(t, stderr, `"http_status":429`)
+					}
+				})
 			}
 		})
 	}

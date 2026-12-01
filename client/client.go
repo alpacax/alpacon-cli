@@ -1345,7 +1345,7 @@ func parseAPIErrorPayload(body []byte, statusCode int) (message string, code str
 
 	parsed, decoded := utils.DecodeErrorObject(body)
 	if !decoded {
-		if utils.IsRefusalStatus(statusCode) && strings.HasPrefix(strings.TrimSpace(raw), "{") {
+		if utils.IsRefusalStatus(statusCode) {
 			return fmt.Sprintf("HTTP %d", statusCode), "", "", "", "", nil, false
 		}
 		return truncateBody(raw), "", "", "", "", nil, false
