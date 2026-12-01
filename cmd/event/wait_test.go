@@ -320,3 +320,18 @@ func TestRunWait_CatchUpNamingAnotherSessionEndsTheWait(t *testing.T) {
 	assert.Empty(t, stdout)
 	assert.Contains(t, stderr, `work session "`+otherID+`" instead of "`+sessionID+`"`)
 }
+
+// Without a catch-up read, an event published between two runs is lost, so the guidance says so.
+func TestRunWait_TimeoutWithoutCatchUpPointsAtTheSourceFirst(t *testing.T) {
+	t.Parallel()
+	ts := newEventServer(t, http.StatusCreated, `{}`)
+	newClient := func() (*client.AlpaconClient, error) {
+		return &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}, nil
+	}
+
+	_, stderr, code := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command { return newWaitCommand(newClient, ios) },
+		"--type", "notification", "--until", "created", "--timeout", "1s")
+
+	assert.Equal(t, utils.ExitCodePendingApproval, code)
+	assert.Contains(t, stderr, "check its source for one first; then run the same command again to wait for later events")
+}

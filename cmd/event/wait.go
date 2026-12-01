@@ -15,7 +15,14 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var waitAgainAction = utils.NextAction{Description: "run the same command again to keep waiting, or raise --timeout"}
+// waitAgainAction tells the caller to run the wait again. Without a catch-up read, an event
+// published between the two runs is never delivered, so it says where to look for one.
+func waitAgainAction(catchUp bool) utils.NextAction {
+	if catchUp {
+		return utils.NextAction{Description: "run the same command again to keep waiting, or raise --timeout"}
+	}
+	return utils.NextAction{Description: "an event published before the next run starts is not delivered to it, so check its source for one first; then run the same command again to wait for later events, or raise --timeout"}
+}
 
 func newWaitCommand(newClient func() (*client.AlpaconClient, error), ios *utils.IOStreams) *cobra.Command {
 	cmd := &cobra.Command{
@@ -155,12 +162,12 @@ func runWait(ios *utils.IOStreams, cmd *cobra.Command, newClient func() (*client
 	case eventapi.OutcomeTimeout:
 		ios.PrintPendingApprovalAwaiting(
 			fmt.Sprintf("Timed out after %s with no matching %s event. The outcome is still open.", timeout, displayType),
-			"", waitAgainAction, utils.NextAction{})
+			"", waitAgainAction(opts.CatchUp != nil), utils.NextAction{})
 		return utils.NewSilentExitError(utils.ExitCodePendingApproval)
 	case eventapi.OutcomeCanceled:
 		ios.PrintPendingApprovalAwaiting(
 			fmt.Sprintf("Interrupted before a matching %s event arrived. The outcome is still open.", displayType),
-			"", waitAgainAction, utils.NextAction{})
+			"", waitAgainAction(opts.CatchUp != nil), utils.NextAction{})
 		return utils.NewSilentExitError(utils.ExitCodePendingApproval)
 	}
 
