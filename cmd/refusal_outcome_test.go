@@ -127,7 +127,7 @@ func TestExecRefusalOutcomeGoldens(t *testing.T) {
 	}
 }
 
-func TestIssuedWaitNeverResubmits(t *testing.T) {
+func TestIssuedWaitPreservesExitAndStreams(t *testing.T) {
 	script := filepath.Join(t.TempDir(), "deploy.sh")
 	require.NoError(t, os.WriteFile(script, []byte("#!/bin/sh\nid\n"), 0o600))
 	for _, tc := range []struct {
@@ -157,6 +157,66 @@ func TestIssuedWaitNeverResubmits(t *testing.T) {
 			require.Len(t, env.NextActions, 1)
 			assert.Equal(t, []string{"alpacon", "--output", "json", "exec", "logs", refusalCommandID}, env.NextActions[0].Argv)
 			assert.Equal(t, 1, server.Hits("POST /api/events/commands/"))
+		})
+	}
+}
+
+func TestExecSubmissionRecovery(t *testing.T) {
+	const mfaRefusal = `{"code":"auth_mfa_required"}`
+	for _, tc := range []struct {
+		name, body   string
+		posts, links int32
+		exitCode     int
+	}{
+		{"ordinary refusal", mfaRefusal, 2, 1, 0},
+		{"issued outcome", `{"code":"auth_mfa_required","reason_class":"execution_order","next_step":` + refusalStep + `}`, 1, 0, 1},
+		{"step alone", `{"code":"auth_mfa_required","next_step":` + refusalStep + `}`, 1, 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var posts, links atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.Method + " " + r.URL.Path {
+				case "GET /api/servers/servers/":
+					_, _ = w.Write([]byte(`{"count":1,"results":[{"id":"550e8400-e29b-41d4-a716-446655440000","name":"my-server"}]}`))
+				case "GET /api/auth0/mfa/":
+					links.Add(1)
+					_, _ = w.Write([]byte(`{"mfa_url":"https://example.com/mfa"}`))
+				case "POST /api/events/commands/":
+					if posts.Add(1) == 1 {
+						w.WriteHeader(http.StatusForbidden)
+						_, _ = w.Write([]byte(tc.body))
+						return
+					}
+					w.WriteHeader(http.StatusCreated)
+					_, _ = w.Write([]byte(`[{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47"}]`))
+				default:
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+					w.WriteHeader(http.StatusInternalServerError)
+				}
+			}))
+			t.Cleanup(server.Close)
+			_, stderr, code := runRefusalCommand(t, server.URL, "--output", "json", "exec", "--detach", "my-server", "id")
+			assert.Equal(t, tc.exitCode, code, stderr)
+			assert.Equal(t, tc.posts, posts.Load())
+			assert.Equal(t, tc.links, links.Load())
+		})
+	}
+}
+
+func TestExecRefusalWithUnreadableBody(t *testing.T) {
+	const body = `{"next_step":{"rule_body":"CANARY"},"code":"api_rate_limited"} {}`
+	server := execRefusalServer(t, http.StatusTooManyRequests, body)
+	for _, format := range []string{"table", "json"} {
+		t.Run(format, func(t *testing.T) {
+			stdout, stderr, code := runRefusalCommand(t, server.URL, "--output", format, "exec", "--detach", "my-server", "id")
+			assert.Equal(t, utils.ExitCodeGeneralError, code)
+			assert.Empty(t, stdout)
+			assert.NotContains(t, stderr, "CANARY")
+			assert.Contains(t, stderr, "HTTP 429")
+			if format == "json" {
+				assert.Contains(t, stderr, `"http_status":429`)
+			}
 		})
 	}
 }
@@ -197,21 +257,18 @@ func TestExecLogsFollowsIssuedPredecessor(t *testing.T) {
 	argv := failure.NextActions[0].Argv
 	require.NotEmpty(t, argv)
 	assert.Equal(t, "alpacon", argv[0])
-	for _, wantExit := range []struct {
-		name string
-		code int
-	}{{"running", 0}, {"denied status read", 1}, {"later explicit status read", 0}} {
-		t.Run(wantExit.name, func(t *testing.T) {
-			stdout, stderr, code := runRefusalCommand(t, server.URL, argv[1:]...)
-			assert.Equal(t, wantExit.code, code, stderr)
-			if wantExit.code == 0 {
-				assert.Contains(t, stdout, `"status": "running"`)
-			} else {
-				assert.Empty(t, stdout)
-				assert.Contains(t, stderr, `"http_status":403`)
-			}
-		})
-	}
+	stdout, stderr, code := runRefusalCommand(t, server.URL, argv[1:]...)
+	assert.Zero(t, code, stderr)
+	assert.Contains(t, stdout, `"status": "running"`)
+
+	stdout, stderr, code = runRefusalCommand(t, server.URL, argv[1:]...)
+	assert.Equal(t, utils.ExitCodeGeneralError, code, stderr)
+	assert.Empty(t, stdout)
+	assert.Contains(t, stderr, `"http_status":403`)
+
+	stdout, stderr, code = runRefusalCommand(t, server.URL, argv[1:]...)
+	assert.Zero(t, code, stderr)
+	assert.Contains(t, stdout, `"status": "running"`)
 	assert.Equal(t, int32(3), reads.Load())
 	assert.Equal(t, int32(1), submits.Load())
 }
@@ -228,7 +285,7 @@ func execRefusalServer(t *testing.T, status int, body string) *cmdtest.Fake {
 func runRefusalCommand(t *testing.T, serverURL string, args ...string) (string, string, int) {
 	t.Helper()
 	return runHelperProcess(t, "TestRefusalHelperProcess", refusalHelperMarker, args,
-		refusalWorkspaceURL+"="+serverURL, homeEnvVar()+"="+t.TempDir(), "NO_COLOR=1", "ALPACON_OUTPUT=")
+		refusalWorkspaceURL+"="+serverURL, homeEnvVar()+"="+t.TempDir(), "NO_COLOR=1", "ALPACON_OUTPUT=", "ALPACON_NO_BROWSER=1")
 }
 
 func TestRefusalHelperProcess(t *testing.T) {

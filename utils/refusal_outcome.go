@@ -23,8 +23,10 @@ type RefusalOutcome struct {
 	commandID   string
 }
 
-// HasStep reports whether the workspace supplied a reason and a step kind.
-func (o RefusalOutcome) HasStep() bool { return o.reasonClass != "" && o.kind != "" }
+// HasStep reports whether the workspace supplied a paired step or a valid command wait.
+func (o RefusalOutcome) HasStep() bool {
+	return o.commandID != "" || o.reasonClass != "" && o.kind != ""
+}
 
 func (o RefusalOutcome) executable() bool { return o.reasonClass != "" && o.commandID != "" }
 
@@ -109,7 +111,7 @@ func refusalOutcome(err error) RefusalOutcome {
 	return RefusalOutcome{}
 }
 
-// HasIssuedRefusalStep reports whether a workspace refusal names a reason and a step.
+// HasIssuedRefusalStep reports whether a workspace refusal names a step that stops recovery.
 // A reader that cannot execute the step still has no authority to resend the request.
 func HasIssuedRefusalStep(err error) bool {
 	return refusalOutcome(err).HasStep()
