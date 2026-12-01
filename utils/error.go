@@ -408,7 +408,7 @@ func endSubmission(err error) error {
 // lost response, 502 and 504, which can follow a request that ran, so a non-idempotent request may
 // be resent on it. Only a MarkSubmission-tagged error qualifies.
 func IsUnprocessedRequestError(err error) bool {
-	if err == nil || !IsSubmissionError(err) {
+	if !IsSubmissionError(err) || HasIssuedRefusalStep(err) {
 		return false
 	}
 	switch HTTPStatusCode(err) {
@@ -553,11 +553,14 @@ const LoginWithoutTokenHint = "'alpacon login' without -t (on a machine without 
 // take; a scope refusal counts, since granting the scope only reaches the next refusal.
 // A refusal carrying the server's hint is returned as it is: the hint is the guidance.
 func InteractiveOnly(err error, action string) error {
-	if RefusalHint(err) != "" {
+	if RefusalHint(err) != "" || HasExecutableRefusalStep(err) {
 		return err
 	}
 	switch code, _ := ParseErrorResponse(err); code {
 	case AuthInteractiveChannelRequiresPresence, AuthMFARequiresHumanPrincipal, APITokenACLNotAllowed, APITokenScopeMissing: // an older server sends APITokenACLNotAllowed for this refusal
+		if HasRefusalOutcome(err) {
+			return Reword(err, fmt.Sprintf("a token cannot %s; run %s and try again", action, LoginWithoutTokenHint))
+		}
 		return fmt.Errorf("a token cannot %s; run %s and try again", action, LoginWithoutTokenHint)
 	}
 	return err

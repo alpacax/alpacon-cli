@@ -1,7 +1,6 @@
 package utils
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -58,8 +57,8 @@ func ParseRefusalHint(body []byte, statusCode int) string {
 	if !IsRefusalStatus(statusCode) {
 		return ""
 	}
-	var parsed map[string]any
-	if err := json.Unmarshal(body, &parsed); err != nil {
+	parsed, ok := DecodeErrorObject(body)
+	if !ok {
 		return ""
 	}
 	value, _ := parsed["hint"].(string)
@@ -128,8 +127,8 @@ func ParseRefusalNext(body []byte, statusCode int) string {
 	if !IsRefusalStatus(statusCode) {
 		return ""
 	}
-	var parsed map[string]any
-	if err := json.Unmarshal(body, &parsed); err != nil {
+	parsed, ok := DecodeErrorObject(body)
+	if !ok {
 		return ""
 	}
 	next, _ := parsed["next"].(string)
@@ -161,6 +160,13 @@ func refusalNext(err error) (next string, underAPIToken bool) {
 // RefusalNextActions returns server hints, status paths, retry delays and held approvals.
 // A refusal's "next" is text only under an API token because that path may reject it.
 func RefusalNextActions(err error) []NextAction {
+	if outcome := refusalOutcome(err); outcome.executable() {
+		return []NextAction{outcome.action(false)}
+	}
+	return legacyRefusalNextActions(err)
+}
+
+func legacyRefusalNextActions(err error) []NextAction {
 	var actions []NextAction
 	for _, hint := range refusalHints(err) {
 		actions = append(actions, NextAction{Description: hint})
@@ -227,9 +233,7 @@ func RawTerminalHintLines(err error) string { return Stdio.RawTerminalHintLines(
 // RawTerminalHintLines is the package-level RawTerminalHintLines in s's color.
 func (s *IOStreams) RawTerminalHintLines(err error) string {
 	var sb strings.Builder
-	for _, action := range RefusalNextActions(err) {
-		fmt.Fprintf(&sb, "%s %s\r\n", s.Yellow("Hint:"), action.PlainText())
-	}
+	s.printRefusalLines(&sb, err, "\r\n")
 	return sb.String()
 }
 
@@ -238,7 +242,7 @@ func (s *IOStreams) RawTerminalHintLines(err error) string {
 // that error into.
 func refusalErrorIn(args []any) error {
 	for _, arg := range args {
-		if err, ok := arg.(error); ok && len(RefusalNextActions(err)) > 0 {
+		if err, ok := arg.(error); ok && (HasRefusalOutcome(err) || len(RefusalNextActions(err)) > 0) {
 			return err
 		}
 	}
@@ -248,7 +252,19 @@ func refusalErrorIn(args []any) error {
 // printRefusalNextActions writes err's refusal guidance, one "Hint:" line per
 // action. Nothing is written for an error that carries none.
 func (s *IOStreams) printRefusalNextActions(w io.Writer, err error) {
-	for _, action := range RefusalNextActions(err) {
-		_, _ = fmt.Fprintf(w, "%s %s\n", s.Yellow("Hint:"), action.PlainText())
+	s.printRefusalLines(w, err, "\n")
+}
+
+func (s *IOStreams) printRefusalLines(w io.Writer, err error, newline string) {
+	outcome := refusalOutcome(err)
+	if outcome.executable() {
+		for _, hint := range refusalHints(err) {
+			_, _ = fmt.Fprintf(w, "%s %s%s", s.Yellow("Hint:"), hint, newline)
+		}
+	} else {
+		for _, action := range legacyRefusalNextActions(err) {
+			_, _ = fmt.Fprintf(w, "%s %s%s", s.Yellow("Hint:"), action.PlainText(), newline)
+		}
 	}
+	s.refusalOutcomeLines(w, outcome, newline)
 }

@@ -1026,6 +1026,40 @@ func TestRunAPI_MFAWaitHonorsRetryAfterOn429(t *testing.T) {
 	assert.GreaterOrEqual(t, elapsed, 8*time.Second, "one interval before the retry that is throttled, then its Retry-After")
 }
 
+func TestRunAPI_MFAWaitStopsOnIssuedStepAndKeepsRawResponse(t *testing.T) {
+	const job = "5f0c6c1e-8f4a-4d7e-9a51-2b7c1d3e4f60"
+	const step = `"next_step":{"kind":"wait_for_command","command":"` + job + `","status_path":"/api/events/commands/` + job + `/","fixture_number":1e400}`
+	for _, tc := range []struct{ name, body string }{
+		{"complete outcome", `{"code":"api_rate_limited","reason_class":"execution_order",` + step + `}`},
+		{"wait step", `{"code":"api_rate_limited",` + step + `}`},
+		{"invalid class", `{"code":"api_rate_limited","reason_class":"Not an identifier",` + step + `}`},
+		{"wait step without a code", `{` + step + `}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ac, calls := mfaTestServer(t, func(n int) (int, string, string) {
+				switch n {
+				case 1:
+					return http.StatusForbidden, "application/json", `{"code":"auth_mfa_required"}`
+				case 2:
+					return http.StatusTooManyRequests, "application/json", tc.body
+				default:
+					t.Errorf("unexpected request after issued step, attempt %d", n)
+					return http.StatusInternalServerError, "application/json", `{}`
+				}
+			})
+			var stdout, stderr bytes.Buffer
+			synctest.Test(t, func(t *testing.T) {
+				code, err := runAPITest(ac, options{Endpoint: "/x", Method: http.MethodPost, MethodSet: true}, &stdout, &stderr, strings.NewReader(""))
+				require.EqualError(t, err, "HTTP 429")
+				assert.Equal(t, 1, code)
+			})
+			assert.Equal(t, int32(2), calls.Load())
+			assert.Equal(t, tc.body, stdout.String())
+			assert.NotContains(t, stderr.String(), "exec logs")
+		})
+	}
+}
+
 func TestAPICommandJSONReportsHTTPFailureAndPreservesTheBody(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

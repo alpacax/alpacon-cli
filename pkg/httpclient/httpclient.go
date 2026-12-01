@@ -61,6 +61,23 @@ func StopAtCrossOrigin(c *http.Client) *http.Client {
 	return &stopped
 }
 
+// IsWorkspaceOrigin reports whether a response came from a request started
+// on the workspace's origin and followed only workspace redirects.
+func IsWorkspaceOrigin(workspaceURL string, req *http.Request) bool {
+	base, err := url.Parse(workspaceURL)
+	if err != nil || base.Hostname() == "" || req == nil {
+		return false
+	}
+	for hop := req; ; hop = hop.Response.Request {
+		if hop.URL == nil || !redirectAllowed(base, hop.URL) {
+			return false
+		}
+		if hop.Response == nil || hop.Response.Request == nil {
+			return strings.EqualFold(base.Scheme, hop.URL.Scheme)
+		}
+	}
+}
+
 // sameOriginRedirect is an http.Client CheckRedirect policy. It compares each
 // hop with via[0], the request that started the chain, so a chain cannot walk
 // off the origin one allowed step at a time.

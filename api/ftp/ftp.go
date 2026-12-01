@@ -666,8 +666,8 @@ func UploadFolder(ac *client.AlpaconClient, src []string, dest, username, groupn
 	})
 }
 
-func fetchFromURLToFile(httpClient *http.Client, url, filePath string, maxAttempts int) (int64, error) {
-	resp, err := fetchFromURL(httpClient, url, maxAttempts)
+func fetchFromURLToFile(ac *client.AlpaconClient, url, filePath string, maxAttempts int) (int64, error) {
+	resp, err := fetchFromURL(ac, url, maxAttempts)
 	if err != nil {
 		return 0, err
 	}
@@ -679,8 +679,8 @@ func fetchFromURLToFile(httpClient *http.Client, url, filePath string, maxAttemp
 
 // fetchFromURLLimited reads at most limit bytes of the file at url into
 // memory, so a file far larger than the caller accepts is never read whole.
-func fetchFromURLLimited(httpClient *http.Client, url string, limit int64, maxAttempts int) ([]byte, error) {
-	resp, err := fetchFromURL(httpClient, url, maxAttempts)
+func fetchFromURLLimited(ac *client.AlpaconClient, url string, limit int64, maxAttempts int) ([]byte, error) {
+	resp, err := fetchFromURL(ac, url, maxAttempts)
 	if err != nil {
 		return nil, err
 	}
@@ -695,12 +695,12 @@ func fetchFromURLLimited(httpClient *http.Client, url string, limit int64, maxAt
 
 // fetchFromURL GETs url, retrying a retryable status up to maxAttempts times,
 // and returns the 200 response; the caller closes its body.
-func fetchFromURL(httpClient *http.Client, url string, maxAttempts int) (*http.Response, error) {
+func fetchFromURL(ac *client.AlpaconClient, url string, maxAttempts int) (*http.Response, error) {
 	var resp *http.Response
 	var err error
 
 	for count := range maxAttempts {
-		resp, err = httpClient.Get(url)
+		resp, err = ac.HTTPClient.Get(url)
 		if err != nil {
 			return nil, fmt.Errorf("network error while downloading: %w", utils.WithRedirectStatus(utils.RedactURLError(err), resp))
 		}
@@ -713,32 +713,21 @@ func fetchFromURL(httpClient *http.Client, url string, maxAttempts int) (*http.R
 		// refusal is told from any other 4xx.
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxDrainedErrorBody))
 		_ = resp.Body.Close()
-		var refusalCode, refusalSource string
-		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-			refusalCode, refusalSource = parseRefusal(body)
-		}
-
 		if utils.IsFatalClientError(resp.StatusCode) {
-			return nil, fetchStatusError{
-				status: resp.StatusCode, code: refusalCode, source: refusalSource,
-				hint: utils.ParseRefusalHint(body, resp.StatusCode), fields: refusalFields(body),
-			}
+			return nil, fetchRefusal(ac, resp, body, 0)
 		}
 
 		budget := maxAttempts
 		if utils.IsRetryLaterStatus(resp.StatusCode) {
 			budget = min(budget, throttledMaxAttempts)
 		}
-		if count >= budget-1 {
-			// A refusal that outlasted the retries, a 429 in practice, keeps its
-			// code and the server's hint, so the error output can print the hint.
-			if utils.IsRefusalStatus(resp.StatusCode) {
-				code, source := parseRefusal(body)
-				return nil, fetchStatusError{
-					status: resp.StatusCode, code: code, source: source,
-					hint: utils.ParseRefusalHint(body, resp.StatusCode), fields: refusalFields(body), attempts: count + 1,
-				}
+		if utils.IsRefusalStatus(resp.StatusCode) {
+			refusal := fetchRefusal(ac, resp, body, count+1)
+			if refusal.outcome.HasStep() || count >= budget-1 {
+				return nil, refusal
 			}
+		}
+		if count >= budget-1 {
 			return nil, fmt.Errorf("download failed after %d attempts (last status: %d)", count+1, resp.StatusCode)
 		}
 		time.Sleep(backoffDelay(count, initialDownloadRetryDelay, maxDownloadRetryDelay))
@@ -788,7 +777,7 @@ func reserveDownloadArchiveTempPath(dest string) (string, error) {
 
 // saveDownloadedURL saves the file at url under dest, extracting it there when recursive,
 // and returns the local path and the bytes written.
-func saveDownloadedURL(httpClient *http.Client, url, dest string, src remoteFile, recursive bool, maxAttempts int) (string, int64, error) {
+func saveDownloadedURL(ac *client.AlpaconClient, url, dest string, src remoteFile, recursive bool, maxAttempts int) (string, int64, error) {
 	if recursive {
 		filePath, err := reserveDownloadArchiveTempPath(dest)
 		if err != nil {
@@ -796,7 +785,7 @@ func saveDownloadedURL(httpClient *http.Client, url, dest string, src remoteFile
 		}
 		defer func() { _ = utils.DeleteFile(filePath) }()
 
-		written, err := fetchFromURLToFile(httpClient, url, filePath, maxAttempts)
+		written, err := fetchFromURLToFile(ac, url, filePath, maxAttempts)
 		if err != nil {
 			return dest, written, err
 		}
@@ -812,7 +801,7 @@ func saveDownloadedURL(httpClient *http.Client, url, dest string, src remoteFile
 		return "", 0, err
 	}
 
-	written, err := fetchFromURLToFile(httpClient, url, filePath, maxAttempts)
+	written, err := fetchFromURLToFile(ac, url, filePath, maxAttempts)
 	return filePath, written, err
 }
 
@@ -873,7 +862,7 @@ func downloadIDs(transferID, commandID string) (api.PathID, api.PathID, error) {
 func completeSingleDownload(ac *client.AlpaconClient, serverID string, postBody []byte, src remoteFile, dest string, recursive bool) (DownloadedFile, error) {
 	var localPath string
 	written, err := completeSingleDownloadWith(ac, serverID, postBody, func(url string) (written int64, err error) {
-		localPath, written, err = saveDownloadedURL(ac.HTTPClient, url, dest, src, recursive, downloadMaxAttempts)
+		localPath, written, err = saveDownloadedURL(ac, url, dest, src, recursive, downloadMaxAttempts)
 		return written, err
 	})
 	if err != nil {
@@ -981,7 +970,7 @@ func completeBulkDownload(ac *client.AlpaconClient, serverID string, respBody []
 	defer func() { _ = utils.DeleteFile(zipPath) }()
 	var written int64
 	if err := transferStep(ac, serverID, func() (err error) {
-		written, err = fetchFromURLToFile(ac.HTTPClient, response.DownloadURL, zipPath, downloadMaxAttempts)
+		written, err = fetchFromURLToFile(ac, response.DownloadURL, zipPath, downloadMaxAttempts)
 		return err
 	}); err != nil {
 		return fmt.Errorf("failed to save downloaded archive: %w", err)
@@ -1111,7 +1100,7 @@ func DownloadFileContent(ac *client.AlpaconClient, serverName, remotePath, usern
 	// returned untagged, so it never starts another.
 	var content []byte
 	_, err = completeSingleDownloadWith(ac, serverID, postBody, func(url string) (int64, error) {
-		data, err := fetchFromURLLimited(ac.HTTPClient, url, limit, downloadMaxAttempts)
+		data, err := fetchFromURLLimited(ac, url, limit, downloadMaxAttempts)
 		content = data
 		return int64(len(data)), err
 	})
@@ -1140,6 +1129,8 @@ type fetchStatusError struct {
 	code, source string
 	hint         string
 	attempts     int
+	outcome      utils.RefusalOutcome
+	retryAfter   time.Duration
 }
 
 func (e fetchStatusError) Error() string {
@@ -1148,27 +1139,38 @@ func (e fetchStatusError) Error() string {
 	}
 	return fmt.Sprintf("download failed with client error: %d", e.status)
 }
-func (e fetchStatusError) HTTPStatusCode() int { return e.status }
-func (e fetchStatusError) ErrorCode() string   { return e.code }
-func (e fetchStatusError) ErrorSource() string { return e.source }
-func (e fetchStatusError) ErrorHint() string   { return e.hint }
+func (e fetchStatusError) HTTPStatusCode() int                       { return e.status }
+func (e fetchStatusError) ErrorCode() string                         { return e.code }
+func (e fetchStatusError) ErrorSource() string                       { return e.source }
+func (e fetchStatusError) ErrorHint() string                         { return e.hint }
+func (e fetchStatusError) ErrorRefusalOutcome() utils.RefusalOutcome { return e.outcome }
+func (e fetchStatusError) RetryAfter() time.Duration                 { return e.retryAfter }
 
 func (e fetchStatusError) ErrorFields() map[string]any { return e.fields }
 func (e fetchStatusError) ErrorGate() string           { gate, _ := e.fields["gate"].(string); return gate }
-func refusalFields(body []byte) map[string]any {
-	var fields map[string]any
-	if json.Unmarshal(body, &fields) != nil {
-		return nil
+func fetchRefusal(ac *client.AlpaconClient, resp *http.Response, body []byte, attempts int) fetchStatusError {
+	result := fetchStatusError{status: resp.StatusCode, attempts: attempts, hint: utils.ParseRefusalHint(body, resp.StatusCode)}
+	fields, ok := utils.DecodeErrorObject(body)
+	if !ok {
+		return result
 	}
-	return fields
-}
-
-func parseRefusal(body []byte) (code, source string) {
-	var refusal utils.ErrorResponse
-	if json.Unmarshal(body, &refusal) != nil {
-		return "", ""
+	result.fields = fields
+	if ac.IsWorkspaceResponse(resp) {
+		result.outcome = utils.ParseRefusalOutcome(fields, resp.StatusCode)
 	}
-	return refusal.Code, refusal.Source
+	result.outcome.ProjectFields(fields, resp.StatusCode)
+	if utils.HasRefusalOutcome(result) {
+		result.code, _ = fields["code"].(string)
+		result.source, _ = fields["source"].(string)
+		result.retryAfter = utils.RetryAfterFromHeader(resp.Header)
+		delete(fields, "code")
+	} else if attempts != 0 || resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		var refusal utils.ErrorResponse
+		if json.Unmarshal(body, &refusal) == nil {
+			result.code, result.source = refusal.Code, refusal.Source
+		}
+	}
+	return result
 }
 
 // mfaGate lets the requests of transfers on one client and server share one MFA
@@ -1242,7 +1244,7 @@ func transferStepProbed(ac *client.AlpaconClient, serverID string, refusedAt tim
 	waits := 0
 	for {
 		err := step()
-		if utils.StructuredErrorCode(err) != utils.AuthMFARequired {
+		if utils.StructuredErrorCode(err) != utils.AuthMFARequired || utils.HasIssuedRefusalStep(err) {
 			return err
 		}
 		// A step still refused after this many waits of its own is not a lapse
