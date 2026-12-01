@@ -1346,6 +1346,12 @@ func parseAPIErrorPayload(body []byte, statusCode int) (message string, code str
 	parsed, decoded := utils.DecodeErrorObject(body)
 	if !decoded {
 		if utils.IsRefusalStatus(statusCode) {
+			var detail string
+			if json.Unmarshal(body, &detail) == nil {
+				if detail := utils.SanitizeTerminalOneLine(detail); detail != "" {
+					return truncateBody(detail), "", "", "", "", nil, false
+				}
+			}
 			return fmt.Sprintf("HTTP %d", statusCode), "", "", "", "", nil, false
 		}
 		return truncateBody(raw), "", "", "", "", nil, false

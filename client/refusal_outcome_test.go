@@ -53,6 +53,25 @@ func TestRefusalOutcomeWireGoldens(t *testing.T) {
 	})
 }
 
+func TestRefusalWithoutObjectEnvelope(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, body, message string
+	}{
+		{"JSON string", `"Retry after \u0036\u0030 seconds."`, "Retry after 60 seconds."},
+		{"JSON string with controls", `"\u001b[31mRetry later.\u001b[0m\nCheck your quota."`, "Retry later. Check your quota."},
+		{"unreadable object", `{"detail":"Retry after 60 seconds."} {}`, "HTTP 429"},
+		{"null", `null`, "HTTP 429"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := sendRefusal(t, http.StatusTooManyRequests, tc.body)
+			require.EqualError(t, err, tc.message)
+			assert.Equal(t, http.StatusTooManyRequests, utils.HTTPStatusCode(err))
+		})
+	}
+}
+
 func TestRefusalProjectionAllowlist(t *testing.T) {
 	t.Parallel()
 	body := `{"code":"permission_denied","gate":"role","sequence":9007199254740993,"detail_extra":{"keep":[1,true]},"reason_class":"execution_order","next_step":{"kind":"wait_for_command","command":"` + priorCommand + `","status_path":"` + priorStatus + `","rule":"CANARY","rule_body":{"secret":"CANARY","number":1e400}}}`
