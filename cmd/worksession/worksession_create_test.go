@@ -1304,7 +1304,6 @@ func TestEventWaitAction_QuotesTheIDOrDropsTheCommand(t *testing.T) {
 	}
 }
 
-// Every command create prints names the session as one shell word, or is left out for an ID that cannot be one.
 func TestCreateFollowUps_QuoteTheSessionIDOrDropTheCommand(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

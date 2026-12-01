@@ -702,7 +702,6 @@ func eventWaitAction(id string) utils.NextAction {
 	}
 }
 
-// clusterKubeLoginAction is KubeLoginAction for an unquoted cluster name.
 func clusterKubeLoginAction(clusterName, id string) utils.NextAction {
 	quoted, ok := ShellWord(clusterName)
 	if !ok {

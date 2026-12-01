@@ -211,8 +211,6 @@ func newCreateServerAnswering(t *testing.T, createStatus, pollStatus string) *ht
 // An agent session cannot be attached with 'work-session use', so the
 // follow-up for a pending agent session names --work-session <ID> instead,
 // whether the agent was detected or declared and whether or not it waited.
-// Either way the first action waits on the session that exists, since
-// re-running create with --wait would file a second one.
 func TestWorkSessionCreate_PendingFollowUpMatchesRequesterType(t *testing.T) {
 	tests := []struct {
 		name    string
