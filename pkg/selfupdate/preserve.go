@@ -11,10 +11,8 @@ import (
 	"github.com/alpacax/alpacon-cli/utils"
 )
 
-// staleTempAge is how old a utils.SaveStreamAtomic temp file must be before the sweep takes
-// it. The update lock does not help: 'alpacon cp' and 'alpacon package download' write the same
-// name shape anywhere without it. Only age tells a killed run's leftover from a live download; a
-// leftover is permanent, so collecting it a day late costs nothing.
+// staleTempAge protects matching temp files from live alpacon cp transfers, which
+// do not take the update lock. An interrupted download can leave its temp file behind.
 const staleTempAge = 24 * time.Hour
 
 const (

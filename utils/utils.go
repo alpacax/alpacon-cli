@@ -256,14 +256,6 @@ func TruncateString(str string, num int) string {
 	return str
 }
 
-func RemovePrefixBeforeAPI(url string) string {
-	apiIndex := strings.Index(url, "/api/")
-	if apiIndex == -1 {
-		return url
-	}
-	return url[apiIndex:]
-}
-
 func DeleteFile(path string) error {
 	info, err := os.Stat(path)
 	if os.IsNotExist(err) {

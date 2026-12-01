@@ -46,7 +46,6 @@ var walkedPatterns = []string{"./...", tunnelDialPkg}
 var (
 	buildURLName  = funcName(utils.BuildURL)
 	idURLName     = funcName(IDURL)
-	keepsURLName  = funcName(utils.RemovePrefixBeforeAPI)
 	setQueryName  = funcName(utils.SetQuery)
 	pathIDName    = reflect.TypeFor[PathID]().Name()
 	stringName    = funcName(PathID.String)
@@ -101,8 +100,8 @@ func TestSinkURLParam_FindsTheURLOfEveryRequestSink(t *testing.T) {
 	p, err := checkPackage("example.com/empty", nil, imports)
 	require.NoError(t, err)
 	clientSinks := map[string]int{
-		"SendRawRequest": 1, "SendGetRequest": 0, "SendGetRequestWithContext": 1, "SendGetRequestToURL": 0, "SendGetRequestForDownload": 0,
-		"SendPostRequest": 0, "SendPostRequestWithContext": 1, "SendPostRequestWithStatus": 0, "SendPatchRequest": 0, "SendPatchRequestWithStatus": 0, "SendMultipartStreamRequest": 0,
+		"SendRawRequest": 1, "SendGetRequest": 0, "SendGetRequestWithContext": 1, "SendGetRequestToURL": 0,
+		"SendPostRequest": 0, "SendPostRequestWithContext": 1, "SendPostRequestWithStatus": 0, "SendPatchRequest": 0, "SendPatchRequestWithStatus": 0,
 		"SendDeleteRequest": 0, "SendDeleteRequestWithContext": 1, "SendDeleteRequestWithBody": 0,
 	}
 	var sends []string
@@ -266,7 +265,6 @@ func TestURLOffenders_FlagsASinkSentAnUncheckedURL(t *testing.T) {
 		{name: "request_struct_url_field", body: `_, _ = ac.SendGetRequestToURL(req.CallbackURL)`, want: "hands SendGetRequestToURL a URL"},
 		{name: "named_base_parameter_reassigned", body: `login(ac, noteURL, id)`, extra: "func login(ac *client.AlpaconClient, workspaceURL, id string) {\nworkspaceURL += id\nu, _ := utils.BuildURL(workspaceURL, noteURL, nil)\n_, _ = ac.SendGetRequestToURL(u)\n}", want: "hands SendGetRequestToURL a URL"},
 		{name: "auth0_domain_overwritten", body: "var env auth0.AuthEnvResponse\nenv.Auth0.Domain = id\nu, _ := utils.BuildURL(\"https://\"+env.Auth0.Domain, \"/oauth/token\", nil)\n_, _ = http.NewRequest(http.MethodPost, u, nil)", want: "hands NewRequest a URL"},
-		{name: "remove_prefix_of_an_unchecked_url", body: `_, _ = ac.SendGetRequestForDownload(utils.RemovePrefixBeforeAPI(noteURL + id))`, want: "hands SendGetRequestForDownload a URL"},
 		{name: "set_query_on_an_unchecked_url", body: `_, _, _ = websocket.DefaultDialer.Dial(utils.SetQuery(noteURL + id, map[string]string{"k": id}), nil)`, want: "hands Dial a URL"},
 		{name: "raw_request_through_an_interface_with_unnamed_parameters", body: "var r rawSender = ac\n_, _ = r.SendRawRequest(http.MethodGet, noteURL+id, nil, nil)", extra: "type rawSender interface{ SendRawRequest(string, string, io.Reader, http.Header) (*client.RawResponse, error) }", want: "hands SendRawRequest a URL"},
 		{name: "request_method_the_client_does_not_have", body: "var s fooSender\n_ = s.SendFooRequest(noteURL)", extra: "type fooSender interface{ SendFooRequest(string) error }", want: "whose URL parameter this check cannot find"},
@@ -292,7 +290,6 @@ func TestURLOffenders_FlagsASinkSentAnUncheckedURL(t *testing.T) {
 		{name: "method_expression", body: `_, _ = (*client.AlpaconClient).SendGetRequest(ac, noteURL)`},
 		{name: "server_url_through_a_function_literal", body: "fetchVia(func(u string) { _, _ = ac.HTTPClient.Get(u) }, resp)", extra: "func fetchVia(fetch func(string), resp session) { fetch(resp.WebsocketURL) }"},
 		{name: "workspace_base", body: `login(ac, id)`, extra: "func login(ac *client.AlpaconClient, workspaceURL string) {\nu, _ := utils.BuildURL(workspaceURL, noteURL, nil)\n_, _ = ac.SendGetRequestToURL(u)\n}"},
-		{name: "remove_prefix_of_a_server_url", body: `_, _ = ac.SendGetRequestForDownload(utils.RemovePrefixBeforeAPI(resp.WebsocketURL))`},
 		{name: "set_query_on_a_server_url", body: `_, _, _ = websocket.DefaultDialer.Dial(utils.SetQuery(resp.WebsocketURL, map[string]string{"k": id}), nil)`},
 		{name: "raw_request_through_an_interface", body: "var r rawSender = ac\n_, _ = r.SendRawRequest(http.MethodGet, noteURL, nil, nil)", extra: "type rawSender interface{ SendRawRequest(string, string, io.Reader, http.Header) (*client.RawResponse, error) }"},
 		{name: "helper_called_with_a_constant", body: `get(ac, noteURL)`, extra: "func get(ac *client.AlpaconClient, u string) { _, _ = ac.SendGetRequest(u) }"},
@@ -1012,8 +1009,6 @@ func (f *urlFlowIndex) resultAllowed(call *ast.CallExpr, index int, mode urlMode
 			return len(call.Args) == 3 && f.isConstant(call.Args[1]) && f.allowed(call.Args[0], asBase)
 		case isFunc(fn, apiPkgPath, idURLName):
 			return len(call.Args) == 4 && f.allowed(call.Args[0], asBase)
-		case isFunc(fn, utilsPkgPath, keepsURLName):
-			return len(call.Args) == 1 && f.allowed(call.Args[0], mode)
 		case isFunc(fn, utilsPkgPath, setQueryName):
 			return len(call.Args) >= 2 && f.allowed(call.Args[0], mode)
 		}
