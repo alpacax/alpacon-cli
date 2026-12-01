@@ -269,6 +269,20 @@ func newSessionDetailServer(t *testing.T, sessionID, detail string, push <-chan 
 	return ts
 }
 
+func TestRunWait_UntilWithoutActivatedTimesOutOnARejectedSession(t *testing.T) {
+	t.Parallel()
+	const sessionID = "550e8400-e29b-41d4-a716-446655440000"
+	ts := newSessionDetailServer(t, sessionID, `{"id":"`+sessionID+`","status":"rejected"}`, nil, nil)
+	newClient := func() (*client.AlpaconClient, error) {
+		return &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}, nil
+	}
+
+	_, _, code := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command { return newWaitCommand(newClient, ios) },
+		"--type", "work_session", "--target", sessionID, "--until", "completed", "--timeout", "1s")
+
+	assert.Equal(t, utils.ExitCodePendingApproval, code)
+}
+
 func TestRunWait_CatchUpNamingAnotherSessionEndsTheWait(t *testing.T) {
 	t.Parallel()
 	const sessionID = "550e8400-e29b-41d4-a716-446655440000"

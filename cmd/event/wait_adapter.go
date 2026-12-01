@@ -24,18 +24,20 @@ const (
 // hand from the status changes the server publishes; fail is the list the REST commands read.
 var waitAdapters = map[eventapi.EventType]waitAdapter{
 	eventTypeWorkSession: {
-		ok:      []string{"approved", workSessionActivatedEvent},
-		fail:    wsapi.EndedStatuses(),
-		catchUp: workSessionCatchUp,
+		ok:             []string{"approved", workSessionActivatedEvent},
+		fail:           wsapi.EndedStatuses(),
+		untilKeepsFail: []string{workSessionActivatedEvent},
+		catchUp:        workSessionCatchUp,
 	},
 }
 
 // waitAdapter is the per-type knowledge event wait needs. Types with no entry are
 // driven entirely by --until, which is why an unknown type still works.
 type waitAdapter struct {
-	ok      []string
-	fail    []string
-	catchUp func(ac *client.AlpaconClient, targetID string) eventapi.CatchUpFunc
+	ok             []string
+	fail           []string
+	untilKeepsFail []string // an --until naming one of these keeps fail; any other --until drops it, as before
+	catchUp        func(ac *client.AlpaconClient, targetID string) eventapi.CatchUpFunc
 }
 
 // workSessionStatusSubType translates a REST status into the event channel's vocabulary
@@ -69,7 +71,7 @@ func resolveWaitOptions(ac *client.AlpaconClient, eventType eventapi.EventType, 
 	switch {
 	case len(until) > 0:
 		opts.OK = until
-		if registered { // a settled resource never reaches the status --until names
+		if registered && slices.ContainsFunc(until, func(status string) bool { return slices.Contains(adapter.untilKeepsFail, status) }) {
 			opts.Fail = slices.DeleteFunc(slices.Clone(adapter.fail), func(status string) bool { return slices.Contains(until, status) })
 		}
 	case registered:

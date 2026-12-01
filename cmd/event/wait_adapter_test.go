@@ -54,8 +54,7 @@ func TestResolveWaitOptions_NoTargetMeansNoCatchUp(t *testing.T) {
 	assert.Nil(t, opts.CatchUp)
 }
 
-// --until replaces the success set only: a refused session still ends the wait with 6, not a timeout.
-func TestResolveWaitOptions_UntilReplacesSuccessButKeepsFailureAndCatchUp(t *testing.T) {
+func TestResolveWaitOptions_UntilKeepsFailureOnlyWhenItNamesActivated(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name     string
@@ -63,7 +62,10 @@ func TestResolveWaitOptions_UntilReplacesSuccessButKeepsFailureAndCatchUp(t *tes
 		wantFail []string
 	}{
 		{"until activated keeps every failure status", []string{"activated"}, []string{"completed", "expired", "revoked", "rejected", "cancelled"}},
-		{"a failure status named in until becomes a success", []string{"activated", "completed"}, []string{"expired", "revoked", "rejected", "cancelled"}},
+		{"until activated and resumed keeps every failure status", []string{"activated", "resumed"}, []string{"completed", "expired", "revoked", "rejected", "cancelled"}},
+		{"a failure status named beside activated becomes a success", []string{"activated", "completed"}, []string{"expired", "revoked", "rejected", "cancelled"}},
+		{"until completed keeps no failure status", []string{"completed"}, nil},
+		{"until approved keeps no failure status", []string{"approved"}, nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
