@@ -40,38 +40,77 @@ func printKubeBody(out *approvalOutput, id string, kr *approvalapi.KubeRequest) 
 		return out.err
 	}
 
-	result := foldKubeBody(*kr.Body)
+	sent := *kr.Body
+	result := foldKubeBody(sent)
+	shown := result.body
 	if result.formatted {
-		result.body = escapeInvisibleJSONRunes(result.body)
+		shown = escapeInvisibleJSONRunes(result.body)
 	}
-	body, altered := sanitizeScript(result.body)
+	body, altered := sanitizeScript(shown)
 	if altered {
 		warnAboutAlteredDescribeText(out)
 	}
-	shown := min(len(result.duplicateKeys), maxDuplicateKeyWarnings)
-	for _, key := range result.duplicateKeys[:shown] {
-		_, _ = fmt.Fprintf(out, "Warning: the body repeats the key %q in one object; Kubernetes may apply only the last value.\n", key)
+	warning := "Kubernetes may apply only the last value"
+	if rejectsRepeatedKeys(kr) {
+		warning = "with fieldValidation=Strict, Kubernetes rejects the request"
 	}
-	if more := len(result.duplicateKeys) - shown; more > 0 {
+	warned := min(len(result.duplicateKeys), maxDuplicateKeyWarnings)
+	for _, key := range result.duplicateKeys[:warned] {
+		_, _ = fmt.Fprintf(out, "Warning: the body repeats the key %q in one object; %s.\n", key, warning)
+	}
+	if more := len(result.duplicateKeys) - warned; more > 0 {
 		_, _ = fmt.Fprintf(out, "Warning: and %d more repeated keys.\n", more)
 	}
 
 	details := []string{kubeBodyKind(kr.IsChange), utils.SanitizeTerminalOneLine(kr.ContentType)}
-	if result.formatted {
+	if result.reindented {
 		details = append(details, "formatted")
+	}
+	if shown != result.body {
+		details = append(details, "invisible characters escaped")
+	}
+	// JSON strings cannot hold a raw CR, so in formatted JSON a CRLF is always layout.
+	if strings.Contains(sent, "\r\n") {
+		details = append(details, "CRLF line endings shown as LF")
 	}
 	if result.folded > 0 {
 		details = append(details, "folded "+lastAppliedAnnotation)
 	}
-	details = append(details, fmt.Sprintf("%d bytes as sent", len(*kr.Body)))
+	details = append(details, fmt.Sprintf("%d bytes as sent", len(sent)))
 	_, _ = fmt.Fprintf(out, "Body (%s):\n%s", joinNonEmpty(details, ", "), body)
 	if !strings.HasSuffix(body, "\n") {
 		_, _ = fmt.Fprintln(out)
 	}
-	if result.formatted {
-		_, _ = fmt.Fprintf(out, "Run 'alpacon approval describe %s --body > FILE' to save the body exactly as sent.\n", utils.SanitizeTerminalOneLine(id))
+	if differsFromSent(body, sent) {
+		_, _ = fmt.Fprintln(out, saveExactBodyHint(id))
 	}
 	return out.err
+}
+
+// rejectsRepeatedKeys reports whether the API server refuses a body that
+// repeats a key. Strict validation covers create, update and every patch type;
+// the server reads the first fieldValidation value, matched case-sensitively,
+// and delete takes no fieldValidation at all.
+func rejectsRepeatedKeys(kr *approvalapi.KubeRequest) bool {
+	switch kr.Verb {
+	case "create", "update", "patch":
+	default:
+		return false
+	}
+	values := kr.Query["fieldValidation"]
+	return len(values) > 0 && values[0] == "Strict"
+}
+
+// differsFromSent reports whether shown, once the printer ends it with a
+// newline, is anything other than the bytes sent. That final newline alone
+// does not count, since it only ends the output.
+func differsFromSent(shown, sent string) bool {
+	core := strings.TrimSuffix(shown, "\n")
+	return sent != core && (!strings.HasSuffix(sent, "\n") || sent[:len(sent)-1] != core)
+}
+
+func saveExactBodyHint(id string) string {
+	return fmt.Sprintf("Run 'alpacon approval describe %s --body > FILE' to save the body exactly as sent.", utils.SanitizeTerminalOneLine(id))
 }
 
 // escapeInvisibleJSONRunes uses equivalent JSON string escapes for control and
@@ -98,20 +137,27 @@ func escapeInvisibleJSONRunes(s string) string {
 	return escaped.String()
 }
 
-// writeKubeBody writes the original body on redirected stdout and sanitizes it on a terminal.
-func writeKubeBody(ios *utils.IOStreams, body string, terminal bool) error {
-	if terminal {
-		var altered bool
-		body, altered = sanitizeScript(body)
-		if altered {
-			ios.WarnTerminalTextAltered(ios.ErrOut, "")
-		}
-		if !strings.HasSuffix(body, "\n") {
-			body += "\n"
-		}
+// writeKubeBody writes the original body on redirected stdout and sanitizes it
+// on a terminal, naming the redirect on stderr when the printed text differs.
+func writeKubeBody(ios *utils.IOStreams, id, body string, terminal bool) error {
+	if !terminal {
+		_, err := io.WriteString(ios.Out, body)
+		return err
 	}
-	_, err := io.WriteString(ios.Out, body)
-	return err
+	clean, altered := sanitizeScript(body)
+	if altered {
+		ios.WarnTerminalTextAltered(ios.ErrOut, "")
+	}
+	if !strings.HasSuffix(clean, "\n") {
+		clean += "\n"
+	}
+	if _, err := io.WriteString(ios.Out, clean); err != nil {
+		return err
+	}
+	if differsFromSent(clean, body) {
+		_, _ = fmt.Fprintln(ios.ErrOut, saveExactBodyHint(id))
+	}
+	return nil
 }
 
 var lastAppliedPath = [...]string{"metadata", "annotations", lastAppliedAnnotation}
@@ -123,9 +169,13 @@ type annotationSpan struct {
 }
 
 type kubeBodyResult struct {
-	body          string
-	folded        int
+	body   string
+	folded int
+	// formatted reports that the body parsed as JSON and was indented;
+	// reindented, that the layout alone (indentation or surrounding
+	// whitespace) changed the text sent.
 	formatted     bool
+	reindented    bool
 	duplicateKeys []string
 }
 
@@ -171,10 +221,14 @@ func foldKubeBody(body string) kubeBodyResult {
 	if err := json.Indent(&indented, replaced.Bytes(), "", "  "); err != nil {
 		return original
 	}
+	formatted := strings.TrimRight(indented.String(), " \t\r\n")
 	return kubeBodyResult{
-		body:          strings.TrimRight(indented.String(), " \t\r\n"),
-		folded:        len(w.spans),
-		formatted:     true,
+		body:      formatted,
+		folded:    len(w.spans),
+		formatted: true,
+		// A fold swaps whole string tokens, so comparing against the folded
+		// input isolates what the layout changed.
+		reindented:    differsFromSent(formatted, replaced.String()),
 		duplicateKeys: w.duplicateKeys,
 	}
 }
