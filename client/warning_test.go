@@ -27,7 +27,6 @@ func TestWorkSessionWarningInvocation(t *testing.T) {
 	}{
 		{name: "standard", header: "work_session_required_soon", sunset: "Tue, 01 Dec 2026 00:00:00 GMT", mode: "standard", want: warning},
 		{name: "raw", header: "work_session_required_soon", sunset: "Tue, 01 Dec 2026 00:00:00 GMT", mode: "raw", want: warning},
-		{name: "download", header: "work_session_required_soon", sunset: "Tue, 01 Dec 2026 00:00:00 GMT", mode: "download", want: warning},
 		{name: "multiple clients and response paths", header: "work_session_required_soon", sunset: "Tue, 01 Dec 2026 00:00:00 GMT", mode: "mixed", want: warning},
 		{name: "among other warnings", header: "future_warning, work_session_required_soon", sunset: "Tue, 01 Dec 2026 00:00:00 GMT", mode: "standard", want: warning},
 		{name: "absent", sunset: "Tue, 01 Dec 2026 00:00:00 GMT", mode: "standard"},
@@ -74,13 +73,6 @@ func TestWorkSessionWarningHelper(t *testing.T) {
 			response, err = ac.SendRawRequest(http.MethodGet, "/api/test/", nil, nil)
 			if err == nil {
 				body = response.Body
-			}
-		case "download":
-			var response *http.Response
-			response, err = ac.SendGetRequestForDownload("/api/test/")
-			if err == nil {
-				body, err = io.ReadAll(response.Body)
-				_ = response.Body.Close()
 			}
 		default:
 			body, err = ac.SendGetRequest("/api/test/")

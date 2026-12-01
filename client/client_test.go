@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -221,22 +220,6 @@ func TestSendRequest_429WithNonJSONBodyExposesRetryAfter(t *testing.T) {
 }
 
 // Upload shares the throttle, so it must tag the hint the same way sendRequest does.
-func TestSendMultipartStreamRequest_429ExposesRetryAfter(t *testing.T) {
-	t.Parallel()
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Retry-After", "29")
-		w.WriteHeader(http.StatusTooManyRequests)
-		_, _ = w.Write([]byte(`{"detail": "Request was throttled."}`))
-	}))
-	defer ts.Close()
-
-	ac := newTestClient(ts.URL)
-	_, err := ac.SendMultipartStreamRequest("/api/test/", "multipart/form-data", bytes.NewReader([]byte("x")), -1)
-	require.Error(t, err)
-	assert.Equal(t, 29*time.Second, utils.RetryAfter(err))
-}
-
 func TestRetryAfter_ErrorWithoutHintIsZero(t *testing.T) {
 	t.Parallel()
 	assert.Equal(t, time.Duration(0), utils.RetryAfter(errors.New("boom")))
@@ -1197,137 +1180,6 @@ func TestLoadCurrentUser_InvalidJSONReturnsError(t *testing.T) {
 	assert.Empty(t, ac.Privileges)
 }
 
-func TestSendGetRequestForDownload_401ReturnsAuthError(t *testing.T) {
-	t.Parallel()
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusUnauthorized)
-	}))
-	defer ts.Close()
-
-	ac := newTestClient(ts.URL)
-	_, err := ac.SendGetRequestForDownload("/api/test/")
-	assert.ErrorContains(t, err, "authentication failed")
-}
-
-func TestSendGetRequestForDownload_403ReturnsForbiddenError(t *testing.T) {
-	t.Parallel()
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusForbidden)
-	}))
-	defer ts.Close()
-
-	ac := newTestClient(ts.URL)
-	_, err := ac.SendGetRequestForDownload("/api/test/")
-	assert.ErrorContains(t, err, "permission denied")
-}
-
-func TestSendMultipartStreamRequest_401ReturnsAuthError(t *testing.T) {
-	t.Parallel()
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusUnauthorized)
-	}))
-	defer ts.Close()
-
-	var buf bytes.Buffer
-	mw := multipart.NewWriter(&buf)
-	_ = mw.Close()
-
-	ac := newTestClient(ts.URL)
-	_, err := ac.SendMultipartStreamRequest("/api/test/", mw.FormDataContentType(), &buf, int64(buf.Len()))
-	assert.ErrorContains(t, err, "authentication failed")
-}
-
-func TestSendMultipartStreamRequest_200IsSuccess(t *testing.T) {
-	t.Parallel()
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{}`))
-	}))
-	defer ts.Close()
-
-	var buf bytes.Buffer
-	mw := multipart.NewWriter(&buf)
-	_ = mw.Close()
-
-	ac := newTestClient(ts.URL)
-	body, err := ac.SendMultipartStreamRequest("/api/test/", mw.FormDataContentType(), &buf, int64(buf.Len()))
-	require.NoError(t, err)
-	assert.Equal(t, []byte(`{}`), body)
-}
-
-func TestSendMultipartStreamRequest_ReplaysFileBodyOnTemporaryRedirect(t *testing.T) {
-	t.Parallel()
-	var finalHit bool
-	var uploadedContent string
-	var finalContentLength int64
-
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/api/redirect/":
-			http.Redirect(w, r, "/api/final/", http.StatusTemporaryRedirect)
-		case "/api/final/":
-			finalHit = true
-			finalContentLength = r.ContentLength
-			assert.Equal(t, http.MethodPost, r.Method)
-
-			partReader, err := r.MultipartReader()
-			if !assert.NoError(t, err) {
-				w.WriteHeader(http.StatusInternalServerError)
-				return
-			}
-			part, err := partReader.NextPart()
-			if !assert.NoError(t, err) {
-				w.WriteHeader(http.StatusInternalServerError)
-				return
-			}
-			defer func() { _ = part.Close() }()
-
-			content, err := io.ReadAll(part)
-			if !assert.NoError(t, err) {
-				w.WriteHeader(http.StatusInternalServerError)
-				return
-			}
-			uploadedContent = string(content)
-
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusCreated)
-			_, _ = w.Write([]byte(`{}`))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer ts.Close()
-
-	tmp, err := os.CreateTemp(t.TempDir(), "multipart-*.body")
-	require.NoError(t, err)
-	defer func() {
-		_ = tmp.Close()
-		_ = os.Remove(tmp.Name())
-	}()
-
-	mw := multipart.NewWriter(tmp)
-	part, err := mw.CreateFormFile("content", "pkg.whl")
-	require.NoError(t, err)
-	_, err = part.Write([]byte("package-content"))
-	require.NoError(t, err)
-	contentType := mw.FormDataContentType()
-	require.NoError(t, mw.Close())
-
-	size, err := tmp.Seek(0, io.SeekEnd)
-	require.NoError(t, err)
-	_, err = tmp.Seek(0, io.SeekStart)
-	require.NoError(t, err)
-
-	ac := newTestClient(ts.URL)
-	body, err := ac.SendMultipartStreamRequest("/api/redirect/", contentType, tmp, size)
-	require.NoError(t, err)
-	assert.Equal(t, []byte(`{}`), body)
-	assert.True(t, finalHit)
-	assert.Equal(t, "package-content", uploadedContent)
-	assert.Equal(t, size, finalContentLength)
-}
-
 func TestSendPostRequest_204IsSuccess(t *testing.T) {
 	t.Parallel()
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1825,79 +1677,10 @@ func TestSendRequest_ConcurrentStaleRequestsRenewOnce(t *testing.T) {
 
 // A download bypasses sendRequest to hand the caller an open body, so it needs
 // the same renewal rather than reporting a stale token as a download failure.
-func TestSendGetRequestForDownload_RenewsAStaleTokenAndRetries(t *testing.T) {
-	renewals := stubTokenRenewal(t, "fresh")
-
-	var sent []string
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		sent = append(sent, r.Header.Get("Authorization"))
-		if len(sent) == 1 {
-			staleTokenHandler(w)
-			return
-		}
-		_, _ = w.Write([]byte("package-bytes"))
-	}))
-	defer ts.Close()
-
-	ac := newBearerTestClient(ts.URL, "stale")
-	resp, err := ac.SendGetRequestForDownload("/api/test/")
-
-	require.NoError(t, err)
-	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(resp.Body)
-	require.NoError(t, err)
-	assert.Equal(t, "package-bytes", string(body))
-	assert.Equal(t, 1, *renewals)
-	assert.Equal(t, []string{"Bearer stale", "Bearer fresh"}, sent)
-}
-
 // A download's 403 is a refusal, not a stale credential: it must reach the
 // caller unretried, and carry its status the way every other API error does.
-func TestSendGetRequestForDownload_ForbiddenIsNotRenewed(t *testing.T) {
-	renewals := stubTokenRenewal(t, "fresh")
-
-	requests := 0
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests++
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusForbidden)
-		_, _ = w.Write([]byte(`{"detail": "no access"}`))
-	}))
-	defer ts.Close()
-
-	ac := newBearerTestClient(ts.URL, "stale")
-	_, err := ac.SendGetRequestForDownload("/api/test/")
-
-	require.Error(t, err)
-	assert.Equal(t, 0, *renewals)
-	assert.Equal(t, 1, requests)
-	assert.Equal(t, http.StatusForbidden, utils.HTTPStatusCode(err))
-}
-
 // A streamed upload that is not a file cannot be rewound, so the renewal must
 // stop rather than replay a truncated body.
-func TestSendMultipartStreamRequest_UnrewindableBodyIsNotReplayed(t *testing.T) {
-	renewals := stubTokenRenewal(t, "fresh")
-
-	requests := 0
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests++
-		_, _ = io.Copy(io.Discard, r.Body)
-		staleTokenHandler(w)
-	}))
-	defer ts.Close()
-
-	ac := newBearerTestClient(ts.URL, "stale")
-	// A bare io.Reader gives net/http nothing to rewind with; an *os.File body
-	// would, which is why SendMultipartStreamRequest sets GetBody for one.
-	body := struct{ io.Reader }{strings.NewReader("payload")}
-	_, err := ac.SendMultipartStreamRequest("/api/test/", "multipart/form-data", body, -1)
-
-	require.Error(t, err)
-	assert.Equal(t, 1, *renewals, "the token is renewed, but the request cannot be replayed")
-	assert.Equal(t, 1, requests)
-}
-
 // The refresh-token grant is unbounded network I/O—no HTTP client on that path sets a timeout—so
 // it must not hold the lock every request takes to read the token; a background goroutine sharing
 // the client (api/event's sudo listener) would otherwise stall the whole session on one slow Auth0
@@ -2633,27 +2416,6 @@ func TestSendRequest_PlanLimitMonthlyAxisRendersResetDays(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "Resets in 10 days.")
 	// The rewrite must not disturb the Retry-After hint the poll loops read.
-	assert.Equal(t, 864000*time.Second, utils.RetryAfter(err))
-}
-
-func TestSendGetRequestForDownload_PlanLimitMonthlyAxisRendersResetDays(t *testing.T) {
-	t.Parallel()
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Retry-After", "864000")
-		w.WriteHeader(http.StatusPaymentRequired)
-		_, _ = w.Write([]byte(`{"code": "webftp_limit_exceeded", "gate": "plan", "axis": "webftp"}`))
-	}))
-	defer ts.Close()
-
-	resp, err := newTestClient(ts.URL).SendGetRequestForDownload("/api/test/")
-	if resp != nil {
-		_ = resp.Body.Close()
-	}
-
-	require.Error(t, err)
-	assert.Equal(t, http.StatusPaymentRequired, utils.HTTPStatusCode(err))
-	assert.Contains(t, err.Error(), "Resets in 10 days.")
 	assert.Equal(t, 864000*time.Second, utils.RetryAfter(err))
 }
 

@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"sort"
 	"strings"
 	"time"
@@ -1010,28 +1009,6 @@ func (ac *AlpaconClient) SendPatchRequestWithStatus(url string, body any) ([]byt
 	return ac.sendRequestWithStatus(req)
 }
 
-func (ac *AlpaconClient) SendMultipartStreamRequest(url, contentType string, body io.Reader, contentLength int64) ([]byte, error) {
-	req, err := ac.createRequest(http.MethodPost, url, body)
-	if err != nil {
-		return nil, err
-	}
-	if f, ok := body.(*os.File); ok {
-		if _, err := f.Seek(0, io.SeekStart); err != nil {
-			return nil, err
-		}
-		name := f.Name()
-		req.GetBody = func() (io.ReadCloser, error) {
-			return os.Open(name)
-		}
-	}
-	req.Header.Set("Content-Type", contentType)
-	if contentLength >= 0 {
-		req.ContentLength = contentLength
-	}
-
-	return ac.sendRequest(req)
-}
-
 // SendGetRequestToURL sends a GET request to an absolute URL (e.g., an external service)
 // using the client's authentication headers.
 func (ac *AlpaconClient) SendGetRequestToURL(absoluteURL string) ([]byte, error) {
@@ -1041,54 +1018,6 @@ func (ac *AlpaconClient) SendGetRequestToURL(absoluteURL string) ([]byte, error)
 	}
 	req = ac.setHTTPHeader(req)
 	return ac.sendRequest(req)
-}
-
-// SendGetRequestForDownload returns the raw *http.Response so callers can stream the body.
-// Auth errors (401/403) are handled here; all other status codes are left to the caller.
-func (ac *AlpaconClient) SendGetRequestForDownload(url string) (*http.Response, error) {
-	req, err := ac.createRequest(http.MethodGet, url, nil)
-	if err != nil {
-		return nil, err
-	}
-
-	resp, err := ac.downloadRoundTrip(req)
-	retry, ok := ac.renewedRequest(req, err)
-	if !ok {
-		return resp, err
-	}
-	return ac.downloadRoundTrip(retry)
-}
-
-// downloadRoundTrip surfaces a 401/403 and a coded 402/405/429 as an error, a plan
-// limit worded as the other requests word it, and leaves the body open on every
-// other status for the caller to stream. The status is tagged onto the
-// error so the stale-token retry—and utils.HTTPStatusCode—can read it.
-func (ac *AlpaconClient) downloadRoundTrip(req *http.Request) (*http.Response, error) {
-	resp, err := ac.HTTPClient.Do(req)
-	if err != nil {
-		// A download URL may be presigned, and a transport error prints it whole.
-		return nil, utils.WithRedirectStatus(utils.RedactURLError(err), resp)
-	}
-
-	warnWorkSessionRequiredSoon(resp.Header)
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		body, _ := io.ReadAll(resp.Body)
-		_ = resp.Body.Close()
-		return nil, ac.withRefusalNextFor(withRetryAfter(withStatus(checkAuthStatus(resp.StatusCode, body), resp.StatusCode), resp.Header))
-	}
-	// A 402, 405 or 429 is a coded refusal too: the shared parser keeps its
-	// code and hint, where the caller would only have the raw body to print.
-	if utils.IsRefusalStatus(resp.StatusCode) {
-		body, _ := io.ReadAll(resp.Body)
-		_ = resp.Body.Close()
-		refusal := withRetryAfter(withStatus(parseAPIError(body, resp.StatusCode), resp.StatusCode), resp.Header)
-		if resp.StatusCode == http.StatusPaymentRequired {
-			refusal = ac.rewritePlanLimitMessage(refusal)
-		}
-		return nil, ac.withRefusalNextFor(refusal)
-	}
-
-	return resp, nil
 }
 
 func (ac *AlpaconClient) IsUsingHTTPS() (bool, error) {
