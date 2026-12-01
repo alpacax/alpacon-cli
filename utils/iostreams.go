@@ -11,9 +11,10 @@ import (
 // IOStreams is where a command writes: data to Out, messages to ErrOut, in the --output format
 // it holds. Commands take one through their constructor so a test can hand in buffers.
 type IOStreams struct {
-	Out    io.Writer
-	ErrOut io.Writer
-	format *string
+	Out        io.Writer
+	ErrOut     io.Writer
+	format     *string
+	outputFlag bool
 	// ColorEnabled gates ANSI codes; it follows ErrOut, where colored messages go, so a pipe
 	// or a redirected log carries none, and NO_COLOR turns it off.
 	ColorEnabled bool
@@ -63,6 +64,16 @@ func (s *IOStreams) SetOutputFormat(value string) error {
 		return invalidOutputFormat(value)
 	}
 	*s.format = value
+	s.outputFlag = false
+	return nil
+}
+
+// SetExplicitOutputFormat applies the value the user supplied with --output.
+func (s *IOStreams) SetExplicitOutputFormat(value string) error {
+	if err := s.SetOutputFormat(value); err != nil {
+		return err
+	}
+	s.outputFlag = true
 	return nil
 }
 

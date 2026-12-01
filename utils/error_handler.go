@@ -36,7 +36,7 @@ func HandleCommonErrors(err error, serverName string, callbacks ErrorHandlerCall
 }
 
 func handleSubmissionError(err error, serverName string, callbacks ErrorHandlerCallbacks, restoreMFA func(string) error) error {
-	if !IsSubmissionError(err) {
+	if !IsSubmissionError(err) || HasIssuedRefusalStep(err) {
 		return err
 	}
 	if isWorkSessionCode(StructuredErrorCode(err)) {
@@ -132,7 +132,7 @@ func retryUntilMFAAccepted(retry func() error) error {
 			return nil
 		}
 		switch {
-		case !IsSubmissionError(err):
+		case !IsSubmissionError(err) || HasIssuedRefusalStep(err):
 			return err
 		case StructuredErrorCode(err) == AuthMFARequired:
 			failures = 0

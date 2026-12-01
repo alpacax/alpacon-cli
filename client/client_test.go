@@ -1984,7 +1984,7 @@ func TestNewAlpaconAPIClient_PinsSchemaNameWhenSlugWasRenamed(t *testing.T) {
 	origin := ac.LocalSignalOrigin()
 	assert.Equal(t, "https://new-slug.us1.alpacon.io", origin.WorkspaceURL)
 	assert.Equal(t, "alpacon.io", origin.BaseDomain)
-	err = ac.withRefusalNextFor(&apiError{code: "session_paused"})
+	err = ac.withRefusalNextFor(&apiError{code: "session_paused"}, true)
 	fields := utils.SignalFields(utils.WithSignalFields(err, localsignal.Fields{Server: "my-server"}))
 	require.NotNil(t, fields.Origin)
 	assert.Equal(t, origin, *fields.Origin)

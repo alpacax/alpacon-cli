@@ -561,7 +561,7 @@ func createKubeSession(ac *client.AlpaconClient, hold *kubeconfigHold, opts kube
 		}
 		var err error
 		session, err = kubernetes.CreateSession(ac, req)
-		if utils.IsSubmissionError(err) {
+		if utils.IsSubmissionError(err) && !utils.HasIssuedRefusalStep(err) {
 			refusalCode = utils.StructuredErrorCode(err)
 		}
 		return err

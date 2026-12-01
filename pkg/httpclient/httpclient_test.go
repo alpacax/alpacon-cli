@@ -85,6 +85,17 @@ func TestSameOriginRedirect_ComparesWithTheFirstRequest(t *testing.T) {
 	assert.EqualError(t, err, "refusing redirect from https://ws.example.com/a to https://ws.example.com:8443/c")
 }
 
+func TestWorkspaceOriginRequiresTheWorkspaceToStartAnUpgrade(t *testing.T) {
+	t.Parallel()
+	const base = "http://workspace.example:8080"
+	start := request(t, base+"/file")
+	end := request(t, "https://workspace.example/file")
+	assert.True(t, IsWorkspaceOrigin(base, start))
+	assert.False(t, IsWorkspaceOrigin(base, end))
+	end.Response = &http.Response{Request: start}
+	assert.True(t, IsWorkspaceOrigin(base, end))
+}
+
 func TestSameOriginRedirect_OmitsUserinfoQueryAndFragment(t *testing.T) {
 	t.Parallel()
 	from := request(t, "https://ws.example.com/a?X-Amz-Signature=first")

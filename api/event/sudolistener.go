@@ -219,6 +219,9 @@ func (sl *SudoListener) handleSudoMFA(event sudoMFAEvent) {
 	_ = sl.ac.RefreshToken()
 	if err := sl.verifySudoGrant(grantID); err == nil {
 		return
+	} else if utils.HasIssuedRefusalStep(err) {
+		printSudoVerificationFailure(err)
+		return
 	} else if sl.reportCredentialCannotProveMFA(err) {
 		return
 	}
@@ -243,11 +246,18 @@ func (sl *SudoListener) handleSudoMFA(event sudoMFAEvent) {
 			fmt.Fprintf(os.Stderr, "\r\n\033[31mMFA verification timed out. Please re-run the sudo command.\033[0m\r\n")
 			return
 		}
-		if sl.reportCredentialCannotProveMFA(err) {
+		if !utils.HasIssuedRefusalStep(err) && sl.reportCredentialCannotProveMFA(err) {
 			return
 		}
-		fmt.Fprintf(os.Stderr, "\r\n\033[31mSudo verification failed: %s\033[0m\r\n", err)
+		printSudoVerificationFailure(err)
 		return
+	}
+}
+
+func printSudoVerificationFailure(err error) {
+	fmt.Fprintf(os.Stderr, "\r\n\033[31mSudo verification failed: %s\033[0m\r\n", err)
+	if utils.HasRefusalOutcome(err) {
+		fmt.Fprint(os.Stderr, utils.RawTerminalHintLines(err))
 	}
 }
 
@@ -307,7 +317,7 @@ func (sl *SudoListener) retryVerifyUntilMFA(grantID string) error {
 				return nil
 			}
 			switch {
-			case utils.StructuredErrorCode(err) == utils.AuthMFARequired:
+			case utils.StructuredErrorCode(err) == utils.AuthMFARequired && !utils.HasIssuedRefusalStep(err):
 				failures = 0
 			case utils.IsUnprocessedRequestError(err):
 				failures++
