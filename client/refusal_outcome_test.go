@@ -158,15 +158,17 @@ func TestRefusalOutcomeRejectsUnsafeHandles(t *testing.T) {
 
 func TestRefusalOutcomeWorkspaceOrigin(t *testing.T) {
 	t.Parallel()
+	const serverFields = `"gate":"role","hint":"See your roles.","next":"/api/workspaces/workspaces/","billing":{"currency":"USD","estimate":"50.00"}`
+	stepFields := strings.TrimSuffix(issuedWait, `}`) + `,"poll_interval":3}`
 	for _, tc := range []struct {
-		name string
-		read func(*AlpaconClient, string) error
+		name, fields string
+		read         func(*AlpaconClient, string) error
 	}{
-		{"billing", func(ac *AlpaconClient, base string) error {
+		{"billing", `{` + serverFields + stepFields + `}`, func(ac *AlpaconClient, base string) error {
 			_, err := ac.SendGetRequestToURL(base + "/api/test/")
 			return err
 		}},
-		{"signer", func(ac *AlpaconClient, _ string) error {
+		{"signer", `{` + serverFields + `}`, func(ac *AlpaconClient, _ string) error {
 			ac.dropsRefusalNext = true
 			_, err := ac.SendGetRequest("/api/test/")
 			return err
@@ -177,14 +179,18 @@ func TestRefusalOutcomeWorkspaceOrigin(t *testing.T) {
 			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusForbidden)
-				_, _ = w.Write([]byte(`{"code":"rbac_permission_required","gate":"role","hint":"See your roles."` + issuedWait + `}`))
+				_, _ = w.Write([]byte(`{"code":"rbac_permission_required",` + serverFields + stepFields + `}`))
 			}))
 			t.Cleanup(ts.Close)
-			err := tc.read(newTestClient(ts.URL), ts.URL)
+			ac := newTestClient(ts.URL)
+			ac.SetAccessToken("access-token")
+			err := tc.read(ac, ts.URL)
 			require.ErrorContains(t, err, "permission denied by the role gate")
 			assert.False(t, utils.HasRefusalOutcome(err))
-			assert.Equal(t, []utils.NextAction{{Description: "See your roles."}}, utils.RefusalNextActions(err))
-			assertRefusalFields(t, err, `{"gate":"role","hint":"See your roles."}`)
+			ios, _, stderr := utils.TestIOStreams()
+			require.NoError(t, ios.SetExplicitOutputFormat("json"))
+			ios.FprintFailureJSON(stderr, utils.Failure{ExitCode: 1, Operation: "workspace usage", Err: err, Message: err.Error()})
+			assert.JSONEq(t, `{"ok":false,"exit_code":1,"error_code":"rbac_permission_required","message":"permission denied by the role gate (HTTP 403, code: rbac_permission_required)","context":{"operation":"workspace usage"},"http_status":403,"server":`+tc.fields+`,"next_actions":[{"description":"See your roles."}]}`, stderr.String())
 		})
 	}
 }

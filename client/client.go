@@ -128,6 +128,8 @@ type apiError struct {
 	apiPayload bool
 	body       []byte
 	outcome    utils.RefusalOutcome
+	// Absolute-URL requests carry external service fields through the JSON envelope.
+	preserveRefusalFields bool
 }
 
 // retryAfterError carries the server's Retry-After hint so a retrying caller
@@ -1050,6 +1052,11 @@ func (ac *AlpaconClient) SendGetRequestToURL(absoluteURL string) ([]byte, error)
 	}
 	req = ac.setHTTPHeader(req)
 	body, _, err := ac.sendRequestFor(req, false)
+	if refusal, ok := errors.AsType[*apiError](err); ok {
+		refusal.preserveRefusalFields = true
+		// A path on this service cannot direct a request against the workspace.
+		refusal.next = ""
+	}
 	return body, err
 }
 
@@ -1226,10 +1233,6 @@ func (e *apiError) ErrorNextUnderAPIToken() bool {
 	return e.nextUnderAPIToken
 }
 
-func (e *apiError) ErrorFields() map[string]any {
-	return errorExtraFields(e.body, e.statusCode, e.outcome)
-}
-
 func (e *apiError) ErrorRefusalOutcome() utils.RefusalOutcome { return e.outcome }
 
 func (e *apiError) HTTPStatusCode() int {
@@ -1300,8 +1303,8 @@ func parseAPIError(body []byte, statusCode int) error {
 	return err
 }
 
-func errorExtraFields(body []byte, status int, outcome utils.RefusalOutcome) map[string]any {
-	parsed, ok := utils.DecodeErrorObject(body)
+func (e *apiError) ErrorFields() map[string]any {
+	parsed, ok := utils.DecodeErrorObject(e.body)
 	if !ok {
 		return nil
 	}
@@ -1326,7 +1329,9 @@ func errorExtraFields(body []byte, status int, outcome utils.RefusalOutcome) map
 		}
 		parsed = clean
 	}
-	outcome.ProjectFields(parsed, status)
+	if !e.preserveRefusalFields {
+		e.outcome.ProjectFields(parsed, e.statusCode)
+	}
 	if _, isEnvelopeCode := parsed["code"].(string); isEnvelopeCode {
 		delete(parsed, "code")
 	}
