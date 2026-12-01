@@ -68,6 +68,7 @@ func TestExecRefusalOutputGoldens(t *testing.T) {
 func TestExecRefusalOutcomeGoldens(t *testing.T) {
 	legacyTable, err := os.ReadFile("testdata/refusal-outcome-original-cli.stderr")
 	require.NoError(t, err)
+	legacyPrefix := strings.ReplaceAll(string(legacyTable), "\r\n", "\n")
 	legacyJSON, err := os.ReadFile("testdata/refusal-outcome-original-cli.json")
 	require.NoError(t, err)
 	for _, tc := range []struct {
@@ -108,7 +109,7 @@ func TestExecRefusalOutcomeGoldens(t *testing.T) {
 			stdout, stderr, code := runRefusalCommand(t, server.URL, "exec", "--detach", "my-server", "id")
 			assert.Equal(t, utils.ExitCodeGeneralError, code)
 			assert.Empty(t, stdout)
-			assert.Equal(t, string(legacyTable)+tc.tableOutcome, stderr)
+			assert.Equal(t, legacyPrefix+tc.tableOutcome, stderr)
 
 			stdout, stderr, code = runRefusalCommand(t, server.URL, "exec", "--output=json", "--detach", "my-server", "id")
 			assert.Equal(t, utils.ExitCodeGeneralError, code)
