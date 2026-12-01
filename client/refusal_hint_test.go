@@ -310,26 +310,6 @@ func TestSendRequest_HintFieldOnAValidationErrorStillRenders(t *testing.T) {
 	assert.Empty(t, utils.RefusalHint(err))
 }
 
-// A file download answered with a refusal status keeps the code and hint the
-// shared parser reads, rather than leaving the caller the raw body.
-func TestSendGetRequestForDownload_RefusalKeepsTheHint(t *testing.T) {
-	t.Parallel()
-	const hint = "The workspace's plan does not include this; it needs a plan that does."
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusPaymentRequired)
-		_, _ = w.Write([]byte(`{"code": "workspace_plan_update_required", "gate": "plan", "hint": "` + hint + `"}`))
-	}))
-	defer ts.Close()
-
-	resp, err := newTestClient(ts.URL).SendGetRequestForDownload("/api/packages/python/x/download/")
-	require.Error(t, err)
-	assert.Nil(t, resp)
-	assert.Equal(t, http.StatusPaymentRequired, utils.HTTPStatusCode(err))
-	assert.Equal(t, hint, utils.RefusalHint(err))
-	assert.NotContains(t, err.Error(), "hint")
-}
-
 func TestSendRequest_HintedRefusalCodeDisplay(t *testing.T) {
 	t.Parallel()
 	err := sendRefusal(t, http.StatusForbidden, `{"code":"permission_\u001b[2Jdenied","hint":"Retry later."}`)
@@ -542,39 +522,6 @@ func TestSendRequest_SignerRefusalDropsNext(t *testing.T) {
 
 	assert.Equal(t, http.StatusForbidden, utils.HTTPStatusCode(err))
 	assert.Nil(t, utils.RefusalNextActions(err))
-}
-
-func TestSendGetRequestForDownload_SignerRefusalDropsNext(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name   string
-		status int
-	}{
-		{name: "forbidden", status: http.StatusForbidden},
-		{name: "too many requests", status: http.StatusTooManyRequests},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(tt.status)
-				_, _ = w.Write([]byte(`{"code": "future_denied", "gate": "approval", "next": "/api/approvals/7/"}`))
-			}))
-			defer ts.Close()
-			ac := newTestClient(ts.URL)
-			ac.dropsRefusalNext = true
-
-			resp, err := ac.SendGetRequestForDownload("/api/test/")
-			if resp != nil {
-				_ = resp.Body.Close()
-			}
-
-			require.Error(t, err)
-			assert.Equal(t, tt.status, utils.HTTPStatusCode(err))
-			assert.Nil(t, utils.RefusalNextActions(err))
-		})
-	}
 }
 
 func TestSendRequest_MalformedNextYieldsNoAction(t *testing.T) {

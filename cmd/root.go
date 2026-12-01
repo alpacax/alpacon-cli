@@ -25,7 +25,6 @@ import (
 	"github.com/alpacax/alpacon-cli/cmd/kube"
 	"github.com/alpacax/alpacon-cli/cmd/log"
 	"github.com/alpacax/alpacon-cli/cmd/note"
-	"github.com/alpacax/alpacon-cli/cmd/packages"
 	"github.com/alpacax/alpacon-cli/cmd/revoke"
 	"github.com/alpacax/alpacon-cli/cmd/server"
 	"github.com/alpacax/alpacon-cli/cmd/token"
@@ -118,7 +117,6 @@ See 'alpacon work-session --help' for session lifecycle and error codes.`,
 		exec.NewExecCmd(newClient, ios),
 		ftp.NewCpCmd(newClient, ios),
 		edit.NewEditCmd(newClient, ios),
-		packages.NewPackagesCmd(newClient, ios),
 		log.NewLogCmd(newClient, ios),
 		event.NewEventCmd(newClient, ios),
 		note.NewNoteCmd(newClient, ios),
