@@ -1,0 +1,2 @@
+Error: failed to submit command on 'my-server': permission denied by the role gate (HTTP 403, code: rbac_permission_required): missing role
+Hint: Your roles do not allow this action; it needs a role that covers it.

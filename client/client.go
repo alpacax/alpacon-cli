@@ -127,6 +127,9 @@ type apiError struct {
 	// uses it to drop gateway refusals, and nothing may read it as proof of who wrote the body.
 	apiPayload bool
 	body       []byte
+	outcome    utils.RefusalOutcome
+	// Absolute-URL requests carry external service fields through the JSON envelope.
+	preserveRefusalFields bool
 }
 
 // retryAfterError carries the server's Retry-After hint so a retrying caller
@@ -371,8 +374,8 @@ func parseAuthStatusErrorPayload(body []byte, statusCode int) (message string, c
 	if !ok || message == "" {
 		return "", code, source, gate, missing, false
 	}
-	var parsed map[string]any
-	if err := json.Unmarshal(body, &parsed); err != nil {
+	parsed, decoded := utils.DecodeErrorObject(body)
+	if !decoded {
 		return "", code, source, gate, missing, false
 	}
 	if stringField(parsed, "detail") != "" {
@@ -443,9 +446,8 @@ func (ac *AlpaconClient) createRequest(method, url string, body io.Reader) (*htt
 	return req, nil
 }
 
-// readJSONResponse reads the body, surfaces 401/403 with server detail,
-// and rejects non-JSON content types. Other status-code enforcement is
-// left to the caller.
+// readJSONResponse reads the body and surfaces 401/403 with server detail.
+// A framing or content-type error returns the bytes read for refusal detection.
 func readJSONResponse(resp *http.Response) ([]byte, error) {
 	body, readErr := io.ReadAll(resp.Body)
 	if err := checkAuthStatus(resp.StatusCode, body); err != nil {
@@ -454,13 +456,13 @@ func readJSONResponse(resp *http.Response) ([]byte, error) {
 	if readErr != nil {
 		// The headers already carried a status; dropping it here would leave a
 		// body cut mid-read indistinguishable from a request that never went out.
-		return nil, withStatus(readErr, resp.StatusCode)
+		return body, withStatus(readErr, resp.StatusCode)
 	}
 
 	// Empty content type is allowed for responses without content (e.g. PATCH).
 	if ct := resp.Header.Get("Content-Type"); ct != "" && !strings.Contains(ct, "application/json") {
 		err := fmt.Errorf("unexpected response from server (HTTP %d, Content-Type: %s)", resp.StatusCode, ct)
-		return nil, withRetryAfter(withStatus(err, resp.StatusCode), resp.Header)
+		return body, withRetryAfter(withStatus(err, resp.StatusCode), resp.Header)
 	}
 	return body, nil
 }
@@ -475,22 +477,22 @@ func readJSONResponse(resp *http.Response) ([]byte, error) {
 // client built at startup and held for a half-hour approval wait would
 // otherwise never re-enter the refresh that NewAlpaconAPIClient runs once.
 func (ac *AlpaconClient) sendRequest(req *http.Request) ([]byte, error) {
-	body, err := ac.roundTrip(req)
-	retry, ok := ac.renewedRequest(req, err)
-	if !ok {
-		return body, err
-	}
-	return ac.roundTrip(retry)
+	body, _, err := ac.sendRequestFor(req, true)
+	return body, err
 }
 
 // sendRequestWithStatus is sendRequest plus the response's HTTP status code; see roundTripWithStatus.
 func (ac *AlpaconClient) sendRequestWithStatus(req *http.Request) ([]byte, int, error) {
-	body, status, err := ac.roundTripWithStatus(req)
+	return ac.sendRequestFor(req, true)
+}
+
+func (ac *AlpaconClient) sendRequestFor(req *http.Request, workspace bool) ([]byte, int, error) {
+	body, status, err := ac.roundTripWithStatus(req, workspace)
 	retry, ok := ac.renewedRequest(req, err)
 	if !ok {
 		return body, status, err
 	}
-	return ac.roundTripWithStatus(retry)
+	return ac.roundTripWithStatus(retry, workspace)
 }
 
 // renewedRequest reports whether err is a renewable stale-token rejection and,
@@ -590,15 +592,9 @@ func replayableClone(req *http.Request) (*http.Request, bool) {
 	return clone, true
 }
 
-func (ac *AlpaconClient) roundTrip(req *http.Request) ([]byte, error) {
-	body, _, err := ac.roundTripWithStatus(req)
-	return body, err
-}
-
-// roundTripWithStatus is roundTrip plus the response's HTTP status code, for an endpoint whose
-// success codes share one body shape (e.g. work-session extend's 200 vs 202). The status is also
-// returned on failure.
-func (ac *AlpaconClient) roundTripWithStatus(req *http.Request) ([]byte, int, error) {
+// roundTripWithStatus returns the response body and HTTP status, including the
+// status on a failure when the server sent a response.
+func (ac *AlpaconClient) roundTripWithStatus(req *http.Request, workspace bool) ([]byte, int, error) {
 	resp, err := ac.HTTPClient.Do(req)
 	if err != nil {
 		return nil, redirectRefusedStatus(resp), utils.WithRedirectStatus(utils.RedactURLError(err), resp)
@@ -606,9 +602,10 @@ func (ac *AlpaconClient) roundTripWithStatus(req *http.Request) ([]byte, int, er
 	defer func() { _ = resp.Body.Close() }()
 	warnWorkSessionRequiredSoon(resp.Header)
 
+	workspaceRefusal := workspace && utils.IsRefusalStatus(resp.StatusCode) && ac.IsWorkspaceResponse(resp)
 	respBody, err := readJSONResponse(resp)
-	if err != nil {
-		return nil, resp.StatusCode, ac.withRefusalNextFor(err)
+	if err != nil && (!workspaceRefusal || !hasIssuedRefusalBody(respBody, resp.StatusCode)) {
+		return nil, resp.StatusCode, ac.withRefusalNextFor(err, workspaceRefusal)
 	}
 
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
@@ -616,15 +613,20 @@ func (ac *AlpaconClient) roundTripWithStatus(req *http.Request) ([]byte, int, er
 		if resp.StatusCode == http.StatusPaymentRequired {
 			apiErr = ac.rewritePlanLimitMessage(apiErr)
 		}
-		return nil, resp.StatusCode, ac.withRefusalNextFor(apiErr)
+		return nil, resp.StatusCode, ac.withRefusalNextFor(apiErr, workspaceRefusal)
 	}
 
 	return respBody, resp.StatusCode, nil
 }
 
+func hasIssuedRefusalBody(body []byte, status int) bool {
+	fields, ok := utils.DecodeErrorObject(body)
+	return ok && utils.ParseRefusalOutcome(fields, status).HasStep()
+}
+
 // withRefusalNextFor fits err's "next" to this client: dropped on a host `alpacon api`
 // does not reach, marked text only when the request carried an API token.
-func (ac *AlpaconClient) withRefusalNextFor(err error) error {
+func (ac *AlpaconClient) withRefusalNextFor(err error, workspace bool) error {
 	var ae *apiError
 	if !errors.As(err, &ae) {
 		return err
@@ -634,7 +636,16 @@ func (ac *AlpaconClient) withRefusalNextFor(err error) error {
 	}
 	ae.origin = ac.LocalSignalOrigin()
 	ae.nextUnderAPIToken = ac.AccessToken() == "" && ac.Token != ""
+	if utils.IsRefusalStatus(ae.statusCode) && workspace {
+		fields, _ := utils.DecodeErrorObject(ae.body)
+		ae.outcome = utils.ParseRefusalOutcome(fields, ae.statusCode)
+	}
 	return err
+}
+
+// IsWorkspaceResponse reports whether resp came from this client's workspace origin.
+func (ac *AlpaconClient) IsWorkspaceResponse(resp *http.Response) bool {
+	return !ac.dropsRefusalNext && httpclient.IsWorkspaceOrigin(ac.BaseURL, resp.Request)
 }
 
 // rewritePlanLimitMessage replaces err's message with planLimitMessage's
@@ -1040,7 +1051,13 @@ func (ac *AlpaconClient) SendGetRequestToURL(absoluteURL string) ([]byte, error)
 		return nil, err
 	}
 	req = ac.setHTTPHeader(req)
-	return ac.sendRequest(req)
+	body, _, err := ac.sendRequestFor(req, false)
+	if refusal, ok := errors.AsType[*apiError](err); ok {
+		refusal.preserveRefusalFields = true
+		// A path on this service cannot direct a request against the workspace.
+		refusal.next = ""
+	}
+	return body, err
 }
 
 // SendGetRequestForDownload returns the raw *http.Response so callers can stream the body.
@@ -1074,7 +1091,7 @@ func (ac *AlpaconClient) downloadRoundTrip(req *http.Request) (*http.Response, e
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 		body, _ := io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
-		return nil, ac.withRefusalNextFor(withRetryAfter(withStatus(checkAuthStatus(resp.StatusCode, body), resp.StatusCode), resp.Header))
+		return nil, ac.withRefusalNextFor(withRetryAfter(withStatus(checkAuthStatus(resp.StatusCode, body), resp.StatusCode), resp.Header), ac.IsWorkspaceResponse(resp))
 	}
 	// A 402, 405 or 429 is a coded refusal too: the shared parser keeps its
 	// code and hint, where the caller would only have the raw body to print.
@@ -1085,7 +1102,7 @@ func (ac *AlpaconClient) downloadRoundTrip(req *http.Request) (*http.Response, e
 		if resp.StatusCode == http.StatusPaymentRequired {
 			refusal = ac.rewritePlanLimitMessage(refusal)
 		}
-		return nil, ac.withRefusalNextFor(refusal)
+		return nil, ac.withRefusalNextFor(refusal, ac.IsWorkspaceResponse(resp))
 	}
 
 	return resp, nil
@@ -1216,9 +1233,7 @@ func (e *apiError) ErrorNextUnderAPIToken() bool {
 	return e.nextUnderAPIToken
 }
 
-func (e *apiError) ErrorFields() map[string]any {
-	return errorExtraFields(e.body)
-}
+func (e *apiError) ErrorRefusalOutcome() utils.RefusalOutcome { return e.outcome }
 
 func (e *apiError) HTTPStatusCode() int {
 	return e.statusCode
@@ -1288,11 +1303,9 @@ func parseAPIError(body []byte, statusCode int) error {
 	return err
 }
 
-func errorExtraFields(body []byte) map[string]any {
-	var parsed map[string]any
-	decoder := json.NewDecoder(bytes.NewReader(body))
-	decoder.UseNumber() // json.Number re-encodes verbatim; float64 would round past 2^53
-	if decoder.Decode(&parsed) != nil || decoder.Decode(&struct{}{}) != io.EOF {
+func (e *apiError) ErrorFields() map[string]any {
+	parsed, ok := utils.DecodeErrorObject(e.body)
+	if !ok {
 		return nil
 	}
 	// Keep environment values out of the JSON error's server fields as well.
@@ -1316,6 +1329,9 @@ func errorExtraFields(body []byte) map[string]any {
 		}
 		parsed = clean
 	}
+	if !e.preserveRefusalFields {
+		e.outcome.ProjectFields(parsed, e.statusCode)
+	}
 	if _, isEnvelopeCode := parsed["code"].(string); isEnvelopeCode {
 		delete(parsed, "code")
 	}
@@ -1332,8 +1348,17 @@ func parseAPIErrorPayload(body []byte, statusCode int) (message string, code str
 		return "server returned an empty error response", "", "", "", "", nil, false
 	}
 
-	var parsed map[string]any
-	if err := json.Unmarshal(body, &parsed); err != nil {
+	parsed, decoded := utils.DecodeErrorObject(body)
+	if !decoded {
+		if utils.IsRefusalStatus(statusCode) {
+			var detail string
+			if json.Unmarshal(body, &detail) == nil {
+				if detail := utils.SanitizeTerminalOneLine(detail); detail != "" {
+					return truncateBody(detail), "", "", "", "", nil, false
+				}
+			}
+			return fmt.Sprintf("HTTP %d", statusCode), "", "", "", "", nil, false
+		}
 		return truncateBody(raw), "", "", "", "", nil, false
 	}
 
@@ -1417,6 +1442,9 @@ func parseAPIErrorPayload(body []byte, statusCode int) (message string, code str
 				continue
 			}
 		}
+		if utils.IsRefusalStatus(statusCode) && (field == "reason_class" || field == "next_step") {
+			continue
+		}
 		// A refusal's string "hint" reaches the output sanitized through ErrorHint; rendering it
 		// here would print it a second time, raw.
 		if (field == "hint" || field == "console_url") && utils.IsRefusalStatus(statusCode) {
@@ -1454,6 +1482,13 @@ func parseAPIErrorPayload(body []byte, statusCode int) (message string, code str
 		return codeOnlyMessage(code), code, source, gate, axis, missing, true
 	}
 
+	if utils.IsRefusalStatus(statusCode) {
+		_, hasReason := parsed["reason_class"]
+		_, hasStep := parsed["next_step"]
+		if hasReason || hasStep {
+			return fmt.Sprintf("HTTP %d", statusCode), code, source, gate, axis, missing, true
+		}
+	}
 	return truncateBody(raw), code, source, gate, axis, missing, true
 }
 
@@ -1466,7 +1501,7 @@ func isEnvelopeOnly(parsed map[string]any, statusCode int) bool {
 			if _, ok := value.(string); !ok {
 				return false
 			}
-		case "hint", "console_url":
+		case "hint", "console_url", "reason_class":
 			if !utils.IsRefusalStatus(statusCode) {
 				return false
 			}
@@ -1485,6 +1520,13 @@ func isEnvelopeOnly(parsed map[string]any, statusCode int) bool {
 				return false
 			}
 			if _, ok := value.(string); !ok {
+				return false
+			}
+		case "next_step":
+			if !utils.IsRefusalStatus(statusCode) {
+				return false
+			}
+			if _, ok := value.(map[string]any); !ok {
 				return false
 			}
 		case "missing":

@@ -17,6 +17,7 @@ type IOStreams struct {
 	format        *string
 	outputEnv     string
 	agentDetected bool
+	outputFlag    bool
 	// ColorEnabled gates ANSI codes; it follows ErrOut, where colored messages go, so a pipe
 	// or a redirected log carries none, and NO_COLOR turns it off.
 	ColorEnabled bool
@@ -60,6 +61,7 @@ func (s *IOStreams) AgentMode() bool { return s.agentDetected && s.IsJSON() }
 // SetOutputDefaults records the invocation's environment and caller before parsing.
 func (s *IOStreams) SetOutputDefaults(value string, agentDetected bool) {
 	s.outputEnv, s.agentDetected = value, agentDetected
+	s.outputFlag = false
 	if agentDetected {
 		*s.format = OutputFormatJSON
 	} else {
@@ -70,8 +72,9 @@ func (s *IOStreams) SetOutputDefaults(value string, agentDetected bool) {
 // ResolveOutput applies the highest valid input and returns a usage error if the winning input is invalid.
 func (s *IOStreams) ResolveOutput(value string, given bool) error {
 	if given && validOutputFormat(value) {
-		return s.SetOutputFormat(value)
+		return s.SetExplicitOutputFormat(value)
 	}
+	s.outputFlag = false
 	if s.outputEnv != "" {
 		if validOutputFormat(s.outputEnv) {
 			*s.format = s.outputEnv
@@ -97,6 +100,16 @@ func (s *IOStreams) SetOutputFormat(value string) error {
 		return invalidOutputFormat(value)
 	}
 	*s.format = value
+	s.outputFlag = false
+	return nil
+}
+
+// SetExplicitOutputFormat applies the value the user supplied with --output.
+func (s *IOStreams) SetExplicitOutputFormat(value string) error {
+	if err := s.SetOutputFormat(value); err != nil {
+		return err
+	}
+	s.outputFlag = true
 	return nil
 }
 

@@ -108,8 +108,9 @@ type JSONErrorEnvelope[T any] struct {
 // for machine consumers, and Description the human hint. Either may be empty, as a guidance-only
 // pointer carries no command.
 type NextAction struct {
-	Command     string `json:"command,omitempty"`
-	Description string `json:"description,omitempty"`
+	Command     string   `json:"command,omitempty"`
+	Description string   `json:"description,omitempty"`
+	Argv        []string `json:"argv,omitempty"`
 }
 
 // PlainText renders the action as a human-facing line: "command  # description",

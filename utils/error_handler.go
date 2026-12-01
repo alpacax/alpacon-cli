@@ -33,7 +33,7 @@ func HandleCommonErrors(err error, serverName string, callbacks ErrorHandlerCall
 		return err
 	}
 	result := endSubmission(handleSubmissionError(err, serverName, callbacks, nil))
-	if Stdio.AgentMode() && StructuredErrorCode(result) == AuthMFARequired && RefusalHint(result) == "" {
+	if Stdio.AgentMode() && StructuredErrorCode(result) == AuthMFARequired && !HasIssuedRefusalStep(result) && RefusalHint(result) == "" {
 		return mfaRecoveryRequired{result}
 	}
 	return result
@@ -49,7 +49,7 @@ func (mfaRecoveryRequired) ErrorHint() string {
 }
 
 func handleSubmissionError(err error, serverName string, callbacks ErrorHandlerCallbacks, restoreMFA func(string) error) error {
-	if !IsSubmissionError(err) {
+	if !IsSubmissionError(err) || HasIssuedRefusalStep(err) {
 		return err
 	}
 	if isWorkSessionCode(StructuredErrorCode(err)) {
@@ -145,7 +145,7 @@ func retryUntilMFAAccepted(retry func() error) error {
 			return nil
 		}
 		switch {
-		case !IsSubmissionError(err):
+		case !IsSubmissionError(err) || HasIssuedRefusalStep(err):
 			return err
 		case StructuredErrorCode(err) == AuthMFARequired:
 			failures = 0

@@ -26,7 +26,7 @@ func (f Failure) envelope() JSONErrorEnvelope[cliErrorCtx] {
 	env := newFailureEnvelope(f.ExitCode, f.ErrorCode, f.Operation, f.Err, f.Message)
 	env.RemoteExitCode = f.RemoteExitCode
 	env.Partial = f.Partial
-	if f.NextActions != nil {
+	if f.NextActions != nil && !HasExecutableRefusalStep(f.Err) {
 		env.NextActions = f.NextActions
 	}
 	if f.HTTPStatus != 0 {
@@ -55,5 +55,16 @@ func ExitWithFailureJSON(f Failure) {
 // FprintFailureJSON writes f's envelope to w whatever the output format, for a caller that has
 // checked for --output json and returns the exit rather than taking it.
 func FprintFailureJSON(w io.Writer, f Failure) {
-	PrintJSONError(w, f.envelope())
+	Stdio.FprintFailureJSON(w, f)
+}
+
+// FprintFailureJSON writes the failure and preserves an explicit JSON output flag in its action.
+func (s *IOStreams) FprintFailureJSON(w io.Writer, f Failure) {
+	envelope := f.envelope()
+	if s.outputFlag && s.IsJSON() {
+		if outcome := refusalOutcome(f.Err); outcome.executable() {
+			envelope.NextActions = []NextAction{outcome.action(true)}
+		}
+	}
+	PrintJSONError(w, envelope)
 }

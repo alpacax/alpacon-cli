@@ -1043,11 +1043,13 @@ func commandPollFailure(ios *utils.IOStreams, stderr io.Writer, err error, failu
 	}
 	utils.SignalPaused(err)
 	if ios.IsJSON() {
-		utils.FprintFailureJSON(stderr, utils.Failure{ExitCode: 1, Operation: "command", Err: err, Message: message + ".", NextActions: []utils.NextAction{logs}})
+		ios.FprintFailureJSON(stderr, utils.Failure{ExitCode: 1, Operation: "command", Err: err, Message: message + ".", NextActions: []utils.NextAction{logs}})
 		return utils.NewSilentExitError(utils.ExitCodeGeneralError)
 	}
 	_, _ = fmt.Fprintf(stderr, "%s: %s.\n", ios.Red("Error"), message)
-	_, _ = fmt.Fprint(stderr, denialHintLine(ios, logs.PlainText()+"\n"))
+	if !utils.HasExecutableRefusalStep(err) {
+		_, _ = fmt.Fprint(stderr, denialHintLine(ios, logs.PlainText()+"\n"))
+	}
 	ios.PrintRefusalHints(stderr, err)
 	return utils.NewSilentExitError(utils.ExitCodeGeneralError)
 }
@@ -1113,12 +1115,17 @@ func codedRefusalWithExit(ios *utils.IOStreams, stderr io.Writer, code int, oper
 	}
 	utils.SignalPaused(err)
 	if ios.IsJSON() {
-		utils.FprintFailureJSON(stderr, utils.Failure{ExitCode: code, Operation: operation, Err: err, Message: message + ".", NextActions: actions})
+		ios.FprintFailureJSON(stderr, utils.Failure{ExitCode: code, Operation: operation, Err: err, Message: message + ".", NextActions: actions})
 		return utils.NewSilentExitError(code)
 	}
 	_, _ = fmt.Fprintf(stderr, "%s: %s.\n", ios.Red("Error"), message)
-	if hint := codedRefusalHint(ios, err, hint); hint != "" {
-		_, _ = fmt.Fprint(stderr, hint)
+	if utils.HasRefusalOutcome(err) {
+		if !utils.HasExecutableRefusalStep(err) && utils.RefusalHint(err) == "" && hint != "" {
+			_, _ = fmt.Fprint(stderr, hint)
+		}
+		ios.PrintRefusalHints(stderr, err)
+	} else if guidance := codedRefusalHint(ios, err, hint); guidance != "" {
+		_, _ = fmt.Fprint(stderr, guidance)
 	}
 	return utils.NewSilentExitError(code)
 }
@@ -1131,7 +1138,7 @@ func envelopeFailure(ios *utils.IOStreams, stderr io.Writer, code int, operation
 	}
 	utils.SignalPaused(err)
 	if ios.IsJSON() {
-		utils.FprintFailureJSON(stderr, utils.Failure{ExitCode: code, Operation: operation, Err: err, Message: message, NextActions: utils.RefusalNextActions(err)})
+		ios.FprintFailureJSON(stderr, utils.Failure{ExitCode: code, Operation: operation, Err: err, Message: message})
 		return utils.NewSilentExitError(code)
 	}
 	_, _ = fmt.Fprintf(stderr, "%s: %s\n", ios.Red("Error"), utils.SanitizeTerminalBlockKeepingTabs(message))
@@ -1146,7 +1153,7 @@ func usageFailure(ios *utils.IOStreams, stderr io.Writer, code int, operation st
 		return nil
 	}
 	if ios.IsJSON() {
-		utils.FprintFailureJSON(stderr, utils.Failure{ExitCode: utils.ExitCodeUsageError, ErrorCode: utils.ErrorCodeUsage, Operation: operation, Message: message})
+		ios.FprintFailureJSON(stderr, utils.Failure{ExitCode: utils.ExitCodeUsageError, ErrorCode: utils.ErrorCodeUsage, Operation: operation, Message: message})
 		return utils.NewSilentExitError(utils.ExitCodeUsageError)
 	}
 	return utils.NewUsageExitError("%s", message)

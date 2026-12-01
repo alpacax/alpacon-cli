@@ -187,7 +187,7 @@ func (s *IOStreams) PrintPurposeRefused(commandID string, cause error) {
 	// local guess, and leads the follow-ups.
 	actions := RefusalNextActions(cause)
 	refused := isPurposeRefusal(cause)
-	if RefusalHint(cause) != "" || !refused {
+	if RefusalHint(cause) != "" || !refused || HasExecutableRefusalStep(cause) {
 		message = fmt.Sprintf("failed to state the purpose for %s: %s.", commandID, cause)
 	}
 	errorCode := "" // classified from cause
@@ -201,7 +201,7 @@ func (s *IOStreams) PrintPurposeRefused(commandID string, cause error) {
 	actions = append(actions, next)
 
 	if s.IsJSON() {
-		FprintFailureJSON(s.ErrOut, Failure{
+		s.FprintFailureJSON(s.ErrOut, Failure{
 			ExitCode:    ExitCodeGeneralError,
 			ErrorCode:   errorCode,
 			Operation:   "command",
@@ -213,6 +213,13 @@ func (s *IOStreams) PrintPurposeRefused(commandID string, cause error) {
 	}
 
 	s.Warning("%s", message)
+	if HasRefusalOutcome(cause) {
+		s.PrintRefusalHints(s.ErrOut, cause)
+		if !HasExecutableRefusalStep(cause) {
+			fmt.Fprintf(s.ErrOut, "  %s\n", next.PlainText())
+		}
+		return
+	}
 	for _, action := range actions {
 		fmt.Fprintf(s.ErrOut, "  %s\n", action.PlainText())
 	}
