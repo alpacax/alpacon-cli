@@ -117,7 +117,7 @@ with the saved target as the default. Non-interactive login requires a HOST or
 			ios.Progress("Logging in to %s", workspaceURL)
 
 			if envInfo.Auth0.Method == "auth0" && token == "" {
-				if err := ios.AgentInputError("--token"); err != nil {
+				if err := ios.AgentInputError(""); err != nil {
 					return err
 				}
 				deviceCode, err := auth0.RequestDeviceCode(workspaceName, httpClient, envInfo)
@@ -142,7 +142,7 @@ with the saved target as the default. Non-interactive login requires a HOST or
 
 			} else {
 				if (username == "" || password == "") && token == "" {
-					if err := ios.AgentInputError("--username and --password, or --token"); err != nil {
+					if err := ios.AgentInputError(""); err != nil {
 						return err
 					}
 					if username, password, err = promptForCredentials(username, password); err != nil {

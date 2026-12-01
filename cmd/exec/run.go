@@ -454,9 +454,9 @@ func credentialInlineHint(ios *utils.IOStreams, invokedAs Invocation) string {
 
 // RunExecWithPresenceStepUp runs a command via RunCommandWithRetry and, when it is denied for a
 // missing recent MFA (SUDO_PRESENCE_REQUIRED) on an interactive terminal, offers an MFA step-up
-// and retries once. A non-interactive caller gets the verification link to complete out of band
-// and the denial unchanged, so commandResultFailure prints the static hint. Interactive websh keeps
-// its own sudo MFA flow.
+// and retries once. A non-interactive human gets the verification link for out-of-band MFA.
+// Agent mode returns the denial for commandResultFailure to render with structured guidance.
+// Interactive websh keeps its own sudo MFA flow.
 func RunExecWithPresenceStepUp(ios *utils.IOStreams, ac *client.AlpaconClient, serverName, command, username, groupname string, env map[string]string, selection *worksession.Selection, purpose string, out io.Writer) error {
 	return runWithPresenceStepUp(ios, ac, serverName, func() error {
 		return RunCommandWithRetry(ac, serverName, command, username, groupname, env, selection, purpose, out)
@@ -473,7 +473,10 @@ func runWithPresenceStepUp(ios *utils.IOStreams, ac *client.AlpaconClient, serve
 		return err
 	}
 
-	if ios.AgentMode() || !utils.IsInteractiveShell() {
+	if ios.AgentMode() {
+		return err
+	}
+	if !utils.IsInteractiveShell() {
 		printPresenceStepUpLink(ios, ac, serverName)
 		return err
 	}

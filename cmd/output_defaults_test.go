@@ -104,6 +104,8 @@ func TestOutputDefaultErrors(t *testing.T) {
 		{name: "missing explicit format", env: "yaml", args: []string{"server", "ls", "--output"}, want: "flag needs an argument"},
 		{name: "early parser failure", env: "json", args: []string{"server", "ls", "--bogus"}, want: "unknown flag: --bogus", json: true},
 		{name: "flag after parser failure", env: "json", args: []string{"server", "ls", "--bogus", "--output", "table"}, want: "unknown flag: --bogus"},
+		{name: "invalid output parsed first", env: "json", args: []string{"server", "ls", "--output=yaml", "--bogus"}, want: "invalid --output value", json: true},
+		{name: "invalid output after parser failure", env: "json", args: []string{"server", "ls", "--bogus", "--output=yaml"}, want: "unknown flag: --bogus", json: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -169,6 +171,33 @@ func TestManualParserOutputDefault(t *testing.T) {
 	}
 	got := invokeWithEnv(t, cmdtest.NoClient, true, map[string]string{"ALPACON_OUTPUT": "json"}, "tunnel", "my-server", "--", "printf", "%s", "--output=table")
 	assert.Contains(t, got.stderr, `"ok":false`)
+}
+
+func TestManualHelpReportsMissingOutputValue(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		command string
+		message string
+	}{
+		{command: "exec", message: "flag needs an argument: --output"},
+		{command: "websh", message: "--output requires a value"},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			t.Parallel()
+			env := map[string]string{"ALPACON_OUTPUT": "yaml"}
+			for _, flags := range [][]string{{"--help", "--output"}, {"--output=json", "--help", "--output"}, {"--help", "--output=json", "--output"}} {
+				result := invokeWithEnv(t, cmdtest.NoClient, true, env, append([]string{tc.command}, flags...)...)
+				assert.Equal(t, 2, result.code)
+				assert.Empty(t, result.stdout)
+				assert.Contains(t, result.stderr, tc.message)
+				assert.NotContains(t, result.stderr, "Usage:")
+				if len(flags) > 2 {
+					assert.Contains(t, result.stderr, `"error_code":"usage_error"`)
+					assert.Equal(t, 1, strings.Count(result.stderr, "\n"))
+				}
+			}
+		})
+	}
 }
 
 func TestOutputDefaultCompletionQuery(t *testing.T) {
@@ -456,6 +485,7 @@ func TestDetectedAgentSkipsInteractiveMFARecovery(t *testing.T) {
 	assert.Empty(t, stdout)
 	assert.Contains(t, stderr, `"error_code":"auth_mfa_required"`)
 	assert.Contains(t, stderr, `"command":"exec"`)
+	assert.Contains(t, stderr, `"next_actions":[{"description":"Ask a person to run the command with --output table and complete MFA in a browser."}]`)
 	assert.Equal(t, 1, strings.Count(stderr, "\n"))
 	assert.Equal(t, 1, server.Hits("POST /api/events/commands/"))
 }

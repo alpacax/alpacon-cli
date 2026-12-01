@@ -54,8 +54,12 @@ func ParseWebshArgs(ios *utils.IOStreams, args []string) (WebshArgs, error) {
 		case args[i] == "-s" || args[i] == "--share":
 			res.Share = true
 		case args[i] == "-h" || args[i] == "--help":
-			if later, given := helpOutputFormat(args[i+1:]); given {
+			later, given, missing := helpOutputFormat(args[i+1:])
+			if given {
 				res.OutputFormat, res.OutputGiven = later, true
+			}
+			if missing {
+				return res, errOutputMissingValue
 			}
 			return res, errHelpRequested
 		case isFlag(args[i], "-u", "--username"):
@@ -133,17 +137,18 @@ func OutputIn(args []string) (format string, given, missing bool) {
 	return parsed.OutputFormat, parsed.OutputGiven, errors.Is(err, errOutputMissingValue)
 }
 
-// helpOutputFormat is the last --output value among the flags after --help, valid or not; it stops at the
-// server name, since ParseWebshArgs hands every word after it to the remote command.
-func helpOutputFormat(args []string) (format string, given bool) {
+// helpOutputFormat reads the last --output value and reports a missing value before the server name.
+func helpOutputFormat(args []string) (format string, given, missing bool) {
 	for i := 0; i < len(args); i++ {
 		switch {
 		case args[i] == "--":
-			return format, given
+			return format, given, false
 		case isFlag(args[i], "--output"):
-			if value, newI := extractValue(args, i); newI != i || args[i] != "--output" {
-				format, given, i = value, true, newI
+			value, newI := extractValue(args, i)
+			if newI == i && args[i] == "--output" {
+				return format, given, true
 			}
+			format, given, i = value, true, newI
 		case isFlag(args[i], "-u", "--username", "-g", "--groupname", "--work-session"):
 			_, i = extractValue(args, i)
 		case args[i] == "--read-only":
@@ -155,10 +160,10 @@ func helpOutputFormat(args []string) (format string, given bool) {
 		case isFlag(args[i], "--read-only", "--env"):
 		case args[i] == "-s" || args[i] == "--share" || args[i] == "-h" || args[i] == "--help":
 		case !strings.HasPrefix(args[i], "-"):
-			return format, given
+			return format, given, false
 		}
 	}
-	return format, given
+	return format, given, false
 }
 
 // buildRemoteExecArgs assembles the shared-runner args for websh command mode.

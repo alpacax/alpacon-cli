@@ -149,8 +149,14 @@ func ParseRemoteExecArgs(ios *utils.IOStreams, args []string) RemoteExecArgs {
 
 		switch {
 		case arg == "-h" || arg == "--help":
-			if later, given := helpOutputFormat(args[i+1:]); given {
+			later, given, missing := helpOutputFormat(args[i+1:])
+			if given {
 				outputFormat, outputGiven = later, true
+			}
+			if missing {
+				parsed := fail("flag needs an argument: --output")
+				parsed.OutputMissing = true
+				return parsed
 			}
 			return RemoteExecArgs{ShowHelp: true, OutputFormat: outputFormat, OutputGiven: outputGiven}
 		case matchShortOrLongFlag(arg, "-u", "--username"):
@@ -370,9 +376,8 @@ func ParseRemoteExecArgs(ios *utils.IOStreams, args []string) RemoteExecArgs {
 	return parsed
 }
 
-// helpOutputFormat is the last --output value among the flags after --help, valid or not; it stops where
-// the remote command line starts.
-func helpOutputFormat(args []string) (format string, given bool) {
+// helpOutputFormat reads the last --output value and reports a missing value before the remote command line.
+func helpOutputFormat(args []string) (format string, given, missing bool) {
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg == "--" || !strings.HasPrefix(arg, "-") {
@@ -386,11 +391,14 @@ func helpOutputFormat(args []string) (format string, given bool) {
 			continue
 		}
 		i++
-		if arg == "--output" && i < len(args) {
+		if arg == "--output" {
+			if i == len(args) {
+				return format, given, true
+			}
 			format, given = args[i], true
 		}
 	}
-	return format, given
+	return format, given, false
 }
 
 // ParseEnvArg parses a --env token into env. A bare KEY reads the shell value,

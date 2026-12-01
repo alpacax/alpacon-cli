@@ -201,12 +201,18 @@ func executeInvocation(root *cobra.Command, ios *utils.IOStreams, args []string,
 	if !given {
 		return cmd, failure
 	}
-	// Keep a Cobra diagnostic when parsing stopped before --output, and
-	// block help from rendering before PersistentPreRunE can validate it.
+	// Block help before PersistentPreRunE can validate --output. If parsing fails,
+	// prefer an invalid output value only when Cobra reached that flag.
 	defaultHelp := root.HelpFunc()
 	root.SetHelpFunc(func(*cobra.Command, []string) {})
 	defer root.SetHelpFunc(defaultHelp)
-	if failed, parseErr := root.ExecuteC(); parseErr != nil {
+	failed, parseErr := root.ExecuteC()
+	if parseErr != nil {
+		if flag := failed.Flag("output"); flag != nil && flag.Changed {
+			if outputErr := ios.ResolveOutput(flag.Value.String(), true); outputErr != nil {
+				return failed, utils.NewUsageExitError("%s", outputErr)
+			}
+		}
 		return failed, parseErr
 	}
 	return cmd, failure

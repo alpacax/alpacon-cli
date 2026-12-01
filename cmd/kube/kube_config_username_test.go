@@ -190,15 +190,24 @@ func TestKubeUsernameRequiredNonInteractive(t *testing.T) {
 		refusal string
 		account string
 		reads   int32
+		agent   bool
 	}{
 		{name: "config", command: "config", refusal: utils.UsernameRequired},
 		{name: "login", command: "login", refusal: utils.UsernameRequired},
+		{name: "config in agent mode", command: "config", refusal: utils.UsernameRequired, agent: true},
 		// An older server sends this code for an account with no username.
 		{name: "config on an older server", command: "config", refusal: utils.KubeSessionPrincipalNotSupported, account: `{"username":null}`, reads: 1},
 		{name: "login on an older server", command: "login", refusal: utils.KubeSessionPrincipalNotSupported, account: `{"username":null}`, reads: 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			if tt.agent {
+				old := utils.Stdio
+				ios, _, _ := utils.TestIOStreams()
+				ios.SetOutputDefaults("", true)
+				utils.Stdio = ios
+				t.Cleanup(func() { utils.Stdio = old })
+			}
 			srv := &usernameServer{sessionServer: newSessionServer(), account: tt.account}
 			srv.createRefusals = []string{tt.refusal}
 			ts := httptest.NewServer(srv.handler(t))

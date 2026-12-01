@@ -1021,6 +1021,32 @@ func TestPrintPresenceStepUpLink(t *testing.T) {
 	})
 }
 
+func TestAgentSudoPresenceDenialSkipsLinkLookup(t *testing.T) {
+	original := mfaLinkByServerName
+	t.Cleanup(func() { mfaLinkByServerName = original })
+	mfaLinkByServerName = func(*client.AlpaconClient, string) (string, error) {
+		t.Error("agent mode looked up an MFA link")
+		return "", errors.New("unexpected MFA link lookup")
+	}
+	ios, stdout, stderr := utils.TestIOStreams()
+	ios.SetOutputDefaults("", true)
+	denial := &event.RemoteCommandError{Output: "Alpacon denied this sudo command (SUDO_PRESENCE_REQUIRED)."}
+	runs := 0
+	err := runWithPresenceStepUp(ios, nil, "my-server", func() error {
+		runs++
+		return denial
+	})
+	require.ErrorIs(t, err, denial)
+	assert.Equal(t, 1, runs)
+	assert.Empty(t, stdout.String())
+	assert.Empty(t, stderr.String())
+
+	exitErr := ios.CommandExitError(nil, nil, commandResultFailure(ios, stderr, err, ExecInvocation))
+	ios.PrintExitError(exitErr)
+	assert.Contains(t, stderr.String(), `"next_actions":[`)
+	assert.Equal(t, 1, strings.Count(stderr.String(), "\n"))
+}
+
 // A status hold after approval is the other shape of "the grant did not carry
 // this run". It warns too, but with the sentence that shape needs: the held job
 // runs on its own once approved, so the re-run advice a repeated denial gets
