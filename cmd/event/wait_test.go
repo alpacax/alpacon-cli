@@ -167,6 +167,12 @@ func newRejectingEventServer(t *testing.T) *httptest.Server {
 // newEventServer opens an event session and its WebSocket, then answers the subscription with status and body.
 func newEventServer(t *testing.T, status int, body string) *httptest.Server {
 	t.Helper()
+	return newPushingEventServer(t, status, body, nil)
+}
+
+// newPushingEventServer is newEventServer that also writes each frame push yields to the WebSocket.
+func newPushingEventServer(t *testing.T, status int, body string, push <-chan string) *httptest.Server {
+	t.Helper()
 	mux := http.NewServeMux()
 	ts := httptest.NewServer(mux)
 	t.Cleanup(ts.Close)
@@ -188,9 +194,21 @@ func newEventServer(t *testing.T, status int, body string) *httptest.Server {
 		if err != nil {
 			return
 		}
+		closed := make(chan struct{})
+		go func() {
+			defer close(closed)
+			for {
+				if _, _, err := conn.ReadMessage(); err != nil {
+					return
+				}
+			}
+		}()
 		for {
-			if _, _, err := conn.ReadMessage(); err != nil {
+			select {
+			case <-closed:
 				return
+			case frame := <-push:
+				_ = conn.WriteMessage(websocket.TextMessage, []byte(frame))
 			}
 		}
 	})
@@ -232,4 +250,38 @@ func TestRunWait_TimeoutNamesRunningTheWaitAgain(t *testing.T) {
 	assert.Equal(t, utils.ExitCodePendingApproval, code)
 	assert.Contains(t, stderr, "  run the same command again to keep waiting, or raise --timeout\n")
 	assert.NotContains(t, stderr, "on the original command")
+}
+
+// newSessionDetailServer is newPushingEventServer that answers the session's detail route with detail.
+func newSessionDetailServer(t *testing.T, sessionID, detail string, push <-chan string, served chan<- struct{}) *httptest.Server {
+	t.Helper()
+	ts := newPushingEventServer(t, http.StatusCreated, `{}`, push)
+	ts.Config.Handler.(*http.ServeMux).HandleFunc("GET /api/work-sessions/sessions/"+sessionID+"/", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(detail))
+		if served != nil {
+			select {
+			case served <- struct{}{}:
+			default:
+			}
+		}
+	})
+	return ts
+}
+
+func TestRunWait_CatchUpNamingAnotherSessionEndsTheWait(t *testing.T) {
+	t.Parallel()
+	const sessionID = "550e8400-e29b-41d4-a716-446655440000"
+	const otherID = "3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47"
+	ts := newSessionDetailServer(t, sessionID, `{"id":"`+otherID+`","status":"active"}`, nil, nil)
+	newClient := func() (*client.AlpaconClient, error) {
+		return &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}, nil
+	}
+
+	stdout, stderr, code := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command { return newWaitCommand(newClient, ios) },
+		"--type", "work_session", "--target", sessionID, "--until", "activated", "--timeout", "30s")
+
+	assert.Equal(t, utils.ExitCodeGeneralError, code)
+	assert.Empty(t, stdout)
+	assert.Contains(t, stderr, `work session "`+otherID+`" instead of "`+sessionID+`"`)
 }

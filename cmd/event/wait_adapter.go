@@ -53,6 +53,9 @@ func workSessionCatchUp(ac *client.AlpaconClient, targetID string) eventapi.Catc
 		if err != nil {
 			return "", err
 		}
+		if session.ID != targetID { // another session's status would decide this one's outcome
+			return "", fmt.Errorf("%w: work session %q instead of %q", eventapi.ErrWrongTarget, session.ID, targetID)
+		}
 		return workSessionStatusSubType(session.Status), nil
 	}
 }

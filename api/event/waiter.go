@@ -3,6 +3,7 @@ package event
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -39,6 +40,10 @@ type Outcome int
 // ctx is cancelled when the wait ends, so a read still in flight stops with it.
 type CatchUpFunc func(ctx context.Context) (subType string, err error)
 
+// ErrWrongTarget marks a catch-up whose answer names another resource. It ends the wait,
+// since retrying the read would only repeat an answer no outcome can be taken from.
+var ErrWrongTarget = errors.New("the catch-up read answered for another resource")
+
 // WaitOptions carries everything type-specific about a wait. Keeping it injected is why
 // this package needs no knowledge of any event type.
 type WaitOptions struct {
@@ -55,6 +60,7 @@ type Waiter struct {
 	*Watcher
 	opts          WaitOptions
 	catchUpFailed chan error
+	wrongTarget   chan error
 	catchUps      sync.WaitGroup // reads startCatchUp began; Wait joins them before returning
 }
 
@@ -84,6 +90,7 @@ func NewWaiter(ac *client.AlpaconClient, eventType EventType, targetID string, o
 		Watcher:       NewWatcher(ac, eventType, targetID),
 		opts:          opts,
 		catchUpFailed: make(chan error, 1),
+		wrongTarget:   make(chan error, 1),
 	}
 }
 
@@ -127,6 +134,8 @@ func (w *Waiter) Wait() ([]byte, Outcome, error) {
 			return nil, OutcomeCanceled, nil
 		case <-timer.C:
 			return nil, OutcomeTimeout, nil
+		case err := <-w.wrongTarget:
+			return nil, OutcomeError, err
 		case <-w.Reconnected():
 			catchUp = w.startCatchUp()
 		case subType := <-catchUp:
@@ -160,6 +169,13 @@ func (w *Waiter) startCatchUp() <-chan string {
 	result := make(chan string, 1)
 	w.catchUps.Go(func() {
 		subType, err := w.opts.CatchUp(w.ctx)
+		if errors.Is(err, ErrWrongTarget) {
+			select {
+			case w.wrongTarget <- err:
+			default:
+			}
+			return
+		}
 		if err != nil {
 			select {
 			case w.catchUpFailed <- err:

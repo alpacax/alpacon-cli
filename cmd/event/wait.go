@@ -26,8 +26,8 @@ func newWaitCommand(newClient func() (*client.AlpaconClient, error), ios *utils.
 The outcome is carried by the exit code, so a script never has to parse prose:
 
   0  an event in the success set arrived
-  1  the wait could not run: connection failed or the subscription was
-     rejected
+  1  the wait could not run: connection failed, the subscription was
+     rejected, or the current-state read answered for another target
   2  a flag or argument was rejected
   4  timed out or interrupted—the outcome is still open
   6  an event in the failure set arrived. Only a type with a built-in end
