@@ -283,6 +283,27 @@ func TestRunWait_UntilWithoutActivatedTimesOutOnARejectedSession(t *testing.T) {
 	assert.Equal(t, utils.ExitCodePendingApproval, code)
 }
 
+func TestRunWait_ResumeEndsAWaitThatStartedOnAPausedSession(t *testing.T) {
+	t.Parallel()
+	const sessionID = "550e8400-e29b-41d4-a716-446655440000"
+	push := make(chan string, 1)
+	served := make(chan struct{}, 1)
+	ts := newSessionDetailServer(t, sessionID, `{"id":"`+sessionID+`","status":"paused"}`, push, served)
+	go func() {
+		<-served // the catch-up read paused, so only the live frame can end the wait
+		push <- `{"event_type":"work_session","payload":{"sub_type":"resumed"}}`
+	}()
+	newClient := func() (*client.AlpaconClient, error) {
+		return &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}, nil
+	}
+
+	stdout, _, code := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command { return newWaitCommand(newClient, ios) },
+		"--type", "work_session", "--target", sessionID, "--until", "activated,resumed", "--timeout", "30s")
+
+	assert.Equal(t, 0, code)
+	assert.Contains(t, stdout, "resumed")
+}
+
 func TestRunWait_CatchUpNamingAnotherSessionEndsTheWait(t *testing.T) {
 	t.Parallel()
 	const sessionID = "550e8400-e29b-41d4-a716-446655440000"
