@@ -374,7 +374,8 @@ func sendAPIRequest(ac *client.AlpaconClient, opts options, request preparedRequ
 }
 
 func refusalForMFA(response *client.RawResponse) (required, issuedStep bool) {
-	if response.StatusCode >= http.StatusOK && response.StatusCode < http.StatusMultipleChoices {
+	if response.StatusCode == http.StatusTooManyRequests ||
+		response.StatusCode >= http.StatusOK && response.StatusCode < http.StatusMultipleChoices {
 		return false, false
 	}
 	parsed, ok := utils.DecodeErrorObject(response.Body)

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"sync"
 	"time"
@@ -219,7 +220,7 @@ func (sl *SudoListener) handleSudoMFA(event sudoMFAEvent) {
 	_ = sl.ac.RefreshToken()
 	if err := sl.verifySudoGrant(grantID); err == nil {
 		return
-	} else if utils.HasIssuedRefusalStep(err) {
+	} else if utils.HTTPStatusCode(err) == http.StatusTooManyRequests || utils.HasIssuedRefusalStep(err) {
 		printSudoVerificationFailure(err)
 		return
 	} else if sl.reportCredentialCannotProveMFA(err) {
@@ -317,7 +318,7 @@ func (sl *SudoListener) retryVerifyUntilMFA(grantID string) error {
 				return nil
 			}
 			switch {
-			case utils.StructuredErrorCode(err) == utils.AuthMFARequired && !utils.HasIssuedRefusalStep(err):
+			case utils.HTTPStatusCode(err) != http.StatusTooManyRequests && !utils.HasIssuedRefusalStep(err) && utils.StructuredErrorCode(err) == utils.AuthMFARequired:
 				failures = 0
 			case utils.IsUnprocessedRequestError(err):
 				failures++

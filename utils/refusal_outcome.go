@@ -70,8 +70,8 @@ func DecodeErrorObject(body []byte) (map[string]any, bool) {
 	return fields, true
 }
 
-// ParseRefusalOutcome reads a workspace refusal. A validated wait handle stops
-// submission recovery even when the response lacks a usable code or reason.
+// ParseRefusalOutcome reads a workspace refusal. A validated wait handle is an
+// issued step even when the response lacks a usable code or reason.
 func ParseRefusalOutcome(fields map[string]any, status int) RefusalOutcome {
 	if !IsRefusalStatus(status) {
 		return RefusalOutcome{}
@@ -111,8 +111,7 @@ func refusalOutcome(err error) RefusalOutcome {
 	return RefusalOutcome{}
 }
 
-// HasIssuedRefusalStep reports whether a workspace refusal names a step that stops recovery.
-// A reader that cannot execute the step still has no authority to resend the request.
+// HasIssuedRefusalStep reports whether a workspace refusal supplies a step that stops decision recovery.
 func HasIssuedRefusalStep(err error) bool {
 	return refusalOutcome(err).HasStep()
 }

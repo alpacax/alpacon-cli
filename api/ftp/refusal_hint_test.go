@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -105,18 +104,35 @@ func TestDownloadOutcomeRequiresWorkspaceOrigin(t *testing.T) {
 	}
 }
 
-func TestDownloadIssuedThrottleStopsTheFetch(t *testing.T) {
-	t.Parallel()
+func TestDownloadThrottleHonorsRetryAfter(t *testing.T) {
 	const job = "5f0c6c1e-8f4a-4d7e-9a51-2b7c1d3e4f60"
-	var calls atomic.Int32
-	ac := &client.AlpaconClient{BaseURL: testutil.StubBaseURL, HTTPClient: testutil.StubClient(func(_ *http.Request) (int, string) {
-		calls.Add(1)
-		return http.StatusTooManyRequests, `{"code":"api_rate_limited","reason_class":"execution_order","next_step":{"kind":"wait_for_command","command":"` + job + `","status_path":"/api/events/commands/` + job + `/"}}`
-	})}
-	_, err := fetchFromURL(ac, ac.BaseURL+"/blob", 2)
-	require.Error(t, err)
-	assert.True(t, utils.HasExecutableRefusalStep(err))
-	assert.Equal(t, int32(1), calls.Load())
+	for _, tc := range []struct {
+		name, body string
+		action     bool
+	}{
+		{"plain", `{"code":"api_rate_limited"}`, false},
+		{"malformed JSON", `{"code":`, false},
+		{"validated wait", `{"code":"api_rate_limited","reason_class":"execution_order","next_step":{"kind":"wait_for_command","command":"` + job + `","status_path":"/api/events/commands/` + job + `/"}}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var attempts []time.Time
+				ac := &client.AlpaconClient{BaseURL: testutil.StubBaseURL, HTTPClient: testutil.HandlerClient(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					attempts = append(attempts, time.Now())
+					w.Header().Set("Content-Type", "application/json")
+					w.Header().Set("Retry-After", "3")
+					w.WriteHeader(http.StatusTooManyRequests)
+					_, _ = w.Write([]byte(tc.body))
+				}))}
+				_, err := fetchFromURL(ac, ac.BaseURL+"/blob", 2)
+				require.Error(t, err)
+				assert.Equal(t, tc.action, utils.HasExecutableRefusalStep(err))
+				assert.Equal(t, 3*time.Second, utils.RetryAfter(err))
+				require.Len(t, attempts, 2)
+				assert.Equal(t, 3*time.Second, attempts[1].Sub(attempts[0]))
+			})
+		})
+	}
 }
 
 // A 429 that outlasts the download retries still reaches the caller with its

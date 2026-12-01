@@ -408,11 +408,18 @@ func endSubmission(err error) error {
 // lost response, 502 and 504, which can follow a request that ran, so a non-idempotent request may
 // be resent on it. Only a MarkSubmission-tagged error qualifies.
 func IsUnprocessedRequestError(err error) bool {
-	if !IsSubmissionError(err) || HasIssuedRefusalStep(err) {
+	if !IsSubmissionError(err) {
 		return false
 	}
-	switch HTTPStatusCode(err) {
-	case http.StatusTooManyRequests, http.StatusServiceUnavailable:
+	status := HTTPStatusCode(err)
+	if status == http.StatusTooManyRequests {
+		return true
+	}
+	if HasIssuedRefusalStep(err) {
+		return false
+	}
+	switch status {
+	case http.StatusServiceUnavailable:
 		return true
 	case 0:
 		var opErr *net.OpError

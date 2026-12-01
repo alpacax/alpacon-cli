@@ -456,7 +456,11 @@ func readJSONResponse(resp *http.Response) ([]byte, error) {
 	if readErr != nil {
 		// The headers already carried a status; dropping it here would leave a
 		// body cut mid-read indistinguishable from a request that never went out.
-		return body, withStatus(readErr, resp.StatusCode)
+		readErr = withStatus(readErr, resp.StatusCode)
+		if resp.StatusCode == http.StatusTooManyRequests {
+			readErr = withRetryAfter(readErr, resp.Header)
+		}
+		return body, readErr
 	}
 
 	// Empty content type is allowed for responses without content (e.g. PATCH).
@@ -910,6 +914,9 @@ func (ac *AlpaconClient) rawRoundTrip(req *http.Request) (*RawResponse, error) {
 	warnWorkSessionRequiredSoon(resp.Header)
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {
+		if resp.StatusCode == http.StatusTooManyRequests {
+			err = withRetryAfter(withStatus(err, resp.StatusCode), resp.Header)
+		}
 		return nil, err
 	}
 	return &RawResponse{Status: resp.Status, StatusCode: resp.StatusCode, Proto: resp.Proto, Header: resp.Header.Clone(), Body: respBody}, nil

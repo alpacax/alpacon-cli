@@ -68,14 +68,14 @@ func TestIssuedRefusalStopsSubmissionRecovery(t *testing.T) {
 }
 
 func TestIssuedRefusalEndsMFAWriteRetry(t *testing.T) {
-	for _, tc := range []struct {
-		code   string
-		status int
-	}{{AuthMFARequired, http.StatusForbidden}, {"api_rate_limited", http.StatusTooManyRequests}} {
-		t.Run(http.StatusText(tc.status), func(t *testing.T) {
+	for _, kind := range []string{waitForCommand, "stop", "ask_human", "future_step"} {
+		t.Run(kind, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				attempts := 1
-				err := outcomeTestError(tc.code, tc.status)
+				err := outcomeTestError(AuthMFARequired, http.StatusForbidden)
+				if kind != waitForCommand {
+					err.outcome = RefusalOutcome{reasonClass: "presence_needed", kind: kind}
+				}
 				assert.False(t, IsUnprocessedRequestError(MarkSubmission(err)))
 				result := HandleCommonErrors(MarkSubmission(&fakeAPIError{code: AuthMFARequired, status: 401}), "my-server", ErrorHandlerCallbacks{
 					OnMFARequired: func(string) error { return nil },
@@ -90,6 +90,48 @@ func TestIssuedRefusalEndsMFAWriteRetry(t *testing.T) {
 				})
 				require.ErrorIs(t, result, err)
 				assert.Equal(t, 2, attempts)
+			})
+		})
+	}
+}
+
+func TestMFAWriteRetryHonorsRetryAfterRegardlessOfStep(t *testing.T) {
+	const retryAfter = 7 * time.Second
+	const rateCode = "api_rate_limited"
+	const id = "5f0c6c1e-8f4a-4d7e-9a51-2b7c1d3e4f60"
+	for _, tc := range []struct{ name, body string }{
+		{"no outcome", `{"code":"` + rateCode + `"}`},
+		{"stop", `{"code":"` + rateCode + `","reason_class":"rate","next_step":{"kind":"stop"}}`},
+		{"ask human", `{"code":"` + rateCode + `","reason_class":"presence_needed","next_step":{"kind":"ask_human"}}`},
+		{"unknown step", `{"code":"` + rateCode + `","reason_class":"rate","next_step":{"kind":"future_step"}}`},
+		{"validated command wait", `{"code":"` + rateCode + `","reason_class":"execution_order","next_step":{"kind":"wait_for_command","command":"` + id + `","status_path":"` + commandStatusPath(id) + `"}}`},
+		{"MFA code on 429", `{"code":"auth_mfa_required"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fields, ok := DecodeErrorObject([]byte(tc.body))
+			require.True(t, ok, "invalid fixture: %s", tc.body)
+			throttled := &issuedRefusalError{
+				refusedError: refusedError{retryAfter: retryAfter},
+				code:         fields["code"].(string),
+				status:       http.StatusTooManyRequests,
+				outcome:      ParseRefusalOutcome(fields, http.StatusTooManyRequests),
+			}
+			synctest.Test(t, func(t *testing.T) {
+				var attempts []time.Time
+				result := HandleCommonErrors(MarkSubmission(typedMFARefusal()), "my-server", ErrorHandlerCallbacks{
+					OnMFARequired: func(string) error { return nil },
+					RetryOperation: func() error {
+						attempts = append(attempts, time.Now())
+						if len(attempts) == 1 {
+							return MarkSubmission(throttled)
+						}
+						return nil
+					},
+				})
+
+				require.NoError(t, result)
+				require.Len(t, attempts, 2)
+				assert.Equal(t, retryAfter, attempts[1].Sub(attempts[0]))
 			})
 		})
 	}
