@@ -117,19 +117,28 @@ func WorkSessionExitError(err error, operation, target, authMethod, activeWS str
 		args: []any{workSessionMessage(operation), err},
 		print: func(w io.Writer, s *IOStreams) {
 			if s.IsJSON() {
-				PrintJSONError(w, buildWorkSessionErrorEnvelope(code, operation, target, authMethod, activeWS, hint))
+				envelope := buildWorkSessionErrorEnvelope(code, operation, target, authMethod, activeWS, hint)
+				if HasRefusalOutcome(err) {
+					envelope.Server = serverErrorFields(err)
+					envelope.HTTPStatus = HTTPStatusCode(err)
+					envelope.RetryAfter = retryAfterSeconds(RetryAfter(err))
+					if outcome := refusalOutcome(err); outcome.executable() {
+						envelope.NextActions = []NextAction{outcome.action(s.outputFlag)}
+					}
+				}
+				PrintJSONError(w, envelope)
 				return
 			}
-			_, _ = fmt.Fprintln(w, s.workSessionDiagnostic(code, operation, target, authMethod, activeWS, hint))
+			_, _ = fmt.Fprintln(w, s.workSessionDiagnostic(code, operation, target, authMethod, activeWS, hint, err))
 		},
 	}
 }
 
 func buildWorkSessionDiagnostic(code, operation, target, authMethod, activeWS, hint string) string {
-	return Stdio.workSessionDiagnostic(code, operation, target, authMethod, activeWS, hint)
+	return Stdio.workSessionDiagnostic(code, operation, target, authMethod, activeWS, hint, nil)
 }
 
-func (s *IOStreams) workSessionDiagnostic(code, operation, target, authMethod, activeWS, hint string) string {
+func (s *IOStreams) workSessionDiagnostic(code, operation, target, authMethod, activeWS, hint string, err error) string {
 	reason := workSessionReasonMap[code]
 	authDisplay := authMethod
 	if authMethod == "Browser login" {
@@ -152,9 +161,15 @@ func (s *IOStreams) workSessionDiagnostic(code, operation, target, authMethod, a
 		fmt.Fprintf(&sb, "  %-14s: %s\n", label, target)
 	}
 	fmt.Fprintln(&sb)
-	fmt.Fprintln(&sb, "Next:")
-	for _, action := range workSessionGuidance(code, operation, target, activeWS, hint) {
-		fmt.Fprintf(&sb, "  %s\n", action.PlainText())
+	outcome := refusalOutcome(err)
+	if outcome.executable() {
+		s.PrintRefusalHints(&sb, err)
+	} else {
+		s.refusalOutcomeLines(&sb, outcome, "\n")
+		fmt.Fprintln(&sb, "Next:")
+		for _, action := range workSessionGuidance(code, operation, target, activeWS, hint) {
+			fmt.Fprintf(&sb, "  %s\n", action.PlainText())
+		}
 	}
 	fmt.Fprintln(&sb)
 	if code == WorkSessionAgentSessionRequired {

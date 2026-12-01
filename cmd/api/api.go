@@ -90,8 +90,7 @@ func (e *httpStatusError) exitError() error {
 }
 
 func (e *httpStatusError) errorCode() string {
-	var body map[string]any
-	if json.Unmarshal(e.body, &body) == nil {
+	if body, ok := utils.DecodeErrorObject(e.body); ok {
 		if code, ok := body["code"].(string); ok && utils.IsServerErrorCode(code) {
 			return code
 		}
@@ -286,7 +285,7 @@ func runAPI(ac *client.AlpaconClient, opts options, request preparedRequest, std
 		return utils.ExitCodeGeneralError, err
 	}
 
-	if isMFARequiredResponse(response) && request.Headers.Get("Authorization") == "" {
+	if mfaRequired, _ := refusalForMFA(response); mfaRequired && request.Headers.Get("Authorization") == "" {
 		// The MFA wait retries the request once a second for minutes. Under -v only
 		// the attempt that ends it is shown: the refused ones in between repeat the
 		// first exchange, which is already on stderr.
@@ -303,7 +302,11 @@ func runAPI(ac *client.AlpaconClient, opts options, request preparedRequest, std
 				return utils.MarkSubmission(sendErr)
 			}
 			response = retried
-			if isMFARequiredResponse(response) {
+			mfaRequired, issuedStep := refusalForMFA(response)
+			if issuedStep {
+				return newHTTPStatusError(response)
+			}
+			if mfaRequired {
 				return utils.MarkSubmission(mfaRequiredError{})
 			}
 			// SendRawRequest returns every status without an error, so a 429 or 503
@@ -325,7 +328,9 @@ func runAPI(ac *client.AlpaconClient, opts options, request preparedRequest, std
 		if handleErr != nil && noResponse {
 			return utils.ExitCodeGeneralError, handleErr
 		}
-		if _, unprocessed := errors.AsType[unprocessedResponseError](handleErr); handleErr != nil && !unprocessed {
+		_, unprocessed := errors.AsType[unprocessedResponseError](handleErr)
+		_, issuedRefusal := errors.AsType[*httpStatusError](handleErr)
+		if handleErr != nil && !unprocessed && !issuedRefusal {
 			if writeErr := writeAPIResponse(opts, response, stdout); writeErr != nil {
 				return utils.ExitCodeGeneralError, writeErr
 			}
@@ -368,16 +373,17 @@ func sendAPIRequest(ac *client.AlpaconClient, opts options, request preparedRequ
 	return response, nil
 }
 
-func isMFARequiredResponse(response *client.RawResponse) bool {
+func refusalForMFA(response *client.RawResponse) (required, issuedStep bool) {
 	if response.StatusCode >= http.StatusOK && response.StatusCode < http.StatusMultipleChoices {
-		return false
+		return false, false
 	}
-	var parsed map[string]any
-	if err := json.Unmarshal(response.Body, &parsed); err != nil || parsed == nil {
-		return false
+	parsed, ok := utils.DecodeErrorObject(response.Body)
+	if !ok {
+		return false, false
 	}
 	code, _ := parsed["code"].(string)
-	return code == utils.AuthMFARequired
+	issuedStep = utils.ParseRefusalOutcome(parsed, response.StatusCode).HasStep()
+	return code == utils.AuthMFARequired && !issuedStep, issuedStep
 }
 
 func writeAPIResponse(opts options, response *client.RawResponse, stdout io.Writer) error {

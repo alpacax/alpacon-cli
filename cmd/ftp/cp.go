@@ -330,6 +330,9 @@ func uploadObject(client *client.AlpaconClient, src []string, dest, username, gr
 		if exitErr, ok := errors.AsType[*utils.ExitError](err); ok {
 			return serverName, exitErr // the MFA failure's text is not an upload failure to classify
 		}
+		if utils.HasRefusalOutcome(err) {
+			return serverName, err
+		}
 		errStr := err.Error()
 		if strings.Contains(errStr, "no such file or directory") {
 			return serverName, utils.NewExitError("Source file(s) not found: %s\n\n"+
@@ -382,6 +385,9 @@ func downloadObject(client *client.AlpaconClient, sources []string, dest, userna
 	if err != nil {
 		if exitErr, ok := errors.AsType[*utils.ExitError](err); ok {
 			return serverName, exitErr // the MFA failure's text is not a download failure to classify
+		}
+		if utils.HasRefusalOutcome(err) {
+			return serverName, err
 		}
 		errStr := err.Error()
 		if strings.Contains(errStr, "no such file or directory") || strings.Contains(errStr, "file not found") {

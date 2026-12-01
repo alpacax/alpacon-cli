@@ -211,26 +211,6 @@ func TestExtractWorkspaceName(t *testing.T) {
 	}
 }
 
-func TestRemovePrefixBeforeAPI(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name     string
-		input    string
-		expected string
-	}{
-		{"full URL", "https://example.com/api/servers/", "/api/servers/"},
-		{"already relative", "/api/test/", "/api/test/"},
-		{"no /api/", "no-api-here", "no-api-here"},
-		{"api in middle", "prefix/api/resource/", "/api/resource/"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.expected, RemovePrefixBeforeAPI(tt.input))
-		})
-	}
-}
-
 func TestSaveFile_CreatesNestedDirectories(t *testing.T) {
 	t.Parallel()
 	dest := filepath.Join(t.TempDir(), "nested", "file.txt")

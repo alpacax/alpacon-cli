@@ -19,7 +19,10 @@ const sudoMFARefusal = `{"code": "auth_mfa_required", "source": "sudo"}`
 // and answered "not completed", so a listener waiting on them never finishes.
 type sudoVerifyStub struct {
 	refusals   int32
+	issuedBody string
+	issuedAt   int32
 	verifies   atomic.Int32
+	links      atomic.Int32
 	probes     atomic.Int32
 	unexpected atomic.Int32
 }
@@ -37,11 +40,16 @@ func (s *sudoVerifyStub) listener(t *testing.T) *SudoListener {
 		HTTPClient: testutil.StubClient(func(r *http.Request) (int, string) {
 			switch r.URL.Path {
 			case "/api/sudo/grants/grant-1/verify/":
-				if s.verifies.Add(1) <= s.refusals {
+				n := s.verifies.Add(1)
+				if n == s.issuedAt {
+					return http.StatusForbidden, s.issuedBody
+				}
+				if n <= s.refusals {
 					return http.StatusForbidden, sudoMFARefusal
 				}
 				return http.StatusOK, `{}`
 			case "/api/auth0/mfa/":
+				s.links.Add(1)
 				return http.StatusOK, `{"mfa_url": "https://example.com/mfa"}`
 			case "/api/auth0/mfa/completion/":
 				s.probes.Add(1)
@@ -58,6 +66,26 @@ func (s *sudoVerifyStub) listener(t *testing.T) *SudoListener {
 	sl.pollInterval = 5 * time.Millisecond
 	sl.pollTimeout = 2 * time.Second
 	return sl
+}
+
+func TestSudoListenerIssuedStepStopsVerify(t *testing.T) {
+	const job = "5f0c6c1e-8f4a-4d7e-9a51-2b7c1d3e4f60"
+	const body = `{"code":"auth_mfa_required","reason_class":"execution_order","next_step":{"kind":"wait_for_command","command":"` + job + `","status_path":"/api/events/commands/` + job + `/"}}`
+	for _, tc := range []struct {
+		name     string
+		attempts int32
+		links    int32
+	}{{"initial verify", 1, 0}, {"during MFA wait", 2, 1}} {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := &sudoVerifyStub{refusals: 1, issuedAt: tc.attempts, issuedBody: body}
+			sl := stub.listener(t)
+			_, stderr := testutil.CaptureOutput(t, func() { sl.handleSudoMFA(grantEvent()) })
+
+			assert.Contains(t, stderr, "Next: alpacon exec logs "+job+"\r\n")
+			assert.Equal(t, tc.attempts, stub.verifies.Load())
+			assert.Equal(t, tc.links, stub.links.Load())
+		})
+	}
 }
 
 func grantEvent() sudoMFAEvent {

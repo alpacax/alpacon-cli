@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -74,6 +75,48 @@ func TestDownloadFileToPath_FetchRefusalKeepsTheHint(t *testing.T) {
 	err = downloadInBubble(t, ac)
 	require.Error(t, err)
 	assert.Empty(t, utils.RefusalHint(err))
+}
+
+func TestDownloadOutcomeRequiresWorkspaceOrigin(t *testing.T) {
+	t.Parallel()
+	const job = "5f0c6c1e-8f4a-4d7e-9a51-2b7c1d3e4f60"
+	const body = `{"code":"permission_denied","hint":"Read the status.","reason_class":"execution_order","next_step":{"kind":"wait_for_command","command":"` + job + `","status_path":"/api/events/commands/` + job + `/","rule_body":"CANARY"}}`
+	for _, tc := range []struct {
+		name, origin string
+		want         utils.NextAction
+	}{
+		{"workspace", testutil.StubBaseURL, utils.NextAction{Command: "alpacon exec logs " + job, Argv: []string{"alpacon", "exec", "logs", job}}},
+		{"external storage", "https://store.example", utils.NextAction{Description: "Read the status."}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ac := refusedBlobClient(http.StatusForbidden, body)
+			_, err := fetchFromURL(ac, tc.origin+"/blob", 1)
+			var got fetchStatusError
+			require.ErrorAs(t, err, &got)
+			assert.Equal(t, []utils.NextAction{tc.want}, utils.RefusalNextActions(err))
+			encoded, marshalErr := json.Marshal(got.ErrorFields())
+			require.NoError(t, marshalErr)
+			assert.NotContains(t, string(encoded), "CANARY")
+			if tc.origin != testutil.StubBaseURL {
+				assert.JSONEq(t, `{"code":"permission_denied","hint":"Read the status."}`, string(encoded))
+			}
+		})
+	}
+}
+
+func TestDownloadIssuedThrottleStopsTheFetch(t *testing.T) {
+	t.Parallel()
+	const job = "5f0c6c1e-8f4a-4d7e-9a51-2b7c1d3e4f60"
+	var calls atomic.Int32
+	ac := &client.AlpaconClient{BaseURL: testutil.StubBaseURL, HTTPClient: testutil.StubClient(func(_ *http.Request) (int, string) {
+		calls.Add(1)
+		return http.StatusTooManyRequests, `{"code":"api_rate_limited","reason_class":"execution_order","next_step":{"kind":"wait_for_command","command":"` + job + `","status_path":"/api/events/commands/` + job + `/"}}`
+	})}
+	_, err := fetchFromURL(ac, ac.BaseURL+"/blob", 2)
+	require.Error(t, err)
+	assert.True(t, utils.HasExecutableRefusalStep(err))
+	assert.Equal(t, int32(1), calls.Load())
 }
 
 // A 429 that outlasts the download retries still reaches the caller with its

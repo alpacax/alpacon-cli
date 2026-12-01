@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/alpacax/alpacon-cli/client"
 	"github.com/alpacax/alpacon-cli/pkg/httpclient"
 	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/stretchr/testify/assert"
@@ -40,7 +41,7 @@ func TestObjectStorageTransferErrorsOmitTheSignedQuery(t *testing.T) {
 		"connection": &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")},
 	}
 	for name, cause := range causes {
-		client := &http.Client{Transport: failingTransport{err: cause}}
+		httpClient := &http.Client{Transport: failingTransport{err: cause}}
 		match := func(t *testing.T, err error) {
 			t.Helper()
 			if name == "deadline" {
@@ -53,13 +54,13 @@ func TestObjectStorageTransferErrorsOmitTheSignedQuery(t *testing.T) {
 
 		t.Run("download fetch "+name, func(t *testing.T) {
 			t.Parallel()
-			_, err := fetchFromURLToFile(client, presignedURL, filepath.Join(t.TempDir(), "out"), 1)
+			_, err := fetchFromURLToFile(&client.AlpaconClient{HTTPClient: httpClient}, presignedURL, filepath.Join(t.TempDir(), "out"), 1)
 			assertRedacted(t, err)
 			match(t, err)
 		})
 		t.Run("upload put "+name, func(t *testing.T) {
 			t.Parallel()
-			err := uploadToS3(client, presignedURL, strings.NewReader("data"), 4)
+			err := uploadToS3(httpClient, presignedURL, strings.NewReader("data"), 4)
 			assertRedacted(t, err)
 			match(t, err)
 		})
@@ -79,7 +80,7 @@ func TestObjectStorageTransferErrorsKeepARefusedRedirectStatus(t *testing.T) {
 		transfer func(*http.Client) error
 	}{
 		{"download fetch", func(c *http.Client) error {
-			_, err := fetchFromURLToFile(c, ts.URL, filepath.Join(t.TempDir(), "out"), 1)
+			_, err := fetchFromURLToFile(&client.AlpaconClient{HTTPClient: c}, ts.URL, filepath.Join(t.TempDir(), "out"), 1)
 			return err
 		}},
 		{"upload put", func(c *http.Client) error {

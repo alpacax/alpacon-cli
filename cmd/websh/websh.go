@@ -294,7 +294,7 @@ func runWebsh(ios *utils.IOStreams, cmd *cobra.Command, args []string, newClient
 		return ios.NewParseExitError(cmd, parsed.OutputFormat, err.Error())
 	}
 	if parsed.OutputFormat != "" {
-		if err := ios.SetOutputFormat(parsed.OutputFormat); err != nil {
+		if err := ios.SetExplicitOutputFormat(parsed.OutputFormat); err != nil {
 			return utils.NewUsageExitError("%s", err)
 		}
 	}

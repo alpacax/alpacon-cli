@@ -82,7 +82,7 @@ func NewFailureExitErrorFunc(code int, failure func() Failure, table func(w io.W
 		if s.IsJSON() {
 			f := failure()
 			f.ExitCode = code
-			FprintFailureJSON(w, f)
+			s.FprintFailureJSON(w, f)
 		} else if table != nil {
 			table(w, s)
 		}
@@ -156,7 +156,7 @@ func (s *IOStreams) FprintExitError(w io.Writer, e *ExitError) {
 		case e.envelope:
 			failure = Failure{ExitCode: e.Code, Operation: e.operation, Err: e.cause, Message: failure.Message, NextActions: RefusalNextActions(refusalGuidance(e.cause, e.args))}
 		}
-		PrintJSONError(w, failure.envelope())
+		s.FprintFailureJSON(w, failure)
 		return
 	}
 	s.printCliErrorTo(w, refusalGuidance(e.cause, e.args), e.msg, e.args...)

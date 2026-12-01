@@ -29,12 +29,12 @@ type pendingApprovalJSON struct {
 func pendingApprovalNextActions(wait, retry NextAction, sessionStatus string, triggeredPause bool, extra ...NextAction) []NextAction {
 	actions := make([]NextAction, 0, 3+len(extra))
 	for _, action := range []NextAction{wait, retry} {
-		if action != (NextAction{}) {
+		if !action.isZero() {
 			actions = append(actions, action)
 		}
 	}
 	guidance := "Approve it out of band in the Alpacon console (web/Slack)."
-	if wait == (NextAction{}) {
+	if wait.isZero() {
 		guidance += " Where supported, pass --wait (or --wait-approval DURATION for a longer timeout) on the original command to block until approval."
 	}
 	if sessionStatus == "paused" {
@@ -46,6 +46,11 @@ func pendingApprovalNextActions(wait, retry NextAction, sessionStatus string, tr
 	}
 	actions = append(actions, NextAction{Description: guidance})
 	return append(actions, extra...)
+}
+
+// isZero reports whether a carries no command, description or argv.
+func (a NextAction) isZero() bool {
+	return a.Command == "" && a.Description == "" && len(a.Argv) == 0
 }
 
 // PrintPendingApproval reports an action that awaits out-of-band human approval and was not
