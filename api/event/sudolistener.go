@@ -256,9 +256,19 @@ func (sl *SudoListener) handleSudoMFA(event sudoMFAEvent) {
 }
 
 func printSudoVerificationFailure(err error) {
-	fmt.Fprintf(os.Stderr, "\r\n\033[31mSudo verification failed: %s\033[0m\r\n", err)
-	if utils.HasRefusalOutcome(err) {
+	fmt.Fprintf(os.Stderr, "\r\n\033[31mSudo verification failed: %s\033[0m\r\n", utils.SanitizeTerminalOneLine(err.Error()))
+	throttled := utils.HTTPStatusCode(err) == http.StatusTooManyRequests
+	if throttled || utils.HasRefusalOutcome(err) {
 		fmt.Fprint(os.Stderr, utils.RawTerminalHintLines(err))
+	}
+	if throttled && !utils.HasExecutableRefusalStep(err) {
+		gate, _ := utils.ParseErrorGateAndMissing(err)
+		if wait := utils.RetryAfter(err); gate == "" && wait > 0 {
+			retry := fmt.Sprintf("Retry after %ds", wait/time.Second)
+			if retry != utils.RefusalHint(err) {
+				fmt.Fprintf(os.Stderr, "Hint: %s\r\n", retry)
+			}
+		}
 	}
 }
 

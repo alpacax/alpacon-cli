@@ -128,6 +128,29 @@ func TestSudoVerifyHonorsRetryAfterWithStopStep(t *testing.T) {
 	}
 }
 
+func TestSudoInitialThrottlePrintsSafeGuidance(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("ALPACON_NO_BROWSER", "1")
+	const detail = "The verification is rate limited."
+	const hint = "Try again shortly."
+	ac := &client.AlpaconClient{
+		BaseURL: testutil.StubBaseURL,
+		HTTPClient: testutil.HandlerClient(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Retry-After", "7")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"detail":"\u001b[4m` + detail + `","hint":"` + hint + `"}`))
+		})),
+	}
+	sl := NewSudoListener(ac, "my-server", "session-1")
+	_, stderr := testutil.CaptureOutput(t, func() { sl.handleSudoMFA(grantEvent()) })
+	assert.Contains(t, stderr, detail)
+	assert.Contains(t, stderr, "Hint: "+hint+"\r\n")
+	assert.Contains(t, stderr, "Hint: Retry after 7s\r\n")
+	assert.NotContains(t, stderr, "\x1b[4m")
+	assert.NotContains(t, stderr, "Opening browser")
+}
+
 func grantEvent() sudoMFAEvent {
 	var event sudoMFAEvent
 	event.Payload.Type = "auth"

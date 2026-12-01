@@ -1082,6 +1082,34 @@ func TestRunAPI_MFAWaitStopsOnIssuedStepAndKeepsRawResponse(t *testing.T) {
 	}
 }
 
+func TestAPICommandReportsTheLastTruncatedThrottle(t *testing.T) {
+	ac, calls := mfaTestServer(t, func(n int) (int, string, string) {
+		if n == 1 {
+			return http.StatusForbidden, "application/json", `{"code":"auth_mfa_required"}`
+		}
+		return http.StatusTooManyRequests, "application/json", `{"code":"api_rate_limited"}`
+	})
+	inner := ac.HTTPClient.Transport
+	ac.HTTPClient.Transport = apiRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		resp, err := inner.RoundTrip(r)
+		if err == nil && resp.StatusCode == http.StatusTooManyRequests {
+			resp.Header.Set("Retry-After", "7")
+			resp.Body = io.NopCloser(io.MultiReader(resp.Body, iotest.ErrReader(io.ErrUnexpectedEOF)))
+		}
+		return resp, err
+	})
+	build := func(_ *utils.IOStreams) *cobra.Command {
+		return NewApiCmd(func() (*client.AlpaconClient, error) { return ac, nil })
+	}
+	synctest.Test(t, func(t *testing.T) {
+		stdout, stderr, code := cmdtest.RunJSON(build, "/x")
+		assert.Equal(t, 1, code)
+		assert.Empty(t, stdout)
+		assert.JSONEq(t, `{"ok":false,"exit_code":1,"error_code":"api_rate_limited","message":"unexpected EOF","context":{"operation":"api"},"http_status":429,"retry_after":7}`, stderr)
+	})
+	assert.Equal(t, int32(1+utils.MaxConsecutivePollFailures), calls.Load())
+}
+
 func TestAPICommandJSONReportsHTTPFailureAndPreservesTheBody(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
