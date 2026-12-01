@@ -103,6 +103,12 @@ func TestExecRefusalOutcomeGoldens(t *testing.T) {
 			jsonOutcome:  `,"next_step":` + refusalStep,
 			jsonAction:   legacyHintAction,
 		},
+		{
+			name: "invalid class", body: strings.ReplaceAll(refusalOutcomeBody, `"execution_order"`, `"Not an identifier"`),
+			tableOutcome: "Next step: wait_for_command\n",
+			jsonOutcome:  `,"next_step":` + refusalStep,
+			jsonAction:   legacyHintAction,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := execRefusalServer(t, http.StatusForbidden, tc.body)
@@ -171,6 +177,7 @@ func TestExecSubmissionRecovery(t *testing.T) {
 		{"ordinary refusal", mfaRefusal, 2, 1, 0},
 		{"issued outcome", `{"code":"auth_mfa_required","reason_class":"execution_order","next_step":` + refusalStep + `}`, 1, 0, 1},
 		{"step alone", `{"code":"auth_mfa_required","next_step":` + refusalStep + `}`, 1, 0, 1},
+		{"step with invalid class", `{"code":"auth_mfa_required","reason_class":"Not an identifier","next_step":` + refusalStep + `}`, 1, 0, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var posts, links atomic.Int32

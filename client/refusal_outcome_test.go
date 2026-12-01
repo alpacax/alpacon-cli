@@ -91,7 +91,7 @@ func TestIssuedOutcomeSurvivesEnvironmentErrorRedaction(t *testing.T) {
 
 func TestIssuedThrottleStopsRecoveryDespiteResponseReadErrors(t *testing.T) {
 	t.Parallel()
-	const body = `{"code":"api_rate_limited"` + issuedWait + `}`
+	const body = `{"next_step":` + priorStep + `}`
 	for _, tc := range []struct {
 		name, contentType, contentLength string
 	}{
@@ -111,9 +111,11 @@ func TestIssuedThrottleStopsRecoveryDespiteResponseReadErrors(t *testing.T) {
 			t.Cleanup(ts.Close)
 			_, err := newTestClient(ts.URL).SendPostRequest("/api/test/", struct{}{})
 			require.Error(t, err)
-			assert.Equal(t, "api_rate_limited", utils.StructuredErrorCode(err))
 			assert.True(t, utils.HasIssuedRefusalStep(err))
+			assert.False(t, utils.HasRefusalOutcome(err))
+			assert.False(t, utils.HasExecutableRefusalStep(err))
 			assert.False(t, utils.IsUnprocessedRequestError(utils.MarkSubmission(err)))
+			assertRefusalFields(t, err, `null`)
 		})
 	}
 }

@@ -70,32 +70,32 @@ func DecodeErrorObject(body []byte) (map[string]any, bool) {
 	return fields, true
 }
 
-// ParseRefusalOutcome reads the outcome of a coded workspace refusal.
+// ParseRefusalOutcome reads a workspace refusal. A validated wait handle stops
+// submission recovery even when the response lacks a usable code or reason.
 func ParseRefusalOutcome(fields map[string]any, status int) RefusalOutcome {
 	if !IsRefusalStatus(status) {
 		return RefusalOutcome{}
 	}
-	code, _ := fields["code"].(string)
-	reason, _ := fields["reason_class"].(string)
-	step, _ := fields["next_step"].(map[string]any)
-	if !IsServerErrorCode(code) {
-		return RefusalOutcome{}
-	}
 	var outcome RefusalOutcome
-	if refusalIdentifier.MatchString(reason) {
-		outcome.reasonClass = reason
-	}
+	step, _ := fields["next_step"].(map[string]any)
 	kind, _ := step["kind"].(string)
-	if !refusalIdentifier.MatchString(kind) {
-		return outcome
-	}
-	outcome.kind = kind
 	if kind == waitForCommand {
 		id, _ := step["command"].(string)
 		path, _ := step["status_path"].(string)
 		if refusalCommandID.MatchString(id) && path == commandStatusPath(id) {
 			outcome.commandID = id
 		}
+	}
+	code, _ := fields["code"].(string)
+	if !IsServerErrorCode(code) {
+		return outcome
+	}
+	reason, _ := fields["reason_class"].(string)
+	if refusalIdentifier.MatchString(reason) {
+		outcome.reasonClass = reason
+	}
+	if refusalIdentifier.MatchString(kind) {
+		outcome.kind = kind
 	}
 	return outcome
 }
@@ -118,7 +118,10 @@ func HasIssuedRefusalStep(err error) bool {
 }
 
 // HasRefusalOutcome reports whether the refusal has a displayable reason or step.
-func HasRefusalOutcome(err error) bool { return refusalOutcome(err) != (RefusalOutcome{}) }
+func HasRefusalOutcome(err error) bool {
+	outcome := refusalOutcome(err)
+	return outcome.reasonClass != "" || outcome.kind != ""
+}
 
 // HasExecutableRefusalStep reports whether the refusal supplies a supported, complete action.
 func HasExecutableRefusalStep(err error) bool { return refusalOutcome(err).executable() }

@@ -58,7 +58,7 @@ func TestIssuedRefusalStopsSubmissionRecovery(t *testing.T) {
 			result := HandleCommonErrors(MarkSubmission(fmt.Errorf("submit: %w", err)), "my-server", ErrorHandlerCallbacks{
 				OnMFARequired:        func(string) error { t.Error("unexpected MFA step-up"); return nil },
 				OnUsernameRequired:   func() error { t.Error("unexpected username prompt"); return nil },
-				OnWorkSessionRefused: func(string, error) (bool, error) { t.Error("unexpected WorkSession offer"); return false, nil },
+				OnWorkSessionRefused: func(string, error) (bool, error) { t.Error("unexpected WorkSession offer"); return true, nil },
 				RetryOperation:       func() error { t.Error("unexpected resubmission"); return nil },
 			})
 			require.ErrorIs(t, result, err)
@@ -96,9 +96,17 @@ func TestIssuedRefusalEndsMFAWriteRetry(t *testing.T) {
 }
 
 func outcomeTestError(code string, status int) *issuedRefusalError {
+	const commandID = "5f0c6c1e-8f4a-4d7e-9a51-2b7c1d3e4f60"
 	return &issuedRefusalError{
-		outcome: RefusalOutcome{reasonClass: "execution_order", kind: waitForCommand, commandID: "5f0c6c1e-8f4a-4d7e-9a51-2b7c1d3e4f60"},
-		code:    code,
-		status:  status,
+		outcome: ParseRefusalOutcome(map[string]any{
+			"code": code,
+			"next_step": map[string]any{
+				"kind":        "wait_for_command",
+				"command":     commandID,
+				"status_path": "/api/events/commands/" + commandID + "/",
+			},
+		}, status),
+		code:   code,
+		status: status,
 	}
 }
