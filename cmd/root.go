@@ -80,6 +80,9 @@ kubeconfig context kubectl uses.
 
 See 'alpacon work-session --help' for session lifecycle and error codes.`,
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+			if cmd.Flags().Changed("output") {
+				return ios.SetExplicitOutputFormat(output)
+			}
 			return ios.SetOutputFormat(output)
 		},
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {

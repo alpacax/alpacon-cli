@@ -1,9 +1,13 @@
 package cmd
 
 import (
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/alpacax/alpacon-cli/pkg/cmdtest"
@@ -21,13 +25,13 @@ const (
 	refusalOutcomeBody  = `{"code":"rbac_permission_required","gate":"role","missing":"role","hint":"` + refusalHint + `","reason_class":"execution_order","next_step":{"kind":"wait_for_command","command":"` + refusalCommandID + `","status_path":"/api/events/commands/` + refusalCommandID + `/"}}`
 	refusalHeadline     = "failed to submit command on 'my-server': permission denied by the role gate (HTTP 403, code: rbac_permission_required): missing role"
 	bareRefusalHeadline = "failed to submit command on 'my-server': permission denied: you do not have the required privileges for this action"
+	refusalDetail       = "/api/events/commands/" + refusalCommandID + "/"
+	refusalStep         = `{"kind":"wait_for_command","command":"` + refusalCommandID + `","status_path":"` + refusalDetail + `"}`
+	legacyHintAction    = `{"description":"` + refusalHint + `"}`
+	explicitStatusRead  = `{"command":"alpacon --output json exec logs ` + refusalCommandID + `","argv":["alpacon","--output","json","exec","logs","` + refusalCommandID + `"]}`
 )
 
 func TestExecRefusalOutputGoldens(t *testing.T) {
-	legacyTable, err := os.ReadFile("testdata/refusal-outcome-original-cli.stderr")
-	require.NoError(t, err)
-	legacyJSON, err := os.ReadFile("testdata/refusal-outcome-original-cli.json")
-	require.NoError(t, err)
 	for _, tc := range []struct {
 		name, body, table, json string
 	}{
@@ -41,17 +45,16 @@ func TestExecRefusalOutputGoldens(t *testing.T) {
 			table: "Error: " + bareRefusalHeadline + "\nFor issues, check the latest version or report on https://github.com/alpacax/alpacon-cli/issues\n",
 			json:  `{"ok":false,"exit_code":1,"error_code":"http_403","message":"` + bareRefusalHeadline + `","command":"exec","context":{"operation":"exec"},"http_status":403}`,
 		},
-		{name: "new shape on the original reader", body: refusalOutcomeBody, table: string(legacyTable), json: string(legacyJSON)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := execRefusalServer(t, http.StatusForbidden, tc.body)
 			args := []string{"exec", "--detach", "my-server", "id"}
-			stdout, stderr, code := runRefusalCommand(t, server, args...)
+			stdout, stderr, code := runRefusalCommand(t, server.URL, args...)
 			assert.Equal(t, utils.ExitCodeGeneralError, code)
 			assert.Empty(t, stdout)
 			assert.Equal(t, tc.table, stderr)
 
-			stdout, stderr, code = runRefusalCommand(t, server, append([]string{"--output", "json"}, args...)...)
+			stdout, stderr, code = runRefusalCommand(t, server.URL, append([]string{"--output", "json"}, args...)...)
 			assert.Equal(t, utils.ExitCodeGeneralError, code)
 			assert.Empty(t, stdout)
 			assert.Equal(t, 1, strings.Count(stderr, "\n"))
@@ -62,18 +65,169 @@ func TestExecRefusalOutputGoldens(t *testing.T) {
 	}
 }
 
+func TestExecRefusalOutcomeGoldens(t *testing.T) {
+	legacyTable, err := os.ReadFile("testdata/refusal-outcome-original-cli.stderr")
+	require.NoError(t, err)
+	legacyJSON, err := os.ReadFile("testdata/refusal-outcome-original-cli.json")
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name, body, tableOutcome, jsonOutcome, jsonAction, jsonGolden string
+	}{
+		{
+			name: "issued step", body: strings.Replace(refusalOutcomeBody, `"kind":"wait_for_command"`, `"kind":"wait_for_command","rule_body":"CANARY"`, 1),
+			tableOutcome: "Reason: execution_order\nNext: alpacon exec logs " + refusalCommandID + "\n",
+			jsonGolden:   strings.Replace(string(legacyJSON), legacyHintAction, explicitStatusRead, 1),
+		},
+		{
+			name: "unknown class", body: strings.ReplaceAll(refusalOutcomeBody, "execution_order", "future_order"),
+			tableOutcome: "Reason: future_order\nNext: alpacon exec logs " + refusalCommandID + "\n",
+			jsonOutcome:  `,"reason_class":"future_order","next_step":` + refusalStep,
+			jsonAction:   explicitStatusRead,
+		},
+		{
+			name: "unknown step", body: strings.TrimSuffix(refusalOldBody, "}") + `,"reason_class":"future_order","next_step":{"kind":"use_file_exec","rule_body":"CANARY"}}`,
+			tableOutcome: "Reason: future_order\nNext step: use_file_exec\n",
+			jsonOutcome:  `,"reason_class":"future_order","next_step":{"kind":"use_file_exec"}`,
+			jsonAction:   legacyHintAction,
+		},
+		{
+			name: "missing step", body: strings.TrimSuffix(refusalOldBody, "}") + `,"reason_class":"execution_order"}`,
+			tableOutcome: "Reason: execution_order\n",
+			jsonOutcome:  `,"reason_class":"execution_order"`,
+			jsonAction:   legacyHintAction,
+		},
+		{
+			name: "missing class", body: strings.ReplaceAll(refusalOutcomeBody, `"reason_class":"execution_order",`, ""),
+			tableOutcome: "Next step: wait_for_command\n",
+			jsonOutcome:  `,"next_step":` + refusalStep,
+			jsonAction:   legacyHintAction,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := execRefusalServer(t, http.StatusForbidden, tc.body)
+			stdout, stderr, code := runRefusalCommand(t, server.URL, "exec", "--detach", "my-server", "id")
+			assert.Equal(t, utils.ExitCodeGeneralError, code)
+			assert.Empty(t, stdout)
+			assert.Equal(t, string(legacyTable)+tc.tableOutcome, stderr)
+
+			stdout, stderr, code = runRefusalCommand(t, server.URL, "exec", "--output=json", "--detach", "my-server", "id")
+			assert.Equal(t, utils.ExitCodeGeneralError, code)
+			assert.Empty(t, stdout)
+			assert.Equal(t, 1, strings.Count(stderr, "\n"))
+			assert.True(t, strings.HasSuffix(stderr, "\n"), "stderr must end in a newline: %q", stderr)
+			wantJSON := tc.jsonGolden
+			if wantJSON == "" {
+				wantJSON = `{"ok":false,"exit_code":1,"error_code":"rbac_permission_required","message":"` + refusalHeadline + `","command":"exec","context":{"operation":"exec"},"http_status":403,"server":{"gate":"role","hint":"` + refusalHint + `","missing":"role"` + tc.jsonOutcome + `},"next_actions":[` + tc.jsonAction + `]}`
+			}
+			assert.JSONEq(t, wantJSON, stderr)
+			assert.NotContains(t, stdout+stderr, "CANARY")
+			assert.Equal(t, 2, server.Hits("POST /api/events/commands/"))
+		})
+	}
+}
+
+func TestIssuedWaitNeverResubmits(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "deploy.sh")
+	require.NoError(t, os.WriteFile(script, []byte("#!/bin/sh\nid\n"), 0o600))
+	for _, tc := range []struct {
+		name string
+		args []string
+		code int
+		body string
+	}{
+		{name: "waiting exec", args: []string{"exec", "--wait-approval", "1s", "my-server", "id"}, code: 1, body: refusalOutcomeBody},
+		{name: "file execution", args: []string{"exec", "--detach", "--file", "/opt/deploy.sh", "--file-from", script, "my-server"}, code: 1, body: refusalOutcomeBody},
+		{name: "Websh command mode", args: []string{"websh", "my-server", "id"}, code: 1, body: refusalOutcomeBody},
+		{name: "work session gate", args: []string{"exec", "--detach", "my-server", "id"}, code: 3, body: strings.Replace(refusalOutcomeBody, "rbac_permission_required", "work_session_required", 1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := execRefusalServer(t, http.StatusForbidden, tc.body)
+			stdout, stderr, code := runRefusalCommand(t, server.URL, append([]string{"--output", "json"}, tc.args...)...)
+			assert.Equal(t, tc.code, code, stderr)
+			assert.Empty(t, stdout)
+			var env struct {
+				NextActions []utils.NextAction `json:"next_actions"`
+			}
+			lastLine := strings.TrimSuffix(stderr, "\n")
+			if i := strings.LastIndexByte(lastLine, '\n'); i >= 0 {
+				lastLine = lastLine[i+1:]
+			}
+			require.NoError(t, json.Unmarshal([]byte(lastLine), &env), stderr)
+			require.Len(t, env.NextActions, 1)
+			assert.Equal(t, []string{"alpacon", "--output", "json", "exec", "logs", refusalCommandID}, env.NextActions[0].Argv)
+			assert.Equal(t, 1, server.Hits("POST /api/events/commands/"))
+		})
+	}
+}
+
+func TestExecLogsFollowsIssuedPredecessor(t *testing.T) {
+	var submits, reads atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/servers/servers/":
+			_, _ = w.Write([]byte(`{"count":1,"results":[{"id":"550e8400-e29b-41d4-a716-446655440000","name":"my-server"}]}`))
+		case "POST /api/events/commands/":
+			submits.Add(1)
+			assert.Equal(t, "Bearer access-token", r.Header.Get("Authorization"))
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(refusalOutcomeBody))
+		case "GET " + refusalDetail:
+			assert.Equal(t, "Bearer access-token", r.Header.Get("Authorization"))
+			if reads.Add(1) == 2 {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			_, _ = w.Write([]byte(`{"id":"` + refusalCommandID + `","status":"running"}`))
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}))
+	t.Cleanup(server.Close)
+	_, stderr, exit := runRefusalCommand(t, server.URL, "--output", "json", "exec", "--detach", "my-server", "id")
+	require.Equal(t, 1, exit)
+	assert.Zero(t, reads.Load())
+	var failure struct {
+		NextActions []utils.NextAction `json:"next_actions"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(stderr), &failure))
+	require.Len(t, failure.NextActions, 1)
+	argv := failure.NextActions[0].Argv
+	require.NotEmpty(t, argv)
+	assert.Equal(t, "alpacon", argv[0])
+	for _, wantExit := range []struct {
+		name string
+		code int
+	}{{"running", 0}, {"denied status read", 1}, {"later explicit status read", 0}} {
+		t.Run(wantExit.name, func(t *testing.T) {
+			stdout, stderr, code := runRefusalCommand(t, server.URL, argv[1:]...)
+			assert.Equal(t, wantExit.code, code, stderr)
+			if wantExit.code == 0 {
+				assert.Contains(t, stdout, `"status": "running"`)
+			} else {
+				assert.Empty(t, stdout)
+				assert.Contains(t, stderr, `"http_status":403`)
+			}
+		})
+	}
+	assert.Equal(t, int32(3), reads.Load())
+	assert.Equal(t, int32(1), submits.Load())
+}
+
 func execRefusalServer(t *testing.T, status int, body string) *cmdtest.Fake {
 	t.Helper()
 	return cmdtest.Server(t, map[string]cmdtest.Reply{
 		"GET /api/servers/servers/":  {Status: http.StatusOK, Body: `{"count":1,"results":[{"id":"550e8400-e29b-41d4-a716-446655440000","name":"my-server"}]}`},
 		"POST /api/events/commands/": {Status: status, Body: body},
+		"POST /api/events/sessions/": {Status: http.StatusForbidden},
 	})
 }
 
-func runRefusalCommand(t *testing.T, server *cmdtest.Fake, args ...string) (string, string, int) {
+func runRefusalCommand(t *testing.T, serverURL string, args ...string) (string, string, int) {
 	t.Helper()
 	return runHelperProcess(t, "TestRefusalHelperProcess", refusalHelperMarker, args,
-		refusalWorkspaceURL+"="+server.URL, homeEnvVar()+"="+t.TempDir(), "NO_COLOR=1", "ALPACON_OUTPUT=")
+		refusalWorkspaceURL+"="+serverURL, homeEnvVar()+"="+t.TempDir(), "NO_COLOR=1", "ALPACON_OUTPUT=")
 }
 
 func TestRefusalHelperProcess(t *testing.T) {

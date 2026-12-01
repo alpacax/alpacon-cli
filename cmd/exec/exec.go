@@ -267,7 +267,7 @@ This is client guidance; personal-token enforcement depends on the server versio
 				return ios.NewParseExitError(cmd, parsed.OutputFormat, parsed.Err)
 			}
 			if parsed.OutputFormat != "" {
-				if err := ios.SetOutputFormat(parsed.OutputFormat); err != nil {
+				if err := ios.SetExplicitOutputFormat(parsed.OutputFormat); err != nil {
 					return utils.NewUsageExitError("%s", err)
 				}
 			}

@@ -30,7 +30,7 @@ type pendingApprovalJSON struct {
 // then any extra actions the surface has. A zero-value retry is skipped.
 func pendingApprovalNextActions(retry NextAction, sessionStatus string, triggeredPause bool, extra ...NextAction) []NextAction {
 	actions := make([]NextAction, 0, 2+len(extra))
-	if retry != (NextAction{}) {
+	if retry.Command != "" || retry.Description != "" || len(retry.Argv) > 0 {
 		actions = append(actions, retry)
 	}
 	guidance := "Approve it out of band in the Alpacon console (web/Slack). Where supported, pass --wait (or --wait-approval DURATION for a longer timeout) on the original command to block until approval."

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/alpacax/alpacon-cli/client"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -32,7 +33,7 @@ func TestFetchFromURLLimited(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			data, err := fetchFromURLLimited(ts.Client(), ts.URL, tt.limit, 1)
+			data, err := fetchFromURLLimited(&client.AlpaconClient{HTTPClient: ts.Client()}, ts.URL, tt.limit, 1)
 			require.NoError(t, err)
 			assert.Len(t, data, tt.want)
 		})
