@@ -21,6 +21,9 @@ func newAuthorityCreateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra
 	`,
 		Example: `alpacon authority create`,
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
+			if err := ios.AgentInputError(""); err != nil {
+				return err
+			}
 
 			alpaconClient, err := newClient()
 			if err != nil {

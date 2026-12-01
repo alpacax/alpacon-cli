@@ -162,6 +162,13 @@ func (s *IOStreams) Info(msg string, args ...any) {
 	_, _ = fmt.Fprintf(s.ErrOut, "%s: %s\n", s.Blue("Info"), cliMessage(msg, args...))
 }
 
+// Progress reports intermediate activity to a human caller.
+func (s *IOStreams) Progress(msg string, args ...any) {
+	if !s.AgentMode() {
+		s.Info(msg, args...)
+	}
+}
+
 // CliWarning handles all warning messages in the CLI.
 //
 // A warning can land while a Spinner is animating stderr (SaveStreamAtomic

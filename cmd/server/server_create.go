@@ -56,8 +56,19 @@ func newServerCreateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Co
 	alpacon server create -m ansible -p windows -t prod-token --json
 	`,
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
-			if refusal := flagRefusal(cmd, utils.IsInteractiveShell()); refusal != "" {
+			if refusal := flagRefusal(cmd, !ios.AgentMode() && utils.IsInteractiveShell()); refusal != "" {
 				return utils.NewUsageExitError("%s", refusal)
+			}
+
+			if !cmd.Flags().Changed("platform") {
+				if err := ios.AgentInputError("--platform"); err != nil {
+					return err
+				}
+			}
+			if !cmd.Flags().Changed("token") && !cmd.Flags().Changed("new-token") {
+				if err := ios.AgentInputError("--token or --new-token"); err != nil {
+					return err
+				}
 			}
 
 			alpaconClient, err := newClient()
@@ -136,7 +147,7 @@ func resolveMethod(ios *utils.IOStreams, cmd *cobra.Command) (string, error) {
 		}
 		return method, nil
 	}
-	if !utils.IsInteractiveShell() {
+	if ios.AgentMode() || !utils.IsInteractiveShell() {
 		return "token-install", nil
 	}
 	return selectMethod(ios)

@@ -509,6 +509,9 @@ func HandleUsernameRequired(ac *client.AlpaconClient) (*SetUsernameResponse, err
 // once stopped reports true, the prompt asks no more and sends nothing, and
 // the next line read, an empty one included, ends it.
 func HandleUsernameRequiredUnless(ac *client.AlpaconClient, stopped func() bool) (*SetUsernameResponse, error) {
+	if utils.Stdio.AgentMode() {
+		return nil, utils.MarkUsageError(errors.New("username is not set for your account; run 'alpacon username set NAME'"))
+	}
 	if !utils.IsInteractiveShell() {
 		return nil, errors.New("username is not set for your account; run 'alpacon username set <name>' to set it (lowercase letters, digits, '-', '_'; must start with a letter)")
 	}

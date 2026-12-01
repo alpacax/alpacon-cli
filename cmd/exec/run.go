@@ -473,7 +473,7 @@ func runWithPresenceStepUp(ios *utils.IOStreams, ac *client.AlpaconClient, serve
 		return err
 	}
 
-	if !utils.IsInteractiveShell() {
+	if ios.AgentMode() || !utils.IsInteractiveShell() {
 		printPresenceStepUpLink(ios, ac, serverName)
 		return err
 	}

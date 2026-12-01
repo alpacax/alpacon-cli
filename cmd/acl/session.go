@@ -39,6 +39,9 @@ var (
 func openLedger(ios *utils.IOStreams) (*ledgerSession, error) {
 	session, err := newLedgerSession(ios)
 	if err != nil {
+		if exitErr, ok := errors.AsType[*utils.ExitError](err); ok {
+			return nil, exitErr
+		}
 		return nil, utils.NewExitError("%s", sentence(upperFirst(err.Error())))
 	}
 	return session, nil
@@ -83,6 +86,9 @@ func newLedgerSessionWithCheck(ios *utils.IOStreams, check func(*ledgerSession) 
 
 	token, cached := cfg.SignerToken(now(), target)
 	if !cached {
+		if err := ios.AgentInputError(""); err != nil {
+			return nil, err
+		}
 		token, err = authorizeSigner(ios, cfg, envInfo, target)
 		if err != nil {
 			return nil, err

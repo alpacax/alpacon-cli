@@ -25,6 +25,9 @@ func newUserCreateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Comm
 	alpacon user create
 	`,
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
+			if err := ios.AgentInputError(""); err != nil {
+				return err
+			}
 
 			isSaaS, err := config.IsSaaS()
 			if err != nil {

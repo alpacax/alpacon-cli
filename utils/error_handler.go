@@ -60,7 +60,7 @@ func handleSubmissionError(err error, serverName string, callbacks ErrorHandlerC
 
 	switch code {
 	case AuthMFARequired:
-		if callbacks.OnMFARequired == nil {
+		if Stdio.AgentMode() || callbacks.OnMFARequired == nil {
 			return err
 		}
 

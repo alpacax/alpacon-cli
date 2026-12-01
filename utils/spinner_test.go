@@ -160,3 +160,41 @@ func TestSpinner_RestartAndStopRaceOnTheSameSpinner(t *testing.T) {
 		assert.Equal(t, int32(0), activeSpinners.Load(), "every Start that armed the line break is paired with a Stop")
 	})
 }
+
+func TestAgentOutputSuppressesProgressAndColor(t *testing.T) {
+	t.Parallel()
+	ios, _, stderr := TestIOStreams()
+	ios.ColorEnabled = true
+	ios.SetOutputDefaults("json", true)
+	require.NoError(t, ios.ResolveOutput("", false))
+
+	ios.Progress("waiting")
+	ios.Warning("actionable warning")
+
+	assert.Equal(t, "Warning: actionable warning\n", stderr.String())
+
+	require.NoError(t, ios.ResolveOutput("table", true))
+	stderr.Reset()
+	ios.Progress("waiting again")
+	assert.Contains(t, stderr.String(), "\x1b[")
+	assert.Contains(t, stderr.String(), "waiting again")
+}
+
+func TestAgentOutputSuppressesStaticSpinnerLine(t *testing.T) {
+	original := *Stdio
+	originalFormat := OutputFormat
+	t.Cleanup(func() {
+		*Stdio = original
+		OutputFormat = originalFormat
+	})
+	Stdio.SetOutputDefaults("json", true)
+	require.NoError(t, Stdio.ResolveOutput("", false))
+
+	stderr := captureStderr(t, func() {
+		spinner := NewSpinner("Waiting...")
+		spinner.Start()
+		spinner.Stop()
+	})
+
+	assert.Empty(t, stderr)
+}

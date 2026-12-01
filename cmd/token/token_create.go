@@ -30,6 +30,9 @@ func newTokenCreateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Com
 			var err error
 
 			if name == "" {
+				if err := ios.AgentInputError("--name (and optionally --expiration-in-days and --scopes)"); err != nil {
+					return err
+				}
 				if tokenRequest, err = promptForToken(ios); err != nil {
 					return err
 				}

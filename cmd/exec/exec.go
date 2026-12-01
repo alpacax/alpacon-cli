@@ -258,18 +258,14 @@ This is client guidance; personal-token enforcement depends on the server versio
 		DisableFlagParsing: true,
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
 			parsed := ParseRemoteExecArgs(ios, args)
-
+			if err := ios.ResolveOutput(parsed.OutputFormat, parsed.OutputGiven); err != nil && !parsed.OutputMissing {
+				return utils.NewUsageExitError("%s", err)
+			}
 			if parsed.ShowHelp {
-				_ = ios.SetOutputFormat(parsed.OutputFormat) // help prints whatever the format, as under Cobra
 				return cmd.Help()
 			}
 			if parsed.Err != "" {
-				return ios.NewParseExitError(cmd, parsed.OutputFormat, parsed.Err)
-			}
-			if parsed.OutputFormat != "" {
-				if err := ios.SetOutputFormat(parsed.OutputFormat); err != nil {
-					return utils.NewUsageExitError("%s", err)
-				}
+				return ios.NewParseExitError(cmd, "", parsed.Err)
 			}
 
 			if parsed.Server == "" {

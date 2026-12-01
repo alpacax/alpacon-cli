@@ -64,6 +64,8 @@ type RemoteExecArgs struct {
 	Groupname     string
 	WorkSessionID string
 	OutputFormat  string
+	OutputGiven   bool
+	OutputMissing bool
 	Server        string
 	Command       string
 	// What this command is for. Sent on submission, so the assessor judges
@@ -116,8 +118,9 @@ func ParseRemoteExecArgs(ios *utils.IOStreams, args []string) RemoteExecArgs {
 		waitApproval                                             time.Duration
 	)
 	env := map[string]string{}
+	var outputGiven bool
 	fail := func(msg string) RemoteExecArgs {
-		return RemoteExecArgs{Err: msg, OutputFormat: outputFormat}
+		return RemoteExecArgs{Err: msg, WorkSessionID: workSessionID, OutputFormat: outputFormat, OutputGiven: outputGiven}
 	}
 
 	for ; i < len(args); i++ {
@@ -146,10 +149,10 @@ func ParseRemoteExecArgs(ios *utils.IOStreams, args []string) RemoteExecArgs {
 
 		switch {
 		case arg == "-h" || arg == "--help":
-			if later := helpOutputFormat(args[i+1:]); later != "" {
-				outputFormat = later
+			if later, given := helpOutputFormat(args[i+1:]); given {
+				outputFormat, outputGiven = later, true
 			}
-			return RemoteExecArgs{ShowHelp: true, OutputFormat: outputFormat}
+			return RemoteExecArgs{ShowHelp: true, OutputFormat: outputFormat, OutputGiven: outputGiven}
 		case matchShortOrLongFlag(arg, "-u", "--username"):
 			var errMsg string
 			username, i, errMsg = extractFlagValue(args, i, "-u")
@@ -192,12 +195,11 @@ func ParseRemoteExecArgs(ios *utils.IOStreams, args []string) RemoteExecArgs {
 		case arg == "--output" || strings.HasPrefix(arg, "--output="):
 			value, next, errMsg := extractFlagValue(args, i, "--output")
 			if errMsg != "" {
-				return fail(errMsg) // a value read earlier still sets the refusal's format
+				parsed := fail(errMsg)
+				parsed.OutputMissing = true
+				return parsed
 			}
-			outputFormat, i = value, next
-			if outputFormat == "" {
-				return fail("--output requires a value (table|json)")
-			}
+			outputFormat, outputGiven, i = value, true, next
 		case arg == "--env" || strings.HasPrefix(arg, "--env="):
 			envArgs = append(envArgs, arg) // read once the line is known not to ask for help
 		case arg == "--file" || strings.HasPrefix(arg, "--file="):
@@ -282,6 +284,9 @@ func ParseRemoteExecArgs(ios *utils.IOStreams, args []string) RemoteExecArgs {
 	}
 
 	for _, arg := range envArgs {
+		if ios == nil {
+			break
+		}
 		if errMsg := ParseEnvArg(ios, arg, env); errMsg != "" {
 			return fail(errMsg)
 		}
@@ -339,6 +344,7 @@ func ParseRemoteExecArgs(ios *utils.IOStreams, args []string) RemoteExecArgs {
 		Groupname:       groupname,
 		WorkSessionID:   workSessionID,
 		OutputFormat:    outputFormat,
+		OutputGiven:     outputGiven,
 		Server:          server,
 		Purpose:         purpose,
 		Env:             env,
@@ -366,15 +372,14 @@ func ParseRemoteExecArgs(ios *utils.IOStreams, args []string) RemoteExecArgs {
 
 // helpOutputFormat is the last --output value among the flags after --help, valid or not; it stops where
 // the remote command line starts.
-func helpOutputFormat(args []string) string {
-	var format string
+func helpOutputFormat(args []string) (format string, given bool) {
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg == "--" || !strings.HasPrefix(arg, "-") {
 			break
 		}
 		if value, ok := strings.CutPrefix(arg, "--output="); ok {
-			format = value
+			format, given = value, true
 			continue
 		}
 		if !slices.Contains(valueFlags, arg) {
@@ -382,10 +387,10 @@ func helpOutputFormat(args []string) string {
 		}
 		i++
 		if arg == "--output" && i < len(args) {
-			format = args[i]
+			format, given = args[i], true
 		}
 	}
-	return format
+	return format, given
 }
 
 // ParseEnvArg parses a --env token into env. A bare KEY reads the shell value,

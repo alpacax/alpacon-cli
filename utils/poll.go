@@ -77,7 +77,7 @@ func (b *ThrottleBudget) ShouldWarn() bool {
 // the same line. CliWarning steps off a running spinner's line itself, so the caller need not stop
 // one first.
 func (b *ThrottleBudget) WarnThrottled(delay time.Duration) {
-	if b.ShouldWarn() {
+	if b.ShouldWarn() && !Stdio.AgentMode() {
 		CliWarning("rate limited by the server, retrying in %s", delay)
 	}
 }

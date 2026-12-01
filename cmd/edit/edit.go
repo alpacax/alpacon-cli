@@ -87,6 +87,11 @@ redirections, or '&&' will not work.`,
 			if err != nil {
 				return utils.NewUsageExitError("%s", err)
 			}
+			if strings.TrimSpace(editorFlag) == "" {
+				if err := ios.AgentInputError("--editor"); err != nil {
+					return err
+				}
+			}
 
 			authMethod := config.ResolveAuthMethod()
 
@@ -100,6 +105,9 @@ redirections, or '&&' will not work.`,
 			}
 
 			deps := realEditDeps(alpaconClient, groupname, sel)
+			if ios.AgentMode() {
+				deps.confirmLarge = func(int64) bool { return false }
+			}
 			result, err := runEdit(ios, editOptions{
 				Target: target,
 				Editor: editorFlag,
@@ -117,7 +125,7 @@ redirections, or '&&' will not work.`,
 				if errors.As(err, &rejected) {
 					return utils.NewEnvelopeExitErrorWithCode(rejected.ExitCode(), "edit", err, "Failed to edit '%s:%s': %s", target.Server, target.RemotePath, rejected)
 				}
-				if refusedForWantOfForce(err, utils.IsInteractiveShell()) {
+				if refusedForWantOfForce(err, !ios.AgentMode() && utils.IsInteractiveShell()) {
 					err = utils.MarkUsageError(err)
 				}
 				return utils.NewExitError("Failed to edit '%s:%s': %s", target.Server, target.RemotePath, err)

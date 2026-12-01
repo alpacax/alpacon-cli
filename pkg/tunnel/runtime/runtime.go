@@ -308,14 +308,14 @@ func (r *Runtime) handleTCPConnection(tcpConn net.Conn) {
 	}
 
 	if r.verbose {
-		utils.CliInfo("Connection opened: %s", tcpConn.RemoteAddr())
+		utils.Stdio.Progress("Connection opened: %s", tcpConn.RemoteAddr())
 	}
 
 	if relay(tcpConn, stream, halfCloseTimeout) {
 		utils.CliWarning("Closed a half-closed tunnel connection after %v: %s", halfCloseTimeout, tcpConn.RemoteAddr())
 	}
 	if r.verbose {
-		utils.CliInfo("Connection closed: %s", tcpConn.RemoteAddr())
+		utils.Stdio.Progress("Connection closed: %s", tcpConn.RemoteAddr())
 	}
 }
 

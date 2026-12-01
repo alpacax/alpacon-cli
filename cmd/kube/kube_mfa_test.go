@@ -100,6 +100,7 @@ type mfaRun struct {
 // whether stderr is a terminal a person reads.
 type mfaMode struct {
 	interactive, json, stderrTerminal bool
+	agent                             bool
 }
 
 var (
@@ -114,6 +115,9 @@ var (
 func runKubeMFACmd(ac *client.AlpaconClient, mode mfaMode, args ...string) *mfaRun {
 	run := &mfaRun{}
 	build := func(ios *utils.IOStreams) *cobra.Command {
+		if mode.agent {
+			ios.SetOutputDefaults("", true)
+		}
 		return newKubeMFACmdWith(func() (*client.AlpaconClient, error) { return ac, nil }, ios, kubeMFAOptions{
 			interactive:    func() bool { return mode.interactive },
 			stderrTerminal: func() bool { return mode.stderrTerminal },
@@ -290,6 +294,7 @@ Next:
 		{name: "no_terminal", mode: scriptJSON},
 		// A person at the terminal would not see a link written to a redirected stderr.
 		{name: "stderr_redirected", mode: ttyJSONPiped},
+		{name: "detected_agent_on_terminal", mode: mfaMode{interactive: true, json: true, stderrTerminal: true, agent: true}},
 	}
 	for _, tt := range jsonTests {
 		t.Run("json_"+tt.name, func(t *testing.T) {

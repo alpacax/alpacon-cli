@@ -20,6 +20,7 @@ import (
 
 // errHelpRequested signals that -h/--help was seen during parsing.
 var errHelpRequested = errors.New("help requested")
+var errOutputMissingValue = errors.New("--output requires a value (table|json)")
 
 var selectWorkSession = worksession.Select
 var createWebshSession = websh.CreateWebshSession
@@ -33,6 +34,7 @@ type WebshArgs struct {
 	ReadOnly      bool
 	WorkSessionID string
 	OutputFormat  string
+	OutputGiven   bool
 	Env           map[string]string
 }
 
@@ -52,8 +54,8 @@ func ParseWebshArgs(ios *utils.IOStreams, args []string) (WebshArgs, error) {
 		case args[i] == "-s" || args[i] == "--share":
 			res.Share = true
 		case args[i] == "-h" || args[i] == "--help":
-			if later := helpOutputFormat(args[i+1:]); later != "" {
-				res.OutputFormat = later
+			if later, given := helpOutputFormat(args[i+1:]); given {
+				res.OutputFormat, res.OutputGiven = later, true
 			}
 			return res, errHelpRequested
 		case isFlag(args[i], "-u", "--username"):
@@ -103,10 +105,10 @@ func ParseWebshArgs(ios *utils.IOStreams, args []string) (WebshArgs, error) {
 			i = newI
 		case args[i] == "--output" || strings.HasPrefix(args[i], "--output="):
 			val, newI := extractValue(args, i)
-			if val == "" {
-				return res, errors.New("--output requires a value (table|json)")
+			if newI == i && args[i] == "--output" {
+				return res, errOutputMissingValue
 			}
-			res.OutputFormat = val
+			res.OutputFormat, res.OutputGiven = val, true
 			i = newI
 		case strings.HasPrefix(args[i], "-"):
 			return res, fmt.Errorf("unknown flag: %s", args[i])
@@ -115,6 +117,9 @@ func ParseWebshArgs(ios *utils.IOStreams, args []string) (WebshArgs, error) {
 		}
 	}
 	for _, arg := range envArgs {
+		if ios == nil {
+			break
+		}
 		if errMsg := execCmd.ParseEnvArg(ios, arg, res.Env); errMsg != "" {
 			return res, errors.New(errMsg)
 		}
@@ -122,15 +127,22 @@ func ParseWebshArgs(ios *utils.IOStreams, args []string) (WebshArgs, error) {
 	return res, nil
 }
 
+// OutputIn reads the local output flag without expanding environment arguments.
+func OutputIn(args []string) (format string, given, missing bool) {
+	parsed, err := ParseWebshArgs(nil, args)
+	return parsed.OutputFormat, parsed.OutputGiven, errors.Is(err, errOutputMissingValue)
+}
+
 // helpOutputFormat is the last --output value among the flags after --help, valid or not; it stops at the
 // server name, since ParseWebshArgs hands every word after it to the remote command.
-func helpOutputFormat(args []string) string {
-	var format string
+func helpOutputFormat(args []string) (format string, given bool) {
 	for i := 0; i < len(args); i++ {
 		switch {
+		case args[i] == "--":
+			return format, given
 		case isFlag(args[i], "--output"):
-			if value, newI := extractValue(args, i); value != "" {
-				format, i = value, newI
+			if value, newI := extractValue(args, i); newI != i || args[i] != "--output" {
+				format, given, i = value, true, newI
 			}
 		case isFlag(args[i], "-u", "--username", "-g", "--groupname", "--work-session"):
 			_, i = extractValue(args, i)
@@ -143,10 +155,10 @@ func helpOutputFormat(args []string) string {
 		case isFlag(args[i], "--read-only", "--env"):
 		case args[i] == "-s" || args[i] == "--share" || args[i] == "-h" || args[i] == "--help":
 		case !strings.HasPrefix(args[i], "-"):
-			return format
+			return format, given
 		}
 	}
-	return format
+	return format, given
 }
 
 // buildRemoteExecArgs assembles the shared-runner args for websh command mode.
@@ -285,18 +297,15 @@ Note: All flags must be placed before the server name.
 }
 
 func runWebsh(ios *utils.IOStreams, cmd *cobra.Command, args []string, newClient clientFactory) error {
-	parsed, err := ParseWebshArgs(ios, args)
-	if errors.Is(err, errHelpRequested) {
-		_ = ios.SetOutputFormat(parsed.OutputFormat) // help prints whatever the format, as under Cobra
+	parsed, parseErr := ParseWebshArgs(ios, args)
+	if err := ios.ResolveOutput(parsed.OutputFormat, parsed.OutputGiven); err != nil && !errors.Is(parseErr, errOutputMissingValue) {
+		return utils.NewUsageExitError("%s", err)
+	}
+	if errors.Is(parseErr, errHelpRequested) {
 		return cmd.Help()
 	}
-	if err != nil {
-		return ios.NewParseExitError(cmd, parsed.OutputFormat, err.Error())
-	}
-	if parsed.OutputFormat != "" {
-		if err := ios.SetOutputFormat(parsed.OutputFormat); err != nil {
-			return utils.NewUsageExitError("%s", err)
-		}
+	if parseErr != nil {
+		return ios.NewParseExitError(cmd, "", parseErr.Error())
 	}
 
 	username := parsed.Username
@@ -434,6 +443,9 @@ func runInBackground(start func() (stop func()), grace time.Duration) func() {
 // setupSudoListener starts the sudo MFA listener for the given websh session.
 // Returns nil when it cannot connect.
 func setupSudoListener(ios *utils.IOStreams, ac *client.AlpaconClient, serverName, sessionID string) *event.SudoListener {
+	if ios.AgentMode() {
+		return nil
+	}
 	listener := event.NewSudoListener(ac, serverName, sessionID)
 	listener.Start()
 

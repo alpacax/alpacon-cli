@@ -37,6 +37,7 @@ import (
 	"github.com/alpacax/alpacon-cli/cmd/worksession"
 	"github.com/alpacax/alpacon-cli/cmd/workspace"
 	"github.com/alpacax/alpacon-cli/config"
+	"github.com/alpacax/alpacon-cli/pkg/aiagent"
 	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/spf13/cobra"
 )
@@ -70,9 +71,17 @@ Quick start (for humans and AI agents):
   3. alpacon exec <SERVER> -- <COMMAND>     # run work inside the session
   4. alpacon work-session complete <SESSION_ID>  # finish the session when done
 
-AI agents add --requester-type agent to step 2 and drop --use and websh, which an
-agent session refuses; step 3 then names the session before the server:
-  alpacon exec --work-session <SESSION_ID> <SERVER> -- <COMMAND>
+AI agents can start with:
+  ALPACON_OUTPUT=json alpacon server ls
+  ALPACON_OUTPUT=json alpacon work-session create --requester-type agent \
+    --purpose "<what you're doing>" --scope command --server <SERVER> --expires-in 1h
+On exit 0, read work_session_id from the JSON result and pass it to exec:
+  ALPACON_OUTPUT=json alpacon exec --work-session <SESSION_ID> <SERVER> -- <COMMAND>
+On exit 4, follow next_actions and wait for approval before running exec.
+
+Detected agents default to JSON without color, progress, or prompts.
+Use --output table or ALPACON_OUTPUT=table to restore the human interface.
+See 'alpacon help output' for the full precedence and output contract.
 
 For a Kubernetes cluster, 'alpacon kube login <CLUSTER>' finds or creates a
 session that targets the cluster (scopes kube, kube_exec) and writes the
@@ -80,22 +89,31 @@ kubeconfig context kubectl uses.
 
 See 'alpacon work-session --help' for session lifecycle and error codes.`,
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
-			return ios.SetOutputFormat(output)
+			if cmd.DisableFlagParsing {
+				return nil
+			}
+			return ios.ResolveOutput(output, cmd.Flags().Changed("output"))
 		},
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
 			if showVersion {
 				return runVersion(ios)
+			}
+			if ios.AgentMode() {
+				return cmd.Help()
 			}
 			utils.ShowLogo(buildWelcomeLines())
 			return nil
 		}),
 	}
 	// A local, not utils.OutputFormat: binding the global would write its default each time a tree is built.
-	root.PersistentFlags().StringVar(&output, "output", utils.OutputFormatTable, "Output format: table or json")
+	root.PersistentFlags().StringVar(&output, "output", utils.OutputFormatTable, "Output format (table or json). Defaults to ALPACON_OUTPUT, then json for detected agents, otherwise table.")
 	root.Flags().BoolVarP(&showVersion, "version", "v", false, versionCmd.Short)
 	defaultHelp := root.HelpFunc()
 	root.SetHelpFunc(func(cmd *cobra.Command, args []string) {
-		if ios.IsJSON() || output == utils.OutputFormatJSON { // exec and websh parse --output into ios themselves
+		if flag := root.PersistentFlags().Lookup("output"); flag.Changed && !cmd.DisableFlagParsing {
+			_ = ios.ResolveOutput(output, true)
+		}
+		if ios.IsJSON() {
 			cmd.SetOut(cmd.ErrOrStderr())
 		}
 		defaultHelp(cmd, args)
@@ -141,35 +159,93 @@ See 'alpacon work-session --help' for session lifecycle and error codes.`,
 
 func Execute() {
 	utils.LocalSignalConsoleOrigin = localSignalConsoleOrigin
-	root := newRootCmd(client.NewAlpaconAPIClient, utils.Stdio)
-	kube.ApplySurfaceGate(root, utils.Stdio, kubernetesSurfaceEnabled())
-	root.InitDefaultCompletionCmd()
-	rejectUnknownSubcommands(root)
-	utils.MarkHookErrors(root)
-	keepWithOwnParser(root, os.Args[1:])
-	utils.CommandName = commandName(root, os.Args[1:])
-	cmd, err := root.ExecuteC()
-	exitErr, isExitErr := errors.AsType[*utils.ExitError](err)
-	switch {
-	case err == nil:
+	ios := utils.Stdio
+	root := newRootCmd(client.NewAlpaconAPIClient, ios)
+	args := os.Args[1:]
+	cmd, err := executeInvocation(root, ios, args, os.Getenv, aiagent.FromEnvironment().Detected(), kubernetesSurfaceEnabled, func(cmd *cobra.Command) {
+		utils.CommandName = commandName(root, cmd)
+	})
+	if err == nil {
 		utils.WaitForTokenRefreshes()
 		return
-	case isExitErr: // a converted command's failure, printed after its deferred calls ran
-		utils.PrintExitError(exitErr)
-		utils.Exit(exitErr.Code)
-	case !utils.IsHookError(err):
-		format, _, _ := utils.OutputFormatIn(cmd, os.Args[1:])
-		utils.CliParseErrorWithExit(cmd, format, err.Error())
-	case utils.IsUsageError(err):
-		utils.CliUsageErrorWithExit("%s", err)
-	default:
-		utils.CliErrorWithExit("While executing the command: %s", err)
 	}
+	exitErr := ios.CommandExitError(cmd, args, err)
+	utils.PrintExitError(exitErr)
+	utils.Exit(exitErr.Code)
 }
 
-func commandName(root *cobra.Command, args []string) string {
-	cmd, _, err := root.Find(args)
-	if err != nil || cmd == root {
+func executeInvocation(root *cobra.Command, ios *utils.IOStreams, args []string, getenv func(string) string, detected bool, surfaceEnabled func() bool, onCommand func(*cobra.Command)) (*cobra.Command, error) {
+	root.InitDefaultCompletionCmd()
+	root.InitDefaultHelpCmd()
+	keepWithOwnParser(root, args)
+	original, remaining, _ := root.Find(args)
+
+	ios.SetOutputDefaults(getenv("ALPACON_OUTPUT"), detected)
+	format, given, missing := invocationOutput(original, remaining)
+	formatErr := ios.ResolveOutput(format, given)
+
+	kube.ApplySurfaceGate(root, ios, surfaceEnabled())
+	rejectUnknownSubcommands(root)
+	restore := utils.MarkHookErrors(root)
+	defer restore()
+	cmd, _, findErr := root.Find(args)
+	if onCommand != nil && findErr == nil {
+		onCommand(cmd)
+	}
+	root.SetArgs(append([]string{}, args...))
+	if formatErr == nil || missing || cmd.DisableFlagParsing {
+		return root.ExecuteC()
+	}
+
+	failure := utils.NewUsageExitError("%s", formatErr)
+	if !given {
+		return cmd, failure
+	}
+	// Keep a Cobra diagnostic when parsing stopped before --output, and
+	// block help from rendering before PersistentPreRunE can validate it.
+	defaultHelp := root.HelpFunc()
+	root.SetHelpFunc(func(*cobra.Command, []string) {})
+	defer root.SetHelpFunc(defaultHelp)
+	if failed, parseErr := root.ExecuteC(); parseErr != nil {
+		return failed, parseErr
+	}
+	return cmd, failure
+}
+
+func invocationOutput(cmd *cobra.Command, args []string) (format string, given, missing bool) {
+	// Cobra adds these commands in ExecuteC. The shell's query words are
+	// completion data and can contain an incomplete output flag.
+	if !cmd.HasParent() {
+		for i := 0; i < len(args); i++ {
+			arg := args[i]
+			if arg == "--" {
+				break
+			}
+			if arg == cobra.ShellCompRequestCmd || arg == cobra.ShellCompNoDescRequestCmd {
+				return utils.OutputFormatIn(cmd, args[:i])
+			}
+			if !strings.HasPrefix(arg, "-") {
+				break
+			}
+			if arg == "--output" {
+				i++
+			}
+		}
+	}
+	if cmd.DisableFlagParsing {
+		switch cmd.Name() {
+		case "exec":
+			parsed := exec.ParseRemoteExecArgs(nil, args)
+			return parsed.OutputFormat, parsed.OutputGiven, parsed.OutputMissing
+		case "websh":
+			return websh.OutputIn(args)
+		}
+	}
+	return utils.OutputFormatIn(cmd, args)
+}
+
+func commandName(root, cmd *cobra.Command) string {
+	if cmd == root {
 		return ""
 	}
 	return strings.TrimPrefix(cmd.CommandPath(), root.Name()+" ")

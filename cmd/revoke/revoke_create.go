@@ -32,16 +32,25 @@ func newRevokeCreateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Co
 
 			var err error
 			if certificate == "" {
+				if err := ios.AgentInputError("--certificate"); err != nil {
+					return err
+				}
 				if certificate, err = utils.ReadRequiredInput("Certificate ID: "); err != nil {
 					return err
 				}
 			}
 			if !cmd.Flags().Changed("reason") {
+				if err := ios.AgentInputError("--reason"); err != nil {
+					return err
+				}
 				if reason, err = utils.ReadRequiredIntInput("Reason code (0=Unspecified, 1=Key Compromise, 2=CA Compromise, 3=Affiliation Changed, 4=Superseded, 5=Cessation Of Operation): "); err != nil {
 					return err
 				}
 			}
-			if requestedReason == "" {
+			if requestedReason == "" && (!ios.AgentMode() || !cmd.Flags().Changed("requested-reason")) {
+				if err := ios.AgentInputError("--requested-reason"); err != nil {
+					return err
+				}
 				if requestedReason, err = utils.ReadInput("Requested reason (description, optional): "); err != nil {
 					return err
 				}

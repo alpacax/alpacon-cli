@@ -953,7 +953,9 @@ func pendingApprovalFromDetails(cmdID api.PathID, details EventDetails) *Pending
 }
 
 func runCommandFallbackWithin(ac *client.AlpaconClient, cmdID api.PathID, out io.Writer, timeout, tick time.Duration, waitApproval bool, cause error) error {
-	utils.CliWarning("real-time output unavailable (%v); falling back to polling", cause)
+	if !utils.Stdio.AgentMode() {
+		utils.CliWarning("real-time output unavailable (%v); falling back to polling", cause)
+	}
 	details, err := pollCommandExecution(ac, cmdID, timeout, tick, waitApproval, pollSeams{})
 	if err != nil {
 		var timedOut *ClientTimeoutError

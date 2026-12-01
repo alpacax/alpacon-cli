@@ -227,14 +227,14 @@ func executeTunnel(ios *utils.IOStreams, ac *client.AlpaconClient, flags tunnelF
 	sigChan, stop := tunnelSignals()
 	defer stop()
 
-	ios.Info("Tunnel ready: %s -> %s", runtime.LocalAddress(), runtime.RemoteAddress())
-	ios.Info("Waiting for connections... (Ctrl+C to exit)")
+	ios.Progress("Tunnel ready: %s -> %s", runtime.LocalAddress(), runtime.RemoteAddress())
+	ios.Progress("Waiting for connections... (Ctrl+C to exit)")
 
 	userRequestedShutdown := false
 	select {
 	case <-sigChan:
 		userRequestedShutdown = true
-		ios.Info("Shutting down tunnel...")
+		ios.Progress("Shutting down tunnel...")
 		runtime.Close(nil)
 		<-runtime.Done()
 	case <-runtime.Done():
@@ -246,6 +246,6 @@ func executeTunnel(ios *utils.IOStreams, ac *client.AlpaconClient, flags tunnelF
 		}
 	}
 
-	ios.Info("Tunnel closed")
+	ios.Progress("Tunnel closed")
 	return nil
 }

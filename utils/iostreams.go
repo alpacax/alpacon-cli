@@ -2,6 +2,7 @@ package utils
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"os"
 
@@ -11,9 +12,11 @@ import (
 // IOStreams is where a command writes: data to Out, messages to ErrOut, in the --output format
 // it holds. Commands take one through their constructor so a test can hand in buffers.
 type IOStreams struct {
-	Out    io.Writer
-	ErrOut io.Writer
-	format *string
+	Out           io.Writer
+	ErrOut        io.Writer
+	format        *string
+	outputEnv     string
+	agentDetected bool
 	// ColorEnabled gates ANSI codes; it follows ErrOut, where colored messages go, so a pipe
 	// or a redirected log carries none, and NO_COLOR turns it off.
 	ColorEnabled bool
@@ -51,6 +54,37 @@ func (s *IOStreams) OutputFormat() string { return *s.format }
 // IsJSON reports whether these streams print --output json.
 func (s *IOStreams) IsJSON() bool { return *s.format == OutputFormatJSON }
 
+// AgentMode reports whether the CLI identified an agent and JSON is effective.
+func (s *IOStreams) AgentMode() bool { return s.agentDetected && s.IsJSON() }
+
+// SetOutputDefaults records the invocation's environment and caller before parsing.
+func (s *IOStreams) SetOutputDefaults(value string, agentDetected bool) {
+	s.outputEnv, s.agentDetected = value, agentDetected
+	if agentDetected {
+		*s.format = OutputFormatJSON
+	} else {
+		*s.format = OutputFormatTable
+	}
+}
+
+// ResolveOutput applies the highest valid input and returns a usage error if the winning input is invalid.
+func (s *IOStreams) ResolveOutput(value string, given bool) error {
+	if given && validOutputFormat(value) {
+		return s.SetOutputFormat(value)
+	}
+	if s.outputEnv != "" {
+		if validOutputFormat(s.outputEnv) {
+			*s.format = s.outputEnv
+		} else if !given {
+			return MarkUsageError(fmt.Errorf("invalid ALPACON_OUTPUT value %q (expected %q or %q)", s.outputEnv, OutputFormatTable, OutputFormatJSON))
+		}
+	}
+	if given {
+		return invalidOutputFormat(value)
+	}
+	return nil
+}
+
 // OutIsTerminal reports whether Out writes to a terminal.
 func (s *IOStreams) OutIsTerminal() bool {
 	_, ok := s.Out.(stdoutWriter)
@@ -59,11 +93,15 @@ func (s *IOStreams) OutIsTerminal() bool {
 
 // SetOutputFormat applies an --output value, refusing anything but table or json as a usage error.
 func (s *IOStreams) SetOutputFormat(value string) error {
-	if value != OutputFormatTable && value != OutputFormatJSON {
+	if !validOutputFormat(value) {
 		return invalidOutputFormat(value)
 	}
 	*s.format = value
 	return nil
+}
+
+func validOutputFormat(value string) bool {
+	return value == OutputFormatTable || value == OutputFormatJSON
 }
 
 // stdoutWriter writes to os.Stdout as the process has it at each write, so a test that swaps
