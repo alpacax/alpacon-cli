@@ -109,15 +109,16 @@ func runWait(ios *utils.IOStreams, cmd *cobra.Command, newClient func() (*client
 		return utils.NewUsageEnvelopeExitError(opWait, "--timeout must be positive.")
 	}
 
+	opts, err := resolveWaitOptions(eventapi.EventType(eventType), until, failFast, timeout)
+	if err != nil {
+		return utils.NewUsageEnvelopeExitError(opWait, "%s.", strip(err.Error()))
+	}
+
 	alpaconClient, err := newClient()
 	if err != nil {
 		return utils.NewEnvelopeExitError(opWait, err, "Connection to Alpacon API failed: %s. Consider re-logging.", err)
 	}
-
-	opts, err := resolveWaitOptions(alpaconClient, eventapi.EventType(eventType), target, until, failFast, timeout)
-	if err != nil {
-		return utils.NewUsageEnvelopeExitError(opWait, "%s.", strip(err.Error()))
-	}
+	opts = attachCatchUp(alpaconClient, eventapi.EventType(eventType), target, opts)
 
 	waiter := eventapi.NewWaiter(alpaconClient, eventapi.EventType(eventType), target, opts)
 

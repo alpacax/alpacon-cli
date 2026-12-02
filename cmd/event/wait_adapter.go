@@ -67,7 +67,7 @@ func sameUUID(a, b string) bool {
 	return strings.EqualFold(strings.ReplaceAll(a, "-", ""), strings.ReplaceAll(b, "-", ""))
 }
 
-func resolveWaitOptions(ac *client.AlpaconClient, eventType eventapi.EventType, targetID string, until []string, failFast bool, timeout time.Duration) (eventapi.WaitOptions, error) {
+func resolveWaitOptions(eventType eventapi.EventType, until []string, failFast bool, timeout time.Duration) (eventapi.WaitOptions, error) {
 	adapter, registered := waitAdapters[eventType]
 	if failFast && len(adapter.fail) == 0 {
 		return eventapi.WaitOptions{}, fmt.Errorf("--fail-fast needs a type with built-in failure sub types, and %s has none", eventType)
@@ -86,13 +86,16 @@ func resolveWaitOptions(ac *client.AlpaconClient, eventType eventapi.EventType, 
 		return eventapi.WaitOptions{}, fmt.Errorf("--until is required for %s: this CLI has no built-in end condition for it", eventType)
 	}
 
-	// Kept even when --until overrides the condition: the subscribe/publish race is
-	// independent of which sub types the caller cares about.
-	if registered && adapter.catchUp != nil && targetID != "" {
+	return opts, nil
+}
+
+// attachCatchUp gives opts the type's catch-up read, whatever --until says, since the
+// subscribe/publish race does not depend on which sub types the caller waits for.
+func attachCatchUp(ac *client.AlpaconClient, eventType eventapi.EventType, targetID string, opts eventapi.WaitOptions) eventapi.WaitOptions {
+	if adapter, registered := waitAdapters[eventType]; registered && adapter.catchUp != nil && targetID != "" {
 		opts.CatchUp = adapter.catchUp(ac, targetID)
 	}
-
-	return opts, nil
+	return opts
 }
 
 func catchUpRecovers(eventType eventapi.EventType, opts eventapi.WaitOptions) bool {

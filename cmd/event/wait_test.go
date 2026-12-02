@@ -69,7 +69,6 @@ func TestWaitAndWatch_RefuseWhatTheyCannotRun(t *testing.T) {
 		args       []string
 		wantCode   int
 		wantLine   string
-		connects   bool // the client factory succeeds
 		wantClient bool
 	}{
 		{name: "wait invalid target", command: opWait, args: []string{"--type", "command", "--target", "../x"}, wantCode: utils.ExitCodeUsageError, wantLine: "invalid target ID"},
@@ -78,7 +77,8 @@ func TestWaitAndWatch_RefuseWhatTheyCannotRun(t *testing.T) {
 		{name: "watch without a type", command: opWatch, wantCode: utils.ExitCodeUsageError, wantLine: "--type is required."},
 		{name: "wait with a blank until", command: opWait, args: []string{"--type", "work_session", "--until", " , "}, wantCode: utils.ExitCodeUsageError, wantLine: "--until needs at least one sub type."},
 		{name: "wait with a zero timeout", command: opWait, args: []string{"--type", "work_session", "--timeout", "0s"}, wantCode: utils.ExitCodeUsageError, wantLine: "--timeout must be positive."},
-		{name: "wait for an unknown type without until", command: opWait, args: []string{"--type", "notification"}, wantCode: utils.ExitCodeUsageError, wantLine: "--until is required for notification", connects: true, wantClient: true},
+		{name: "wait for an unknown type without until", command: opWait, args: []string{"--type", "notification"}, wantCode: utils.ExitCodeUsageError, wantLine: "--until is required for notification"},
+		{name: "wait fail-fast on a type with no failure set", command: opWait, args: []string{"--type", "notification", "--until", "created", "--fail-fast"}, wantCode: utils.ExitCodeUsageError, wantLine: "--fail-fast needs a type with built-in failure sub types"},
 		{name: "wait without a client", command: opWait, args: []string{"--type", "work_session"}, wantCode: utils.ExitCodeGeneralError, wantLine: "Connection to Alpacon API failed: no client. Consider re-logging.", wantClient: true},
 		{name: "watch without a client", command: opWatch, args: []string{"--type", "work_session"}, wantCode: utils.ExitCodeGeneralError, wantLine: "Connection to Alpacon API failed: no client. Consider re-logging.", wantClient: true},
 	}
@@ -88,9 +88,6 @@ func TestWaitAndWatch_RefuseWhatTheyCannotRun(t *testing.T) {
 			clientCalled := false
 			newClient := func() (*client.AlpaconClient, error) {
 				clientCalled = true
-				if tc.connects {
-					return &client.AlpaconClient{}, nil
-				}
 				return nil, errors.New("no client")
 			}
 			cmd := newCommands[tc.command](newClient, utils.Stdio)
@@ -325,6 +322,21 @@ func TestRunWait_CatchUpMatchesATargetTheServerSpellsDifferently(t *testing.T) {
 	}
 }
 
+func TestRunWait_TimeoutOnATransitionTheCatchUpCannotReadPointsAtTheSourceFirst(t *testing.T) {
+	t.Parallel()
+	const sessionID = "550e8400-e29b-41d4-a716-446655440000"
+	ts := newSessionDetailServer(t, sessionID, `{"id":"`+sessionID+`","status":"paused"}`, nil, nil)
+	newClient := func() (*client.AlpaconClient, error) {
+		return &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}, nil
+	}
+
+	_, stderr, code := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command { return newWaitCommand(newClient, ios) },
+		"--type", "work_session", "--target", sessionID, "--until", "resumed", "--timeout", "1s")
+
+	assert.Equal(t, utils.ExitCodePendingApproval, code)
+	assert.Contains(t, stderr, "check its source for one first; then run the same command again to wait for later events")
+}
+
 func TestRunWait_TimeoutWithoutCatchUpPointsAtTheSourceFirst(t *testing.T) {
 	t.Parallel()
 	ts := newEventServer(t, http.StatusCreated, `{}`)
@@ -351,19 +363,4 @@ func TestRunWait_FailFastEndsAnUntilActivatedWaitOnARejectedSession(t *testing.T
 		"--type", "work_session", "--target", sessionID, "--until", "activated", "--fail-fast", "--timeout", "30s")
 
 	assert.Equal(t, utils.ExitCodeNotApproved, code)
-}
-
-func TestRunWait_TimeoutOnATransitionTheCatchUpCannotReadPointsAtTheSourceFirst(t *testing.T) {
-	t.Parallel()
-	const sessionID = "550e8400-e29b-41d4-a716-446655440000"
-	ts := newSessionDetailServer(t, sessionID, `{"id":"`+sessionID+`","status":"paused"}`, nil, nil)
-	newClient := func() (*client.AlpaconClient, error) {
-		return &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}, nil
-	}
-
-	_, stderr, code := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command { return newWaitCommand(newClient, ios) },
-		"--type", "work_session", "--target", sessionID, "--until", "resumed", "--timeout", "1s")
-
-	assert.Equal(t, utils.ExitCodePendingApproval, code)
-	assert.Contains(t, stderr, "check its source for one first; then run the same command again to wait for later events")
 }

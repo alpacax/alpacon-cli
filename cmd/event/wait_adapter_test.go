@@ -36,22 +36,35 @@ func TestWorkSessionStatusSubType(t *testing.T) {
 
 func TestResolveWaitOptions_RegisteredTypeGetsItsDefaults(t *testing.T) {
 	t.Parallel()
-	opts, err := resolveWaitOptions(nil, "work_session", "ws-uuid", nil, false, time.Minute)
+	opts, err := resolveWaitOptions("work_session", nil, false, time.Minute)
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"approved", "activated"}, opts.OK)
 	assert.ElementsMatch(t, []string{"rejected", "expired", "revoked", "cancelled", "completed"}, opts.Fail)
-	assert.NotNil(t, opts.CatchUp, "a registered type with a target must get catch-up")
 	assert.Equal(t, time.Minute, opts.Timeout)
 }
 
-func TestResolveWaitOptions_NoTargetMeansNoCatchUp(t *testing.T) {
+func TestAttachCatchUp_OnlyARegisteredTypeWithATarget(t *testing.T) {
 	t.Parallel()
-	// Catch-up reads one resource by id; without a target there is nothing to read.
-	opts, err := resolveWaitOptions(nil, "work_session", "", nil, false, time.Minute)
+	tests := []struct {
+		name      string
+		eventType eventapi.EventType
+		target    string
+		want      bool
+	}{
+		{"registered type with a target", "work_session", "ws-uuid", true},
+		{"no target leaves nothing to read", "work_session", "", false},
+		{"unregistered type has no read", "notification", "ws-uuid", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	require.NoError(t, err)
-	assert.Nil(t, opts.CatchUp)
+			opts := attachCatchUp(nil, tt.eventType, tt.target, eventapi.WaitOptions{})
+
+			assert.Equal(t, tt.want, opts.CatchUp != nil)
+		})
+	}
 }
 
 func TestResolveWaitOptions_FailFastKeepsTheFailureSetBesideUntil(t *testing.T) {
@@ -70,25 +83,23 @@ func TestResolveWaitOptions_FailFastKeepsTheFailureSetBesideUntil(t *testing.T) 
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			opts, err := resolveWaitOptions(nil, "work_session", "ws-uuid", tt.until, tt.failFast, time.Minute)
+			opts, err := resolveWaitOptions("work_session", tt.until, tt.failFast, time.Minute)
 
 			require.NoError(t, err)
 			assert.Equal(t, tt.until, opts.OK)
 			assert.ElementsMatch(t, tt.wantFail, opts.Fail)
-			assert.NotNil(t, opts.CatchUp, "overriding the end condition does not remove the race fix")
 		})
 	}
 }
 
 func TestResolveWaitOptions_UnregisteredTypeNeedsUntil(t *testing.T) {
 	t.Parallel()
-	opts, err := resolveWaitOptions(nil, "notification", "", []string{"created"}, false, time.Minute)
+	opts, err := resolveWaitOptions("notification", []string{"created"}, false, time.Minute)
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"created"}, opts.OK)
-	assert.Nil(t, opts.CatchUp)
 
-	_, err = resolveWaitOptions(nil, "notification", "", nil, false, time.Minute)
+	_, err = resolveWaitOptions("notification", nil, false, time.Minute)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "--until is required")
@@ -98,7 +109,7 @@ func TestResolveWaitOptions_OptionsAreEventAPITyped(t *testing.T) {
 	t.Parallel()
 	// Guards the seam: cmd owns the domain knowledge, api/event stays type-ignorant.
 	var opts eventapi.WaitOptions
-	opts, err := resolveWaitOptions(nil, "work_session", "ws-uuid", nil, false, time.Minute)
+	opts, err := resolveWaitOptions("work_session", nil, false, time.Minute)
 	require.NoError(t, err)
 	assert.NotEmpty(t, opts.OK)
 }
@@ -106,7 +117,7 @@ func TestResolveWaitOptions_OptionsAreEventAPITyped(t *testing.T) {
 func TestResolveWaitOptions_FailFastNeedsABuiltInFailureSet(t *testing.T) {
 	t.Parallel()
 
-	_, err := resolveWaitOptions(nil, "notification", "", []string{"created"}, true, time.Minute)
+	_, err := resolveWaitOptions("notification", []string{"created"}, true, time.Minute)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "--fail-fast needs a type with built-in failure sub types")
@@ -128,8 +139,9 @@ func TestCatchUpRecovers_OnlySubTypesTheCurrentStateCanShow(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			opts, err := resolveWaitOptions(nil, "work_session", tt.target, tt.until, false, time.Minute)
+			opts, err := resolveWaitOptions("work_session", tt.until, false, time.Minute)
 			require.NoError(t, err)
+			opts = attachCatchUp(nil, "work_session", tt.target, opts)
 
 			got := catchUpRecovers("work_session", opts)
 
