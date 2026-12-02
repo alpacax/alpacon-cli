@@ -252,6 +252,10 @@ func TestWorkSessionCreate_PendingFollowUpMatchesRequesterType(t *testing.T) {
 						Command:     "alpacon event wait --type work_session --target ses-x --until activated,resumed --fail-fast --timeout 10m",
 						Description: "block until the session is active: exit 0 active, 6 not approved, 4 not active before the timeout (run it again)",
 					}, envelope.NextActions[0])
+					assert.Contains(t, envelope.NextActions, utils.NextAction{
+						Command:     "alpacon work-session describe ses-x",
+						Description: "check the session's status here when the wait exits 1, as it does for a token that cannot subscribe to events",
+					})
 					assert.Equal(t, utils.NextAction{
 						Command:     "alpacon work-session update ses-x --server <server,...>",
 						Description: "add servers to this session; include every server to keep (--server replaces the whole list); an added server may need approval",

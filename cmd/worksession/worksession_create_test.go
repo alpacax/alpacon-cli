@@ -1012,6 +1012,7 @@ func TestWorkSessionCreateUseOnAPendingSessionReportsPendingApproval(t *testing.
 				"alpacon event wait --type work_session --target ses-x --until activated,resumed --fail-fast --timeout 10m",
 				"alpacon work-session use ses-x",
 				"",
+				"alpacon work-session describe ses-x",
 				"alpacon work-session update ses-x --server <server,...>",
 			}, commands)
 		})
@@ -1326,6 +1327,7 @@ func TestCreateFollowUps_QuoteTheSessionIDOrDropTheCommand(t *testing.T) {
 				afterApprovalAction("user", tt.id, ""),
 				afterApprovalAction("agent", tt.id, ""),
 				KubeLoginAction("my-cluster", tt.id),
+				describeAction(tt.id),
 			}, createUpdateNextActions("", session)...)
 
 			for _, action := range actions {

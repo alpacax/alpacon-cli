@@ -73,8 +73,9 @@ purpose demand.
 Without --wait or --wait-approval, create returns once the session exists and
 prints its ID, so a caller can report the ID before blocking; wait on that
 session later with 'alpacon event wait --type work_session --target SESSION_ID
---until activated,resumed --fail-fast'. Running create again with --wait would
-file a second session.
+--until activated,resumed --fail-fast', or check it with 'alpacon work-session
+describe SESSION_ID' when the token cannot subscribe to events. Running create
+again with --wait would file a second session.
 
 --sudo pre-declares sudo command patterns, so a caller with no terminal (e.g. an
 AI agent running 'exec') can run matching sudo commands in the approved session
@@ -323,7 +324,7 @@ CLUSTER' create the session itself.`,
 				}
 			case useDecisionNeedsApproval:
 				if !shouldWait {
-					return pendingExitError(ios, session, eventWaitAction(session.ID), afterApproval, fmt.Sprintf("--use requires the session to be active, and work session %s is pending. A human must approve it in the Alpacon console (web).", session.ID), createUpdateNextActions(clusterName, session)...)
+					return pendingExitError(ios, session, eventWaitAction(session.ID), afterApproval, fmt.Sprintf("--use requires the session to be active, and work session %s is pending. A human must approve it in the Alpacon console (web).", session.ID), pendingFollowUps(clusterName, session)...)
 				}
 			case useDecisionSettled:
 				if !shouldWait {
@@ -339,7 +340,7 @@ CLUSTER' create the session itself.`,
 			if !shouldWait {
 				// Pending is not success, so a machine consumer can branch on the exit code.
 				if session.Status == wsapi.StatusPending {
-					return pendingExitError(ios, session, eventWaitAction(session.ID), afterApproval, fmt.Sprintf("Approval required—work session %s is pending. A human must approve it in the Alpacon console (web).", session.ID), createUpdateNextActions(clusterName, session)...)
+					return pendingExitError(ios, session, eventWaitAction(session.ID), afterApproval, fmt.Sprintf("Approval required—work session %s is pending. A human must approve it in the Alpacon console (web).", session.ID), pendingFollowUps(clusterName, session)...)
 				}
 				if ios.IsJSON() {
 					return printWorkSessionMutationJSON(ios, newWorkSessionMutationOutput(opCreate, createSuccessMessage(session), session, nil))
@@ -352,7 +353,7 @@ CLUSTER' create the session itself.`,
 			// Phase 2: poll. With --use we wait for active; otherwise approved is enough.
 			finalSession, err := waitForApproval(context.Background(), ios, ac, session.ID, useAfterCreate, ApprovalPollInterval, waitTimeout, approvalSignaled)
 			if err != nil {
-				return WaitExitError(ios, opCreate, session, eventWaitAction(session.ID), afterApproval, err, createUpdateNextActions(clusterName, session)...)
+				return WaitExitError(ios, opCreate, session, eventWaitAction(session.ID), afterApproval, err, pendingFollowUps(clusterName, session)...)
 			}
 
 			if !useAfterCreate {
@@ -721,6 +722,21 @@ func KubeLoginAction(clusterName, id string) utils.NextAction {
 		Command:     fmt.Sprintf("alpacon kube login %s --work-session %s", clusterName, quoted),
 		Description: "once the session is active",
 	}
+}
+
+// pendingFollowUps is what a pending create offers after the wait: describe, for a token the event
+// channel refuses, then the update that adds servers.
+func pendingFollowUps(clusterName string, session *wsapi.WorkSession) []utils.NextAction {
+	return append([]utils.NextAction{describeAction(session.ID)}, createUpdateNextActions(clusterName, session)...)
+}
+
+func describeAction(id string) utils.NextAction {
+	const description = "check the session's status here when the wait exits 1, as it does for a token that cannot subscribe to events"
+	quoted, ok := ShellWord(id)
+	if !ok {
+		return utils.NextAction{Description: "with alpacon work-session describe and this session's ID, " + description}
+	}
+	return utils.NextAction{Command: "alpacon work-session describe " + quoted, Description: description}
 }
 
 func createUpdateNextActions(clusterName string, session *wsapi.WorkSession) []utils.NextAction {
