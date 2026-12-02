@@ -38,11 +38,11 @@ func newFakeRunRuntime() *fakeRunRuntime {
 }
 
 func (f *fakeRunRuntime) LocalAddress() string {
-	return "127.0.0.1:0"
+	return "127.0.0.1:49152"
 }
 
 func (f *fakeRunRuntime) RemoteAddress() string {
-	return "server:0"
+	return "my-server:443"
 }
 
 func (f *fakeRunRuntime) CheckReady() error {

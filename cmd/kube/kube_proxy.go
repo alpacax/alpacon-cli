@@ -105,11 +105,12 @@ func runKubeProxy(ios *utils.IOStreams, clusterName string, flags kubeProxyFlagV
 	if want := localProxyURL(port); proxyURL != want {
 		ios.Warning("Context %q does not send kubectl through this proxy. Run 'alpacon kube config %s --proxy-port %d' to point it here.", contextName, clusterName, port)
 	}
-	ios.Progress("Kube proxy for %s listening on 127.0.0.1:%d -> %s (Ctrl+C to exit)", clusterName, port, target)
-
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(signals)
+
+	local := listener.Addr().String()
+	ios.ListenerReady(local, target, fmt.Sprintf("Kube proxy for %s listening on %s -> %s (Ctrl+C to exit)", clusterName, local, target))
 
 	select {
 	case <-signals:

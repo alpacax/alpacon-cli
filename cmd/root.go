@@ -105,7 +105,7 @@ See 'alpacon work-session --help' for session lifecycle and error codes.`,
 		}),
 	}
 	// A local, not utils.OutputFormat: binding the global would write its default each time a tree is built.
-	root.PersistentFlags().StringVar(&output, "output", utils.OutputFormatTable, "Output format (table or json). Defaults to ALPACON_OUTPUT, then json for detected agents, otherwise table.")
+	root.PersistentFlags().StringVar(&output, "output", "", "Output format (table or json). Defaults to ALPACON_OUTPUT, then json for detected agents, otherwise table.")
 	root.Flags().BoolVarP(&showVersion, "version", "v", false, versionCmd.Short)
 	defaultHelp := root.HelpFunc()
 	root.SetHelpFunc(func(cmd *cobra.Command, args []string) {

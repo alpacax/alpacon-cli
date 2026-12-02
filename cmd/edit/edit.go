@@ -87,8 +87,9 @@ redirections, or '&&' will not work.`,
 			if err != nil {
 				return utils.NewUsageExitError("%s", err)
 			}
-			if strings.TrimSpace(editorFlag) == "" {
-				if err := ios.AgentInputError("--editor"); err != nil {
+			editorFlag = explicitEditor(editorFlag)
+			if editorFlag == "" {
+				if err := ios.AgentInputError("--editor or ALPACON_EDITOR"); err != nil {
 					return err
 				}
 			}
@@ -265,12 +266,16 @@ func parseEditTarget(arg, usernameFlag string) (editTarget, error) {
 	return editTarget{Server: sshTarget.Host, RemotePath: sshTarget.Path, Username: username}, nil
 }
 
-func resolveEditor(flagValue string) string {
+func explicitEditor(flagValue string) string {
 	if strings.TrimSpace(flagValue) != "" {
 		return strings.TrimSpace(flagValue)
 	}
-	if alpaconEditor := strings.TrimSpace(os.Getenv("ALPACON_EDITOR")); alpaconEditor != "" {
-		return alpaconEditor
+	return strings.TrimSpace(os.Getenv("ALPACON_EDITOR"))
+}
+
+func resolveEditor(flagValue string) string {
+	if editor := explicitEditor(flagValue); editor != "" {
+		return editor
 	}
 	if visual := strings.TrimSpace(os.Getenv("VISUAL")); visual != "" {
 		return visual

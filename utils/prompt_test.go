@@ -385,3 +385,25 @@ func TestAgentConfirmationRequiresYesEvenOnATerminal(t *testing.T) {
 	assert.False(t, confirmed)
 	assert.Equal(t, len("yes\n"), answer.Len())
 }
+
+func TestHumanJSONAndAgentTableCanConfirm(t *testing.T) {
+	original, format := *Stdio, OutputFormat
+	t.Cleanup(func() { *Stdio, OutputFormat = original, format })
+	for _, tc := range []struct {
+		name, flag string
+		agent      bool
+	}{
+		{"human environment JSON", "", false},
+		{"agent explicit table", "table", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			Stdio.SetOutputDefaults("json", tc.agent)
+			require.NoError(t, Stdio.ResolveOutput(tc.flag, tc.flag != ""))
+			answer := strings.NewReader("yes\n")
+			confirmed, err := confirm(true, answer, "Delete the resource?")
+			require.NoError(t, err)
+			assert.True(t, confirmed, "answer was yes")
+			assert.Zero(t, answer.Len())
+		})
+	}
+}

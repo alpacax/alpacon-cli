@@ -227,7 +227,8 @@ func executeTunnel(ios *utils.IOStreams, ac *client.AlpaconClient, flags tunnelF
 	sigChan, stop := tunnelSignals()
 	defer stop()
 
-	ios.Progress("Tunnel ready: %s -> %s", runtime.LocalAddress(), runtime.RemoteAddress())
+	local, remote := runtime.LocalAddress(), runtime.RemoteAddress()
+	ios.ListenerReady(local, remote, fmt.Sprintf("Tunnel ready: %s -> %s", local, remote))
 	ios.Progress("Waiting for connections... (Ctrl+C to exit)")
 
 	userRequestedShutdown := false

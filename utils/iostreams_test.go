@@ -135,3 +135,31 @@ func TestColorFollowsTheTerminalUnlessNoColorIsSet(t *testing.T) {
 		})
 	}
 }
+
+func TestResolveOutputAgentMode(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name              string
+		detected          bool
+		env, flag, format string
+		agent             bool
+	}{
+		{"human default", false, "", "", "table", false},
+		{"human environment JSON", false, "json", "", "json", false},
+		{"human explicit JSON", false, "", "json", "json", false},
+		{"agent default", true, "", "", "json", true},
+		{"agent environment JSON", true, "json", "", "json", true},
+		{"agent explicit JSON", true, "table", "json", "json", true},
+		{"agent environment table", true, "table", "", "table", false},
+		{"agent explicit table", true, "json", "table", "table", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ios, _, _ := TestIOStreams()
+			ios.SetOutputDefaults(tc.env, tc.detected)
+			require.NoError(t, ios.ResolveOutput(tc.flag, tc.flag != ""))
+			assert.Equal(t, tc.format, ios.OutputFormat())
+			assert.Equal(t, tc.agent, ios.AgentMode(), "detected=%v, format=%s", tc.detected, tc.format)
+		})
+	}
+}

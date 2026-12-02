@@ -173,6 +173,13 @@ func TestAgentOutputSuppressesProgressAndColor(t *testing.T) {
 
 	assert.Equal(t, "Warning: actionable warning\n", stderr.String())
 
+	ios.SetOutputDefaults("json", false)
+	require.NoError(t, ios.ResolveOutput("", false))
+	ios.Progress("human JSON")
+	assert.Contains(t, stderr.String(), "\x1b[")
+	assert.Contains(t, stderr.String(), "human JSON")
+
+	ios.SetOutputDefaults("json", true)
 	require.NoError(t, ios.ResolveOutput("table", true))
 	stderr.Reset()
 	ios.Progress("waiting again")
@@ -187,14 +194,23 @@ func TestAgentOutputSuppressesStaticSpinnerLine(t *testing.T) {
 		*Stdio = original
 		OutputFormat = originalFormat
 	})
-	Stdio.SetOutputDefaults("json", true)
-	require.NoError(t, Stdio.ResolveOutput("", false))
-
-	stderr := captureStderr(t, func() {
-		spinner := NewSpinner("Waiting...")
-		spinner.Start()
-		spinner.Stop()
-	})
-
-	assert.Empty(t, stderr)
+	for _, tc := range []struct {
+		name, flag, line string
+		agent            bool
+	}{
+		{"agent JSON", "", "", true},
+		{"human environment JSON", "", "Waiting...\n", false},
+		{"agent explicit table", "table", "Waiting...\n", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			Stdio.SetOutputDefaults("json", tc.agent)
+			require.NoError(t, Stdio.ResolveOutput(tc.flag, tc.flag != ""))
+			stderr := captureStderr(t, func() {
+				spinner := NewSpinner("Waiting...")
+				spinner.Start()
+				spinner.Stop()
+			})
+			assert.Equal(t, tc.line, stderr)
+		})
+	}
 }

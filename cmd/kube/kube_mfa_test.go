@@ -117,6 +117,9 @@ func runKubeMFACmd(ac *client.AlpaconClient, mode mfaMode, args ...string) *mfaR
 	build := func(ios *utils.IOStreams) *cobra.Command {
 		if mode.agent {
 			ios.SetOutputDefaults("", true)
+			if !mode.json {
+				_ = ios.SetExplicitOutputFormat(utils.OutputFormatTable)
+			}
 		}
 		return newKubeMFACmdWith(func() (*client.AlpaconClient, error) { return ac, nil }, ios, kubeMFAOptions{
 			interactive:    func() bool { return mode.interactive },
@@ -161,6 +164,7 @@ func TestKubeMFA_ConfirmsAfterTheBrowserStep(t *testing.T) {
 		mode mfaMode
 	}{
 		{name: "table", mode: ttyTable},
+		{name: "agent explicit table", mode: mfaMode{interactive: true, stderrTerminal: true, agent: true}},
 		{name: "json", mode: ttyJSON},
 	}
 	for _, tt := range tests {

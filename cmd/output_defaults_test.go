@@ -154,22 +154,31 @@ func TestManualParserOutputDefault(t *testing.T) {
 			assert.Equal(t, 2, explicit.code)
 			assert.Contains(t, explicit.stderr, `"message":"unknown flag: --bogus"`)
 
-			for _, args := range [][]string{
-				{command, "my-server", "printf", "%s", "--output=table"},
-				{command, "-u", "--output=table", "my-server", "true"},
-				{command, "--help", "-u", "--output=table"},
-				{command, "--help", "--", "--output=table"},
+			for _, tc := range []struct {
+				name     string
+				args     []string
+				code     int
+				envelope bool
+			}{
+				{"remote command arguments", []string{"my-server", "printf", "%s", "--output=table"}, 1, true},
+				{"username flag value", []string{"-u", "--output=table", "my-server", "true"}, 1, true},
+				{"help with username flag value", []string{"--help", "-u", "--output=table"}, 0, false},
+				{"help with remote arguments", []string{"--help", "--", "--output=table"}, 0, false},
 			} {
-				implicit := invokeWithEnv(t, cmdtest.NoClient, true, map[string]string{"ALPACON_OUTPUT": "json"}, args...)
-				assert.Empty(t, implicit.stdout)
-				assert.NotEmpty(t, implicit.stderr)
-				if implicit.code != 0 {
-					assert.Contains(t, implicit.stderr, `"ok":false`)
-				}
+				t.Run(tc.name, func(t *testing.T) {
+					t.Parallel()
+					result := invokeWithEnv(t, cmdtest.NoClient, true, map[string]string{"ALPACON_OUTPUT": "json"}, append([]string{command}, tc.args...)...)
+					assert.Equal(t, tc.code, result.code, result.stderr)
+					assert.Empty(t, result.stdout)
+					assert.NotEmpty(t, result.stderr)
+					assert.Equal(t, tc.envelope, json.Valid([]byte(result.stderr)), result.stderr)
+					assert.Equal(t, tc.envelope, strings.Contains(result.stderr, `"ok":false`), result.stderr)
+				})
 			}
 		})
 	}
 	got := invokeWithEnv(t, cmdtest.NoClient, true, map[string]string{"ALPACON_OUTPUT": "json"}, "tunnel", "my-server", "--", "printf", "%s", "--output=table")
+	assert.Equal(t, 2, got.code, got.stderr)
 	assert.Contains(t, got.stderr, `"ok":false`)
 }
 
@@ -185,16 +194,28 @@ func TestManualHelpReportsMissingOutputValue(t *testing.T) {
 		t.Run(tc.command, func(t *testing.T) {
 			t.Parallel()
 			env := map[string]string{"ALPACON_OUTPUT": "yaml"}
-			for _, flags := range [][]string{{"--help", "--output"}, {"--output=json", "--help", "--output"}, {"--help", "--output=json", "--output"}} {
-				result := invokeWithEnv(t, cmdtest.NoClient, true, env, append([]string{tc.command}, flags...)...)
-				assert.Equal(t, 2, result.code)
-				assert.Empty(t, result.stdout)
-				assert.Contains(t, result.stderr, tc.message)
-				assert.NotContains(t, result.stderr, "Usage:")
-				if len(flags) > 2 {
-					assert.Contains(t, result.stderr, `"error_code":"usage_error"`)
-					assert.Equal(t, 1, strings.Count(result.stderr, "\n"))
-				}
+			for _, test := range []struct {
+				name  string
+				flags []string
+				json  bool
+			}{
+				{"missing value with invalid environment", []string{"--help", "--output"}, false},
+				{"json before help", []string{"--output=json", "--help", "--output"}, true},
+				{"json after help", []string{"--help", "--output=json", "--output"}, true},
+			} {
+				t.Run(test.name, func(t *testing.T) {
+					t.Parallel()
+					result := invokeWithEnv(t, cmdtest.NoClient, true, env, append([]string{tc.command}, test.flags...)...)
+					assert.Equal(t, 2, result.code)
+					assert.Empty(t, result.stdout)
+					assert.Contains(t, result.stderr, tc.message)
+					assert.NotContains(t, result.stderr, "Usage:")
+					assert.Equal(t, test.json, json.Valid([]byte(result.stderr)), result.stderr)
+					if test.json {
+						assert.Contains(t, result.stderr, `"error_code":"usage_error"`)
+						assert.Equal(t, 1, strings.Count(result.stderr, "\n"))
+					}
+				})
 			}
 		})
 	}
@@ -346,7 +367,6 @@ func TestAgentPromptInputs(t *testing.T) {
 		{args: []string{"cert", "download", id}, want: "--out"},
 		{args: []string{"revoke", "create"}, want: "--certificate"},
 		{args: []string{"revoke", "create", "--certificate", id}, want: "--reason"},
-		{args: []string{"edit", "my-server:/test"}, want: "--editor"},
 		{args: []string{"work-session", "create"}, want: "--purpose"},
 		{args: []string{"work-session", "create", "--purpose", "Test"}, want: "--scope"},
 		{args: []string{"work-session", "create", "--purpose", "Test", "--scope", "command"}, want: "--server"},
@@ -517,4 +537,64 @@ func TestOutputDefaultPartialList(t *testing.T) {
 	assert.Equal(t, 1, implicit.code)
 	assert.Contains(t, implicit.stdout, "connected")
 	assert.Contains(t, implicit.stderr, `"partial":{"count":1}`)
+}
+
+func TestAgentEditAcceptsConfiguredEditor(t *testing.T) {
+	t.Setenv("EDITOR", "vi")
+	t.Setenv("VISUAL", "vi")
+	for _, tc := range []struct {
+		editor  string
+		name    string
+		code    int
+		message string
+	}{
+		{" ", "generic editor does not opt in", 2, "--editor or ALPACON_EDITOR"},
+		{"zed --wait", "dedicated editor opts in", 1, "Connection to Alpacon API failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("ALPACON_EDITOR", tc.editor)
+			got := invokeWithEnv(t, cmdtest.NoClient, true, map[string]string{"AI_AGENT": "codex"}, "edit", "my-server:/test")
+			assert.Equal(t, tc.code, got.code)
+			assert.Contains(t, got.stderr, tc.message)
+		})
+	}
+}
+
+func TestAgentLoginNamesCredentialFlags(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ method, flags string }{
+		{"auth0", "--token"},
+		{"legacy", "--token, or --username and --password"},
+	} {
+		t.Run(tc.method, func(t *testing.T) {
+			t.Parallel()
+			ts := cmdtest.Server(t, map[string]cmdtest.Reply{
+				"GET /api/auth/env/": {Status: http.StatusOK, Body: `{"auth0":{"method":"` + tc.method + `"}}`},
+			})
+			got := invokeWithEnv(t, cmdtest.NoClient, true, map[string]string{"AI_AGENT": "codex"}, "login", ts.URL)
+			assert.Equal(t, 2, got.code, got.stderr)
+			assert.Empty(t, got.stdout)
+			assert.Contains(t, got.stderr, "Supply "+tc.flags+" to run without interactive input.")
+		})
+	}
+}
+
+func TestOutputFlagHelpDescribesDynamicDefault(t *testing.T) {
+	t.Parallel()
+	got := invokeWithEnv(t, cmdtest.NoClient, true, nil, "--help")
+	assert.Equal(t, 0, got.code)
+	assert.Contains(t, got.stdout, "Defaults to ALPACON_OUTPUT, then json for detected agents, otherwise table.")
+	assert.NotContains(t, got.stdout, `(default "table")`)
+}
+
+func TestInvalidOutputEnvironmentInCompletion(t *testing.T) {
+	t.Parallel()
+	env := map[string]string{"ALPACON_OUTPUT": "JSON"}
+	bad := invokeWithEnv(t, cmdtest.NoClient, true, env, "__complete", "server", "")
+	assert.Equal(t, 2, bad.code)
+	assert.Empty(t, bad.stdout)
+	assert.Contains(t, bad.stderr, "invalid ALPACON_OUTPUT")
+	good := invokeWithEnv(t, cmdtest.NoClient, true, env, "--output=table", "__complete", "server", "")
+	assert.Equal(t, 0, good.code, good.stderr)
+	assert.Contains(t, good.stdout, ":")
 }
