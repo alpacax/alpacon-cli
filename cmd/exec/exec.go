@@ -45,8 +45,9 @@ Once the server accepts a command, its ID goes to stderr as "Command ID: <id>", 
 stdout carries only the remote command's output; a command run again after a sudo
 approval or an MFA step-up gets its own line. Pass the ID to 'alpacon exec logs',
 or find it in the ID column of 'alpacon exec ls'. --detach prints "Job submitted: <id>"
-on stdout instead. Under --output json the line is left out, and a command held for
-approval or for its purpose prints its status object on stdout in place of output.
+on stdout instead. Under --output json the line is left out, and without --detach a
+command held for approval or for its purpose prints its status object on stdout in
+place of output.
 
 Use -- to separate alpacon flags from the remote command, ensuring that flags
 intended for the remote command (e.g., -U, -d) are not interpreted as alpacon flags.
