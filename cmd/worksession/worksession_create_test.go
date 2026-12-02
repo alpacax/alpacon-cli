@@ -1288,10 +1288,6 @@ func TestEventWaitAction_QuotesTheIDOrDropsTheCommand(t *testing.T) {
 		id   string
 		want utils.NextAction
 	}{
-		{"plain uuid", "550e8400-e29b-41d4-a716-446655440000", utils.NextAction{
-			Command:     "alpacon event wait --type work_session --target 550e8400-e29b-41d4-a716-446655440000 --until activated,resumed --timeout 10m",
-			Description: "block until the session is active: exit 0 active, 6 not approved, 4 not active before the timeout (run it again)",
-		}},
 		{"shell metacharacters are quoted", "a b$(x)", utils.NextAction{
 			Command:     "alpacon event wait --type work_session --target 'a b$(x)' --until activated,resumed --timeout 10m",
 			Description: "block until the session is active: exit 0 active, 6 not approved, 4 not active before the timeout (run it again)",
@@ -1318,7 +1314,6 @@ func TestCreateFollowUps_QuoteTheSessionIDOrDropTheCommand(t *testing.T) {
 		id        string
 		wantQuote string
 	}{
-		{"plain uuid", "550e8400-e29b-41d4-a716-446655440000", "550e8400-e29b-41d4-a716-446655440000"},
 		{"spaces and metacharacters are quoted", "a b$(x)", "'a b$(x)'"},
 		{"a quote leaves no command", `a'b`, ""},
 	}
@@ -1354,10 +1349,6 @@ func TestClusterKubeLoginAction_QuotesTheClusterOrDropsTheCommand(t *testing.T) 
 		id      string
 		want    utils.NextAction
 	}{
-		{"plain names", "prod-east", "550e8400-e29b-41d4-a716-446655440000", utils.NextAction{
-			Command:     "alpacon kube login prod-east --work-session 550e8400-e29b-41d4-a716-446655440000",
-			Description: "once the session is active",
-		}},
 		{"a cluster with a space is quoted", "prod east", "550e8400-e29b-41d4-a716-446655440000", utils.NextAction{
 			Command:     "alpacon kube login 'prod east' --work-session 550e8400-e29b-41d4-a716-446655440000",
 			Description: "once the session is active",

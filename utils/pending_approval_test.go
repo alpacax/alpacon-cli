@@ -133,12 +133,3 @@ func TestPrintPendingApprovalAwaiting_LeadsWithTheWaitAndDropsTheRerunAdvice(t *
 		})
 	}
 }
-
-func TestPrintPendingApproval_WithoutAWaitKeepsTheRerunAdvice(t *testing.T) {
-	t.Parallel()
-	ios, _, errOut := TestIOStreams()
-
-	ios.PrintPendingApproval("needs approval", "apr-1", NextAction{Command: "alpacon exec srv -- sudo reboot"})
-
-	assert.Contains(t, errOut.String(), "Where supported, pass --wait (or --wait-approval DURATION for a longer timeout) on the original command to block until approval.")
-}

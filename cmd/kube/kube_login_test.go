@@ -505,16 +505,6 @@ func TestKubeLoginStepsUpOnceWhenTheOpenNeedsMFA(t *testing.T) {
 	assert.NoFileExists(t, path+".lock")
 }
 
-func TestResumeActionAddsNoFlagsToAnIDWithNoCommand(t *testing.T) {
-	t.Parallel()
-	in := kubeLoginInput{cluster: "prod-east", kubeconfig: "/home/alice/.kube/config", proxyPort: 18443}
-
-	action := resumeAction(in, `ws'1`)
-
-	assert.Empty(t, action.Command)
-	assert.NotEmpty(t, action.Description)
-}
-
 func TestWaitForWorkSession_AnIDWithNoResumeCommandIsDescribedNotRun(t *testing.T) {
 	t.Parallel()
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

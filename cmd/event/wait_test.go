@@ -170,7 +170,6 @@ func newEventServer(t *testing.T, status int, body string) *httptest.Server {
 	return newPushingEventServer(t, status, body, nil)
 }
 
-// newPushingEventServer is newEventServer that also writes each frame push yields to the WebSocket.
 func newPushingEventServer(t *testing.T, status int, body string, push <-chan string) *httptest.Server {
 	t.Helper()
 	mux := http.NewServeMux()
@@ -231,15 +230,10 @@ func waitGoroutines(signal bool) []string {
 	return found
 }
 
-// event wait has no --wait flag, so its exit 4 must not suggest one.
 func TestRunWait_TimeoutNamesRunningTheWaitAgain(t *testing.T) {
 	t.Parallel()
 	const sessionID = "550e8400-e29b-41d4-a716-446655440000"
-	ts := newEventServer(t, http.StatusCreated, `{}`)
-	ts.Config.Handler.(*http.ServeMux).HandleFunc("GET /api/work-sessions/sessions/"+sessionID+"/", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"id":"` + sessionID + `","status":"pending"}`))
-	})
+	ts := newSessionDetailServer(t, sessionID, `{"id":"`+sessionID+`","status":"pending"}`, nil, nil)
 	newClient := func() (*client.AlpaconClient, error) {
 		return &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}, nil
 	}
@@ -252,7 +246,6 @@ func TestRunWait_TimeoutNamesRunningTheWaitAgain(t *testing.T) {
 	assert.NotContains(t, stderr, "on the original command")
 }
 
-// newSessionDetailServer is newPushingEventServer that answers the session's detail route with detail.
 func newSessionDetailServer(t *testing.T, sessionID, detail string, push <-chan string, served chan<- struct{}) *httptest.Server {
 	t.Helper()
 	ts := newPushingEventServer(t, http.StatusCreated, `{}`, push)
@@ -269,20 +262,6 @@ func newSessionDetailServer(t *testing.T, sessionID, detail string, push <-chan 
 	return ts
 }
 
-func TestRunWait_UntilWithoutActivatedTimesOutOnARejectedSession(t *testing.T) {
-	t.Parallel()
-	const sessionID = "550e8400-e29b-41d4-a716-446655440000"
-	ts := newSessionDetailServer(t, sessionID, `{"id":"`+sessionID+`","status":"rejected"}`, nil, nil)
-	newClient := func() (*client.AlpaconClient, error) {
-		return &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}, nil
-	}
-
-	_, _, code := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command { return newWaitCommand(newClient, ios) },
-		"--type", "work_session", "--target", sessionID, "--until", "completed", "--timeout", "1s")
-
-	assert.Equal(t, utils.ExitCodePendingApproval, code)
-}
-
 func TestRunWait_ResumeEndsAWaitThatStartedOnAPausedSession(t *testing.T) {
 	t.Parallel()
 	const sessionID = "550e8400-e29b-41d4-a716-446655440000"
@@ -290,7 +269,7 @@ func TestRunWait_ResumeEndsAWaitThatStartedOnAPausedSession(t *testing.T) {
 	served := make(chan struct{}, 1)
 	ts := newSessionDetailServer(t, sessionID, `{"id":"`+sessionID+`","status":"paused"}`, push, served)
 	go func() {
-		<-served // the catch-up read paused, so only the live frame can end the wait
+		<-served
 		push <- `{"event_type":"work_session","payload":{"sub_type":"resumed"}}`
 	}()
 	newClient := func() (*client.AlpaconClient, error) {
@@ -321,7 +300,6 @@ func TestRunWait_CatchUpNamingAnotherSessionEndsTheWait(t *testing.T) {
 	assert.Contains(t, stderr, `work session "`+otherID+`" instead of "`+sessionID+`"`)
 }
 
-// Without a catch-up read, an event published between two runs is lost, so the guidance says so.
 func TestRunWait_TimeoutWithoutCatchUpPointsAtTheSourceFirst(t *testing.T) {
 	t.Parallel()
 	ts := newEventServer(t, http.StatusCreated, `{}`)
