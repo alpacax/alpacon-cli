@@ -129,6 +129,21 @@ func newUsageExitError(operation, msg string, args []any) *ExitError {
 	return &ExitError{Code: ExitCodeUsageError, usage: true, operation: operation, msg: msg, args: args}
 }
 
+// CommandExitError converts a Cobra failure after the invocation's format has been resolved.
+func (s *IOStreams) CommandExitError(cmd *cobra.Command, args []string, err error) *ExitError {
+	if exitErr, ok := errors.AsType[*ExitError](err); ok {
+		return exitErr
+	}
+	if !IsHookError(err) {
+		format, _, _ := OutputFormatIn(cmd, args)
+		return s.newParseExitError(cmd, format, err.Error())
+	}
+	if IsUsageError(err) {
+		return newUsageExitError("", "%s", []any{err})
+	}
+	return newExitError(ExitCodeGeneralError, true, "While executing the command: %s", []any{err})
+}
+
 // PrintExitError writes e to stderr: the error line, the server's hint and the footer, or one
 // envelope under --output json.
 func PrintExitError(e *ExitError) {

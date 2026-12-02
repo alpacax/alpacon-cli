@@ -47,16 +47,25 @@ func newMemberAddCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Comma
 func promptForMembers(ios *utils.IOStreams, memberRequest *iam.MemberAddRequest) error {
 	var err error
 	if memberRequest.Group == "" {
+		if err := ios.AgentInputError("--group"); err != nil {
+			return err
+		}
 		if memberRequest.Group, err = utils.ReadRequiredInput("Group: "); err != nil {
 			return err
 		}
 	}
 	if memberRequest.User == "" {
+		if err := ios.AgentInputError("--user"); err != nil {
+			return err
+		}
 		if memberRequest.User, err = utils.ReadRequiredInput("User: "); err != nil {
 			return err
 		}
 	}
 	if memberRequest.Role == "" {
+		if err := ios.AgentInputError("--role"); err != nil {
+			return err
+		}
 		if memberRequest.Role, err = promptForRole(ios); err != nil {
 			return err
 		}

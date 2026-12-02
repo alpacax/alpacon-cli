@@ -91,11 +91,17 @@ Reason codes:
 
 			var err error
 			if certificate == "" {
+				if err := ios.AgentInputError("--certificate"); err != nil {
+					return err
+				}
 				if certificate, err = utils.ReadRequiredInput("Certificate ID: "); err != nil {
 					return err
 				}
 			}
 			for !reasonGiven {
+				if err := ios.AgentInputError("--reason"); err != nil {
+					return err
+				}
 				if reason, err = utils.ReadRequiredIntInput("Reason code (" + revokeReasonList() + "): "); err != nil {
 					return err
 				}
@@ -104,6 +110,9 @@ Reason codes:
 				}
 			}
 			if interactive && !cmd.Flags().Changed("requested-reason") {
+				if err := ios.AgentInputError("--requested-reason"); err != nil {
+					return err
+				}
 				if requestedReason, err = utils.ReadInput("Requested reason (description, optional): "); err != nil {
 					return err
 				}

@@ -26,6 +26,9 @@ one of them never exits 0, whether or not the rest of the edit was applied.`,
 		Example: `  alpacon user update john`,
 		Args:    cobra.ExactArgs(1),
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
+			if err := ios.AgentInputError(""); err != nil {
+				return err
+			}
 			userName := args[0]
 
 			alpaconClient, err := newClient()

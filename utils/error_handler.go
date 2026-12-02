@@ -32,7 +32,20 @@ func HandleCommonErrors(err error, serverName string, callbacks ErrorHandlerCall
 	if !IsSubmissionError(err) {
 		return err
 	}
-	return endSubmission(handleSubmissionError(err, serverName, callbacks, nil))
+	result := endSubmission(handleSubmissionError(err, serverName, callbacks, nil))
+	if Stdio.AgentMode() && StructuredErrorCode(result) == AuthMFARequired && !HasIssuedRefusalStep(result) && RefusalHint(result) == "" {
+		return mfaRecoveryRequired{result}
+	}
+	return result
+}
+
+// mfaRecoveryRequired carries a local action while preserving the typed refusal.
+type mfaRecoveryRequired struct{ error }
+
+func (e mfaRecoveryRequired) Unwrap() error { return e.error }
+
+func (mfaRecoveryRequired) ErrorHint() string {
+	return "Ask a person to run the command with --output table and complete MFA in a browser."
 }
 
 func handleSubmissionError(err error, serverName string, callbacks ErrorHandlerCallbacks, restoreMFA func(string) error) error {
@@ -60,7 +73,7 @@ func handleSubmissionError(err error, serverName string, callbacks ErrorHandlerC
 
 	switch code {
 	case AuthMFARequired:
-		if callbacks.OnMFARequired == nil {
+		if Stdio.AgentMode() || callbacks.OnMFARequired == nil {
 			return err
 		}
 

@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"os"
@@ -315,7 +316,7 @@ func TestReadRawPasswordReturnsTypedLine(t *testing.T) {
 			t.Parallel()
 			var echo strings.Builder
 
-			got, err := readRawPassword(strings.NewReader(tt.input), &echo)
+			got, err := readRawPasswordWithOutput(strings.NewReader(tt.input), &echo, false)
 
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, got)
@@ -330,7 +331,7 @@ func TestReadRawPasswordCtrlCReturnsSilentExit(t *testing.T) {
 	t.Parallel()
 	var echo strings.Builder
 
-	got, err := readRawPassword(strings.NewReader("pw\x03ignored\r"), &echo)
+	got, err := readRawPasswordWithOutput(strings.NewReader("pw\x03ignored\r"), &echo, false)
 
 	exitErr, ok := errors.AsType[*ExitError](err)
 	require.True(t, ok, "want an ExitError, got %v", err)
@@ -340,4 +341,69 @@ func TestReadRawPasswordCtrlCReturnsSilentExit(t *testing.T) {
 	var printed strings.Builder
 	FprintExitError(&printed, exitErr)
 	assert.Empty(t, printed.String(), "Ctrl+C prints nothing past the line break")
+}
+
+func TestPasswordCancellationUnderJSON(t *testing.T) {
+	t.Parallel()
+	ios, stdout, stderr := TestIOStreams()
+	require.NoError(t, ios.SetOutputFormat(OutputFormatJSON))
+	var echo bytes.Buffer
+
+	password, err := readRawPasswordWithOutput(strings.NewReader("pw\x03ignored\r"), &echo, true)
+
+	require.Error(t, err)
+	var exitErr *ExitError
+	require.ErrorAs(t, err, &exitErr)
+	assert.Empty(t, password)
+	assert.Equal(t, "**\r\n", echo.String())
+	assert.Equal(t, ExitCodeGeneralError, exitErr.Code)
+	ios.PrintExitError(exitErr)
+	assert.Empty(t, stdout.String())
+	assert.JSONEq(t, `{"ok":false,"exit_code":1,"error_code":"cli_error","message":"password entry cancelled","context":{"operation":""}}`, stderr.String())
+	assert.True(t, strings.HasSuffix(stderr.String(), "\n"), "stderr: %q", stderr.String())
+	assert.Equal(t, 1, strings.Count(stderr.String(), "\n"))
+}
+
+func TestAgentConfirmationRequiresYesEvenOnATerminal(t *testing.T) {
+	original := *Stdio
+	originalFormat := OutputFormat
+	t.Cleanup(func() {
+		*Stdio = original
+		OutputFormat = originalFormat
+	})
+	Stdio.SetOutputDefaults("json", true)
+	require.NoError(t, Stdio.ResolveOutput("", false))
+
+	answer := strings.NewReader("yes\n")
+	confirmed, err := confirm(true, answer, "Delete the resource?")
+
+	require.Error(t, err)
+	var exit *ExitError
+	require.ErrorAs(t, err, &exit)
+	assert.Equal(t, ExitCodeUsageError, exit.Code)
+	assert.Contains(t, err.Error(), "--yes")
+	assert.False(t, confirmed)
+	assert.Equal(t, len("yes\n"), answer.Len())
+}
+
+func TestHumanJSONAndAgentTableCanConfirm(t *testing.T) {
+	original, format := *Stdio, OutputFormat
+	t.Cleanup(func() { *Stdio, OutputFormat = original, format })
+	for _, tc := range []struct {
+		name, flag string
+		agent      bool
+	}{
+		{"human environment JSON", "", false},
+		{"agent explicit table", "table", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			Stdio.SetOutputDefaults("json", tc.agent)
+			require.NoError(t, Stdio.ResolveOutput(tc.flag, tc.flag != ""))
+			answer := strings.NewReader("yes\n")
+			confirmed, err := confirm(true, answer, "Delete the resource?")
+			require.NoError(t, err)
+			assert.True(t, confirmed, "answer was yes")
+			assert.Zero(t, answer.Len())
+		})
+	}
 }

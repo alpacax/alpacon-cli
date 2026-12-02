@@ -14,7 +14,7 @@ const (
 )
 
 func (s *IOStreams) paint(codes, value string) string {
-	if !s.ColorEnabled {
+	if !s.ColorEnabled || s.AgentMode() {
 		return value
 	}
 	return fmt.Sprintf("%s%s%s", codes, value, ansiReset)

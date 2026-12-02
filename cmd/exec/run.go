@@ -459,9 +459,9 @@ func credentialInlineHint(ios *utils.IOStreams, invokedAs Invocation) string {
 
 // RunExecWithPresenceStepUp runs a command via RunCommandWithRetry and, when it is denied for a
 // missing recent MFA (SUDO_PRESENCE_REQUIRED) on an interactive terminal, offers an MFA step-up
-// and retries once. A non-interactive caller gets the verification link to complete out of band
-// and the denial unchanged, so commandResultFailure prints the static hint. Interactive websh keeps
-// its own sudo MFA flow.
+// and retries once. A non-interactive human gets the verification link for out-of-band MFA.
+// Agent mode carries the link in the denial for commandResultFailure to render as a next action.
+// Interactive websh keeps its own sudo MFA flow.
 func RunExecWithPresenceStepUp(ios *utils.IOStreams, ac *client.AlpaconClient, serverName, command, username, groupname string, env map[string]string, selection *worksession.Selection, purpose string, out io.Writer) error {
 	return runWithPresenceStepUp(ios, ac, serverName, func() error {
 		return RunCommandWithRetry(ac, serverName, command, username, groupname, env, selection, purpose, out)
@@ -478,6 +478,12 @@ func runWithPresenceStepUp(ios *utils.IOStreams, ac *client.AlpaconClient, serve
 		return err
 	}
 
+	if ios.AgentMode() {
+		if link, linkErr := mfaLinkByServerName(ac, serverName); linkErr == nil {
+			return &sudoPresenceLink{error: err, url: link}
+		}
+		return err
+	}
 	if !utils.IsInteractiveShell() {
 		printPresenceStepUpLink(ios, ac, serverName)
 		return err
@@ -492,6 +498,14 @@ func runWithPresenceStepUp(ios *utils.IOStreams, ac *client.AlpaconClient, serve
 	// static hint in commandResultFailure.
 	return run()
 }
+
+// sudoPresenceLink carries the browser handoff while preserving the remote command's failure.
+type sudoPresenceLink struct {
+	error
+	url string
+}
+
+func (e *sudoPresenceLink) Unwrap() error { return e.error }
 
 // printPresenceStepUpLink prints the verification link for a non-interactive presence denial, so a
 // human reading the logs can complete MFA out of band and re-run. A link that cannot be fetched is
@@ -1003,7 +1017,13 @@ func commandResultFailure(ios *utils.IOStreams, stderr io.Writer, err error, inv
 	}
 	if remoteErr, ok := errors.AsType[*event.RemoteCommandError](err); ok {
 		failure := func() utils.Failure {
-			return remoteFailure(remoteErr.ReportedExitCode, remoteErr.ErrorPhase, remoteErr.Output, "" /* status */)
+			result := remoteFailure(remoteErr.ReportedExitCode, remoteErr.ErrorPhase, remoteErr.Output, "" /* status */)
+			if link, ok := errors.AsType[*sudoPresenceLink](err); ok {
+				result.NextActions = append(result.NextActions, utils.NextAction{
+					Description: "Ask a person to complete MFA in a browser: " + link.url,
+				})
+			}
+			return result
 		}
 		return utils.NewFailureExitErrorFunc(remoteErr.ExitCode(), failure, func(w io.Writer, s *utils.IOStreams) {
 			_, _ = fmt.Fprint(w, remoteFailureReport(s, remoteErr))

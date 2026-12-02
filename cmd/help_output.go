@@ -6,8 +6,15 @@ func newOutputHelpCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "output",
 		Short: "Understand the output contract",
-		Long: `Stdout carries data only: tables, or JSON results under --output json.
-Messages, warnings, progress, and help under --output json go to stderr.
+		Long: `Stdout carries data only. --output takes precedence over a nonempty
+ALPACON_OUTPUT. Both accept table and json. Without either, detected agents
+get JSON and other callers get the usual table output.
+Messages, warnings, and JSON-mode help go to stderr. Detected agents using
+JSON get no color, progress, or prompts. Use --output table or
+ALPACON_OUTPUT=table for the human interface.
+
+Commands that need a person at the terminal report exit 2 in agent mode.
+See the README for commands that need interactive input.
 
 These pass another program's output through to stdout, so --output json
 cannot make it JSON:
@@ -28,9 +35,9 @@ result or an error object:
   exit 8  {"update_available":true}       update --check found a release
 
 Every other failure under --output json ends stderr with one single-line
-JSON object. Two failures print none: a permission that
-'user permission can-i -q' finds denied, and a password prompt ended by
-Ctrl+C. A can-i -q check that itself fails prints one. The fields are ok
+JSON object. A completed 'user permission can-i -q' denial exits quietly.
+A permission check that fails to run prints an envelope. Ctrl+C at a
+password prompt exits 1 with the message "password entry cancelled". The fields are ok
 (false), exit_code (the process exit code, never 0), error_code, message,
 context.operation, and usually command. Optional fields, only ever added:
 http_status, retry_after, reason (why a work session refused it), server,

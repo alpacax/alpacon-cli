@@ -19,8 +19,9 @@ import (
 
 // Reply is the status and JSON body a Server answers a route with.
 type Reply struct {
-	Status int
-	Body   string
+	Status  int
+	Body    string
+	Inspect func(*http.Request)
 }
 
 // Fake is a test server that answers fixed routes and counts the requests each one got.
@@ -46,6 +47,9 @@ func Server(t *testing.T, routes map[string]Reply) *Fake {
 		f.mu.Lock()
 		f.hits[route]++
 		f.mu.Unlock()
+		if reply.Inspect != nil {
+			reply.Inspect(r)
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(reply.Status)
 		_, _ = w.Write([]byte(reply.Body))
@@ -124,17 +128,7 @@ func run(cmd *cobra.Command, args []string, ios *utils.IOStreams, w io.Writer) i
 	if err == nil {
 		return 0
 	}
-	exitErr, ok := errors.AsType[*utils.ExitError](err)
-	switch {
-	case ok:
-	case !utils.IsHookError(err):
-		format, _, _ := utils.OutputFormatIn(failed, args)
-		exitErr, _ = errors.AsType[*utils.ExitError](ios.NewParseExitError(failed, format, err.Error()))
-	case utils.IsUsageError(err):
-		exitErr, _ = errors.AsType[*utils.ExitError](utils.NewUsageExitError("%s", err))
-	default:
-		exitErr, _ = errors.AsType[*utils.ExitError](utils.NewExitError("While executing the command: %s", err))
-	}
+	exitErr := ios.CommandExitError(failed, args, err)
 	ios.FprintExitError(w, exitErr)
 	return exitErr.Code
 }

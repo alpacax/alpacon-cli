@@ -434,6 +434,16 @@ Commands run through Claude Code's `!` prefix count as an agent too.
 
 None of these count: no TTY, `CI`, `TERM_PROGRAM` or any other editor terminal, `CLAUDECODE` on its own, `REPL_ID`, `GOOSE_PROVIDER`, and `AGENT` with any value but `goose`. For an agent that sets none of the variables (for example Aider), set `AI_AGENT=<name>` in its environment.
 
+For discovery and session creation, set `ALPACON_OUTPUT=json` on each CLI invocation or in the agent's environment.
+
+```bash
+ALPACON_OUTPUT=json alpacon server ls
+ALPACON_OUTPUT=json alpacon work-session create --requester-type agent \
+  --purpose "Check application health" --scope command --server my-server --expires-in 1h
+```
+
+On exit `0`, read `work_session_id` from the create result and pass it to `ALPACON_OUTPUT=json alpacon exec --work-session SESSION_ID my-server -- uptime`. On exit `4`, follow the pending result's `next_actions` and wait for approval before running the command.
+
 When an agent is detected, `work-session create` opens an agent session. `--requester-type agent` opens one without naming an agent, and `--requester-type user` is refused with exit code `2` and a message naming every variable found—unset them, or run the command from your own terminal.
 
 `extend` reads the session's `expires_at` back from the server rather than echoing the `--expires-in`/`--expires-at` value it sent, so the printed result is always what was actually applied.
@@ -663,9 +673,19 @@ Also separate from the work session gate: when you authenticate with an API toke
 
 ## Output contract
 
-Stdout carries data only: tables, or JSON results under `--output json`. Messages, warnings, progress, and help under `--output json` go to stderr. `alpacon help output` prints a summary of this contract and the exit codes.
+Stdout carries data. Warnings and messages go to stderr, as does help when the effective format is JSON. Run `alpacon help output` for a summary.
 
-These pass another program's output through to stdout, so `--output json` cannot make it JSON:
+1. An explicit `--output table` or `--output json` selects the format.
+2. A nonempty `ALPACON_OUTPUT` selects the format when the flag is absent. Only literal lowercase `table` and `json` are accepted. An invalid value exits `2` and names the input that supplied it.
+3. A detected agent defaults to JSON. Other callers keep the usual table mode, including CI jobs and pipelines with no output preference or agent marker.
+
+Set `ALPACON_OUTPUT=json` on a CI step to choose JSON for its CLI calls. Detected agents using JSON get no color, spinners, progress, or local prompts. Missing interactive inputs produce exit `2` with the flag or argument to supply. Use `--output table` or `ALPACON_OUTPUT=table` to restore the human interface.
+
+A person must run `authority create`, `group create`, `user create`, and the editor-based `update` commands for authorities, groups, notes, servers, users, webhooks, and workspace access control, authentication, and preferences. This also applies to Command ACL operations when browser authorization is needed, and to CSR creation when the endpoint requires confirmation for plain HTTP. Browser login needs a person. Agents can use `login --token` or, on a workspace that supports password login, supply both `--username` and `--password`. An agent can supply `--editor` or set `ALPACON_EDITOR` for `edit` and `--force` when an oversized file would need confirmation.
+
+In agent mode, a standalone `tunnel` or `kube proxy` writes a single JSON readiness line to stderr with `status` set to `ready`, `local_address` containing the bound host and port, and `remote_address` containing the destination. For `tunnel --local 0`, use the port in `local_address`.
+
+Some results are passed through to stdout in their original form, including in JSON mode.
 
 | Command | What reaches stdout |
 |---|---|
@@ -678,7 +698,9 @@ These pass another program's output through to stdout, so `--output json` cannot
 | `user create` | the generated password |
 | `completion` | the script |
 
-Under `--output json` a few outcomes print one object on stdout instead of a result or an error object:
+Some create commands still print human success messages or installation instructions. These include `token create`, `token duplicate`, `authority create`, `webhook create`, `csr create`, `group create`, `note create`, and `revoke create`. The installation guide from `server create` uses its own `--json` flag. `server token create` returns the registration token response in JSON mode.
+
+In JSON mode a few outcomes print one object on stdout instead of a result or an error object:
 
 | Exit | Object | When |
 |---|---|---|
@@ -687,7 +709,7 @@ Under `--output json` a few outcomes print one object on stdout instead of a res
 | `7` | `{"status":"purpose_required", ...}` | the gate asks what the command is for |
 | `8` | `{"update_available":true, ...}` | `alpacon update --check` found a newer release |
 
-Every other failure under `--output json` ends stderr with one single-line JSON object. Two failures print none: a permission that `alpacon user permission can-i -q` finds denied, and a password prompt ended by Ctrl+C. A `can-i -q` check that itself fails prints one. The fields are `ok` (`false`), `exit_code` (the process exit code: of a remote status, the low 8 bits on Unix and the low 32 bits read unsigned on Windows, and never `0`), `error_code`, `message`, `context.operation`, and usually `command` (the command path with aliases resolved). Optional fields, only ever added: `http_status`, `retry_after` (seconds), `reason` (why a work session refused it), `server`, `next_actions` (`[{command, description, argv}]`), `remote_exit_code` (the remote command's own status under `exec`, Websh command mode, and `exec logs`), and `partial.count` (rows already on stdout).
+Every other failure in JSON mode ends stderr with one single-line JSON object. A completed denial from `alpacon user permission can-i -q` exits quietly. A permission check that fails to run prints an envelope. Pressing Ctrl+C at a password prompt exits `1` and prints a `cli_error` envelope with the message `password entry cancelled` in JSON mode. The fields are `ok` (`false`), `exit_code` (the process exit code: of a remote status, the low 8 bits on Unix and the low 32 bits read unsigned on Windows, and never `0`), `error_code`, `message`, `context.operation`, and usually `command` (the command path with aliases resolved). Optional fields, only ever added: `http_status`, `retry_after` (seconds), `reason` (why a work session refused it), `server`, `next_actions` (`[{command, description, argv}]`), `remote_exit_code` (the remote command's own status under `exec`, Websh command mode, and `exec logs`), and `partial.count` (rows already on stdout).
 
 `error_code` is the server's code when it sent one, otherwise the CLI's own: `usage_error`, `confirmation_required`, `not_logged_in`, `network_error`, `not_approved`, `mfa_required`, `cli_error`, `remote_command_failed`, `local_command_failed` (tunnel's command after `--`), `purpose_refused` (`alpacon exec purpose`, which earlier releases reported as a status object on stdout), or `http_<status>`. See [Exit codes](#exit-codes).
 

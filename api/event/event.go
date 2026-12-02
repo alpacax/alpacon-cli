@@ -1035,7 +1035,9 @@ func runCommandFallback(ac *client.AlpaconClient, submit commandSubmitter, out i
 // resubmitting it, and writes its output to out. Approval waits read immediately since
 // connecting to the stream may have spent the remaining wait.
 func runCommandFallbackFromID(ac *client.AlpaconClient, cmdID api.PathID, out io.Writer, timeout, tick time.Duration, approval *streamApproval, cause error) error {
-	utils.CliWarning("real-time output unavailable (%v); falling back to polling", cause)
+	if !utils.Stdio.AgentMode() {
+		utils.CliWarning("real-time output unavailable (%v); falling back to polling", cause)
+	}
 	waitApproval := approval != nil && !IsRunningStatus(approval.setup.Status)
 	finish := func(details EventDetails) error {
 		return writePolledResult(ac, cmdID, out, details)

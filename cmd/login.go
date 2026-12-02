@@ -90,7 +90,7 @@ with the saved target as the default. Non-interactive login requires a HOST or
 			}
 
 			if !ok {
-				if err := validateInteractiveLoginTargetPrompt(utils.IsInteractiveShell()); err != nil {
+				if err := validateInteractiveLoginTargetPrompt(!ios.AgentMode() && utils.IsInteractiveShell()); err != nil {
 					return utils.NewUsageExitError("%s", err.Error())
 				}
 				cfg, _ := config.LoadConfig()
@@ -114,9 +114,12 @@ with the saved target as the default. Non-interactive login requires a HOST or
 			password, _ := cmd.Flags().GetString("password")
 			token, _ := cmd.Flags().GetString("token")
 
-			ios.Info("Logging in to %s", workspaceURL)
+			ios.Progress("Logging in to %s", workspaceURL)
 
 			if envInfo.Auth0.Method == "auth0" && token == "" {
+				if err := ios.AgentInputError("--token"); err != nil {
+					return err
+				}
 				deviceCode, err := auth0.RequestDeviceCode(workspaceName, httpClient, envInfo)
 				if err != nil {
 					return utils.NewExitError("Device code request failed. %v", err)
@@ -139,6 +142,9 @@ with the saved target as the default. Non-interactive login requires a HOST or
 
 			} else {
 				if (username == "" || password == "") && token == "" {
+					if err := ios.AgentInputError("--token, or --username and --password"); err != nil {
+						return err
+					}
 					if username, password, err = promptForCredentials(username, password); err != nil {
 						return err
 					}

@@ -20,6 +20,9 @@ func newNoteUpdateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Comm
 	`,
 		Args: cobra.ExactArgs(1),
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
+			if err := ios.AgentInputError(""); err != nil {
+				return err
+			}
 			noteID := args[0]
 
 			alpaconClient, err := newClient()

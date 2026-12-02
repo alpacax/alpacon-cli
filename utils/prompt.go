@@ -19,7 +19,18 @@ var stdin struct {
 	reader *bufio.Reader
 }
 
-// PromptForPassword reads a password after promptText; Ctrl+C returns a silent exit-1 failure.
+// AgentInputError refuses a local prompt in agent mode. Pass the flag or argument that supplies the input.
+func (s *IOStreams) AgentInputError(answer string) error {
+	if !s.AgentMode() {
+		return nil
+	}
+	if answer != "" {
+		return NewUsageExitError("Supply %s to run without interactive input.", answer)
+	}
+	return NewUsageExitError("This command needs interactive input. A person must run it with --output table.")
+}
+
+// PromptForPassword reads a password after promptText. Ctrl+C returns an exit-1 failure.
 func PromptForPassword(promptText string) (string, error) {
 	_, _ = fmt.Fprint(TrackedStderr(), promptText)
 
@@ -38,11 +49,11 @@ func PromptForPassword(promptText string) (string, error) {
 		return strings.TrimSpace(string(bytePassword)), nil
 	}
 	defer func() { _ = term.Restore(int(os.Stdin.Fd()), oldState) }()
-	return readRawPassword(os.Stdin, TrackedStderr())
+	return readRawPasswordWithOutput(os.Stdin, TrackedStderr(), Stdio.IsJSON())
 }
 
-// readRawPassword reads a password typed in raw mode from r, echoing a mask to w.
-func readRawPassword(r io.Reader, w io.Writer) (string, error) {
+// readRawPasswordWithOutput reads a password typed in raw mode from r, echoing a mask to w.
+func readRawPasswordWithOutput(r io.Reader, w io.Writer, jsonOutput bool) (string, error) {
 	var password []byte
 	buf := make([]byte, 1)
 	for {
@@ -61,6 +72,9 @@ func readRawPassword(r io.Reader, w io.Writer) (string, error) {
 			}
 		case 3: // Ctrl+C
 			_, _ = fmt.Fprint(w, "\r\n")
+			if jsonOutput {
+				return "", NewExitErrorWithCode(ExitCodeGeneralError, "password entry cancelled")
+			}
 			return "", NewSilentExitError(ExitCodeGeneralError)
 		default:
 			if buf[0] >= 32 {
@@ -180,7 +194,7 @@ func Confirm(msg string, args ...any) (bool, error) {
 }
 
 func confirm(interactive bool, r io.Reader, msg string, args ...any) (bool, error) {
-	if !interactive {
+	if Stdio.AgentMode() || !interactive {
 		return false, confirmationRequiredError()
 	}
 	if !promptForBool(r, confirmPrompt(msg, args...)) {
