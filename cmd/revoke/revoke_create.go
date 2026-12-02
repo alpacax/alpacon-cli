@@ -1,34 +1,96 @@
 package revoke
 
 import (
+	"fmt"
+	"slices"
+	"strings"
+
 	"github.com/alpacax/alpacon-cli/api/cert"
 	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/spf13/cobra"
 )
 
+type revokeReason struct {
+	code int
+	name string
+}
+
+var revokeReasons = []revokeReason{
+	{0, "Unspecified"},
+	{1, "Key compromise"},
+	{2, "CA compromise"},
+	{3, "Affiliation changed"},
+	{4, "Superseded"},
+	{5, "Cessation of operation"},
+	{6, "Certificate hold"},
+	{9, "Privilege withdrawn"},
+	{10, "AA compromise"},
+}
+
+var isInteractive = utils.IsInteractiveShell
+
+func isRevokeReason(code int) bool {
+	return slices.ContainsFunc(revokeReasons, func(r revokeReason) bool { return r.code == code })
+}
+
+func revokeReasonList() string {
+	parts := make([]string, len(revokeReasons))
+	for i, r := range revokeReasons {
+		parts[i] = fmt.Sprintf("%d=%s", r.code, r.name)
+	}
+	return strings.Join(parts, ", ")
+}
+
+func revokeReasonTable() string {
+	var b strings.Builder
+	for _, r := range revokeReasons {
+		fmt.Fprintf(&b, "  %2d = %s\n", r.code, r.name)
+	}
+	return b.String()
+}
+
+func invalidReasonError(code int) error {
+	return utils.NewUsageExitError("Invalid --reason %d. Accepted values: %s.", code, revokeReasonList())
+}
+
 func newRevokeCreateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
+	var reason int
+	var certificate, requestedReason string
 	cmd := &cobra.Command{
 		Use:   "create",
 		Short: "Create a new certificate revoke request",
-		Long: `
-	Create a new certificate revoke request. You will be prompted for the certificate ID
-	and reason if not provided via flags.
+		Long: `Create a new certificate revoke request.
 
-	Reason codes:
-	  0 = Unspecified           1 = Key Compromise
-	  2 = CA Compromise         3 = Affiliation Changed
-	  4 = Superseded            5 = Cessation Of Operation
-	  6 = Certificate Hold      9 = Privilege Withdrawn
-	  10 = AA Compromise
-	`,
+In a terminal, you are prompted for each of --certificate, --reason and
+--requested-reason that is omitted; an empty description answer sends none.
+When stdin is not a terminal, --certificate and --reason are required and no description is
+sent unless --requested-reason is given.
+
+Reason codes:
+` + revokeReasonTable(),
 		Example: `
 	alpacon revoke create
 	alpacon revoke create --certificate=550e8400-e29b-41d4-a716-446655440000 --reason=1 --requested-reason="Key was compromised"
 	`,
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
-			certificate, _ := cmd.Flags().GetString("certificate")
-			reason, _ := cmd.Flags().GetInt("reason")
-			requestedReason, _ := cmd.Flags().GetString("requested-reason")
+			certificate = strings.TrimSpace(certificate)
+			reasonGiven := cmd.Flags().Changed("reason")
+			if reasonGiven && !isRevokeReason(reason) {
+				return invalidReasonError(reason)
+			}
+			interactive := isInteractive()
+			if !interactive {
+				var missing []string
+				if certificate == "" {
+					missing = append(missing, "--certificate")
+				}
+				if !reasonGiven {
+					missing = append(missing, "--reason")
+				}
+				if len(missing) > 0 {
+					return utils.NewUsageExitError("Non-interactive mode requires %s.", strings.Join(missing, " and "))
+				}
+			}
 
 			var err error
 			if certificate == "" {
@@ -36,12 +98,15 @@ func newRevokeCreateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Co
 					return err
 				}
 			}
-			if !cmd.Flags().Changed("reason") {
-				if reason, err = utils.ReadRequiredIntInput("Reason code (0=Unspecified, 1=Key Compromise, 2=CA Compromise, 3=Affiliation Changed, 4=Superseded, 5=Cessation Of Operation): "); err != nil {
+			for !reasonGiven {
+				if reason, err = utils.ReadRequiredIntInput("Reason code (" + revokeReasonList() + "): "); err != nil {
 					return err
 				}
+				if reasonGiven = isRevokeReason(reason); !reasonGiven {
+					ios.Warning("Reason %d is not accepted. Choose one of the listed codes.", reason)
+				}
 			}
-			if requestedReason == "" {
+			if interactive && !cmd.Flags().Changed("requested-reason") {
 				if requestedReason, err = utils.ReadInput("Requested reason (description, optional): "); err != nil {
 					return err
 				}
@@ -67,10 +132,8 @@ func newRevokeCreateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Co
 			return nil
 		}),
 	}
-	var reason int
-	var certificate, requestedReason string
-	cmd.Flags().StringVar(&certificate, "certificate", "", "Certificate ID to revoke")
-	cmd.Flags().IntVar(&reason, "reason", 0, "Revocation reason code (0-10)")
-	cmd.Flags().StringVar(&requestedReason, "requested-reason", "", "Detailed reason description")
+	cmd.Flags().StringVar(&certificate, "certificate", "", "Certificate ID to revoke (required in non-interactive mode)")
+	cmd.Flags().IntVar(&reason, "reason", 0, "Revocation reason code: "+revokeReasonList()+" (required in non-interactive mode)")
+	cmd.Flags().StringVar(&requestedReason, "requested-reason", "", "Detailed reason description (optional)")
 	return cmd
 }
