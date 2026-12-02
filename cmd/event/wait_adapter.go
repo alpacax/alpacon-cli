@@ -36,7 +36,7 @@ var waitAdapters = map[eventapi.EventType]waitAdapter{
 type waitAdapter struct {
 	ok             []string
 	fail           []string
-	untilKeepsFail []string // an --until naming one of these keeps fail; any other --until drops it, as before
+	untilKeepsFail []string
 	catchUp        func(ac *client.AlpaconClient, targetID string) eventapi.CatchUpFunc
 }
 
@@ -55,7 +55,7 @@ func workSessionCatchUp(ac *client.AlpaconClient, targetID string) eventapi.Catc
 		if err != nil {
 			return "", err
 		}
-		if session.ID != targetID { // another session's status would decide this one's outcome
+		if session.ID != targetID {
 			return "", fmt.Errorf("%w: work session %q instead of %q", eventapi.ErrWrongTarget, session.ID, targetID)
 		}
 		return workSessionStatusSubType(session.Status), nil

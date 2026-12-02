@@ -39,7 +39,6 @@ const (
 
 const bareShellChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.@-"
 
-// kubeLoginFallback is the kube login follow-up without a command, for a cluster name or ID no shell word carries.
 var kubeLoginFallback = utils.NextAction{Description: "once the session is active, run alpacon kube login for the cluster with this session's ID in --work-session"}
 
 var validScopePresets = []string{"command", "editor", "sudo", "tunnel", "webftp", "websh", ScopeKube, ScopeKubeExec}
@@ -689,8 +688,7 @@ func ShellWord(value string) (quoted string, ok bool) {
 	return "'" + value + "'", true
 }
 
-// eventWaitAction waits on a session that already exists, which re-running create would not:
-// it files a second one. It waits for activation, since an approved session can start later.
+// eventWaitAction waits on the existing session; re-running create would file a second one.
 func eventWaitAction(id string) utils.NextAction {
 	quoted, ok := ShellWord(id)
 	if !ok {

@@ -24,8 +24,6 @@ type pendingApprovalJSON struct {
 	NextActions []NextAction       `json:"next_actions,omitempty"`
 }
 
-// pendingApprovalNextActions orders wait, retry, the console pointer, then extra, skipping a zero wait or retry.
-// A wait drops the advice to re-run with --wait.
 func pendingApprovalNextActions(wait, retry NextAction, sessionStatus string, triggeredPause bool, extra ...NextAction) []NextAction {
 	actions := make([]NextAction, 0, 3+len(extra))
 	for _, action := range []NextAction{wait, retry} {
@@ -48,7 +46,6 @@ func pendingApprovalNextActions(wait, retry NextAction, sessionStatus string, tr
 	return append(actions, extra...)
 }
 
-// isZero reports whether a carries no command, description or argv.
 func (a NextAction) isZero() bool {
 	return a.Command == "" && a.Description == "" && len(a.Argv) == 0
 }
@@ -67,8 +64,6 @@ func (s *IOStreams) PrintPendingApproval(message, requestID string, retry NextAc
 	s.PrintPendingApprovalWithError(message, requestID, nil, retry, extra...)
 }
 
-// PrintPendingApprovalAwaiting is PrintPendingApproval for a request that re-running the command
-// would file again: wait, the command that waits on the existing one, leads the next actions.
 func (s *IOStreams) PrintPendingApprovalAwaiting(message, requestID string, wait, retry NextAction, extra ...NextAction) {
 	s.printPendingApproval(message, requestID, nil, wait, retry, extra...)
 }

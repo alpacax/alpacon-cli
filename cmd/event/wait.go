@@ -15,8 +15,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// waitAgainAction tells the caller to run the wait again. Without a catch-up read, an event
-// published between the two runs is never delivered, so it says where to look for one.
 func waitAgainAction(catchUp bool) utils.NextAction {
 	if catchUp {
 		return utils.NextAction{Description: "run the same command again to keep waiting, or raise --timeout"}
@@ -156,8 +154,6 @@ func runWait(ios *utils.IOStreams, cmd *cobra.Command, newClient func() (*client
 		return utils.NewEnvelopeExitError(opWait, err, "%s.", strip(err.Error()))
 	}
 
-	// PrintPendingApprovalAwaiting, not CliError: exit 4 owes --output json the pending_approval envelope.
-	// The wait is this invocation again, so it is named in prose; event wait has no --wait to suggest.
 	switch outcome {
 	case eventapi.OutcomeTimeout:
 		ios.PrintPendingApprovalAwaiting(

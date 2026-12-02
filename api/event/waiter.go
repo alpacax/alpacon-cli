@@ -40,8 +40,6 @@ type Outcome int
 // ctx is cancelled when the wait ends, so a read still in flight stops with it.
 type CatchUpFunc func(ctx context.Context) (subType string, err error)
 
-// ErrWrongTarget marks a catch-up whose answer names another resource. It ends the wait,
-// since retrying the read would only repeat an answer no outcome can be taken from.
 var ErrWrongTarget = errors.New("the catch-up read answered for another resource")
 
 // WaitOptions carries everything type-specific about a wait. Keeping it injected is why
