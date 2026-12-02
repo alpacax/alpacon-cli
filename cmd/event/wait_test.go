@@ -299,6 +299,32 @@ func TestRunWait_CatchUpNamingAnotherSessionEndsTheWait(t *testing.T) {
 	assert.Contains(t, stderr, `work session "`+otherID+`" instead of "`+sessionID+`"`)
 }
 
+func TestRunWait_CatchUpMatchesATargetTheServerSpellsDifferently(t *testing.T) {
+	t.Parallel()
+	const sessionID = "550e8400-e29b-41d4-a716-446655440000"
+	tests := []struct {
+		name    string
+		typedID string
+	}{
+		{"uppercase hex", "550E8400-E29B-41D4-A716-446655440000"},
+		{"no hyphens", "550e8400e29b41d4a716446655440000"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ts := newSessionDetailServer(t, tt.typedID, `{"id":"`+sessionID+`","status":"active"}`, nil, nil)
+			newClient := func() (*client.AlpaconClient, error) {
+				return &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}, nil
+			}
+
+			_, _, code := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command { return newWaitCommand(newClient, ios) },
+				"--type", "work_session", "--target", tt.typedID, "--until", "activated", "--timeout", "30s")
+
+			assert.Equal(t, 0, code)
+		})
+	}
+}
+
 func TestRunWait_TimeoutWithoutCatchUpPointsAtTheSourceFirst(t *testing.T) {
 	t.Parallel()
 	ts := newEventServer(t, http.StatusCreated, `{}`)

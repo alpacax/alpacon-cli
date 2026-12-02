@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	eventapi "github.com/alpacax/alpacon-cli/api/event"
@@ -53,11 +54,17 @@ func workSessionCatchUp(ac *client.AlpaconClient, targetID string) eventapi.Catc
 		if err != nil {
 			return "", err
 		}
-		if session.ID != targetID {
+		if !sameUUID(session.ID, targetID) {
 			return "", fmt.Errorf("%w: work session %q instead of %q", eventapi.ErrWrongTarget, session.ID, targetID)
 		}
 		return workSessionStatusSubType(session.Status), nil
 	}
+}
+
+// sameUUID compares two UUIDs by value: the server accepts uppercase hex and no hyphens,
+// and answers in lowercase canonical form.
+func sameUUID(a, b string) bool {
+	return strings.EqualFold(strings.ReplaceAll(a, "-", ""), strings.ReplaceAll(b, "-", ""))
 }
 
 func resolveWaitOptions(ac *client.AlpaconClient, eventType eventapi.EventType, targetID string, until []string, failFast bool, timeout time.Duration) (eventapi.WaitOptions, error) {
