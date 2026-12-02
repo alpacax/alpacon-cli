@@ -186,11 +186,7 @@ func legacyRefusalNextActions(err error) []NextAction {
 	actions = append(actions, heldNextActions(err)...)
 	for cause := range errorChain(err) {
 		if carrier, ok := cause.(interface{ ErrorNextAction() NextAction }); ok {
-			action := carrier.ErrorNextAction()
-			if !slices.ContainsFunc(actions, func(existing NextAction) bool {
-				return existing.Command == action.Command && existing.Description == action.Description &&
-					slices.Equal(existing.Argv, action.Argv)
-			}) {
+			if action := carrier.ErrorNextAction(); !slices.ContainsFunc(actions, action.equal) {
 				actions = append(actions, action)
 			}
 		}
