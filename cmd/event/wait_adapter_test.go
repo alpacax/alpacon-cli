@@ -111,3 +111,27 @@ func TestResolveWaitOptions_FailFastNeedsABuiltInFailureSet(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "--fail-fast needs a type with built-in failure sub types")
 }
+
+func TestCatchUpRecovers_OnlySubTypesTheCurrentStateCanShow(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name  string
+		until []string
+		want  bool
+	}{
+		{"activated is read back from active", []string{"activated"}, true},
+		{"a failure status is read back as itself", []string{"completed"}, true},
+		{"resumed is a transition the current state cannot show", []string{"activated", "resumed"}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			opts, err := resolveWaitOptions(nil, "work_session", "ws-uuid", tt.until, false, time.Minute)
+			require.NoError(t, err)
+
+			got := catchUpRecovers("work_session", opts)
+
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}

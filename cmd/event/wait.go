@@ -15,8 +15,8 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func waitAgainAction(catchUp bool) utils.NextAction {
-	if catchUp {
+func waitAgainAction(recovered bool) utils.NextAction {
+	if recovered {
 		return utils.NextAction{Description: "run the same command again to keep waiting, or raise --timeout"}
 	}
 	return utils.NextAction{Description: "an event published before the next run starts is not delivered to it, so check its source for one first; then run the same command again to wait for later events, or raise --timeout"}
@@ -160,12 +160,12 @@ func runWait(ios *utils.IOStreams, cmd *cobra.Command, newClient func() (*client
 	case eventapi.OutcomeTimeout:
 		ios.PrintPendingApprovalAwaiting(
 			fmt.Sprintf("Timed out after %s with no matching %s event. The outcome is still open.", timeout, displayType),
-			"", waitAgainAction(opts.CatchUp != nil), utils.NextAction{})
+			"", waitAgainAction(catchUpRecovers(eventapi.EventType(eventType), opts)), utils.NextAction{})
 		return utils.NewSilentExitError(utils.ExitCodePendingApproval)
 	case eventapi.OutcomeCanceled:
 		ios.PrintPendingApprovalAwaiting(
 			fmt.Sprintf("Interrupted before a matching %s event arrived. The outcome is still open.", displayType),
-			"", waitAgainAction(opts.CatchUp != nil), utils.NextAction{})
+			"", waitAgainAction(catchUpRecovers(eventapi.EventType(eventType), opts)), utils.NextAction{})
 		return utils.NewSilentExitError(utils.ExitCodePendingApproval)
 	}
 

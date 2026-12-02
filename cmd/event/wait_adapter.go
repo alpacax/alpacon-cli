@@ -90,3 +90,15 @@ func resolveWaitOptions(ac *client.AlpaconClient, eventType eventapi.EventType, 
 
 	return opts, nil
 }
+
+// catchUpRecovers reports whether a catch-up read can still deliver every sub type in ok after
+// the event itself was missed: it reads current state, so a transition such as resumed is lost.
+func catchUpRecovers(eventType eventapi.EventType, opts eventapi.WaitOptions) bool {
+	adapter, registered := waitAdapters[eventType]
+	if !registered || opts.CatchUp == nil {
+		return false
+	}
+	return !slices.ContainsFunc(opts.OK, func(subType string) bool {
+		return !slices.Contains(adapter.ok, subType) && !slices.Contains(adapter.fail, subType)
+	})
+}

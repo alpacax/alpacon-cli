@@ -340,3 +340,18 @@ func TestRunWait_UntilActivatedEndsOnARejectedSessionOnlyWithFailFast(t *testing
 		})
 	}
 }
+
+func TestRunWait_TimeoutOnATransitionTheCatchUpCannotReadPointsAtTheSourceFirst(t *testing.T) {
+	t.Parallel()
+	const sessionID = "550e8400-e29b-41d4-a716-446655440000"
+	ts := newSessionDetailServer(t, sessionID, `{"id":"`+sessionID+`","status":"paused"}`, nil, nil)
+	newClient := func() (*client.AlpaconClient, error) {
+		return &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}, nil
+	}
+
+	_, stderr, code := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command { return newWaitCommand(newClient, ios) },
+		"--type", "work_session", "--target", sessionID, "--until", "resumed", "--timeout", "1s")
+
+	assert.Equal(t, utils.ExitCodePendingApproval, code)
+	assert.Contains(t, stderr, "check its source for one first; then run the same command again to wait for later events")
+}
