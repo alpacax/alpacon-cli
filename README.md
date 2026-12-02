@@ -417,6 +417,8 @@ Override the active session per command with `--work-session <id>` or `ALPACON_W
 
 #### AI agents
 
+`alpacon commands` prints every visible command, flag and exit code as one JSON document, whatever `--output` says, so an agent learns the CLI in one call instead of walking `--help` page by page; `alpacon commands work-session` limits it to one group, and a path that names no visible command exits `2`. `exec` and `websh` read their own flags, so they carry `manual_flag_parsing: true` and list their flags in `long` or `example`.
+
 The CLI detects when an AI coding agent runs it, from environment variables only, and names the agent on every request with the `X-Alpacon-Declared-Agent-Name` header (and `X-Alpacon-Declared-Agent-Version` when the environment states a version). The first match names the agent:
 
 | Variable | Agent |

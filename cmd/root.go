@@ -77,6 +77,7 @@ For a Kubernetes cluster, 'alpacon kube login <CLUSTER>' finds or creates a
 session that targets the cluster (scopes kube, kube_exec) and writes the
 kubeconfig context kubectl uses.
 
+Every command, flag and exit code as one JSON document: 'alpacon commands'.
 See 'alpacon work-session --help' for session lifecycle and error codes.`,
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 			if cmd.Flags().Changed("output") {
@@ -104,6 +105,7 @@ See 'alpacon work-session --help' for session lifecycle and error codes.`,
 	})
 	root.AddCommand(
 		newOutputHelpCmd(),
+		newCommandsCmd(ios),
 		versionCmd,
 		newUpdateCmd(ios),
 		newLoginCmd(newClient, ios),
