@@ -84,6 +84,9 @@ func TestCatalogListsExactlyTheVisibleFlagsEachCommandDeclares(t *testing.T) {
 			}
 		})
 		var listed []string
+		if !c.HasParent() {
+			want = append(want, "help")
+		}
 		for _, f := range mustCatalogEntry(t, doc, c.CommandPath()).Flags {
 			listed = append(listed, f.Name)
 		}
@@ -134,7 +137,8 @@ func TestCatalogPrintsTheDocumentShape(t *testing.T) {
 	  "version": %q,
 	  "exit_codes": %s,
 	  "inherited_flags": [
-	    {"name": "output", "type": "string", "default": "table", "usage": "Output format: table or json", "required": false, "persistent": true}
+	    {"name": "output", "type": "string", "default": "table", "usage": "Output format: table or json", "required": false, "persistent": true},
+	    {"name": "help", "shorthand": "h", "type": "bool", "default": "false", "usage": "help for any command", "required": false, "persistent": true}
 	  ],
 	  "commands": [
 	    {"path": "alpacon probe", "kind": "group", "aliases": ["pr"], "use": "probe", "short": "Probe group", "long": "Probe long.",
@@ -200,8 +204,11 @@ func TestCatalogLimitsOutputToASubtree(t *testing.T) {
 			for _, path := range catalogPaths(doc) {
 				assert.True(t, path == tt.wantRoot || strings.HasPrefix(path, tt.wantRoot+" "), "path outside the subtree: %s", path)
 			}
-			require.Len(t, doc.InheritedFlags, 1)
-			assert.Equal(t, "output", doc.InheritedFlags[0].Name)
+			names := make([]string, len(doc.InheritedFlags))
+			for i, f := range doc.InheritedFlags {
+				names[i] = f.Name
+			}
+			assert.Equal(t, []string{"output", "help"}, names)
 		})
 	}
 }
