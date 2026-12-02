@@ -60,9 +60,6 @@ func workSessionCatchUp(ac *client.AlpaconClient, targetID string) eventapi.Catc
 	}
 }
 
-// resolveWaitOptions assembles the conditions for one wait. until replaces a registered
-// type's built-in end condition and is the only source for an unregistered one; failFast keeps
-// the built-in failure set beside it, less any sub type until names.
 func resolveWaitOptions(ac *client.AlpaconClient, eventType eventapi.EventType, targetID string, until []string, failFast bool, timeout time.Duration) (eventapi.WaitOptions, error) {
 	adapter, registered := waitAdapters[eventType]
 	if failFast && len(adapter.fail) == 0 {
@@ -91,8 +88,6 @@ func resolveWaitOptions(ac *client.AlpaconClient, eventType eventapi.EventType, 
 	return opts, nil
 }
 
-// catchUpRecovers reports whether a catch-up read can still deliver every sub type in ok after
-// the event itself was missed: it reads current state, so a transition such as resumed is lost.
 func catchUpRecovers(eventType eventapi.EventType, opts eventapi.WaitOptions) bool {
 	adapter, registered := waitAdapters[eventType]
 	if !registered || opts.CatchUp == nil {

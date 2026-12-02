@@ -689,7 +689,6 @@ func ShellWord(value string) (quoted string, ok bool) {
 	return "'" + value + "'", true
 }
 
-// eventWaitAction waits on the existing session; re-running create would file a second one.
 func eventWaitAction(id string) utils.NextAction {
 	quoted, ok := ShellWord(id)
 	if !ok {
@@ -724,8 +723,6 @@ func KubeLoginAction(clusterName, id string) utils.NextAction {
 	}
 }
 
-// pendingFollowUps is what a pending create offers after the wait: describe, for a token the event
-// channel refuses, then the update that adds servers.
 func pendingFollowUps(clusterName string, session *wsapi.WorkSession) []utils.NextAction {
 	return append([]utils.NextAction{describeAction(session.ID)}, createUpdateNextActions(clusterName, session)...)
 }
