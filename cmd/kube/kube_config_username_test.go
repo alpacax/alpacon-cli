@@ -76,10 +76,13 @@ func TestOpenKubeConfigUsernameRecovery(t *testing.T) {
 		interrupt   bool
 		setRefusal  string
 		wantRefusal string
+		status      int
 		// wantCode is the --output json error_code; empty means wantRefusal.
 		wantCode string
 	}{
 		{name: "username required", refusals: []string{utils.UsernameRequired}, prompts: 1, creates: 2},
+		{name: "throttle with username code", status: http.StatusTooManyRequests, wantRefusal: utils.UsernameRequired, creates: 1},
+		{name: "throttle with MFA code", status: http.StatusTooManyRequests, wantRefusal: utils.AuthMFARequired, creates: 1},
 		{name: "older server with null username", refusals: []string{utils.KubeSessionPrincipalNotSupported},
 			account: `{"username":null}`, reads: 1, prompts: 1, creates: 2},
 		{name: "older server with set username", refusals: []string{utils.KubeSessionPrincipalNotSupported},
@@ -107,6 +110,7 @@ func TestOpenKubeConfigUsernameRecovery(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "config")
 			srv := &usernameServer{sessionServer: newSessionServer(), account: tt.account, setRefusal: tt.setRefusal}
 			srv.createRefusals = tt.refusals
+			srv.createStatus, srv.createCode = tt.status, tt.wantRefusal
 			ac := &client.AlpaconClient{
 				HTTPClient:    testutil.HandlerClient(srv.handler(t)),
 				BaseURL:       testutil.StubBaseURL,
@@ -141,6 +145,9 @@ func TestOpenKubeConfigUsernameRecovery(t *testing.T) {
 					require.ErrorIs(t, err, errInterrupted)
 				case tt.wantRefusal != "":
 					require.Error(t, err)
+					if tt.status != 0 {
+						assert.Equal(t, tt.status, utils.HTTPStatusCode(err))
+					}
 					assert.Equal(t, tt.wantRefusal, utils.StructuredErrorCode(err))
 					wantCode := tt.wantCode
 					if wantCode == "" {

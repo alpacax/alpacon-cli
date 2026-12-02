@@ -995,12 +995,14 @@ func TestRunAPI_DifferentCodeSkipsMFA(t *testing.T) {
 // A 429 during the MFA wait waits the Retry-After the response carried before
 // the next attempt, not the usual one-second interval.
 func TestRunAPI_MFAWaitHonorsRetryAfterOn429(t *testing.T) {
+	const job = "5f0c6c1e-8f4a-4d7e-9a51-2b7c1d3e4f60"
 	for _, tc := range []struct {
 		name, body string
 		truncated  bool
 	}{
 		{name: "plain", body: `{"code":"api_rate_limited"}`},
 		{name: "rate stop", body: `{"code":"api_rate_limited","reason_class":"rate","next_step":{"kind":"stop"}}`},
+		{name: "validated command wait", body: `{"code":"api_rate_limited","reason_class":"execution_order","next_step":{"kind":"wait_for_command","command":"` + job + `","status_path":"/api/events/commands/` + job + `/"}}`},
 		{name: "malformed JSON", body: `{"code":`},
 		{name: "truncated framing", body: `{"code":"api_rate_limited"}`, truncated: true},
 	} {
@@ -1040,7 +1042,7 @@ func TestRunAPI_MFAWaitHonorsRetryAfterOn429(t *testing.T) {
 	}
 }
 
-func TestRunAPI_MFAWaitStopsOnIssuedStepAndKeepsRawResponse(t *testing.T) {
+func TestRunAPI_MFAWaitStopsOnIssuedStepAndPreservesResponseFields(t *testing.T) {
 	const job = "5f0c6c1e-8f4a-4d7e-9a51-2b7c1d3e4f60"
 	const step = `"next_step":{"kind":"wait_for_command","command":"` + job + `","status_path":"/api/events/commands/` + job + `/","fixture_number":1e400}`
 	for _, tc := range []struct{ name, body string }{

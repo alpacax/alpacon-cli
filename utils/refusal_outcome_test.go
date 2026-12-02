@@ -99,13 +99,16 @@ func TestMFAWriteRetryHonorsRetryAfterRegardlessOfStep(t *testing.T) {
 	const retryAfter = 7 * time.Second
 	const rateCode = "api_rate_limited"
 	const id = "5f0c6c1e-8f4a-4d7e-9a51-2b7c1d3e4f60"
-	for _, tc := range []struct{ name, body string }{
-		{"no outcome", `{"code":"` + rateCode + `"}`},
-		{"stop", `{"code":"` + rateCode + `","reason_class":"rate","next_step":{"kind":"stop"}}`},
-		{"ask human", `{"code":"` + rateCode + `","reason_class":"presence_needed","next_step":{"kind":"ask_human"}}`},
-		{"unknown step", `{"code":"` + rateCode + `","reason_class":"rate","next_step":{"kind":"future_step"}}`},
-		{"validated command wait", `{"code":"` + rateCode + `","reason_class":"execution_order","next_step":{"kind":"wait_for_command","command":"` + id + `","status_path":"` + commandStatusPath(id) + `"}}`},
-		{"MFA code on 429", `{"code":"auth_mfa_required"}`},
+	for _, tc := range []struct {
+		name, body string
+		step       bool
+	}{
+		{"no outcome", `{"code":"` + rateCode + `"}`, false},
+		{"stop", `{"code":"` + rateCode + `","reason_class":"rate","next_step":{"kind":"stop"}}`, true},
+		{"ask human", `{"code":"` + rateCode + `","reason_class":"presence_needed","next_step":{"kind":"ask_human"}}`, true},
+		{"unknown step", `{"code":"` + rateCode + `","reason_class":"rate","next_step":{"kind":"future_step"}}`, true},
+		{"validated command wait", `{"code":"` + rateCode + `","reason_class":"execution_order","next_step":{"kind":"wait_for_command","command":"` + id + `","status_path":"` + commandStatusPath(id) + `"}}`, true},
+		{"MFA code on 429", `{"code":"auth_mfa_required"}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fields, ok := DecodeErrorObject([]byte(tc.body))
@@ -116,6 +119,7 @@ func TestMFAWriteRetryHonorsRetryAfterRegardlessOfStep(t *testing.T) {
 				status:       http.StatusTooManyRequests,
 				outcome:      ParseRefusalOutcome(fields, http.StatusTooManyRequests),
 			}
+			require.Equal(t, tc.step, HasIssuedRefusalStep(throttled))
 			synctest.Test(t, func(t *testing.T) {
 				var attempts []time.Time
 				result := HandleCommonErrors(MarkSubmission(typedMFARefusal()), "my-server", ErrorHandlerCallbacks{

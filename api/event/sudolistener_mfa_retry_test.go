@@ -83,7 +83,6 @@ func TestSudoListenerIssuedStepStopsVerify(t *testing.T) {
 		{"initial verify", wait, "Next: alpacon exec logs " + job + "\r\n", http.StatusForbidden, 1, 0},
 		{"during MFA wait", wait, "Next: alpacon exec logs " + job + "\r\n", http.StatusForbidden, 2, 1},
 		{"initial plan refusal", plan, "Reason: plan\r\nNext step: stop\r\n", http.StatusPaymentRequired, 1, 0},
-		{"initial throttle", `{"code":"api_rate_limited"}`, "too many requests", http.StatusTooManyRequests, 1, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stub := &sudoVerifyStub{refusals: 1, issuedAt: tc.attempts, issuedStatus: tc.status, issuedBody: tc.body}
@@ -97,10 +96,12 @@ func TestSudoListenerIssuedStepStopsVerify(t *testing.T) {
 	}
 }
 
-func TestSudoVerifyHonorsRetryAfterWithStopStep(t *testing.T) {
+func TestSudoVerifyHonorsRetryAfterRegardlessOfStep(t *testing.T) {
+	const job = "5f0c6c1e-8f4a-4d7e-9a51-2b7c1d3e4f60"
 	for _, tc := range []struct{ name, body string }{
 		{"no outcome", `{"code":"api_rate_limited"}`},
 		{"stop", `{"code":"api_rate_limited","reason_class":"rate","next_step":{"kind":"stop"}}`},
+		{"validated command wait", `{"code":"api_rate_limited","reason_class":"execution_order","next_step":{"kind":"wait_for_command","command":"` + job + `","status_path":"/api/events/commands/` + job + `/"}}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -133,22 +134,92 @@ func TestSudoInitialThrottlePrintsSafeGuidance(t *testing.T) {
 	t.Setenv("ALPACON_NO_BROWSER", "1")
 	const detail = "The verification is rate limited."
 	const hint = "Try again shortly."
-	ac := &client.AlpaconClient{
-		BaseURL: testutil.StubBaseURL,
-		HTTPClient: testutil.HandlerClient(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			w.Header().Set("Retry-After", "7")
-			w.WriteHeader(http.StatusTooManyRequests)
-			_, _ = w.Write([]byte(`{"detail":"\u001b[4m` + detail + `","hint":"` + hint + `"}`))
-		})),
+	const plain = `{"code":"api_rate_limited"}`
+	const stop = `{"code":"api_rate_limited","reason_class":"rate","next_step":{"kind":"stop"}}`
+	for _, tc := range []struct {
+		name, retryAfter, body string
+		delay                  time.Duration
+		throttledAgain         bool
+	}{
+		{"plain throttle", "7", plain, 7 * time.Second, false},
+		{"stop step", "7", stop, 7 * time.Second, false},
+		{"retry throttled", "7", stop, 7 * time.Second, true},
+		{"capped retry", "120", stop, 30 * time.Second, false},
+		{"missing header", "", plain, defaultMFAPollInterval, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, stderr := testutil.CaptureOutput(t, func() {
+				synctest.Test(t, func(t *testing.T) {
+					var attempts []time.Time
+					ac := &client.AlpaconClient{
+						BaseURL: testutil.StubBaseURL,
+						HTTPClient: testutil.HandlerClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+							assert.Equal(t, "/api/sudo/grants/grant-1/verify/", r.URL.Path)
+							attempts = append(attempts, time.Now())
+							w.Header().Set("Content-Type", "application/json")
+							switch {
+							case len(attempts) == 1:
+								w.Header().Set("Retry-After", tc.retryAfter)
+								w.WriteHeader(http.StatusTooManyRequests)
+								_, _ = w.Write([]byte(tc.body))
+							case tc.throttledAgain:
+								w.Header().Set("Retry-After", "11")
+								w.WriteHeader(http.StatusTooManyRequests)
+								_, _ = w.Write([]byte(`{"detail":"\u001b[4m` + detail + `","hint":"` + hint + `"}`))
+							default:
+								_, _ = w.Write([]byte(`{}`))
+							}
+						})),
+					}
+					sl := NewSudoListener(ac, "my-server", "session-1")
+					sl.handleSudoMFA(grantEvent())
+					require.Len(t, attempts, 2)
+					assert.Equal(t, tc.delay, attempts[1].Sub(attempts[0]))
+				})
+			})
+			assert.NotContains(t, stderr, "Opening browser")
+			if tc.throttledAgain {
+				assert.Contains(t, stderr, detail)
+				assert.Contains(t, stderr, "Hint: "+hint+"\r\n")
+				assert.Contains(t, stderr, "Hint: Retry after 11s\r\n")
+				assert.NotContains(t, stderr, "\x1b[4m")
+			} else {
+				assert.NotContains(t, stderr, "Sudo verification failed")
+			}
+		})
 	}
-	sl := NewSudoListener(ac, "my-server", "session-1")
-	_, stderr := testutil.CaptureOutput(t, func() { sl.handleSudoMFA(grantEvent()) })
-	assert.Contains(t, stderr, detail)
-	assert.Contains(t, stderr, "Hint: "+hint+"\r\n")
-	assert.Contains(t, stderr, "Hint: Retry after 7s\r\n")
-	assert.NotContains(t, stderr, "\x1b[4m")
-	assert.NotContains(t, stderr, "Opening browser")
+}
+
+func TestSudoInitialThrottleStopsWithListener(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	synctest.Test(t, func(t *testing.T) {
+		calls := 0
+		ac := &client.AlpaconClient{
+			BaseURL: testutil.StubBaseURL,
+			HTTPClient: testutil.HandlerClient(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				calls++
+				w.Header().Set("Retry-After", "7")
+				w.WriteHeader(http.StatusTooManyRequests)
+			})),
+		}
+		sl := NewSudoListener(ac, "my-server", "session-1")
+		done := make(chan struct{})
+		go func() {
+			sl.handleSudoMFA(grantEvent())
+			close(done)
+		}()
+		synctest.Wait()
+		select {
+		case <-done:
+			t.Fatal("verification ended before the listener stopped")
+		default:
+		}
+		start := time.Now()
+		sl.Stop()
+		<-done
+		assert.Equal(t, 1, calls)
+		assert.Equal(t, start, time.Now())
+	})
 }
 
 func grantEvent() sudoMFAEvent {

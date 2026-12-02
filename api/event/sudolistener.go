@@ -218,7 +218,21 @@ func (sl *SudoListener) handleSudoMFA(event sudoMFAEvent) {
 	// A failed refresh does not skip the attempt: an API or service token has no
 	// refresh token, and the verify call is what reports why it cannot prove MFA.
 	_ = sl.ac.RefreshToken()
-	if err := sl.verifySudoGrant(grantID); err == nil {
+	err := sl.verifySudoGrant(grantID)
+	if utils.HTTPStatusCode(err) == http.StatusTooManyRequests {
+		// A throttle leaves the grant unverified. Retry once before deciding
+		// whether the grant needs a browser step-up.
+		select {
+		case <-sl.done:
+			return
+		case <-time.After(utils.NextPollBackoff(sl.pollInterval, 0, utils.RetryAfter(err))):
+		}
+		if sl.stopping() {
+			return
+		}
+		err = sl.verifySudoGrant(grantID)
+	}
+	if err == nil {
 		return
 	} else if utils.HTTPStatusCode(err) == http.StatusTooManyRequests || utils.HasIssuedRefusalStep(err) {
 		printSudoVerificationFailure(err)
