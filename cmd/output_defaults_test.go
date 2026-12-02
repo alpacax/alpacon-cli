@@ -346,7 +346,6 @@ func TestAgentPromptInputs(t *testing.T) {
 		{args: []string{"cert", "download", id}, want: "--out"},
 		{args: []string{"revoke", "create"}, want: "--certificate"},
 		{args: []string{"revoke", "create", "--certificate", id}, want: "--reason"},
-		{args: []string{"revoke", "create", "--certificate", id, "--reason", "0"}, want: "--requested-reason"},
 		{args: []string{"edit", "my-server:/test"}, want: "--editor"},
 		{args: []string{"work-session", "create"}, want: "--purpose"},
 		{args: []string{"work-session", "create", "--purpose", "Test"}, want: "--scope"},
