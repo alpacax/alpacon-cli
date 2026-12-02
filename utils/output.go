@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"unicode"
@@ -111,6 +112,10 @@ type NextAction struct {
 	Command     string   `json:"command,omitempty"`
 	Description string   `json:"description,omitempty"`
 	Argv        []string `json:"argv,omitempty"`
+}
+
+func (a NextAction) equal(b NextAction) bool {
+	return a.Command == b.Command && a.Description == b.Description && slices.Equal(a.Argv, b.Argv)
 }
 
 // PlainText renders the action as a human-facing line: "command  # description",
