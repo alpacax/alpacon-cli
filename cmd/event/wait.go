@@ -38,9 +38,9 @@ The outcome is carried by the exit code, so a script never has to parse prose:
   6  an event in the failure set arrived. Only a type with a built-in end
      condition has a failure set (work_session's is rejected, expired,
      revoked, cancelled, or completed). --until replaces it along with the
-     success condition, except that work_session keeps it, less any sub type
-     --until lists, when --until names activated: '--until activated' ends
-     on a refused session instead of timing out
+     success condition; add --fail-fast to keep it, less any sub type
+     --until lists, so '--until activated --fail-fast' ends on a refused
+     session instead of timing out
 
 One line is written to stdout, in the same shape 'alpacon event watch' uses:
 with --output json the server frame compacted to a single line, otherwise four
@@ -58,14 +58,15 @@ event channel has no history to replay. No other type gets that read.
 Run 'alpacon work-session ls' or the Alpacon console to find a target ID.`,
 		Example: `  alpacon event wait --type work_session --target 550e8400-e29b-41d4-a716-446655440000
   alpacon event wait --type work_session --target 550e8400-e29b-41d4-a716-446655440000 --timeout 30m
-  alpacon event wait --type work_session --target 550e8400-e29b-41d4-a716-446655440000 --until activated
+  alpacon event wait --type work_session --target 550e8400-e29b-41d4-a716-446655440000 --until activated --fail-fast
   alpacon event wait --type notification --until created`,
 		Args: cobra.NoArgs,
 		RunE: utils.WithExitError(func(cmd *cobra.Command, _ []string) error { return runWait(ios, cmd, newClient) }),
 	}
 	cmd.Flags().String("type", "", "Event type to subscribe to, e.g. work_session (required)")
 	cmd.Flags().String("target", "", "Target resource ID; omit where the server allows a subscription without one")
-	cmd.Flags().StringSlice("until", nil, "Sub types that end the wait (comma-separated). Replaces the built-in condition, except that work_session still fails on its failure statuses when activated is listed; required for a type this CLI has none for")
+	cmd.Flags().StringSlice("until", nil, "Sub types that end the wait (comma-separated). Replaces the built-in condition; required for a type this CLI has none for")
+	cmd.Flags().Bool("fail-fast", false, "With --until, still end with exit 6 on the type's built-in failure sub types")
 	cmd.Flags().Duration("timeout", utils.DefaultApprovalWaitTimeout, "How long to wait before giving up")
 	return cmd
 }
@@ -86,6 +87,7 @@ func runWait(ios *utils.IOStreams, cmd *cobra.Command, newClient func() (*client
 	target, _ := cmd.Flags().GetString("target")
 	untilRaw, _ := cmd.Flags().GetStringSlice("until")
 	timeout, _ := cmd.Flags().GetDuration("timeout")
+	failFast, _ := cmd.Flags().GetBool("fail-fast")
 	target, err := validateEventTarget(target)
 	if err != nil {
 		return utils.NewUsageEnvelopeExitError(opWait, "%s.", strip(err.Error()))
@@ -112,7 +114,7 @@ func runWait(ios *utils.IOStreams, cmd *cobra.Command, newClient func() (*client
 		return utils.NewEnvelopeExitError(opWait, err, "Connection to Alpacon API failed: %s. Consider re-logging.", err)
 	}
 
-	opts, err := resolveWaitOptions(alpaconClient, eventapi.EventType(eventType), target, until, timeout)
+	opts, err := resolveWaitOptions(alpaconClient, eventapi.EventType(eventType), target, until, failFast, timeout)
 	if err != nil {
 		return utils.NewUsageEnvelopeExitError(opWait, "%s.", strip(err.Error()))
 	}

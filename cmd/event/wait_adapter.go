@@ -24,20 +24,18 @@ const (
 // hand from the status changes the server publishes; fail is the list the REST commands read.
 var waitAdapters = map[eventapi.EventType]waitAdapter{
 	eventTypeWorkSession: {
-		ok:             []string{"approved", workSessionActivatedEvent},
-		fail:           wsapi.EndedStatuses(),
-		untilKeepsFail: []string{workSessionActivatedEvent},
-		catchUp:        workSessionCatchUp,
+		ok:      []string{"approved", workSessionActivatedEvent},
+		fail:    wsapi.EndedStatuses(),
+		catchUp: workSessionCatchUp,
 	},
 }
 
 // waitAdapter is the per-type knowledge event wait needs. Types with no entry are
 // driven entirely by --until, which is why an unknown type still works.
 type waitAdapter struct {
-	ok             []string
-	fail           []string
-	untilKeepsFail []string
-	catchUp        func(ac *client.AlpaconClient, targetID string) eventapi.CatchUpFunc
+	ok      []string
+	fail    []string
+	catchUp func(ac *client.AlpaconClient, targetID string) eventapi.CatchUpFunc
 }
 
 // workSessionStatusSubType translates a REST status into the event channel's vocabulary
@@ -63,15 +61,19 @@ func workSessionCatchUp(ac *client.AlpaconClient, targetID string) eventapi.Catc
 }
 
 // resolveWaitOptions assembles the conditions for one wait. until replaces a registered
-// type's built-in end condition and is the only source for an unregistered one.
-func resolveWaitOptions(ac *client.AlpaconClient, eventType eventapi.EventType, targetID string, until []string, timeout time.Duration) (eventapi.WaitOptions, error) {
+// type's built-in end condition and is the only source for an unregistered one; failFast keeps
+// the built-in failure set beside it, less any sub type until names.
+func resolveWaitOptions(ac *client.AlpaconClient, eventType eventapi.EventType, targetID string, until []string, failFast bool, timeout time.Duration) (eventapi.WaitOptions, error) {
 	adapter, registered := waitAdapters[eventType]
+	if failFast && len(adapter.fail) == 0 {
+		return eventapi.WaitOptions{}, fmt.Errorf("--fail-fast needs a type with built-in failure sub types, and %s has none", eventType)
+	}
 
 	opts := eventapi.WaitOptions{Timeout: timeout}
 	switch {
 	case len(until) > 0:
 		opts.OK = until
-		if registered && slices.ContainsFunc(until, func(status string) bool { return slices.Contains(adapter.untilKeepsFail, status) }) {
+		if failFast {
 			opts.Fail = slices.DeleteFunc(slices.Clone(adapter.fail), func(status string) bool { return slices.Contains(until, status) })
 		}
 	case registered:

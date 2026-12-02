@@ -983,7 +983,7 @@ func TestWorkSessionCreateUseOnAPendingSessionReportsPendingApproval(t *testing.
 				assert.Contains(t, stderr, "--use requires the session to be active, and work session ses-x is pending. A human must approve it in the Alpacon console (web).")
 				assert.Contains(t, stderr, "alpacon work-session use ses-x")
 				assert.Contains(t, stderr, "alpacon work-session update ses-x --server <server,...>")
-				assert.Contains(t, stderr, "  alpacon event wait --type work_session --target ses-x --until activated,resumed --timeout 10m  # block until the session is active: exit 0 active, 6 not approved, 4 not active before the timeout (run it again)\n")
+				assert.Contains(t, stderr, "  alpacon event wait --type work_session --target ses-x --until activated,resumed --fail-fast --timeout 10m  # block until the session is active: exit 0 active, 6 not approved, 4 not active before the timeout (run it again)\n")
 				assert.NotContains(t, stderr, "on the original command")
 				return
 			}
@@ -1009,7 +1009,7 @@ func TestWorkSessionCreateUseOnAPendingSessionReportsPendingApproval(t *testing.
 				commands = append(commands, action.Command)
 			}
 			assert.Equal(t, []string{
-				"alpacon event wait --type work_session --target ses-x --until activated,resumed --timeout 10m",
+				"alpacon event wait --type work_session --target ses-x --until activated,resumed --fail-fast --timeout 10m",
 				"alpacon work-session use ses-x",
 				"",
 				"alpacon work-session update ses-x --server <server,...>",
@@ -1289,7 +1289,7 @@ func TestEventWaitAction_QuotesTheIDOrDropsTheCommand(t *testing.T) {
 		want utils.NextAction
 	}{
 		{"shell metacharacters are quoted", "a b$(x)", utils.NextAction{
-			Command:     "alpacon event wait --type work_session --target 'a b$(x)' --until activated,resumed --timeout 10m",
+			Command:     "alpacon event wait --type work_session --target 'a b$(x)' --until activated,resumed --fail-fast --timeout 10m",
 			Description: "block until the session is active: exit 0 active, 6 not approved, 4 not active before the timeout (run it again)",
 		}},
 		{"a quote leaves no command", `a'b`, utils.NextAction{

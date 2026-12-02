@@ -313,3 +313,30 @@ func TestRunWait_TimeoutWithoutCatchUpPointsAtTheSourceFirst(t *testing.T) {
 	assert.Equal(t, utils.ExitCodePendingApproval, code)
 	assert.Contains(t, stderr, "check its source for one first; then run the same command again to wait for later events")
 }
+
+func TestRunWait_UntilActivatedEndsOnARejectedSessionOnlyWithFailFast(t *testing.T) {
+	t.Parallel()
+	const sessionID = "550e8400-e29b-41d4-a716-446655440000"
+	tests := []struct {
+		name     string
+		extra    []string
+		wantCode int
+	}{
+		{"until alone still times out", nil, utils.ExitCodePendingApproval},
+		{"fail-fast ends on the rejection", []string{"--fail-fast"}, utils.ExitCodeNotApproved},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ts := newSessionDetailServer(t, sessionID, `{"id":"`+sessionID+`","status":"rejected"}`, nil, nil)
+			newClient := func() (*client.AlpaconClient, error) {
+				return &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}, nil
+			}
+			args := append([]string{"--type", "work_session", "--target", sessionID, "--until", "activated", "--timeout", "1s"}, tt.extra...)
+
+			_, _, code := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command { return newWaitCommand(newClient, ios) }, args...)
+
+			assert.Equal(t, tt.wantCode, code)
+		})
+	}
+}

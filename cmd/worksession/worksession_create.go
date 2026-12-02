@@ -73,8 +73,8 @@ purpose demand.
 Without --wait or --wait-approval, create returns once the session exists and
 prints its ID, so a caller can report the ID before blocking; wait on that
 session later with 'alpacon event wait --type work_session --target SESSION_ID
---until activated,resumed'. Running create again with --wait would file a second
-session.
+--until activated,resumed --fail-fast'. Running create again with --wait would
+file a second session.
 
 --sudo pre-declares sudo command patterns, so a caller with no terminal (e.g. an
 AI agent running 'exec') can run matching sudo commands in the approved session
@@ -103,7 +103,7 @@ CLUSTER' create the session itself.`,
 
   # AI agent: no --use and no websh scope; take the ID first, wait on it, then name it on each command
   alpacon work-session create --scope command --server web-01 --expires-in 2h --purpose "auto-remediate disk-full alert on web-01: rotate logs, restart rsyslog" --requester-type agent
-  alpacon event wait --type work_session --target 550e8400-e29b-41d4-a716-446655440000 --until activated,resumed --timeout 10m
+  alpacon event wait --type work_session --target 550e8400-e29b-41d4-a716-446655440000 --until activated,resumed --fail-fast --timeout 10m
   alpacon exec --work-session 550e8400-e29b-41d4-a716-446655440000 web-01 -- df -h
   alpacon work-session create --scope command,sudo --server web-01 --expires-in 1h --purpose "restart nginx" --account root
 
@@ -695,7 +695,7 @@ func eventWaitAction(id string) utils.NextAction {
 		return utils.NextAction{Description: "wait for the decision in the Alpacon console; running create again would file a second session"}
 	}
 	return utils.NextAction{
-		Command:     fmt.Sprintf("alpacon event wait --type work_session --target %s --until activated,resumed --timeout 10m", quoted),
+		Command:     fmt.Sprintf("alpacon event wait --type work_session --target %s --until activated,resumed --fail-fast --timeout 10m", quoted),
 		Description: "block until the session is active: exit 0 active, 6 not approved, 4 not active before the timeout (run it again)",
 	}
 }

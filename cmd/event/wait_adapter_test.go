@@ -36,7 +36,7 @@ func TestWorkSessionStatusSubType(t *testing.T) {
 
 func TestResolveWaitOptions_RegisteredTypeGetsItsDefaults(t *testing.T) {
 	t.Parallel()
-	opts, err := resolveWaitOptions(nil, "work_session", "ws-uuid", nil, time.Minute)
+	opts, err := resolveWaitOptions(nil, "work_session", "ws-uuid", nil, false, time.Minute)
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"approved", "activated"}, opts.OK)
@@ -48,28 +48,29 @@ func TestResolveWaitOptions_RegisteredTypeGetsItsDefaults(t *testing.T) {
 func TestResolveWaitOptions_NoTargetMeansNoCatchUp(t *testing.T) {
 	t.Parallel()
 	// Catch-up reads one resource by id; without a target there is nothing to read.
-	opts, err := resolveWaitOptions(nil, "work_session", "", nil, time.Minute)
+	opts, err := resolveWaitOptions(nil, "work_session", "", nil, false, time.Minute)
 
 	require.NoError(t, err)
 	assert.Nil(t, opts.CatchUp)
 }
 
-func TestResolveWaitOptions_UntilKeepsFailureOnlyWhenItNamesActivated(t *testing.T) {
+func TestResolveWaitOptions_FailFastKeepsTheFailureSetBesideUntil(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name     string
 		until    []string
+		failFast bool
 		wantFail []string
 	}{
-		{"until activated keeps every failure status", []string{"activated"}, []string{"completed", "expired", "revoked", "rejected", "cancelled"}},
-		{"a failure status named beside activated becomes a success", []string{"activated", "completed"}, []string{"expired", "revoked", "rejected", "cancelled"}},
-		{"until completed keeps no failure status", []string{"completed"}, nil},
+		{"until alone keeps no failure status", []string{"activated"}, false, nil},
+		{"fail-fast keeps every failure status", []string{"activated"}, true, []string{"completed", "expired", "revoked", "rejected", "cancelled"}},
+		{"a failure status named in until becomes a success", []string{"activated", "completed"}, true, []string{"expired", "revoked", "rejected", "cancelled"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			opts, err := resolveWaitOptions(nil, "work_session", "ws-uuid", tt.until, time.Minute)
+			opts, err := resolveWaitOptions(nil, "work_session", "ws-uuid", tt.until, tt.failFast, time.Minute)
 
 			require.NoError(t, err)
 			assert.Equal(t, tt.until, opts.OK)
@@ -81,13 +82,13 @@ func TestResolveWaitOptions_UntilKeepsFailureOnlyWhenItNamesActivated(t *testing
 
 func TestResolveWaitOptions_UnregisteredTypeNeedsUntil(t *testing.T) {
 	t.Parallel()
-	opts, err := resolveWaitOptions(nil, "notification", "", []string{"created"}, time.Minute)
+	opts, err := resolveWaitOptions(nil, "notification", "", []string{"created"}, false, time.Minute)
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"created"}, opts.OK)
 	assert.Nil(t, opts.CatchUp)
 
-	_, err = resolveWaitOptions(nil, "notification", "", nil, time.Minute)
+	_, err = resolveWaitOptions(nil, "notification", "", nil, false, time.Minute)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "--until is required")
@@ -97,7 +98,16 @@ func TestResolveWaitOptions_OptionsAreEventAPITyped(t *testing.T) {
 	t.Parallel()
 	// Guards the seam: cmd owns the domain knowledge, api/event stays type-ignorant.
 	var opts eventapi.WaitOptions
-	opts, err := resolveWaitOptions(nil, "work_session", "ws-uuid", nil, time.Minute)
+	opts, err := resolveWaitOptions(nil, "work_session", "ws-uuid", nil, false, time.Minute)
 	require.NoError(t, err)
 	assert.NotEmpty(t, opts.OK)
+}
+
+func TestResolveWaitOptions_FailFastNeedsABuiltInFailureSet(t *testing.T) {
+	t.Parallel()
+
+	_, err := resolveWaitOptions(nil, "notification", "", []string{"created"}, true, time.Minute)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "--fail-fast needs a type with built-in failure sub types")
 }
