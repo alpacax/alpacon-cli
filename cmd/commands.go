@@ -48,8 +48,8 @@ its path, aliases, usage, descriptions, examples, flags, and whether it is a gro
 exec and websh are groups that also run on their own, as their use line shows.
 
 A persistent flag is listed once, on the command that declares it; with a COMMAND
-path, those declared above it come under inherited_flags. -h/--help, which every
-command takes, is listed once this way, on the root. A flag is required when
+path, those declared above it come under inherited_flags. -h/--help is listed on
+every command, since each command takes its own. A flag is required when
 Cobra enforces it or its usage ends in "(required)"; default is the flag's own text
 form, such as [] for an empty list. Hidden and deprecated commands and flags are left
 out, and so is the whole kube group when this workspace has no Kubernetes surface.
@@ -75,7 +75,7 @@ func runCommands(ios *utils.IOStreams, root *cobra.Command, path []string) error
 	}
 	doc := catalog{Version: utils.Version, ExitCodes: exitCodes}
 	if top.HasParent() {
-		doc.InheritedFlags = append(catalogFlags(top.InheritedFlags(), true), helpFlag)
+		doc.InheritedFlags = catalogFlags(top.InheritedFlags(), true)
 	}
 	walkVisible(top, func(c *cobra.Command) { doc.Commands = append(doc.Commands, describeCommand(c)) })
 
@@ -119,10 +119,8 @@ func describeCommand(c *cobra.Command) catalogCommand {
 		kind = "leaf"
 	}
 	flags := catalogFlags(c.LocalNonPersistentFlags(), false)
+	flags = append(flags, catalogFlag{Name: "help", Shorthand: "h", Type: "bool", Default: "false", Usage: "help for " + c.Name()})
 	flags = append(flags, catalogFlags(c.PersistentFlags(), true)...)
-	if !c.HasParent() {
-		flags = append(flags, helpFlag)
-	}
 	return catalogCommand{
 		Path:              c.CommandPath(),
 		Kind:              kind,
@@ -135,8 +133,6 @@ func describeCommand(c *cobra.Command) catalogCommand {
 		Flags:             flags,
 	}
 }
-
-var helpFlag = catalogFlag{Name: "help", Shorthand: "h", Type: "bool", Default: "false", Usage: "help for any command", Persistent: true}
 
 func catalogFlags(set *pflag.FlagSet, persistent bool) []catalogFlag {
 	flags := []catalogFlag{}

@@ -84,9 +84,7 @@ func TestCatalogListsExactlyTheVisibleFlagsEachCommandDeclares(t *testing.T) {
 			}
 		})
 		var listed []string
-		if !c.HasParent() {
-			want = append(want, "help")
-		}
+		want = append(want, "help")
 		for _, f := range mustCatalogEntry(t, doc, c.CommandPath()).Flags {
 			listed = append(listed, f.Name)
 		}
@@ -137,22 +135,29 @@ func TestCatalogPrintsTheDocumentShape(t *testing.T) {
 	  "version": %q,
 	  "exit_codes": %s,
 	  "inherited_flags": [
-	    {"name": "output", "type": "string", "default": "table", "usage": "Output format: table or json", "required": false, "persistent": true},
-	    {"name": "help", "shorthand": "h", "type": "bool", "default": "false", "usage": "help for any command", "required": false, "persistent": true}
+	    {"name": "output", "type": "string", "default": "table", "usage": "Output format: table or json", "required": false, "persistent": true}
 	  ],
 	  "commands": [
 	    {"path": "alpacon probe", "kind": "group", "aliases": ["pr"], "use": "probe", "short": "Probe group", "long": "Probe long.",
-	     "flags": [{"name": "verbose", "type": "bool", "default": "false", "usage": "say more", "required": false, "persistent": true}]},
+	     "flags": [
+	       {"name": "help", "shorthand": "h", "type": "bool", "default": "false", "usage": "help for probe", "required": false, "persistent": false},
+	       {"name": "verbose", "type": "bool", "default": "false", "usage": "say more", "required": false, "persistent": true}
+	     ]},
 	    {"path": "alpacon probe raw", "kind": "leaf", "aliases": [], "use": "raw [flags] SERVER", "short": "Parse flags by hand",
-	     "manual_flag_parsing": true, "flags": []},
+	     "manual_flag_parsing": true, "flags": [
+	       {"name": "help", "shorthand": "h", "type": "bool", "default": "false", "usage": "help for raw", "required": false, "persistent": false}
+	     ]},
 	    {"path": "alpacon probe run", "kind": "leaf", "aliases": [], "use": "run NAME", "short": "Run a probe", "example": "  alpacon probe run x",
 	     "flags": [
 	       {"name": "count", "type": "int", "default": "3", "usage": "how many", "required": false, "persistent": false},
 	       {"name": "mode", "type": "string", "default": "", "usage": "probe mode (required)", "required": true, "persistent": false},
 	       {"name": "name", "shorthand": "n", "type": "string", "default": "", "usage": "probe name", "required": true, "persistent": false},
-	       {"name": "tags", "type": "stringSlice", "default": "[]", "usage": "tags to add", "required": false, "persistent": false}
+	       {"name": "tags", "type": "stringSlice", "default": "[]", "usage": "tags to add", "required": false, "persistent": false},
+	       {"name": "help", "shorthand": "h", "type": "bool", "default": "false", "usage": "help for run", "required": false, "persistent": false}
 	     ]},
-	    {"path": "alpacon probe topic", "kind": "topic", "aliases": [], "use": "topic", "short": "Read about probes", "flags": []}
+	    {"path": "alpacon probe topic", "kind": "topic", "aliases": [], "use": "topic", "short": "Read about probes", "flags": [
+	       {"name": "help", "shorthand": "h", "type": "bool", "default": "false", "usage": "help for topic", "required": false, "persistent": false}
+	     ]}
 	  ]
 	}`, utils.Version, exitCodesJSON), stdout)
 }
@@ -208,7 +213,7 @@ func TestCatalogLimitsOutputToASubtree(t *testing.T) {
 			for i, f := range doc.InheritedFlags {
 				names[i] = f.Name
 			}
-			assert.Equal(t, []string{"output", "help"}, names)
+			assert.Equal(t, []string{"output"}, names)
 		})
 	}
 }
