@@ -41,6 +41,12 @@ func NewExecCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
 This command executes a specified command on a remote server and returns the output.
 It supports SSH-like syntax for specifying the user and server.
 
+Once the server accepts a command, its ID goes to stderr as "Command ID: <id>", so
+stdout carries only the remote command's output; a command run again after a sudo
+approval or an MFA step-up gets its own line. Pass the ID to 'alpacon exec logs',
+or find it in the ID column of 'alpacon exec ls'. --detach prints "Job submitted: <id>"
+on stdout instead, and under --output json the line is left out.
+
 Use -- to separate alpacon flags from the remote command, ensuring that flags
 intended for the remote command (e.g., -U, -d) are not interpreted as alpacon flags.
 
@@ -389,7 +395,7 @@ func RemoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 
 	// JSON mode buffers output so stdout stays clean for a pending-approval signal; table mode
 	// streams live.
-	out := stdout
+	var out io.Writer = &commandIDWriter{Writer: stdout, stderr: stderr}
 	var buf *bytes.Buffer
 	if ios.IsJSON() {
 		buf = &bytes.Buffer{}
@@ -437,6 +443,15 @@ func RemoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 		return failure
 	}
 	return commandResultFailure(ios, stderr, err, parsed.InvokedAs)
+}
+
+type commandIDWriter struct {
+	io.Writer
+	stderr io.Writer
+}
+
+func (w *commandIDWriter) CommandSubmitted(commandID string) {
+	_, _ = fmt.Fprintf(w.stderr, "Command ID: %s\n", utils.SanitizeTerminalText(commandID))
 }
 
 // submitFailure reports the refusals of a submission whose guidance needs the parsed command line,

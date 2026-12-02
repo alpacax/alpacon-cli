@@ -617,12 +617,23 @@ func (s *CommandStream) run(submit commandSubmitter, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	notifySubmitted(out, cmdResp.ID)
 
 	// The command exists now and may already be running; what fails from here on
 	// is returned untagged, so it never submits the command again.
 	listener := s.listener
 	s.listener = nil
 	return streamSubscribed(s.ac, listener, cmdResp.pathID, cmdResp.Server.ID, out, execTimeout(), nil)
+}
+
+type SubmissionObserver interface {
+	CommandSubmitted(commandID string)
+}
+
+func notifySubmitted(out io.Writer, commandID string) {
+	if observer, ok := out.(SubmissionObserver); ok {
+		observer.CommandSubmitted(commandID)
+	}
 }
 
 // StreamApprovedCommand resubscribes to an already-submitted command and streams
@@ -1026,6 +1037,7 @@ func runCommandFallback(ac *client.AlpaconClient, submit commandSubmitter, out i
 		// Unwrapped: the MFA retry reads the utils.MarkSubmission tag off it as returned.
 		return err
 	}
+	notifySubmitted(out, cmdResp.ID)
 	// The command exists now; a failed poll or output read is returned untagged,
 	// so it never submits the command again.
 	return runCommandFallbackFromID(ac, cmdResp.pathID, out, execTimeout(), tick, nil, cause)
