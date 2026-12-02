@@ -3996,7 +3996,7 @@ func rejectionOf(cause, gate types.SentString) CommandRejection {
 func TestEventAttributesTableKeepsItsColumns(t *testing.T) {
 	out := testutil.CaptureStdout(t, func() {
 		assert.NoError(t, utils.PrintTable([]EventAttributes{{
-			Server: "prod", Shell: "bash", Command: "uptime", Result: utils.Truncate("ok", 70), Status: "null", StatusCell: "rejected: risk_denied, gate risk",
+			ID: "550e8400-e29b-41d4-a716-446655440000", Server: "prod", Shell: "bash", Command: "uptime", Result: utils.Truncate("ok", 70), Status: "null", StatusCell: "rejected: risk_denied, gate risk",
 			Operator: "alice", RequestedAt: utils.NewTimestamp(time.Time{}, "now"),
 			CommandRejection: CommandRejection{
 				RejectionCause: types.SentString{Value: "risk_denied", Sent: true},
@@ -4006,7 +4006,8 @@ func TestEventAttributesTableKeepsItsColumns(t *testing.T) {
 	})
 
 	header, _, _ := strings.Cut(out, "\n")
-	assert.Equal(t, []string{"SERVER", "SHELL", "COMMAND", "RESULT", "STATUS", "OPERATOR", "REQUESTED", "AT"}, strings.Fields(header))
+	assert.Equal(t, []string{"ID", "SERVER", "SHELL", "COMMAND", "RESULT", "STATUS", "OPERATOR", "REQUESTED", "AT"}, strings.Fields(header))
+	assert.Contains(t, out, "550e8400-e29b-41d4-a716-446655440000")
 	assert.Contains(t, out, "rejected: risk_denied, gate risk")
 	assert.NotContains(t, out, "null")
 	assert.NotContains(t, out, "REJECTION")
