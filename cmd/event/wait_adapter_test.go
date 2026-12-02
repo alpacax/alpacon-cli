@@ -115,18 +115,20 @@ func TestResolveWaitOptions_FailFastNeedsABuiltInFailureSet(t *testing.T) {
 func TestCatchUpRecovers_OnlySubTypesTheCurrentStateCanShow(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
-		name  string
-		until []string
-		want  bool
+		name   string
+		target string
+		until  []string
+		want   bool
 	}{
-		{"activated is read back from active", []string{"activated"}, true},
-		{"a failure status is read back as itself", []string{"completed"}, true},
-		{"resumed is a transition the current state cannot show", []string{"activated", "resumed"}, false},
+		{"activated is read back from active", "ws-uuid", []string{"activated"}, true},
+		{"a failure status is read back as itself", "ws-uuid", []string{"completed"}, true},
+		{"resumed is a transition the current state cannot show", "ws-uuid", []string{"activated", "resumed"}, false},
+		{"no target leaves nothing to read", "", []string{"activated"}, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			opts, err := resolveWaitOptions(nil, "work_session", "ws-uuid", tt.until, false, time.Minute)
+			opts, err := resolveWaitOptions(nil, "work_session", tt.target, tt.until, false, time.Minute)
 			require.NoError(t, err)
 
 			got := catchUpRecovers("work_session", opts)

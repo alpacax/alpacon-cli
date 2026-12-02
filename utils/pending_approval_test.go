@@ -130,6 +130,7 @@ func TestPrintPendingApprovalAwaiting_LeadsWithTheWaitAndDropsTheRerunAdvice(t *
 				lines.WriteString("  " + action.PlainText() + "\n")
 			}
 			assert.Contains(t, errOut.String(), lines.String())
+			assert.NotContains(t, errOut.String(), "on the original command")
 		})
 	}
 }

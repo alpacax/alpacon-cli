@@ -983,8 +983,6 @@ func TestWorkSessionCreateUseOnAPendingSessionReportsPendingApproval(t *testing.
 				assert.Contains(t, stderr, "--use requires the session to be active, and work session ses-x is pending. A human must approve it in the Alpacon console (web).")
 				assert.Contains(t, stderr, "alpacon work-session use ses-x")
 				assert.Contains(t, stderr, "alpacon work-session update ses-x --server <server,...>")
-				assert.Contains(t, stderr, "  alpacon event wait --type work_session --target ses-x --until activated,resumed --fail-fast --timeout 10m  # block until the session is active: exit 0 active, 6 not approved, 4 not active before the timeout (run it again)\n")
-				assert.NotContains(t, stderr, "on the original command")
 				return
 			}
 			var envelope struct {
@@ -1112,14 +1110,14 @@ func TestWaitExitErrorReturnsTheExitInsteadOfTakingIt(t *testing.T) {
 		wantText string
 	}{
 		{name: "settled", err: &terminalWaitError{message: "work session was rejected", sessionID: session.ID}, wantCode: utils.ExitCodeNotApproved, wantText: "work session was rejected"},
-		{name: "still_pending", err: &pendingWaitError{message: "timed out waiting for approval after 1s"}, wantCode: utils.ExitCodePendingApproval, wantText: "The outcome is still open"},
+		{name: "still_pending", err: &pendingWaitError{message: "timed out waiting for approval after 1s"}, wantCode: utils.ExitCodePendingApproval, wantText: "The outcome is still open.\n  alpacon event wait"},
 		{name: "polling_failed", err: fmt.Errorf("polling failed: %w", os.ErrDeadlineExceeded), wantCode: utils.ExitCodeGeneralError, wantText: "polling failed"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ios, _, errOut := utils.TestIOStreams()
-			err := WaitExitError(ios, opCreate, session, utils.NextAction{}, utils.NextAction{}, tc.err)
+			err := WaitExitError(ios, opCreate, session, eventWaitAction(session.ID), utils.NextAction{}, tc.err)
 			stderr := errOut.String()
 
 			var exitErr *utils.ExitError
@@ -1282,32 +1280,6 @@ func createExampleArgs(t *testing.T, example string) [][]string {
 	return out
 }
 
-func TestEventWaitAction_QuotesTheIDOrDropsTheCommand(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name string
-		id   string
-		want utils.NextAction
-	}{
-		{"shell metacharacters are quoted", "a b$(x)", utils.NextAction{
-			Command:     "alpacon event wait --type work_session --target 'a b$(x)' --until activated,resumed --fail-fast --timeout 10m",
-			Description: "block until the session is active: exit 0 active, 6 not approved, 4 not active before the timeout (run it again)",
-		}},
-		{"a quote leaves no command", `a'b`, utils.NextAction{
-			Description: "wait for the decision in the Alpacon console; running create again would file a second session",
-		}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			got := eventWaitAction(tt.id)
-
-			assert.Equal(t, tt.want, got)
-		})
-	}
-}
-
 func TestCreateFollowUps_QuoteTheSessionIDOrDropTheCommand(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -1324,6 +1296,7 @@ func TestCreateFollowUps_QuoteTheSessionIDOrDropTheCommand(t *testing.T) {
 			session := &wsapi.WorkSession{ID: tt.id, Status: wsapi.StatusPending}
 
 			actions := append([]utils.NextAction{
+				eventWaitAction(tt.id),
 				afterApprovalAction("user", tt.id, ""),
 				afterApprovalAction("agent", tt.id, ""),
 				KubeLoginAction("my-cluster", tt.id),
@@ -1356,7 +1329,6 @@ func TestClusterKubeLoginAction_QuotesTheClusterOrDropsTheCommand(t *testing.T) 
 			Description: "once the session is active",
 		}},
 		{"a quote in the cluster leaves no command", `prod'east`, "550e8400-e29b-41d4-a716-446655440000", kubeLoginFallback},
-		{"a quote in the ID leaves no command", "prod-east", `ws'1`, kubeLoginFallback},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
