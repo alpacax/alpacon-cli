@@ -49,10 +49,6 @@ func revokeReasonTable() string {
 	return b.String()
 }
 
-func invalidReasonError(code int) error {
-	return utils.NewUsageExitError("Invalid --reason %d. Accepted values: %s.", code, revokeReasonList())
-}
-
 func newRevokeCreateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
 	var reason int
 	var certificate, requestedReason string
@@ -63,8 +59,8 @@ func newRevokeCreateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Co
 
 In a terminal, you are prompted for each of --certificate, --reason and
 --requested-reason that is omitted; an empty description answer sends none.
-When stdin is not a terminal, --certificate and --reason are required and no description is
-sent unless --requested-reason is given.
+When stdin is not a terminal, --certificate and --reason are required and
+no description is sent unless --requested-reason is given.
 
 Reason codes:
 ` + revokeReasonTable(),
@@ -75,21 +71,22 @@ Reason codes:
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
 			certificate = strings.TrimSpace(certificate)
 			reasonGiven := cmd.Flags().Changed("reason")
-			if reasonGiven && !isRevokeReason(reason) {
-				return invalidReasonError(reason)
-			}
 			interactive := isInteractive()
-			if !interactive {
-				var missing []string
-				if certificate == "" {
-					missing = append(missing, "--certificate")
-				}
-				if !reasonGiven {
-					missing = append(missing, "--reason")
-				}
-				if len(missing) > 0 {
-					return utils.NewUsageExitError("Non-interactive mode requires %s.", strings.Join(missing, " and "))
-				}
+			var problems, missing []string
+			if !interactive && certificate == "" {
+				missing = append(missing, "--certificate")
+			}
+			if !interactive && !reasonGiven {
+				missing = append(missing, "--reason")
+			}
+			if len(missing) > 0 {
+				problems = append(problems, fmt.Sprintf("Non-interactive mode requires %s.", strings.Join(missing, " and ")))
+			}
+			if reasonGiven && !isRevokeReason(reason) {
+				problems = append(problems, fmt.Sprintf("Invalid --reason %d. Accepted values: %s.", reason, revokeReasonList()))
+			}
+			if len(problems) > 0 {
+				return utils.NewUsageExitError("%s", strings.Join(problems, " "))
 			}
 
 			var err error

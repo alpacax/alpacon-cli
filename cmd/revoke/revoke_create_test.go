@@ -91,7 +91,7 @@ func TestRevokeCreateRefusesBeforeAnyRequest(t *testing.T) {
 		{name: "certificate blank", args: []string{"--certificate", "  ", "--reason", "1"}, want: "Non-interactive mode requires --certificate."},
 		{name: "reason missing", args: []string{"--certificate", revokeCertID}, want: "Non-interactive mode requires --reason."},
 		{name: "both missing", args: nil, want: "Non-interactive mode requires --certificate and --reason."},
-		{name: "reason not accepted", args: []string{"--certificate", revokeCertID, "--reason", "7"}, want: "Invalid --reason 7. Accepted values: 0=Unspecified, 1=Key compromise, 2=CA compromise, 3=Affiliation changed, 4=Superseded, 5=Cessation of operation, 6=Certificate hold, 9=Privilege withdrawn, 10=AA compromise."},
+		{name: "reason not accepted and certificate missing", args: []string{"--reason", "7"}, want: "Non-interactive mode requires --certificate. Invalid --reason 7. Accepted values: 0=Unspecified, 1=Key compromise, 2=CA compromise, 3=Affiliation changed, 4=Superseded, 5=Cessation of operation, 6=Certificate hold, 9=Privilege withdrawn, 10=AA compromise."},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -170,7 +170,9 @@ func TestRevokeCreateInTerminalPromptsOnlyForWhatIsMissing(t *testing.T) {
 
 			assert.Equal(t, 0, code, stderr)
 			assert.Contains(t, stderr, "Revoke request created: "+revokeRequestID)
-			assert.Contains(t, stderr, tt.wantWarn)
+			if tt.wantWarn != "" {
+				assert.Contains(t, stderr, tt.wantWarn)
+			}
 			require.Len(t, bodies(), 1)
 			assert.Equal(t, tt.want, bodies()[0])
 		})
