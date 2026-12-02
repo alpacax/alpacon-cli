@@ -59,6 +59,14 @@ func catalogPaths(doc catalog) []string {
 	return paths
 }
 
+func catalogFlagNames(c catalogCommand) []string {
+	names := make([]string, len(c.Flags))
+	for i, f := range c.Flags {
+		names[i] = f.Name
+	}
+	return names
+}
+
 func treeVisible(c *cobra.Command, fn func(*cobra.Command)) {
 	fn(c)
 	for _, sub := range c.Commands() {
@@ -83,13 +91,11 @@ func TestCatalogListsExactlyTheVisibleFlagsEachCommandDeclares(t *testing.T) {
 				want = append(want, f.Name)
 			}
 		})
-		var listed []string
-		want = append(want, "help")
-		for _, f := range mustCatalogEntry(t, doc, c.CommandPath()).Flags {
-			listed = append(listed, f.Name)
+		if !c.DisableFlagParsing {
+			want = append(want, "help")
 		}
 		checked += len(want)
-		assert.ElementsMatch(t, want, listed, "flags of %s", c.CommandPath())
+		assert.ElementsMatch(t, want, catalogFlagNames(mustCatalogEntry(t, doc, c.CommandPath())), "flags of %s", c.CommandPath())
 	})
 	assert.Len(t, doc.Commands, visited)
 	assert.Greater(t, visited, 150, "the walk reached too little of the tree")
@@ -138,16 +144,14 @@ func TestCatalogPrintsTheDocumentShape(t *testing.T) {
 	    {"name": "output", "type": "string", "default": "table", "usage": "Output format: table or json", "required": false, "persistent": true}
 	  ],
 	  "commands": [
-	    {"path": "alpacon probe", "kind": "group", "aliases": ["pr"], "use": "probe", "short": "Probe group", "long": "Probe long.",
+	    {"path": "alpacon probe", "kind": "group", "runnable": true, "aliases": ["pr"], "use": "probe", "short": "Probe group", "long": "Probe long.",
 	     "flags": [
 	       {"name": "help", "shorthand": "h", "type": "bool", "default": "false", "usage": "help for probe", "required": false, "persistent": false},
 	       {"name": "verbose", "type": "bool", "default": "false", "usage": "say more", "required": false, "persistent": true}
 	     ]},
-	    {"path": "alpacon probe raw", "kind": "leaf", "aliases": [], "use": "raw [flags] SERVER", "short": "Parse flags by hand",
-	     "manual_flag_parsing": true, "flags": [
-	       {"name": "help", "shorthand": "h", "type": "bool", "default": "false", "usage": "help for raw", "required": false, "persistent": false}
-	     ]},
-	    {"path": "alpacon probe run", "kind": "leaf", "aliases": [], "use": "run NAME", "short": "Run a probe", "example": "  alpacon probe run x",
+	    {"path": "alpacon probe raw", "kind": "leaf", "runnable": true, "aliases": [], "use": "raw [flags] SERVER", "short": "Parse flags by hand",
+	     "manual_flag_parsing": true, "flags": []},
+	    {"path": "alpacon probe run", "kind": "leaf", "runnable": true, "aliases": [], "use": "run NAME", "short": "Run a probe", "example": "  alpacon probe run x",
 	     "flags": [
 	       {"name": "count", "type": "int", "default": "3", "usage": "how many", "required": false, "persistent": false},
 	       {"name": "mode", "type": "string", "default": "", "usage": "probe mode (required)", "required": true, "persistent": false},
@@ -155,7 +159,7 @@ func TestCatalogPrintsTheDocumentShape(t *testing.T) {
 	       {"name": "tags", "type": "stringSlice", "default": "[]", "usage": "tags to add", "required": false, "persistent": false},
 	       {"name": "help", "shorthand": "h", "type": "bool", "default": "false", "usage": "help for run", "required": false, "persistent": false}
 	     ]},
-	    {"path": "alpacon probe topic", "kind": "topic", "aliases": [], "use": "topic", "short": "Read about probes", "flags": [
+	    {"path": "alpacon probe topic", "kind": "topic", "runnable": false, "aliases": [], "use": "topic", "short": "Read about probes", "flags": [
 	       {"name": "help", "shorthand": "h", "type": "bool", "default": "false", "usage": "help for topic", "required": false, "persistent": false}
 	     ]}
 	  ]
@@ -259,7 +263,10 @@ func TestCatalogMarksCommandsThatParseTheirOwnFlags(t *testing.T) {
 
 			entry := mustCatalogEntry(t, doc, tt.path)
 
+			assert.Equal(t, "group", entry.Kind)
+			assert.True(t, entry.Runnable, "%s runs on its own", tt.path)
 			assert.True(t, entry.ManualFlagParsing, "%s parses its own flags", tt.path)
+			assert.NotContains(t, catalogFlagNames(entry), "help")
 			assert.Contains(t, entry.Long+entry.Example, "--work-session")
 		})
 	}

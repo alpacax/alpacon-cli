@@ -8,6 +8,24 @@ import (
 	"github.com/spf13/cobra"
 )
 
+var exitCodes = []exitCode{
+	{0, "success, or nothing has failed yet"},
+	{utils.ExitCodeGeneralError, "general error"},
+	{utils.ExitCodeUsageError, "usage error: fix the command line rather than retry it unchanged"},
+	{utils.ExitCodeWorkSessionDenied, "refused by the work session gate"},
+	{utils.ExitCodePendingApproval, "waiting on a human approver: check again later"},
+	{utils.ExitCodeServerBusy, "the server is busy with user work"},
+	{utils.ExitCodeNotApproved, "not approved: stop requesting approval again"},
+	{utils.ExitCodePurposeRequired, "purpose required: answer what the command is for"},
+	{utils.ExitCodeUpdateAvailable, "a newer release exists"},
+	{utils.ExitCodeMFARequired, "MFA required: finish MFA in a browser, then run the command again"},
+}
+
+type exitCode struct {
+	Code    int    `json:"code"`
+	Meaning string `json:"meaning"`
+}
+
 func newOutputHelpCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "output",
@@ -50,24 +68,6 @@ local_command_failed, purpose_refused, or http_<status>.
 Exit codes:
 ` + exitCodeLines(),
 	}
-}
-
-var exitCodes = []exitCode{
-	{0, "success, or nothing has failed yet"},
-	{utils.ExitCodeGeneralError, "general error"},
-	{utils.ExitCodeUsageError, "usage error: fix the command line rather than retry it unchanged"},
-	{utils.ExitCodeWorkSessionDenied, "refused by the work session gate"},
-	{utils.ExitCodePendingApproval, "waiting on a human approver: check again later"},
-	{utils.ExitCodeServerBusy, "the server is busy with user work"},
-	{utils.ExitCodeNotApproved, "not approved: stop requesting approval again"},
-	{utils.ExitCodePurposeRequired, "purpose required: answer what the command is for"},
-	{utils.ExitCodeUpdateAvailable, "a newer release exists"},
-	{utils.ExitCodeMFARequired, "MFA required: finish MFA in a browser, then run the command again"},
-}
-
-type exitCode struct {
-	Code    int    `json:"code"`
-	Meaning string `json:"meaning"`
 }
 
 func exitCodeLines() string {

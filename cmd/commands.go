@@ -19,6 +19,7 @@ type catalog struct {
 type catalogCommand struct {
 	Path              string        `json:"path"`
 	Kind              string        `json:"kind"`
+	Runnable          bool          `json:"runnable"`
 	Aliases           []string      `json:"aliases"`
 	Use               string        `json:"use"`
 	Short             string        `json:"short"`
@@ -45,17 +46,19 @@ func newCommandsCmd(ios *utils.IOStreams) *cobra.Command {
 		Long: `Prints every command this CLI offers as one JSON document, whatever --output says:
 its path, aliases, usage, descriptions, examples, flags, and whether it is a group
 (it has subcommands), a leaf, or a help topic, with the exit codes once at the top.
-exec and websh are groups that also run on their own, as their use line shows.
+runnable says whether the command runs on its own; exec and websh are groups that do.
 
 A persistent flag is listed once, on the command that declares it; with a COMMAND
 path, those declared above it come under inherited_flags. -h/--help is listed on
-every command, since each command takes its own. A flag is required when
-Cobra enforces it or its usage ends in "(required)"; default is the flag's own text
-form, such as [] for an empty list. Hidden and deprecated commands and flags are left
-out, and so is the whole kube group when this workspace has no Kubernetes surface.
+every command whose flags Cobra parses, since each takes its own. A flag is
+required when Cobra enforces it or its usage ends in "(required)"; default is the
+flag's own text form, such as [] for an empty list. Hidden and deprecated commands
+and flags are left out, and so is the whole kube group when this workspace has no
+Kubernetes surface.
 
 A command with manual_flag_parsing parses its own flags, so they are listed in its
-long description or example instead of under flags.`,
+long description or example instead of under flags; it takes -h and --help, never
+--help=true.`,
 		Example: `  # The whole tree
   alpacon commands
 
@@ -119,11 +122,14 @@ func describeCommand(c *cobra.Command) catalogCommand {
 		kind = "leaf"
 	}
 	flags := catalogFlags(c.LocalNonPersistentFlags(), false)
-	flags = append(flags, catalogFlag{Name: "help", Shorthand: "h", Type: "bool", Default: "false", Usage: "help for " + c.Name()})
+	if !c.DisableFlagParsing {
+		flags = append(flags, catalogFlag{Name: "help", Shorthand: "h", Type: "bool", Default: "false", Usage: "help for " + c.Name()})
+	}
 	flags = append(flags, catalogFlags(c.PersistentFlags(), true)...)
 	return catalogCommand{
 		Path:              c.CommandPath(),
 		Kind:              kind,
+		Runnable:          c.Runnable(),
 		Aliases:           append([]string{}, c.Aliases...),
 		Use:               c.Use,
 		Short:             c.Short,
