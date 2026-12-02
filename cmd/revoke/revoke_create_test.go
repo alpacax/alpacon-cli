@@ -58,31 +58,57 @@ func recordingServer(t *testing.T) (*httptest.Server, func() []map[string]any) {
 	}
 }
 
-func skipOnTerminal(t *testing.T) {
+// withoutTerminal runs the test as if stdin were not a terminal: the prompt gate reads false and stdin is at EOF.
+func withoutTerminal(t *testing.T) {
 	t.Helper()
-	if utils.IsInteractiveShell() {
-		t.Skip("stdin is a terminal, so the command would prompt instead")
-	}
+	oldInteractive, oldStdin := isInteractive, os.Stdin
+	in, w, err := os.Pipe()
+	require.NoError(t, err)
+	require.NoError(t, w.Close())
+	isInteractive = func() bool { return false }
+	os.Stdin = in
+	t.Cleanup(func() {
+		isInteractive, os.Stdin = oldInteractive, oldStdin
+		_ = in.Close()
+	})
 }
 
 func TestRevokeCreateWithoutTerminalSendsWithoutAskingForADescription(t *testing.T) {
-	t.Parallel()
-	skipOnTerminal(t)
-	ts, bodies := recordingServer(t)
+	withoutTerminal(t)
+	tests := []struct {
+		name string
+		args []string
+		want map[string]any
+	}{
+		{
+			name: "no description is sent when none is given",
+			args: []string{"--certificate", revokeCertID, "--reason", "1"},
+			want: map[string]any{"certificate": revokeCertID, "reason": float64(1)},
+		},
+		{
+			name: "reason zero and a given description are both sent",
+			args: []string{"--certificate", revokeCertID, "--reason", "0", "--requested-reason", "Key left on a laptop"},
+			want: map[string]any{"certificate": revokeCertID, "reason": float64(0), "requested_reason": "Key left on a laptop"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ts, bodies := recordingServer(t)
 
-	_, stderr, code := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command {
-		return newRevokeCreateCmd(cmdtest.ClientFactory(ts), ios)
-	}, "--certificate", revokeCertID, "--reason", "1")
+			_, stderr, code := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command {
+				return newRevokeCreateCmd(cmdtest.ClientFactory(ts), ios)
+			}, tt.args...)
 
-	assert.Equal(t, 0, code, stderr)
-	assert.Contains(t, stderr, "Revoke request created: "+revokeRequestID)
-	require.Len(t, bodies(), 1)
-	assert.Equal(t, map[string]any{"certificate": revokeCertID, "reason": float64(1)}, bodies()[0])
+			assert.Equal(t, 0, code, stderr)
+			assert.Contains(t, stderr, "Revoke request created: "+revokeRequestID)
+			require.Len(t, bodies(), 1)
+			assert.Equal(t, tt.want, bodies()[0])
+		})
+	}
 }
 
 func TestRevokeCreateRefusesBeforeAnyRequest(t *testing.T) {
-	t.Parallel()
-	skipOnTerminal(t)
+	withoutTerminal(t)
 	tests := []struct {
 		name string
 		args []string
@@ -91,11 +117,11 @@ func TestRevokeCreateRefusesBeforeAnyRequest(t *testing.T) {
 		{name: "certificate blank", args: []string{"--certificate", "  ", "--reason", "1"}, want: "Non-interactive mode requires --certificate."},
 		{name: "reason missing", args: []string{"--certificate", revokeCertID}, want: "Non-interactive mode requires --reason."},
 		{name: "both missing", args: nil, want: "Non-interactive mode requires --certificate and --reason."},
+		{name: "reason not accepted with a valid certificate", args: []string{"--certificate", revokeCertID, "--reason", "7"}, want: "Invalid --reason 7. Accepted values: 0=Unspecified, 1=Key compromise, 2=CA compromise, 3=Affiliation changed, 4=Superseded, 5=Cessation of operation, 6=Certificate hold, 9=Privilege withdrawn, 10=AA compromise."},
 		{name: "reason not accepted and certificate missing", args: []string{"--reason", "7"}, want: "Non-interactive mode requires --certificate. Invalid --reason 7. Accepted values: 0=Unspecified, 1=Key compromise, 2=CA compromise, 3=Affiliation changed, 4=Superseded, 5=Cessation of operation, 6=Certificate hold, 9=Privilege withdrawn, 10=AA compromise."},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
 			ts := cmdtest.Server(t, map[string]cmdtest.Reply{
 				revokeCreateRoute: {Status: http.StatusCreated, Body: `{"id": "` + revokeRequestID + `"}`},
 			})
