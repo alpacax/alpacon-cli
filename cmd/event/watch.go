@@ -74,7 +74,7 @@ func runWatch(ios *utils.IOStreams, cmd *cobra.Command, newClient func() (*clien
 		return utils.NewEnvelopeExitError(opWatch, nil, "Timed out connecting to the event channel after %s.", watchConnectTimeout)
 	}
 
-	ios.Info("Watching %s events. Press Ctrl+C to stop.", strip(eventType))
+	ios.Progress("Watching %s events. Press Ctrl+C to stop.", strip(eventType))
 
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)

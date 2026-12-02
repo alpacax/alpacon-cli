@@ -45,6 +45,12 @@ func newCsrCreateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Comma
 	alpacon csr create -d "a.com,b.com" --valid-days 90
 	`,
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
+			nonInteractive := cmd.Flags().Changed("domain") || cmd.Flags().Changed("ip")
+			if !nonInteractive {
+				if err := ios.AgentInputError("--domain or --ip"); err != nil {
+					return err
+				}
+			}
 			usr, err := currentUser()
 			if err != nil {
 				return utils.NewExitError("Failed to obtain the current user information: %v", err)
@@ -60,7 +66,6 @@ func newCsrCreateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Comma
 			var signRequest certApi.SignRequest
 			var certPath cert.CertificatePath
 
-			nonInteractive := cmd.Flags().Changed("domain") || cmd.Flags().Changed("ip")
 			if !nonInteractive && (cmd.Flags().Changed("valid-days") || cmd.Flags().Changed("key") || cmd.Flags().Changed("out")) {
 				return utils.NewUsageExitError("--valid-days, --key, and --out require --domain or --ip to be specified.")
 			}
@@ -230,6 +235,9 @@ func EnsureSecureConnection(ios *utils.IOStreams, client *client.AlpaconClient) 
 		return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
 	}
 	if !isTLS {
+		if err := ios.AgentInputError(""); err != nil {
+			return err
+		}
 		ios.Warning("The connection to %s might not be secure.", client.BaseURL)
 
 		if !utils.IsInteractiveShell() {

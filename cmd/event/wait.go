@@ -149,7 +149,7 @@ func runWait(ios *utils.IOStreams, cmd *cobra.Command, newClient func() (*client
 	// script or an agent may build it from a source the caller does not control.
 	displayType := strip(eventType)
 
-	ios.Info("Waiting for a %s event (timeout %s). Press Ctrl+C to stop.", displayType, timeout)
+	ios.Progress("Waiting for a %s event (timeout %s). Press Ctrl+C to stop.", displayType, timeout)
 
 	frame, outcome, err := waiter.Wait()
 	if err != nil {

@@ -22,6 +22,9 @@ func newCertDownloadCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Co
 			certId := args[0]
 			filePath, _ := cmd.Flags().GetString("out")
 			if filePath == "" {
+				if err := ios.AgentInputError("--out"); err != nil {
+					return err
+				}
 				var err error
 				if filePath, err = promptForCertificate(); err != nil {
 					return err

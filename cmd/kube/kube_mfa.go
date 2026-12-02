@@ -118,7 +118,7 @@ func runKubeMFA(ios *utils.IOStreams, ac *client.AlpaconClient, opts kubeMFAOpti
 	// it hands the link out in the exit-9 failure at once, which is all such a stderr holds;
 	// the browser leg credits the MFA whether or not the CLI is still polling. No browser
 	// opens there either, so a script on a desktop does not raise one.
-	if !opts.interactive() || !opts.stderrTerminal() {
+	if ios.AgentMode() || !opts.interactive() || !opts.stderrTerminal() {
 		return kubeMFAPending(link, fmt.Sprintf("Kubernetes writes and deletes in workspace %q need a recent MFA, and it is not verified yet.", ac.WorkspaceName), nil)
 	}
 	opts.open(link)

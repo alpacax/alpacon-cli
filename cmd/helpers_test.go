@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alpacax/alpacon-cli/pkg/aiagent"
 	"github.com/stretchr/testify/require"
 )
 
@@ -40,7 +41,11 @@ func runHelperProcess(t *testing.T, helperTest, marker string, args []string, en
 
 	helperArgs := append([]string{"-test.run=^" + helperTest + "$", "--", marker}, args...)
 	helper := osexec.CommandContext(ctx, os.Args[0], helperArgs...)
-	helper.Env = append(os.Environ(), env...)
+	helper.Env = append(os.Environ(), "ALPACON_OUTPUT=")
+	for _, name := range aiagent.Variables() {
+		helper.Env = append(helper.Env, name+"=")
+	}
+	helper.Env = append(helper.Env, env...)
 
 	var stdoutBuf, stderrBuf bytes.Buffer
 	helper.Stdout = &stdoutBuf

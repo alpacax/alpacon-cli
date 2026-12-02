@@ -133,6 +133,48 @@ func TestExecRefusalOutcomeGoldens(t *testing.T) {
 	}
 }
 
+func TestRefusalUsesResolvedOutputFormat(t *testing.T) {
+	legacyJSON, err := os.ReadFile("testdata/refusal-outcome-original-cli.json")
+	require.NoError(t, err)
+	legacyTable, err := os.ReadFile("testdata/refusal-outcome-original-cli.stderr")
+	require.NoError(t, err)
+	const statusRead = `{"command":"alpacon exec logs ` + refusalCommandID + `","argv":["alpacon","exec","logs","` + refusalCommandID + `"]}`
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+		json bool
+	}{
+		{
+			name: "agent defaults to JSON",
+			args: []string{"exec", "--detach", "my-server", "id"},
+			want: strings.Replace(string(legacyJSON), legacyHintAction, statusRead, 1),
+			json: true,
+		},
+		{
+			name: "agent selects table",
+			args: []string{"exec", "--output", "table", "--detach", "my-server", "id"},
+			want: strings.ReplaceAll(string(legacyTable), "\r\n", "\n") + "Reason: execution_order\nNext: alpacon exec logs " + refusalCommandID + "\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := execRefusalServer(t, http.StatusForbidden, refusalOutcomeBody)
+			stdout, stderr, code := runRefusalCommandWithEnv(t, server.URL, tc.args, "AI_AGENT=codex")
+			assert.Equal(t, utils.ExitCodeGeneralError, code)
+			assert.Empty(t, stdout)
+			if tc.json {
+				assert.JSONEq(t, tc.want, stderr)
+				assert.Equal(t, 1, strings.Count(stderr, "\n"))
+				assert.True(t, strings.HasSuffix(stderr, "\n"), "stderr must end in a newline: %q", stderr)
+			} else {
+				assert.Equal(t, tc.want, stderr)
+			}
+			assert.Equal(t, 1, server.Hits("POST /api/events/commands/"))
+			assert.Zero(t, server.Hits("GET "+refusalDetail))
+		})
+	}
+}
+
 func TestIssuedWaitPreservesExitAndStreams(t *testing.T) {
 	script := filepath.Join(t.TempDir(), "deploy.sh")
 	require.NoError(t, os.WriteFile(script, []byte("#!/bin/sh\nid\n"), 0o600))
@@ -299,8 +341,13 @@ func execRefusalServer(t *testing.T, status int, body string) *cmdtest.Fake {
 
 func runRefusalCommand(t *testing.T, serverURL string, args ...string) (string, string, int) {
 	t.Helper()
-	return runHelperProcess(t, "TestRefusalHelperProcess", refusalHelperMarker, args,
-		refusalWorkspaceURL+"="+serverURL, homeEnvVar()+"="+t.TempDir(), "NO_COLOR=1", "ALPACON_OUTPUT=", "ALPACON_NO_BROWSER=1")
+	return runRefusalCommandWithEnv(t, serverURL, args)
+}
+
+func runRefusalCommandWithEnv(t *testing.T, serverURL string, args []string, env ...string) (string, string, int) {
+	t.Helper()
+	defaults := []string{refusalWorkspaceURL + "=" + serverURL, homeEnvVar() + "=" + t.TempDir(), "NO_COLOR=1", "ALPACON_OUTPUT=", "ALPACON_NO_BROWSER=1"}
+	return runHelperProcess(t, "TestRefusalHelperProcess", refusalHelperMarker, args, append(defaults, env...)...)
 }
 
 func TestRefusalHelperProcess(t *testing.T) {

@@ -58,6 +58,9 @@ func NewSpinner(message string) *Spinner {
 
 // Start begins the spinner animation.
 func (s *Spinner) Start() {
+	if Stdio.AgentMode() {
+		return
+	}
 	s.mu.Lock()
 	if s.running {
 		s.mu.Unlock()

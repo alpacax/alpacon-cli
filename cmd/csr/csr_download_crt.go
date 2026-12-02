@@ -21,6 +21,9 @@ func newCsrDownloadCrtCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.
 			csrId := args[0]
 			filePath, _ := cmd.Flags().GetString("out")
 			if filePath == "" {
+				if err := ios.AgentInputError("--out"); err != nil {
+					return err
+				}
 				var err error
 				if filePath, err = promptForCrtPath(); err != nil {
 					return err
