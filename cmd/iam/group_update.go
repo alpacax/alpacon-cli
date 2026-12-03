@@ -21,6 +21,9 @@ func newGroupUpdateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Com
 	`,
 		Args: cobra.ExactArgs(1),
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
+			if err := ios.AgentInputError(""); err != nil {
+				return err
+			}
 			groupName := args[0]
 
 			alpaconClient, err := newClient()

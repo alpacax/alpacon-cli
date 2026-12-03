@@ -51,8 +51,10 @@ func executeTunnelRunWithInvocation(ios *utils.IOStreams, ac *client.AlpaconClie
 	sigChan, stopSignals := tunnelSignals()
 	defer stopSignals()
 
-	fmt.Fprintf(ios.ErrOut, "[alpacon tunnel] CONNECTED %s -> %s\n", runtime.LocalAddress(), runtime.RemoteAddress())
-	_, _ = fmt.Fprintln(ios.ErrOut, "[alpacon tunnel] (Ctrl+C: interrupt, Ctrl+C twice: force stop)")
+	if !ios.AgentMode() {
+		fmt.Fprintf(ios.ErrOut, "[alpacon tunnel] CONNECTED %s -> %s\n", runtime.LocalAddress(), runtime.RemoteAddress())
+		_, _ = fmt.Fprintln(ios.ErrOut, "[alpacon tunnel] (Ctrl+C: interrupt, Ctrl+C twice: force stop)")
+	}
 
 	commandName := localCommand[0]
 	commandArgs := localCommand[1:]
@@ -64,7 +66,7 @@ func executeTunnelRunWithInvocation(ios *utils.IOStreams, ac *client.AlpaconClie
 
 	select {
 	case <-sigChan:
-		ios.Info("Interrupt received. The local command was not started.")
+		ios.Progress("Interrupt received. The local command was not started.")
 		return 1, nil
 	default:
 	}
@@ -141,10 +143,10 @@ func monitorLocalCommand(ios *utils.IOStreams, runtime tunnelCommandRuntime, loc
 			interruptCount++
 			if interruptCount == 1 {
 				if sig == os.Interrupt {
-					ios.Info("Interrupt received. Stopping local command... (Press Ctrl+C again to force stop)")
+					ios.Progress("Interrupt received. Stopping local command... (Press Ctrl+C again to force stop)")
 					signalProcess(ios, localCmd, os.Interrupt)
 				} else {
-					ios.Info("Termination signal received. Stopping local command...")
+					ios.Progress("Termination signal received. Stopping local command...")
 					signalProcess(ios, localCmd, sig)
 				}
 				graceTimer = time.After(localCommandGracePeriod)

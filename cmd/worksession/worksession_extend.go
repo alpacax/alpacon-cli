@@ -38,7 +38,7 @@ reason once the request settles.`,
 			expiresAtVal, err := parseExpiryFlag(extendExpiresIn, extendExpiresAt)
 			if err != nil {
 				if extendExpiresIn == "" && extendExpiresAt == "" {
-					if !utils.IsInteractiveShell() {
+					if ios.AgentMode() || !utils.IsInteractiveShell() {
 						return utils.NewUsageEnvelopeExitError(opExtend, "Non-interactive mode requires --expires-in or --expires-at.")
 					}
 					if extendExpiresIn, err = utils.ReadRequiredInput("Expires in (e.g. 1h, 2h, 4h): "); err != nil {

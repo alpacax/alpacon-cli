@@ -22,11 +22,17 @@ func newNoteCreateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Comm
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
 			var err error
 			if noteRequest.Server == "" {
+				if err := ios.AgentInputError("--server"); err != nil {
+					return err
+				}
 				if noteRequest.Server, err = utils.ReadRequiredInput("Server Name: "); err != nil {
 					return err
 				}
 			}
 			if noteRequest.Content == "" {
+				if err := ios.AgentInputError("--content"); err != nil {
+					return err
+				}
 				if noteRequest.Content, err = utils.ReadRequiredInput("Content(max 512 characters): "); err != nil {
 					return err
 				}

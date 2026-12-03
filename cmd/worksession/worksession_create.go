@@ -107,7 +107,7 @@ CLUSTER' create the session itself.`,
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
 			purpose = strings.TrimSpace(purpose)
 			if purpose == "" {
-				if !utils.IsInteractiveShell() {
+				if ios.AgentMode() || !utils.IsInteractiveShell() {
 					return utils.NewUsageEnvelopeExitError(opCreate, "Non-interactive mode requires --purpose.")
 				}
 				var err error
@@ -120,7 +120,7 @@ CLUSTER' create the session itself.`,
 				return utils.NewUsageEnvelopeExitError(opCreate, "--cluster must name a cluster.")
 			}
 			if len(createScopes) == 0 {
-				if !utils.IsInteractiveShell() {
+				if ios.AgentMode() || !utils.IsInteractiveShell() {
 					return utils.NewUsageEnvelopeExitError(opCreate, "Non-interactive mode requires --scope.")
 				}
 				scopePrompt := "Scopes (comma-separated, e.g. command,websh): "
@@ -134,7 +134,7 @@ CLUSTER' create the session itself.`,
 				createScopes = utils.SplitAndTrim(input, ",")
 			}
 			if clusterName == "" && len(createServers) == 0 {
-				if !utils.IsInteractiveShell() {
+				if ios.AgentMode() || !utils.IsInteractiveShell() {
 					return utils.NewUsageEnvelopeExitError(opCreate, "Non-interactive mode requires --server.")
 				}
 				input, err := utils.ReadRequiredInput("Servers (comma-separated server names): ")
@@ -147,7 +147,7 @@ CLUSTER' create the session itself.`,
 			expiresAtVal, err := parseExpiryFlag(expiresIn, expiresAt)
 			if err != nil {
 				if expiresIn == "" && expiresAt == "" {
-					if !utils.IsInteractiveShell() {
+					if ios.AgentMode() || !utils.IsInteractiveShell() {
 						return utils.NewUsageEnvelopeExitError(opCreate, "Non-interactive mode requires --expires-in or --expires-at.")
 					}
 					if expiresIn, err = utils.ReadRequiredInput("Expires in (e.g. 1h, 2h, 4h): "); err != nil {
@@ -870,7 +870,7 @@ func waitForApproval(ctx context.Context, ios *utils.IOStreams, ac *client.Alpac
 		// window moves with it, or an extended wait would read as one that outran it.
 		elapsed := time.Since(start)
 		window := elapsed + time.Until(deadline)
-		ios.Info("%s (%s elapsed of %s)", waitMsg, elapsed.Round(time.Second), window.Round(time.Second))
+		ios.Progress("%s (%s elapsed of %s)", waitMsg, elapsed.Round(time.Second), window.Round(time.Second))
 		if !pollSleep(ctx, deadline, utils.NextPollTick(interval, elapsed)) {
 			return nil, timedOut()
 		}

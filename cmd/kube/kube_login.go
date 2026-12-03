@@ -394,12 +394,12 @@ func chooseWorkSession(ios *utils.IOStreams, ac *client.AlpaconClient, in kubeLo
 		ws, err := wsapi.GetWorkSession(ac, in.envSession)
 		switch {
 		case err == nil && want.Usable(ws, now):
-			ios.Info("Using WorkSession %s from %s.", utils.SanitizeTerminalText(ws.ID), worksession.WorkSessionEnvVar)
+			ios.Progress("Using WorkSession %s from %s.", utils.SanitizeTerminalText(ws.ID), worksession.WorkSessionEnvVar)
 			return chosen(ws, false), nil
 		case err == nil && want.Waitable(ws, now):
 			return waitForWorkSession(ios, ac, in, ws, false)
 		default:
-			ios.Info("%s names a WorkSession that does not serve %s; looking for one that does.", worksession.WorkSessionEnvVar, utils.SanitizeTerminalText(in.cluster))
+			ios.Progress("%s names a WorkSession that does not serve %s; looking for one that does.", worksession.WorkSessionEnvVar, utils.SanitizeTerminalText(in.cluster))
 		}
 	}
 
@@ -408,14 +408,14 @@ func chooseWorkSession(ios *utils.IOStreams, ac *client.AlpaconClient, in kubeLo
 	// can only hold a server session.
 	if previous != nil && previous.WorkSessionID != "" {
 		if ws, err := wsapi.GetWorkSession(ac, previous.WorkSessionID); err == nil && want.Usable(ws, now) {
-			ios.Info("Using WorkSession %s.", utils.SanitizeTerminalText(ws.ID))
+			ios.Progress("Using WorkSession %s.", utils.SanitizeTerminalText(ws.ID))
 			return chosen(ws, false), nil
 		}
 	}
 
 	if ws, wait := findClusterSession(ios, ac, want, now); ws != nil {
 		if !wait {
-			ios.Info("Using WorkSession %s.", utils.SanitizeTerminalText(ws.ID))
+			ios.Progress("Using WorkSession %s.", utils.SanitizeTerminalText(ws.ID))
 			return chosen(ws, false), nil
 		}
 		return waitForWorkSession(ios, ac, in, ws, false)
@@ -452,7 +452,7 @@ func findClusterSession(ios *utils.IOStreams, ac *client.AlpaconClient, want wor
 // createClusterWorkSession files a WorkSession that targets the cluster alone
 // and waits for it to activate.
 func createClusterWorkSession(ios *utils.IOStreams, ac *client.AlpaconClient, in kubeLoginInput, clusterID string) (workSessionChoice, error) {
-	interactive := utils.IsInteractiveShell()
+	interactive := !ios.AgentMode() && utils.IsInteractiveShell()
 	var err error
 	purpose := in.purpose
 	if purpose == "" {
@@ -502,7 +502,7 @@ func createClusterWorkSession(ios *utils.IOStreams, ac *client.AlpaconClient, in
 		}
 		return workSessionChoice{}, utils.NewEnvelopeExitError(opKubeLogin, err, "Failed to create a WorkSession: %s.", err)
 	}
-	ios.Info("WorkSession %s created for %s (status: %s).", utils.SanitizeTerminalText(session.ID), utils.SanitizeTerminalText(in.cluster), utils.SanitizeTerminalText(session.Status))
+	ios.Progress("WorkSession %s created for %s (status: %s).", utils.SanitizeTerminalText(session.ID), utils.SanitizeTerminalText(in.cluster), utils.SanitizeTerminalText(session.Status))
 
 	if session.Status == wsapi.StatusActive {
 		return chosen(session, true), nil
@@ -514,7 +514,7 @@ func createClusterWorkSession(ios *utils.IOStreams, ac *client.AlpaconClient, in
 // to it, since Ctrl+C or the timeout leaves it waiting on approval.
 func waitForWorkSession(ios *utils.IOStreams, ac *client.AlpaconClient, in kubeLoginInput, ws *wsapi.WorkSession, created bool) (workSessionChoice, error) {
 	resume := resumeAction(in, ws.ID)
-	ios.Info("WorkSession %s is %s; waiting up to %s for it to become active. To stop and come back later, press Ctrl+C and run '%s'.",
+	ios.Progress("WorkSession %s is %s; waiting up to %s for it to become active. To stop and come back later, press Ctrl+C and run '%s'.",
 		utils.SanitizeTerminalText(ws.ID), utils.SanitizeTerminalText(ws.Status), in.waitTimeout, utils.SanitizeTerminalText(resume.Command))
 	final, err := worksession.WaitForApproval(ios, ac, ws.ID, true, worksession.ApprovalPollInterval, in.waitTimeout)
 	if err != nil {

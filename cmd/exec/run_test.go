@@ -1023,6 +1023,53 @@ func TestPrintPresenceStepUpLink(t *testing.T) {
 	})
 }
 
+func TestAgentSudoPresenceDenialReportsOneEnvelope(t *testing.T) {
+	original := mfaLinkByServerName
+	t.Cleanup(func() { mfaLinkByServerName = original })
+	for _, tc := range []struct {
+		name    string
+		link    string
+		linkErr error
+	}{
+		{name: "link available", link: "https://example.com/mfa"},
+		{name: "lookup fails", linkErr: errors.New("MFA link unavailable")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lookups := 0
+			mfaLinkByServerName = func(_ *client.AlpaconClient, server string) (string, error) {
+				lookups++
+				assert.Equal(t, "my-server", server)
+				return tc.link, tc.linkErr
+			}
+			ios, stdout, stderr := utils.TestIOStreams()
+			ios.SetOutputDefaults("", true)
+			denial := &event.RemoteCommandError{Output: "Alpacon denied this sudo command (SUDO_PRESENCE_REQUIRED)."}
+			runs := 0
+			err := runWithPresenceStepUp(ios, nil, "my-server", func() error {
+				runs++
+				return denial
+			})
+			require.ErrorIs(t, err, denial)
+			assert.Equal(t, 1, runs)
+			assert.Equal(t, 1, lookups)
+			assert.Empty(t, stdout.String())
+			assert.Empty(t, stderr.String())
+
+			exitErr := ios.CommandExitError(nil, nil, commandResultFailure(ios, stderr, err, ExecInvocation))
+			ios.PrintExitError(exitErr)
+			assert.Equal(t, utils.ExitCodeGeneralError, exitErr.Code)
+			assert.Contains(t, stderr.String(), `"next_actions":[`)
+			assert.Contains(t, stderr.String(), "complete a step-up")
+			if tc.linkErr == nil {
+				assert.Contains(t, stderr.String(), "Ask a person to complete MFA in a browser: "+tc.link)
+			} else {
+				assert.NotContains(t, stderr.String(), "Ask a person to complete MFA in a browser")
+			}
+			assert.Equal(t, 1, strings.Count(stderr.String(), "\n"))
+		})
+	}
+}
+
 func TestRunWithApprovalWait_HeldThenSudoThenHeld(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		denial := stubApprovalWaitSeams(t, time.Second, "SUDO_APPROVAL_REQUIRED")

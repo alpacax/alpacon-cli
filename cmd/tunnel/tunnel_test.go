@@ -269,6 +269,24 @@ func TestPlainTunnelHandlesSignalsOnlyAfterRecoveryAndClosesCleanly(t *testing.T
 	assert.Contains(t, stderr.String(), "Tunnel closed")
 }
 
+func TestPlainTunnelAgentReportsBoundAddress(t *testing.T) {
+	original := startTunnel
+	t.Cleanup(func() { startTunnel = original })
+	rt := newFakeRunRuntime()
+	rt.Close(nil)
+	startTunnel = func(opts tunnelruntime.StartOptions) (tunnelCommandRuntime, error) {
+		assert.Equal(t, "0", opts.LocalPort)
+		return rt, nil
+	}
+	ios, stdout, stderr := utils.TestIOStreams()
+	ios.SetOutputDefaults("", true)
+	flags := tunnelFlagValues{localPort: "0", sel: worksession.Fixed("")}
+	require.NoError(t, executeTunnel(ios, &client.AlpaconClient{}, flags, "my-server"))
+	assert.Empty(t, stdout.String())
+	assert.JSONEq(t, `{"status":"ready","local_address":"127.0.0.1:49152","remote_address":"my-server:443"}`, stderr.String())
+	assert.Equal(t, 1, strings.Count(stderr.String(), "\n"))
+}
+
 type tunnelOfferError struct{ code string }
 
 func (e tunnelOfferError) Error() string       { return e.code }

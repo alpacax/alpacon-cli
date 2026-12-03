@@ -24,6 +24,11 @@ This command requires staff or superuser privileges.`,
   alpacon user invite`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
+			if len(args) == 0 {
+				if err := ios.AgentInputError("the EMAIL argument"); err != nil {
+					return err
+				}
+			}
 			isSaaS, err := config.IsSaaS()
 			if err != nil {
 				return utils.NewExitError("Not logged in. Run 'alpacon login' first.")

@@ -100,6 +100,9 @@ func runEntryAdd(ios *utils.IOStreams, cmd *cobra.Command, args []string) error 
 		return s.bindApplicationAccounts(drafts, file != "")
 	})
 	if err != nil {
+		if exitErr, ok := errors.AsType[*utils.ExitError](err); ok {
+			return exitErr
+		}
 		var accountErr serviceTokenAccountError
 		if errors.As(err, &accountErr) {
 			return utils.NewExitErrorWithErrorCode(utils.ExitCodeUsageError, utils.ServiceTokenAccountNotOwn,

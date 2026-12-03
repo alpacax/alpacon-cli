@@ -20,6 +20,9 @@ Modify the desired fields, save, and close the editor to apply changes.`,
 	alpacon workspace authentication update
 	alpacon ws auth update`,
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
+			if err := ios.AgentInputError(""); err != nil {
+				return err
+			}
 			if !utils.IsInteractiveShell() {
 				return utils.NewExitError("This command requires an interactive terminal.")
 			}

@@ -204,3 +204,27 @@ func TestRevokeCreateInTerminalPromptsOnlyForWhatIsMissing(t *testing.T) {
 		})
 	}
 }
+
+func TestRevokeCreateAgentWithOptionalDescription(t *testing.T) {
+	withoutTerminal(t)
+	ts, bodies := recordingServer(t)
+	build := func(ios *utils.IOStreams) *cobra.Command {
+		ios.SetOutputDefaults("", true)
+		return newRevokeCreateCmd(cmdtest.ClientFactory(ts), ios)
+	}
+	args := []string{"--certificate", revokeCertID, "--reason", "0"}
+
+	isInteractive = func() bool { return true }
+	stdout, stderr, code := cmdtest.RunCaptured(build, args...)
+	assert.Equal(t, utils.ExitCodeUsageError, code)
+	assert.Empty(t, stdout)
+	assert.Contains(t, stderr, `"error_code":"usage_error"`)
+	assert.Contains(t, stderr, "--requested-reason")
+	assert.Empty(t, bodies())
+
+	isInteractive = func() bool { return false }
+	_, stderr, code = cmdtest.RunCaptured(build, args...)
+	assert.Equal(t, 0, code, stderr)
+	require.Len(t, bodies(), 1)
+	assert.Equal(t, map[string]any{"certificate": revokeCertID, "reason": float64(0)}, bodies()[0])
+}

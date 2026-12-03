@@ -21,6 +21,9 @@ func newWebhookUpdateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.C
 	`,
 		Args: cobra.ExactArgs(1),
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
+			if err := ios.AgentInputError(""); err != nil {
+				return err
+			}
 			webhookName := args[0]
 
 			alpaconClient, err := newClient()

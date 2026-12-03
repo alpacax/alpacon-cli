@@ -22,6 +22,9 @@ func newAuthorityDownloadCrlCmd(newClient clientFactory, ios *utils.IOStreams) *
 			authorityName := args[0]
 			filePath, _ := cmd.Flags().GetString("out")
 			if filePath == "" {
+				if err := ios.AgentInputError("--out"); err != nil {
+					return err
+				}
 				var err error
 				if filePath, err = promptForCRL(); err != nil {
 					return err

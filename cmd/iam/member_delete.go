@@ -18,7 +18,7 @@ func newMemberDeleteCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Co
 	`,
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
 			if memberDeleteRequest.Group == "" || memberDeleteRequest.User == "" {
-				if err := promptForDeleteMembers(&memberDeleteRequest); err != nil {
+				if err := promptForDeleteMembers(ios, &memberDeleteRequest); err != nil {
 					return err
 				}
 			}
@@ -50,14 +50,20 @@ func newMemberDeleteCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Co
 	return cmd
 }
 
-func promptForDeleteMembers(memberDeleteRequest *iam.MemberDeleteRequest) error {
+func promptForDeleteMembers(ios *utils.IOStreams, memberDeleteRequest *iam.MemberDeleteRequest) error {
 	var err error
 	if memberDeleteRequest.Group == "" {
+		if err := ios.AgentInputError("--group"); err != nil {
+			return err
+		}
 		if memberDeleteRequest.Group, err = utils.ReadRequiredInput("Group: "); err != nil {
 			return err
 		}
 	}
 	if memberDeleteRequest.User == "" {
+		if err := ios.AgentInputError("--user"); err != nil {
+			return err
+		}
 		if memberDeleteRequest.User, err = utils.ReadRequiredInput("User: "); err != nil {
 			return err
 		}

@@ -369,7 +369,8 @@ func TestCommandNameResolvesCanonicalPath(t *testing.T) {
 			t.Parallel()
 			root := newTestRoot()
 
-			got := commandName(root, tt.args)
+			cmd, _, _ := root.Find(tt.args)
+			got := commandName(root, cmd)
 
 			assert.Equal(t, tt.want, got)
 		})

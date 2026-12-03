@@ -33,6 +33,9 @@ The token key is displayed once at creation time and cannot be retrieved again.`
 			interactive := name == ""
 
 			if name == "" {
+				if err := ios.AgentInputError("--name (and optionally --groups)"); err != nil {
+					return err
+				}
 				var err error
 				if name, err = utils.ReadRequiredInput("Token name: "); err != nil {
 					return err

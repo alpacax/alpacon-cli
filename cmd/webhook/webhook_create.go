@@ -33,17 +33,26 @@ Webhook creation requires an Alpacon API that accepts requests without an owner 
 
 			var err error
 			if name == "" {
+				if err := ios.AgentInputError("--name"); err != nil {
+					return err
+				}
 				if name, err = utils.ReadRequiredInput("Webhook name: "); err != nil {
 					return err
 				}
 			}
 			if webhookURL == "" {
+				if err := ios.AgentInputError("--url"); err != nil {
+					return err
+				}
 				if webhookURL, err = utils.ReadRequiredInput("Webhook URL: "); err != nil {
 					return err
 				}
 			}
 
 			if provider == "" {
+				if err := ios.AgentInputError("--provider"); err != nil {
+					return err
+				}
 				detected := detectProviderFromURL(webhookURL)
 				for {
 					provider, err = utils.ReadInputWithDefault(
@@ -67,6 +76,9 @@ Webhook creation requires an Alpacon API that accepts requests without an owner 
 			}
 
 			if !cmd.Flags().Changed("ssl-verify") {
+				if err := ios.AgentInputError("--ssl-verify"); err != nil {
+					return err
+				}
 				for {
 					input, err := utils.ReadInputWithDefault("SSL verification (y/n) [y]: ", "y")
 					if err != nil {

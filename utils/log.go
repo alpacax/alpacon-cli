@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -160,6 +161,24 @@ func CliInfo(msg string, args ...any) { Stdio.Info(msg, args...) }
 // Info writes an informational message to s.ErrOut.
 func (s *IOStreams) Info(msg string, args ...any) {
 	_, _ = fmt.Fprintf(s.ErrOut, "%s: %s\n", s.Blue("Info"), cliMessage(msg, args...))
+}
+
+// ListenerReady reports the bound address on stderr once the listener is available.
+func (s *IOStreams) ListenerReady(local, remote, message string) {
+	if !s.AgentMode() {
+		s.Info("%s", message)
+		return
+	}
+	_ = json.NewEncoder(s.ErrOut).Encode(map[string]string{
+		"status": "ready", "local_address": local, "remote_address": remote,
+	})
+}
+
+// Progress reports intermediate activity to a human caller.
+func (s *IOStreams) Progress(msg string, args ...any) {
+	if !s.AgentMode() {
+		s.Info(msg, args...)
+	}
 }
 
 // CliWarning handles all warning messages in the CLI.

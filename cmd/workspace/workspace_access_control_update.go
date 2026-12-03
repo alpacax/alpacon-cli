@@ -26,6 +26,9 @@ from the CLI; edits that tighten these settings or leave them unchanged are save
 	alpacon workspace access-control update
 	alpacon ws acl update`,
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
+			if err := ios.AgentInputError(""); err != nil {
+				return err
+			}
 			if !utils.IsInteractiveShell() {
 				return utils.NewExitError("This command requires an interactive terminal.")
 			}
