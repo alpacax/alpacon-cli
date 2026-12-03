@@ -1,10 +1,22 @@
 package exec
 
 import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
 	"testing"
+	"testing/synctest"
+	"time"
 
+	"github.com/alpacax/alpacon-cli/api/event"
+	"github.com/alpacax/alpacon-cli/client"
+	"github.com/alpacax/alpacon-cli/cmd/worksession"
 	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestExecCommandParsing(t *testing.T) {
@@ -126,4 +138,139 @@ func TestRequiredExecPattern(t *testing.T) {
 	assert.Equal(t, "root", result.Username, "Username should be extracted from user@host")
 	assert.Equal(t, "prod-docker", result.Server, "Server name should be extracted correctly")
 	assert.Equal(t, "docker ps", result.Command, "Command should be preserved")
+}
+
+const (
+	submittedCommandID = "550e8400-e29b-41d4-a716-446655440000"
+	rerunCommandID     = "3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47"
+)
+
+type submittingStream struct {
+	runs []submittedRun
+}
+
+type submittedRun struct {
+	id     string
+	output string
+	err    error
+}
+
+func (s *submittingStream) RunCommand(_, _, _, _ string, _ map[string]string, _, _ string, out io.Writer) error {
+	return s.next(out)
+}
+
+func (s *submittingStream) RunFileCommand(_ string, _ event.FileExecution, _, _, _, _ string, out io.Writer) error {
+	return s.next(out)
+}
+
+func (*submittingStream) Close() {}
+
+func (s *submittingStream) next(out io.Writer) error {
+	if len(s.runs) == 0 {
+		return errors.New("submittingStream: unexpected submission")
+	}
+	run := s.runs[0]
+	s.runs = s.runs[1:]
+	if observer, ok := out.(event.SubmissionObserver); ok {
+		observer.CommandSubmitted(run.id)
+	}
+	_, _ = io.WriteString(out, run.output)
+	return run.err
+}
+
+func installSubmittingStream(t *testing.T, runs ...submittedRun) {
+	t.Helper()
+	original := newCommandStream
+	t.Cleanup(func() { newCommandStream = original })
+	stream := &submittingStream{runs: runs}
+	newCommandStream = func(*client.AlpaconClient) commandStream { return stream }
+}
+
+// Serial: these swap the newCommandStream and selectWorkSession seams.
+func TestExecNamesTheSubmittedCommandOnStderrInEitherFormat(t *testing.T) {
+	failed := &event.RemoteCommandError{ReportedExitCode: new(3)}
+	tests := []struct {
+		name     string
+		format   string
+		file     bool
+		runErr   error
+		wantCode int
+	}{
+		{name: "table", format: utils.OutputFormatTable},
+		{name: "table file lane", format: utils.OutputFormatTable, file: true},
+		{name: "table failed command", format: utils.OutputFormatTable, runErr: failed, wantCode: 3},
+		{name: "json", format: utils.OutputFormatJSON},
+		{name: "json file lane", format: utils.OutputFormatJSON, file: true},
+		{name: "json failed command", format: utils.OutputFormatJSON, runErr: failed, wantCode: 3},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			home := t.TempDir()
+			writeExecCommandTestConfig(t, home, "https://workspace.example")
+			t.Setenv("HOME", home)
+			installSubmittingStream(t, submittedRun{id: submittedCommandID, output: "prod-web-1\n", err: tt.runErr})
+			installExecOfferSelection(t, worksession.Command)
+			args := []string{"prod", "cat", "/etc/hostname"}
+			if tt.file {
+				script := filepath.Join(home, "run.sh")
+				require.NoError(t, os.WriteFile(script, []byte("hostname\n"), 0o600))
+				args = []string{"--file", "/opt/run.sh", "--file-from", script, "prod"}
+			}
+			ios, stdout, stderr := utils.TestIOStreams()
+			require.NoError(t, ios.SetOutputFormat(tt.format))
+			parsed := ParseRemoteExecArgs(ios, args)
+			require.Empty(t, parsed.Err)
+
+			err := RemoteExec(ios, testClientFactory("https://workspace.example"), stdout, stderr, parsed)
+
+			assert.Equal(t, "prod-web-1\n", stdout.String())
+			assert.Equal(t, "Command ID: "+submittedCommandID+"\n", stderr.String())
+			if tt.wantCode == 0 {
+				require.NoError(t, err)
+				return
+			}
+			var exitErr *utils.ExitError
+			require.ErrorAs(t, err, &exitErr)
+			assert.Equal(t, tt.wantCode, exitErr.Code)
+		})
+	}
+}
+
+func TestExecNamesTheCommandReRunAfterApproval(t *testing.T) {
+	home := t.TempDir()
+	writeExecCommandTestConfig(t, home, "https://workspace.example")
+	t.Setenv("HOME", home)
+	synctest.Test(t, func(t *testing.T) {
+		denial := stubApprovalWaitSeams(t, time.Millisecond, "SUDO_APPROVAL_REQUIRED")
+		denial.CommandID = submittedCommandID
+		installSubmittingStream(t,
+			submittedRun{id: submittedCommandID, err: denial},
+			submittedRun{id: rerunCommandID, output: "rebooted\n"},
+		)
+		installExecOfferSelection(t, worksession.Command)
+		getCommandByID = func(context.Context, *client.AlpaconClient, string) (event.EventDetails, error) {
+			return event.EventDetails{SudoGrantStatus: new("authorized")}, nil
+		}
+		ios, stdout, stderr := utils.TestIOStreams()
+		parsed := ParseRemoteExecArgs(ios, []string{"--wait-approval", "1m", "prod", "sudo", "reboot"})
+		require.Empty(t, parsed.Err)
+
+		err := RemoteExec(ios, testClientFactory("https://workspace.example"), stdout, stderr, parsed)
+
+		require.NoError(t, err)
+		assert.Equal(t, "rebooted\n", stdout.String())
+		assert.Equal(t, 1, bytes.Count(stderr.Bytes(), []byte("Command ID: "+submittedCommandID+"\n")), stderr.String())
+		assert.Equal(t, 1, bytes.Count(stderr.Bytes(), []byte("Command ID: "+rerunCommandID+"\n")), stderr.String())
+	})
+}
+
+func TestCommandIDWriterStripsControlCharactersFromTheID(t *testing.T) {
+	t.Parallel()
+	stdout, stderr := &bytes.Buffer{}, &bytes.Buffer{}
+	writer := &commandIDWriter{Writer: stdout, stderr: stderr}
+
+	writer.CommandSubmitted("abc\x1b[2Jdef")
+
+	assert.Equal(t, "Command ID: abcdef\n", stderr.String())
+	assert.Empty(t, stdout.String())
 }

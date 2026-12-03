@@ -41,6 +41,15 @@ func NewExecCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
 This command executes a specified command on a remote server and returns the output.
 It supports SSH-like syntax for specifying the user and server.
 
+Once the server accepts a command, its ID goes to stderr as "Command ID: <id>" in
+either output format, so stdout carries only the remote command's output; a command
+run again after a sudo approval or an MFA step-up gets its own line. Pass the ID to
+'alpacon exec logs', or find it in the ID column of 'alpacon exec ls'. --detach
+prints the ID on stdout instead: "Job submitted: <id>", or an object whose job_id
+field holds it under --output json. Under --output json and without --detach, a
+command held for approval or for its purpose prints its status object on stdout in
+place of output.
+
 Use -- to separate alpacon flags from the remote command, ensuring that flags
 intended for the remote command (e.g., -U, -d) are not interpreted as alpacon flags.
 
@@ -383,14 +392,14 @@ func RemoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 		return nil
 	}
 
-	// JSON mode buffers output so stdout stays clean for a pending-approval signal; table mode
-	// streams live.
-	out := stdout
+	// Buffer JSON output so a pending-approval status can take its place on stdout.
+	sink := stdout
 	var buf *bytes.Buffer
 	if ios.IsJSON() {
 		buf = &bytes.Buffer{}
-		out = buf
+		sink = buf
 	}
+	out := &commandIDWriter{Writer: sink, stderr: stderr}
 
 	if file != nil {
 		err = RunFileExecWithApprovalWait(ios, alpaconClient, parsed.Server, *file, parsed.Username, parsed.Groupname, selection, parsed.Purpose, parsed.WaitTimeout(), out)
@@ -433,6 +442,15 @@ func RemoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 		return failure
 	}
 	return commandResultFailure(ios, stderr, err, parsed.InvokedAs)
+}
+
+type commandIDWriter struct {
+	io.Writer
+	stderr io.Writer
+}
+
+func (w *commandIDWriter) CommandSubmitted(commandID string) {
+	_, _ = fmt.Fprintf(w.stderr, "Command ID: %s\n", utils.SanitizeTerminalText(commandID))
 }
 
 // submitFailure reports the refusals of a submission whose guidance needs the parsed command line,

@@ -468,7 +468,7 @@ func TestOutputDefaultRemoteResults(t *testing.T) {
 				stdout, stderr, exit := runHelperProcess(t, "TestOutputDefaultFixtureProcess", "output-fixture", tc.args,
 					"ALPACON_OUTPUT_FIXTURE="+server.URL, homeEnvVar()+"="+t.TempDir(), "ALPACON_WORK_SESSION=", "AI_AGENT=codex")
 				assert.Equal(t, tc.stdout, stdout)
-				assert.Empty(t, stderr)
+				assert.Equal(t, "Command ID: "+id+"\n", stderr)
 				assert.Equal(t, 0, exit)
 				assert.Equal(t, 3, server.Hits("POST /api/events/commands/"))
 			}
