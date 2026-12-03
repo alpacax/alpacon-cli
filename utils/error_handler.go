@@ -2,6 +2,7 @@ package utils
 
 import (
 	"fmt"
+	"net/http"
 	"time"
 )
 
@@ -49,7 +50,7 @@ func (mfaRecoveryRequired) ErrorHint() string {
 }
 
 func handleSubmissionError(err error, serverName string, callbacks ErrorHandlerCallbacks, restoreMFA func(string) error) error {
-	if !IsSubmissionError(err) || HasIssuedRefusalStep(err) {
+	if !IsSubmissionError(err) || HasIssuedRefusalStep(err) || HTTPStatusCode(err) == http.StatusTooManyRequests {
 		return err
 	}
 	if isWorkSessionCode(StructuredErrorCode(err)) {
@@ -145,9 +146,9 @@ func retryUntilMFAAccepted(retry func() error) error {
 			return nil
 		}
 		switch {
-		case !IsSubmissionError(err) || HasIssuedRefusalStep(err):
+		case !IsSubmissionError(err):
 			return err
-		case StructuredErrorCode(err) == AuthMFARequired:
+		case HTTPStatusCode(err) != http.StatusTooManyRequests && !HasIssuedRefusalStep(err) && StructuredErrorCode(err) == AuthMFARequired:
 			failures = 0
 			delay = retryInterval
 		case IsUnprocessedRequestError(err):

@@ -85,37 +85,68 @@ func TestIssuedOutcomeSurvivesEnvironmentErrorRedaction(t *testing.T) {
 	t.Parallel()
 	err := sendRefusal(t, http.StatusTooManyRequests, `{"code":"command_invalid_env","secret":"CANARY"`+issuedWait+`}`)
 	assert.True(t, utils.HasIssuedRefusalStep(err))
-	assert.False(t, utils.IsUnprocessedRequestError(utils.MarkSubmission(err)))
+	assert.True(t, utils.IsUnprocessedRequestError(utils.MarkSubmission(err)))
 	assertRefusalFields(t, err, `{`+strings.TrimPrefix(issuedWait, ",")+`}`)
 }
 
-func TestIssuedThrottleStopsRecoveryDespiteResponseReadErrors(t *testing.T) {
+func TestPlanStopKeepsRefusalOutput(t *testing.T) {
+	t.Parallel()
+	const fields = `"gate":"plan","axis":"server","hint":"Free a server slot or upgrade your plan.","reason_class":"plan","next_step":{"kind":"stop"}`
+	for _, contentType := range []string{"application/json", "application/problem+json"} {
+		t.Run(contentType, func(t *testing.T) {
+			t.Parallel()
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", contentType)
+				w.WriteHeader(http.StatusPaymentRequired)
+				_, _ = w.Write([]byte(`{"code":"server_limit_exceeded",` + fields + `}`))
+			}))
+			t.Cleanup(ts.Close)
+			_, err := newTestClient(ts.URL).SendPostRequest("/api/test/", struct{}{})
+			require.EqualError(t, err, "plan limit reached: servers. Upgrade: "+selfHostedBillingWords+". Talk to us: "+talkToUsURL)
+			assert.True(t, utils.HasIssuedRefusalStep(err))
+			assert.False(t, utils.IsUnprocessedRequestError(utils.MarkSubmission(err)))
+			assertRefusalFields(t, err, `{`+fields+`}`)
+			ios, _, stderr := utils.TestIOStreams()
+			ios.PrintRefusalHints(stderr, err)
+			assert.Equal(t, "Hint: Free a server slot or upgrade your plan.\nReason: plan\nNext step: stop\n", stderr.String())
+		})
+	}
+}
+
+func TestThrottleKeepsRetryAfterDespiteResponseReadErrors(t *testing.T) {
 	t.Parallel()
 	const body = `{"next_step":` + priorStep + `}`
 	for _, tc := range []struct {
-		name, contentType, contentLength string
+		name, contentType, body string
+		truncated, issued       bool
 	}{
-		{name: "JSON subtype", contentType: "application/problem+json"},
-		{name: "truncated framing", contentType: "application/json", contentLength: strconv.Itoa(len(body) + 1)},
+		{name: "JSON subtype", contentType: "application/problem+json", body: body, issued: true},
+		{name: "truncated framing with step", contentType: "application/json", body: body, truncated: true, issued: true},
+		{name: "truncated framing without step", contentType: "application/json", body: `{}`, truncated: true},
+		{name: "incomplete JSON and framing", contentType: "application/json", body: `{"code":`, truncated: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Type", tc.contentType)
-				if tc.contentLength != "" {
-					w.Header().Set("Content-Length", tc.contentLength)
+				w.Header().Set("Retry-After", "7")
+				if tc.truncated {
+					w.Header().Set("Content-Length", strconv.Itoa(len(tc.body)+1))
 				}
 				w.WriteHeader(http.StatusTooManyRequests)
-				_, _ = w.Write([]byte(body))
+				_, _ = w.Write([]byte(tc.body))
 			}))
 			t.Cleanup(ts.Close)
 			_, err := newTestClient(ts.URL).SendPostRequest("/api/test/", struct{}{})
 			require.Error(t, err)
-			assert.True(t, utils.HasIssuedRefusalStep(err))
+			assert.Equal(t, tc.issued, utils.HasIssuedRefusalStep(err))
 			assert.False(t, utils.HasRefusalOutcome(err))
 			assert.False(t, utils.HasExecutableRefusalStep(err))
-			assert.False(t, utils.IsUnprocessedRequestError(utils.MarkSubmission(err)))
-			assertRefusalFields(t, err, `null`)
+			assert.True(t, utils.IsUnprocessedRequestError(utils.MarkSubmission(err)))
+			assert.Equal(t, 7*time.Second, utils.RetryAfter(err))
+			if tc.issued {
+				assertRefusalFields(t, err, `null`)
+			}
 		})
 	}
 }

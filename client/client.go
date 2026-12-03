@@ -455,7 +455,11 @@ func readJSONResponse(resp *http.Response) ([]byte, error) {
 	if readErr != nil {
 		// The headers already carried a status; dropping it here would leave a
 		// body cut mid-read indistinguishable from a request that never went out.
-		return body, withStatus(readErr, resp.StatusCode)
+		readErr = withStatus(readErr, resp.StatusCode)
+		if resp.StatusCode == http.StatusTooManyRequests {
+			readErr = withRetryAfter(readErr, resp.Header)
+		}
+		return body, readErr
 	}
 
 	// Empty content type is allowed for responses without content (e.g. PATCH).
@@ -782,6 +786,8 @@ func consoleLabel(workspaceURL string) (string, bool) {
 	return parts[0], true
 }
 
+// SendRawRequest sends a workspace request. A 429 with a body read error returns
+// the received status, headers, and available bytes alongside the error.
 func (ac *AlpaconClient) SendRawRequest(method, path string, body io.Reader, header http.Header) (*RawResponse, error) {
 	base, err := url.Parse(ac.BaseURL)
 	if err != nil || base.Host == "" {
@@ -815,7 +821,7 @@ func (ac *AlpaconClient) SendRawRequest(method, path string, body io.Reader, hea
 func (ac *AlpaconClient) sendRawRequest(req *http.Request, header http.Header) (*RawResponse, error) {
 	response, err := ac.rawRoundTrip(req)
 	if err != nil {
-		return nil, err
+		return response, err
 	}
 	// A caller-supplied Authorization is never renewed: replaying would swap in the CLI's own token.
 	if hasHeader(header, "Authorization") {
@@ -908,10 +914,11 @@ func (ac *AlpaconClient) rawRoundTrip(req *http.Request) (*RawResponse, error) {
 	defer func() { _ = resp.Body.Close() }()
 	warnWorkSessionRequiredSoon(resp.Header)
 	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
+	if err != nil && resp.StatusCode != http.StatusTooManyRequests {
 		return nil, err
 	}
-	return &RawResponse{Status: resp.Status, StatusCode: resp.StatusCode, Proto: resp.Proto, Header: resp.Header.Clone(), Body: respBody}, nil
+	response := &RawResponse{Status: resp.Status, StatusCode: resp.StatusCode, Proto: resp.Proto, Header: resp.Header.Clone(), Body: respBody}
+	return response, withRetryAfter(withStatus(err, resp.StatusCode), resp.Header)
 }
 
 // SendGetRequest sends a GET request to the workspace.

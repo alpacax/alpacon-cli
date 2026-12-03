@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"os/signal"
@@ -561,7 +562,7 @@ func createKubeSession(ac *client.AlpaconClient, hold *kubeconfigHold, opts kube
 		}
 		var err error
 		session, err = kubernetes.CreateSession(ac, req)
-		if utils.IsSubmissionError(err) && !utils.HasIssuedRefusalStep(err) {
+		if utils.IsSubmissionError(err) && utils.HTTPStatusCode(err) != http.StatusTooManyRequests && !utils.HasIssuedRefusalStep(err) {
 			refusalCode = utils.StructuredErrorCode(err)
 		}
 		return err
