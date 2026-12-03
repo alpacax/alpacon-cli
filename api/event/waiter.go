@@ -63,7 +63,6 @@ type Waiter struct {
 	*Watcher
 	opts          WaitOptions
 	catchUpFailed chan error
-	wrongTarget   chan error
 	catchUps      sync.WaitGroup     // reads startCatchUp began; Wait joins them before returning
 	stopCatchUp   context.CancelFunc // ends the previous catch-up's retries; touched only by Wait
 }
@@ -94,7 +93,6 @@ func NewWaiter(ac *client.AlpaconClient, eventType EventType, targetID string, o
 		Watcher:       NewWatcher(ac, eventType, targetID),
 		opts:          opts,
 		catchUpFailed: make(chan error, 1),
-		wrongTarget:   make(chan error, 1),
 	}
 }
 
@@ -138,13 +136,14 @@ func (w *Waiter) Wait() ([]byte, Outcome, error) {
 			return nil, OutcomeCanceled, nil
 		case <-timer.C:
 			return nil, OutcomeTimeout, nil
-		case err := <-w.wrongTarget:
-			return nil, OutcomeError, err
 		case <-w.Reconnected():
 			catchUp = w.startCatchUp()
-		case subType := <-catchUp:
-			if outcome, decided := w.classify(subType); decided {
-				return w.synthesize(subType), outcome, nil
+		case read := <-catchUp:
+			if read.err != nil {
+				return nil, OutcomeError, read.err
+			}
+			if outcome, decided := w.classify(read.subType); decided {
+				return w.synthesize(read.subType), outcome, nil
 			}
 		case raw := <-w.Frames():
 			if outcome, decided := w.classify(subTypeOf(raw)); decided {
@@ -165,7 +164,7 @@ func (w *Waiter) isStopped() bool {
 
 // startCatchUp runs the read off the wait loop because the REST call has no deadline
 // of its own: inline, a server that never answers would outlast Timeout. Stop cancels it. It returns nil when there is nothing to read, which blocks forever in a select.
-func (w *Waiter) startCatchUp() <-chan string {
+func (w *Waiter) startCatchUp() <-chan catchUpRead {
 	if w.opts.CatchUp == nil {
 		return nil
 	}
@@ -175,19 +174,12 @@ func (w *Waiter) startCatchUp() <-chan string {
 	ctx, cancel := context.WithCancel(w.ctx)
 	w.stopCatchUp = cancel
 
-	result := make(chan string, 1)
+	result := make(chan catchUpRead, 1) // replaced on reconnect, so a stale read of either kind is dropped
 	w.catchUps.Go(func() {
 		for attempt := 0; ; attempt++ {
 			subType, err := w.opts.CatchUp(ctx)
-			if err == nil {
-				result <- subType
-				return
-			}
-			if errors.Is(err, ErrWrongTarget) {
-				select {
-				case w.wrongTarget <- err:
-				default:
-				}
+			if err == nil || errors.Is(err, ErrWrongTarget) {
+				result <- catchUpRead{subType: subType, err: err}
 				return
 			}
 			if ctx.Err() != nil {
@@ -213,6 +205,12 @@ func (w *Waiter) startCatchUp() <-chan string {
 		}
 	})
 	return result
+}
+
+// catchUpRead is one catch-up's answer: a sub type, or an error that ends the wait.
+type catchUpRead struct {
+	subType string
+	err     error
 }
 
 func (w *Waiter) classify(subType string) (Outcome, bool) {

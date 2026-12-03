@@ -263,6 +263,45 @@ func TestWaiter_ReconnectRerunsCatchUp(t *testing.T) {
 	})
 }
 
+func TestWaiter_ReplacedCatchUpCannotEndTheWaitWithAWrongTarget(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var catchUps atomic.Int32
+		replacementStarted := make(chan struct{})
+		staleReturned := make(chan struct{})
+
+		ts, _, _ := newWatcherTestServer(t, alwaysCreated, alwaysUpgrade, alwaysCreated, func(conn *websocket.Conn, n int32) {
+			if n == 1 {
+				_ = conn.Close()
+				return
+			}
+			holdOpen(conn, n)
+		})
+
+		w := newTestWaiter(t, ts, WaitOptions{
+			CatchUp: func(context.Context) (string, error) {
+				if catchUps.Add(1) == 1 {
+					// A response already read, whose ID check finishes after the reconnect replaced it.
+					<-replacementStarted
+					defer close(staleReturned)
+					return "", ErrWrongTarget
+				}
+				close(replacementStarted)
+				<-staleReturned
+				time.Sleep(time.Second)
+				return "approved", nil
+			},
+			OK:      []string{"approved"},
+			Timeout: time.Minute,
+		})
+
+		_, outcome, err := w.Wait()
+
+		require.NoError(t, err)
+		assert.Equal(t, OutcomeMatched, outcome)
+	})
+}
+
 func TestWaiter_WaitReturnsOnlyOnceACatchUpStillInFlightHasStopped(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -321,7 +360,6 @@ func TestWaiter_StopDuringTheFirstSubscriptionCancelsTheWait(t *testing.T) {
 	})
 }
 
-// statusError stands in for a REST failure that names its HTTP status.
 type statusError int
 
 func (e statusError) Error() string       { return fmt.Sprintf("status %d", int(e)) }
