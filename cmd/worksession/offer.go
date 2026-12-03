@@ -292,13 +292,13 @@ func (s *Selection) settle(ctx context.Context, session *wsapi.WorkSession, wait
 		if resumeGuidance != "" {
 			guidance = " (" + resumeGuidance + ")"
 		}
-		s.ios.Info("To stop and come back later, press Ctrl+C; after approval, run '%s', then %s%s.", resumeAction.Command, s.resumeStep(), guidance)
+		s.ios.Info("To stop and come back later, press Ctrl+C; once the session is active, run '%s', then %s%s.", resumeAction.Command, s.resumeStep(), guidance)
 		if session.TargetAccountUsername != "" || s.need.Account != "" {
 			s.ios.Info("The approver can change the account the session declares.")
 		}
 		final, err := waitForApproval(ctx, s.ios, s.ac, session.ID, true, ApprovalPollInterval, utils.DefaultApprovalWaitTimeout, false)
 		if err != nil {
-			resumeAction.Description = strings.TrimPrefix(resumeAction.Description, "after approval")
+			resumeAction.Description = strings.TrimPrefix(resumeAction.Description, onceActive)
 			resumeAction.Description = "set this session active, then " + s.resumeStep() + resumeAction.Description
 			return false, WaitExitError(s.ios, opCreate, session, utils.NextAction{}, resumeAction, err)
 		}

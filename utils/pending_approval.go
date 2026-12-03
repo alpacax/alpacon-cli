@@ -24,6 +24,7 @@ type pendingApprovalJSON struct {
 	NextActions []NextAction       `json:"next_actions,omitempty"`
 }
 
+// pendingApprovalNextActions orders the follow-ups: wait, retry, the console pointer, then extra.
 func pendingApprovalNextActions(wait, retry NextAction, sessionStatus string, triggeredPause bool, extra ...NextAction) []NextAction {
 	actions := make([]NextAction, 0, 3+len(extra))
 	for _, action := range []NextAction{wait, retry} {
@@ -64,6 +65,8 @@ func (s *IOStreams) PrintPendingApproval(message, requestID string, retry NextAc
 	s.PrintPendingApprovalWithError(message, requestID, nil, retry, extra...)
 }
 
+// PrintPendingApprovalAwaiting is PrintPendingApproval with wait leading the next actions;
+// a wait in hand drops the generic --wait sentence from the console pointer.
 func (s *IOStreams) PrintPendingApprovalAwaiting(message, requestID string, wait, retry NextAction, extra ...NextAction) {
 	s.printPendingApproval(message, requestID, nil, wait, retry, extra...)
 }

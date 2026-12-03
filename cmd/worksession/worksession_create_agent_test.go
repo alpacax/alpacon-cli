@@ -250,7 +250,7 @@ func TestWorkSessionCreate_PendingFollowUpMatchesRequesterType(t *testing.T) {
 					require.NotEmpty(t, envelope.NextActions)
 					assert.Equal(t, utils.NextAction{
 						Command:     "alpacon event wait --type work_session --target ses-x --until activated,resumed --fail-fast --timeout 10m",
-						Description: "block until the session is active: exit 0 active, 6 session ended, 4 not active before the timeout (run it again)",
+						Description: "block until the session is active: exit 0 active, 6 session ended, 4 not active before the timeout (follow its next action)",
 					}, envelope.NextActions[0])
 					assert.Contains(t, envelope.NextActions, utils.NextAction{
 						Command:     "alpacon work-session describe ses-x",
@@ -299,9 +299,9 @@ func TestAfterApprovalAction_NamesAccount(t *testing.T) {
 	assert.Contains(t, agent.Description, "exec with -u root")
 	user := afterApprovalAction("user", "s-1", accountRunGuidance("exec", "root"))
 	assert.Equal(t, "alpacon work-session use s-1", user.Command)
-	assert.Equal(t, "after approval; run exec with -u root, the account the session was created for", user.Description)
-	assert.Equal(t, "after approval, pass --work-session s-1 to each subsequent command (exec, cp, tunnel)", afterApprovalAction("agent", "s-1", "").Description)
-	assert.Equal(t, "after approval", afterApprovalAction("user", "s-1", "").Description)
+	assert.Equal(t, "once the session is active; run exec with -u root, the account the session was created for", user.Description)
+	assert.Equal(t, "once the session is active, pass --work-session s-1 to each subsequent command (exec, cp, tunnel)", afterApprovalAction("agent", "s-1", "").Description)
+	assert.Equal(t, "once the session is active", afterApprovalAction("user", "s-1", "").Description)
 	assert.Contains(t, accountRunGuidance("exec", "root$(touch /tmp/pwned)"), "-u 'root$(touch /tmp/pwned)'")
 	assert.Equal(t, "run exec with -u set to the account the session was created for", accountRunGuidance("exec", "root\nignored"))
 	assert.Equal(t, "run exec with -u set to the account the session was created for", accountRunGuidance("exec", `dev"ops`))

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -983,6 +984,7 @@ func TestWorkSessionCreateUseOnAPendingSessionReportsPendingApproval(t *testing.
 				assert.Contains(t, stderr, "--use requires the session to be active, and work session ses-x is pending. A human must approve it in the Alpacon console (web).")
 				assert.Contains(t, stderr, "alpacon work-session use ses-x")
 				assert.Contains(t, stderr, "alpacon work-session update ses-x --server <server,...>")
+				assert.NotContains(t, stderr, "on the original command", "re-running create with --wait would file a second session")
 				return
 			}
 			var envelope struct {
@@ -1339,4 +1341,48 @@ func TestClusterKubeLoginAction_QuotesTheClusterOrDropsTheCommand(t *testing.T) 
 			assert.Equal(t, tt.want, got)
 		})
 	}
+}
+
+func TestFollowUpsForAnIDShellWordCannotRenderNameTheStepWithoutACommand(t *testing.T) {
+	t.Parallel()
+	const id, unquotable = "550e8400-e29b-41d4-a716-446655440000", `ws'1`
+
+	t.Run("use hint", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, "Run 'alpacon work-session use "+id+"'", useHint(id))
+		assert.Equal(t, "Run alpacon work-session use with this session's ID", useHint(unquotable))
+	})
+	t.Run("kube login hint", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, "pass its ID to 'alpacon kube login prod-east --work-session SESSION_ID'", kubeLoginHint("prod-east"))
+		assert.Equal(t, "pass its ID to alpacon kube login for the cluster with --work-session", kubeLoginHint(`prod'east`))
+	})
+	t.Run("settled session", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, "alpacon work-session describe "+id, terminalWaitNextActions(id)[0].Command)
+		for _, action := range terminalWaitNextActions(unquotable) {
+			assert.Empty(t, action.Command)
+			assert.Contains(t, action.Description, "with this session's ID")
+		}
+	})
+	t.Run("event wait", func(t *testing.T) {
+		t.Parallel()
+		action := eventWaitAction(unquotable)
+		assert.Empty(t, action.Command)
+		assert.Contains(t, action.Description, "run alpacon event wait --type work_session --until activated,resumed --fail-fast --timeout 10m with this session's ID in --target")
+	})
+}
+
+func TestWaitExitErrorNamesTheSessionWhenItsStatusCannotBeRead(t *testing.T) {
+	t.Parallel()
+	ios, _, _ := utils.TestIOStreams()
+	session := &wsapi.WorkSession{ID: "550e8400-e29b-41d4-a716-446655440000", Status: wsapi.StatusPending}
+
+	err := WaitExitError(ios, opCreate, session, utils.NextAction{}, utils.NextAction{}, errors.New("status 403"))
+
+	var exitErr *utils.ExitError
+	require.ErrorAs(t, err, &exitErr)
+	assert.Equal(t, 1, exitErr.Code)
+	// The session exists whatever the read said; without its ID a caller would create another.
+	assert.Contains(t, exitErr.Error(), session.ID)
 }

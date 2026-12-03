@@ -225,7 +225,7 @@ CLUSTER' create the session itself.`,
 			if clusterName != "" && useAfterCreate {
 				// The active slot holds the session exec, websh, cp and tunnel run
 				// under, and a cluster session serves none of them.
-				return utils.NewUsageEnvelopeExitError(opCreate, "--use cannot be combined with --cluster; a cluster session serves only 'alpacon kube', so pass its ID to 'alpacon kube login %s --work-session SESSION_ID' instead.", clusterName)
+				return utils.NewUsageEnvelopeExitError(opCreate, "--use cannot be combined with --cluster; a cluster session serves only 'alpacon kube', so %s instead.", kubeLoginHint(clusterName))
 			}
 			if clusterName != "" {
 				flags := clusterSessionFlags{accountSet: cmd.Flags().Changed("account"), sudoSet: len(createSudo) > 0}
@@ -306,7 +306,7 @@ CLUSTER' create the session itself.`,
 				activeSession, err := RunUseSession(ac, session.ID)
 				if err != nil {
 					// Partial success (created, use failed)—nil omits the server error_code.
-					return utils.NewEnvelopeExitError(opCreate, nil, "Work session created (%s) but failed to set as active: %s. Run 'alpacon work-session use %s' to retry.", session.ID, err, session.ID)
+					return utils.NewEnvelopeExitError(opCreate, nil, "Work session created (%s) but failed to set as active: %s. %s to retry.", session.ID, err, useHint(session.ID))
 				}
 				message := activeWorkSessionSetMessage("", activeSession.ID, activeSession.Description)
 				if ios.IsJSON() {
@@ -322,7 +322,7 @@ CLUSTER' create the session itself.`,
 					if ios.IsJSON() {
 						return printWorkSessionMutationJSON(ios, newWorkSessionMutationOutput(opCreate, createSuccessMessage(session), session, nil))
 					}
-					ios.Info("Session is scheduled to activate. Run 'alpacon work-session use %s' once active.", session.ID)
+					ios.Info("Session is scheduled to activate. %s once active.", useHint(session.ID))
 					PrintSessionAdvisories(ios, session)
 					printCreateNext(ios, clusterName, session)
 					return nil
@@ -376,7 +376,7 @@ CLUSTER' create the session itself.`,
 			desc, err := RunUse(ac, session.ID)
 			if err != nil {
 				// Partial success (approved, use failed)—nil omits the server error_code.
-				return utils.NewEnvelopeExitError(opCreate, nil, "Work session %s approved but failed to set as active: %s. Run 'alpacon work-session use %s' to retry.", session.ID, err, session.ID)
+				return utils.NewEnvelopeExitError(opCreate, nil, "Work session %s approved but failed to set as active: %s. %s to retry.", session.ID, err, useHint(session.ID))
 			}
 			message := activeWorkSessionSetMessage(fmt.Sprintf("Work session %s approved. ", session.ID), session.ID, desc)
 			if ios.IsJSON() {
@@ -419,7 +419,8 @@ func WaitExitError(ios *utils.IOStreams, operation string, session *wsapi.WorkSe
 		// The refusal a timed-out wait ended on, if any, adds its hint.
 		return pendingExitError(ios, session, wait, next, fmt.Sprintf("Work session %s: %s. The outcome is still open.", session.ID, err), append(utils.RefusalNextActions(err), pendingNext...)...)
 	}
-	return utils.NewEnvelopeExitError(operation, err, "%s", err)
+	// Named, since the session exists whatever the read said: a caller that lost the ID would create another.
+	return utils.NewEnvelopeExitError(operation, err, "Could not read the status of work session %s: %s", session.ID, err)
 }
 
 // pendingExitError prints the pending approval and returns exit 4.
@@ -519,9 +520,16 @@ func printTerminalWaitErrorJSON(ios *utils.IOStreams, operation string, terminal
 // use`—that is the pending path's follow-up, and RunUseSession refuses anything
 // but an active session, which none of these statuses can become again.
 func terminalWaitNextActions(sessionID string) []utils.NextAction {
+	quoted, ok := ShellWord(sessionID)
+	if !ok {
+		return []utils.NextAction{
+			{Description: "run alpacon work-session describe with this session's ID to see why it settled"},
+			{Description: "run alpacon work-session complete with this session's ID"},
+		}
+	}
 	return []utils.NextAction{
-		{Command: fmt.Sprintf("alpacon work-session describe %s", sessionID), Description: "why it settled"},
-		{Command: fmt.Sprintf("alpacon work-session complete %s", sessionID)},
+		{Command: "alpacon work-session describe " + quoted, Description: "why it settled"},
+		{Command: "alpacon work-session complete " + quoted},
 	}
 }
 
@@ -635,6 +643,10 @@ func resolveRequesterType(flagValue string, flagSet bool, detected aiagent.Detec
 	return "agent", nil
 }
 
+// onceActive opens the follow-up of a session not yet active: approval alone may leave it
+// approved until its scheduled start, and neither 'use' nor --work-session takes it before then.
+const onceActive = "once the session is active"
+
 // afterApprovalAction is the follow-up for a session still waiting on approval.
 // A user session is attached with 'work-session use'; an agent session cannot
 // be, so its ID goes to each subsequent command with --work-session instead.
@@ -645,14 +657,14 @@ func afterApprovalAction(requesterType, id, accountGuidance string) utils.NextAc
 	quoted, ok := ShellWord(id)
 	if requesterType == "agent" {
 		if !ok {
-			return utils.NextAction{Description: "after approval, pass this session's ID with --work-session to each subsequent command (exec, cp, tunnel)" + accountGuidance}
+			return utils.NextAction{Description: onceActive + ", pass this session's ID with --work-session to each subsequent command (exec, cp, tunnel)" + accountGuidance}
 		}
-		return utils.NextAction{Description: fmt.Sprintf("after approval, pass --work-session %s to each subsequent command (exec, cp, tunnel)%s", quoted, accountGuidance)}
+		return utils.NextAction{Description: fmt.Sprintf("%s, pass --work-session %s to each subsequent command (exec, cp, tunnel)%s", onceActive, quoted, accountGuidance)}
 	}
 	if !ok {
-		return utils.NextAction{Description: "after approval, attach this session with alpacon work-session use" + accountGuidance}
+		return utils.NextAction{Description: onceActive + ", attach this session with alpacon work-session use" + accountGuidance}
 	}
-	return utils.NextAction{Command: "alpacon work-session use " + quoted, Description: "after approval" + accountGuidance}
+	return utils.NextAction{Command: "alpacon work-session use " + quoted, Description: onceActive + accountGuidance}
 }
 
 // accountRunGuidance tells the user to run command as the account a session was created for;
@@ -694,15 +706,32 @@ func ShellWord(value string) (quoted string, ok bool) {
 	return "'" + value + "'", true
 }
 
+// eventWaitAction is the wait create suggests for a pending session id, ending once it is active.
 func eventWaitAction(id string) utils.NextAction {
 	quoted, ok := ShellWord(id)
 	if !ok {
-		return utils.NextAction{Description: "wait for the decision in the Alpacon console; running create again would file a second session"}
+		return utils.NextAction{Description: "run alpacon event wait --type work_session --until activated,resumed --fail-fast --timeout 10m with this session's ID in --target; running create again would file a second session"}
 	}
 	return utils.NextAction{
 		Command:     fmt.Sprintf("alpacon event wait --type work_session --target %s --until activated,resumed --fail-fast --timeout 10m", quoted),
-		Description: "block until the session is active: exit 0 active, 6 session ended, 4 not active before the timeout (run it again)",
+		Description: "block until the session is active: exit 0 active, 6 session ended, 4 not active before the timeout (follow its next action)",
 	}
+}
+
+// useHint names 'alpacon work-session use' for id, as a command when ShellWord can render id.
+func useHint(id string) string {
+	if quoted, ok := ShellWord(id); ok {
+		return "Run 'alpacon work-session use " + quoted + "'"
+	}
+	return "Run alpacon work-session use with this session's ID"
+}
+
+// kubeLoginHint names 'alpacon kube login' for clusterName, as a command when ShellWord can render it.
+func kubeLoginHint(clusterName string) string {
+	if quoted, ok := ShellWord(clusterName); ok {
+		return "pass its ID to 'alpacon kube login " + quoted + " --work-session SESSION_ID'"
+	}
+	return "pass its ID to alpacon kube login for the cluster with --work-session"
 }
 
 func clusterKubeLoginAction(clusterName, id string) utils.NextAction {
@@ -713,10 +742,8 @@ func clusterKubeLoginAction(clusterName, id string) utils.NextAction {
 	return KubeLoginAction(quoted, id)
 }
 
-// KubeLoginAction is the follow-up for a cluster session: 'kube login' opens
-// a kube session under it and writes the kubeconfig context. It takes the
-// session by ID for a person and an agent alike, since a cluster session is
-// never attached as the active one.
+// KubeLoginAction is 'kube login' for a cluster session, which is never attached as the active one.
+// clusterName arrives quoted for the caller's shell; id is quoted here, or the step becomes prose.
 func KubeLoginAction(clusterName, id string) utils.NextAction {
 	quoted, ok := ShellWord(id)
 	if !ok {
