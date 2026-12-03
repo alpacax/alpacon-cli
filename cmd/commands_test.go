@@ -141,7 +141,7 @@ func TestCatalogPrintsTheDocumentShape(t *testing.T) {
 	  "version": %q,
 	  "exit_codes": %s,
 	  "inherited_flags": [
-	    {"name": "output", "type": "string", "default": "table", "usage": "Output format: table or json", "required": false, "persistent": true}
+	    {"name": "output", "type": "string", "default": "", "usage": "Output format (table or json). Defaults to ALPACON_OUTPUT, then json for detected agents, otherwise table.", "required": false, "persistent": true}
 	  ],
 	  "commands": [
 	    {"path": "alpacon probe", "kind": "group", "runnable": true, "aliases": ["pr"], "use": "probe", "short": "Probe group", "long": "Probe long.",
