@@ -392,8 +392,7 @@ func RemoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 		return nil
 	}
 
-	// JSON mode buffers output so stdout stays clean for a pending-approval signal; table mode
-	// streams live. Either sink is wrapped, so the ID reaches stderr in both formats.
+	// Buffer JSON output so a pending-approval status can take its place on stdout.
 	sink := stdout
 	var buf *bytes.Buffer
 	if ios.IsJSON() {
