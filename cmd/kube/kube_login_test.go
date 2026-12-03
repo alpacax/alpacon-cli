@@ -507,19 +507,36 @@ func TestKubeLoginStepsUpOnceWhenTheOpenNeedsMFA(t *testing.T) {
 
 func TestWaitForWorkSession_AnIDWithNoResumeCommandIsDescribedNotRun(t *testing.T) {
 	t.Parallel()
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"id":"ws'1","status":"rejected"}`))
-	}))
-	defer ts.Close()
-	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
-	ws := &wsapi.WorkSession{ID: `ws'1`, Status: "pending"}
-	in := kubeLoginInput{cluster: "prod-east", waitTimeout: time.Minute}
-	ios, _, errOut := utils.TestIOStreams()
+	const fallback = "press Ctrl+C and once the session is active, run alpacon kube login for the cluster with this session's ID in --work-session"
+	tests := []struct {
+		name string
+		in   kubeLoginInput
+		want string
+	}{
+		{"defaults", kubeLoginInput{cluster: "prod-east"}, fallback + "."},
+		{"file and proxy", kubeLoginInput{cluster: "prod-east", kubeconfig: "/home/alice/kube configs/alpacon", proxyPort: 18443}, fallback + ", passing --kubeconfig and --proxy-port as this run did."},
+		{"file only", kubeLoginInput{cluster: "prod-east", kubeconfig: "/home/alice/alpacon"}, fallback + ", passing --kubeconfig as this run did."},
+		{"proxy only", kubeLoginInput{cluster: "prod-east", proxyPort: 18443}, fallback + ", passing --proxy-port as this run did."},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"id":"ws'1","status":"rejected"}`))
+			}))
+			defer ts.Close()
+			ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+			ws := &wsapi.WorkSession{ID: `ws'1`, Status: "pending"}
+			in := tt.in
+			in.waitTimeout = time.Minute
+			ios, _, errOut := utils.TestIOStreams()
 
-	_, err := waitForWorkSession(ios, ac, in, ws, true)
+			_, err := waitForWorkSession(ios, ac, in, ws, true)
 
-	require.Error(t, err)
-	assert.NotContains(t, errOut.String(), "run ''")
-	assert.Contains(t, errOut.String(), "press Ctrl+C and once the session is active, run alpacon kube login for the cluster with this session's ID in --work-session.")
+			require.Error(t, err)
+			assert.NotContains(t, errOut.String(), "run ''")
+			assert.Contains(t, errOut.String(), tt.want)
+		})
+	}
 }

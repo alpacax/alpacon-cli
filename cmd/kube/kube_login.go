@@ -535,6 +535,9 @@ func waitForWorkSession(ios *utils.IOStreams, ac *client.AlpaconClient, in kubeL
 func resumeAction(in kubeLoginInput, id string) utils.NextAction {
 	action := worksession.KubeLoginAction(shellQuote(in.cluster), id)
 	if action.Command == "" {
+		if flags := resumeFlagNames(in); flags != "" {
+			action.Description += ", passing " + flags + " as this run did"
+		}
 		return action
 	}
 	if in.kubeconfig != "" {
@@ -544,6 +547,18 @@ func resumeAction(in kubeLoginInput, id string) utils.NextAction {
 		action.Command += fmt.Sprintf(" --proxy-port %d", in.proxyPort)
 	}
 	return action
+}
+
+// resumeFlagNames names the output flags this run set, for a resume step that cannot be a command.
+func resumeFlagNames(in kubeLoginInput) string {
+	var flags []string
+	if in.kubeconfig != "" {
+		flags = append(flags, "--kubeconfig")
+	}
+	if in.proxyPort != 0 {
+		flags = append(flags, "--proxy-port")
+	}
+	return strings.Join(flags, " and ")
 }
 
 var kubeScopeChoices = []struct {
