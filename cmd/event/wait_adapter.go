@@ -28,6 +28,8 @@ var waitAdapters = map[eventapi.EventType]waitAdapter{
 		ok:      []string{"approved", workSessionActivatedEvent},
 		fail:    wsapi.EndedStatuses(),
 		catchUp: workSessionCatchUp,
+		// An approved session that starts reads back as active, never as approved again.
+		supersededBy: map[string]string{"approved": workSessionActivatedEvent},
 	},
 }
 
@@ -37,6 +39,8 @@ type waitAdapter struct {
 	ok      []string
 	fail    []string
 	catchUp func(ac *client.AlpaconClient, targetID string) eventapi.CatchUpFunc
+	// supersededBy maps a sub type to the one the current state reads as once it moves on.
+	supersededBy map[string]string
 }
 
 // workSessionStatusSubType translates a REST status into the event channel's vocabulary
@@ -122,6 +126,9 @@ func catchUpRecovers(eventType eventapi.EventType, opts eventapi.WaitOptions) bo
 		return false
 	}
 	return !slices.ContainsFunc(opts.OK, func(subType string) bool {
+		if next, moves := adapter.supersededBy[subType]; moves && !slices.Contains(opts.OK, next) {
+			return true
+		}
 		return !slices.Contains(adapter.ok, subType) && !slices.Contains(adapter.fail, subType)
 	})
 }

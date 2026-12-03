@@ -134,6 +134,8 @@ func TestCatchUpRecovers_OnlySubTypesTheCurrentStateCanShow(t *testing.T) {
 		{"activated is read back from active", "ws-uuid", []string{"activated"}, true},
 		{"a failure status is read back as itself", "ws-uuid", []string{"completed"}, true},
 		{"resumed is a transition the current state cannot show", "ws-uuid", []string{"activated", "resumed"}, false},
+		{"approved alone is lost once the session starts", "ws-uuid", []string{"approved"}, false},
+		{"approved beside activated is read back as activated", "ws-uuid", []string{"approved", "activated"}, true},
 		{"no target leaves nothing to read", "", []string{"activated"}, false},
 	}
 	for _, tt := range tests {
