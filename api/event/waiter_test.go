@@ -320,3 +320,72 @@ func TestWaiter_StopDuringTheFirstSubscriptionCancelsTheWait(t *testing.T) {
 		require.NoError(t, w.Err())
 	})
 }
+
+// statusError stands in for a REST failure that names its HTTP status.
+type statusError int
+
+func (e statusError) Error() string       { return fmt.Sprintf("status %d", int(e)) }
+func (e statusError) HTTPStatusCode() int { return int(e) }
+
+func TestWaiter_CatchUpRetriesAFailureThatMayClearWithoutAReconnect(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		err  error
+	}{
+		{"service unavailable", statusError(http.StatusServiceUnavailable)},
+		{"throttled", statusError(http.StatusTooManyRequests)},
+		{"no response", errors.New("connection reset by peer")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				var reads atomic.Int32
+				ts, _, _ := newWatcherTestServer(t, alwaysCreated, alwaysUpgrade, alwaysCreated, holdOpen)
+				w := newTestWaiter(t, ts, WaitOptions{
+					CatchUp: func(context.Context) (string, error) {
+						if reads.Add(1) < 3 {
+							return "", tt.err
+						}
+						return "approved", nil
+					},
+					OK:      []string{"approved"},
+					Timeout: time.Minute,
+				})
+
+				_, outcome, err := w.Wait()
+
+				require.NoError(t, err)
+				// The channel never drops, so a reconnect cannot be what reads the state again.
+				assert.Equal(t, OutcomeMatched, outcome)
+				assert.Equal(t, int32(3), reads.Load())
+				assert.Len(t, w.CatchUpFailed(), 1, "a run of failures is reported once")
+			})
+		})
+	}
+}
+
+func TestWaiter_CatchUpDoesNotRetryARefusal(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var reads atomic.Int32
+		ts, _, _ := newWatcherTestServer(t, alwaysCreated, alwaysUpgrade, alwaysCreated, holdOpen)
+		w := newTestWaiter(t, ts, WaitOptions{
+			CatchUp: func(context.Context) (string, error) {
+				reads.Add(1)
+				return "", statusError(http.StatusNotFound)
+			},
+			OK:      []string{"approved"},
+			Timeout: time.Minute,
+		})
+
+		_, outcome, err := w.Wait()
+
+		require.NoError(t, err)
+		assert.Equal(t, OutcomeTimeout, outcome)
+		assert.Equal(t, int32(1), reads.Load())
+		require.Len(t, w.CatchUpFailed(), 1)
+		assert.Equal(t, statusError(http.StatusNotFound), <-w.CatchUpFailed())
+	})
+}

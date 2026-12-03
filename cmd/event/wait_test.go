@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -295,6 +296,33 @@ func TestRunWait_CatchUpNamingAnotherSessionEndsTheWait(t *testing.T) {
 	assert.Equal(t, utils.ExitCodeGeneralError, code)
 	assert.Empty(t, stdout)
 	assert.Contains(t, stderr, `work session "`+otherID+`" instead of "`+sessionID+`"`)
+}
+
+func TestRunWait_CatchUpRetriesAFailedReadOnAHealthyChannel(t *testing.T) {
+	t.Parallel()
+	const sessionID = "550e8400-e29b-41d4-a716-446655440000"
+	ts := newPushingEventServer(t, http.StatusCreated, `{}`, nil)
+	var reads atomic.Int32
+	ts.Config.Handler.(*http.ServeMux).HandleFunc("GET /api/work-sessions/sessions/"+sessionID+"/", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if reads.Add(1) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"detail":"try again"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":"` + sessionID + `","status":"active"}`))
+	})
+	newClient := func() (*client.AlpaconClient, error) {
+		return &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}, nil
+	}
+
+	stdout, _, code := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command { return newWaitCommand(newClient, ios) },
+		"--type", "work_session", "--target", sessionID, "--until", "activated,resumed", "--fail-fast", "--timeout", "10s")
+
+	// The session activated before the subscription, so no frame will come: only a second read ends this.
+	assert.Equal(t, 0, code)
+	assert.Contains(t, stdout, "activated")
+	assert.Equal(t, int32(2), reads.Load())
 }
 
 func TestRunWait_CatchUpMatchesATargetTheServerSpellsDifferently(t *testing.T) {

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/alpacax/alpacon-cli/client"
+	"github.com/alpacax/alpacon-cli/utils"
 )
 
 const (
@@ -20,6 +21,10 @@ const (
 	// catchUpSource marks a frame the CLI built from a REST read. A server frame never
 	// carries it, so a consumer can tell the two apart.
 	catchUpSource = "catch_up"
+
+	// catchUpRetryTick paces a catch-up read that failed with an error that may clear; the
+	// gap widens through utils.NextPollBackoff, and the wait's own deadline ends it.
+	catchUpRetryTick = time.Second
 )
 
 const (
@@ -59,7 +64,8 @@ type Waiter struct {
 	opts          WaitOptions
 	catchUpFailed chan error
 	wrongTarget   chan error
-	catchUps      sync.WaitGroup // reads startCatchUp began; Wait joins them before returning
+	catchUps      sync.WaitGroup     // reads startCatchUp began; Wait joins them before returning
+	stopCatchUp   context.CancelFunc // ends the previous catch-up's retries; touched only by Wait
 }
 
 // waitFrame reads only the field that decides a wait; the frame reaches the caller
@@ -163,25 +169,48 @@ func (w *Waiter) startCatchUp() <-chan string {
 	if w.opts.CatchUp == nil {
 		return nil
 	}
+	if w.stopCatchUp != nil {
+		w.stopCatchUp()
+	}
+	ctx, cancel := context.WithCancel(w.ctx)
+	w.stopCatchUp = cancel
 
 	result := make(chan string, 1)
 	w.catchUps.Go(func() {
-		subType, err := w.opts.CatchUp(w.ctx)
-		if errors.Is(err, ErrWrongTarget) {
-			select {
-			case w.wrongTarget <- err:
-			default:
+		for attempt := 0; ; attempt++ {
+			subType, err := w.opts.CatchUp(ctx)
+			if err == nil {
+				result <- subType
+				return
 			}
-			return
-		}
-		if err != nil {
-			select {
-			case w.catchUpFailed <- err:
-			default:
+			if errors.Is(err, ErrWrongTarget) {
+				select {
+				case w.wrongTarget <- err:
+				default:
+				}
+				return
 			}
-			return
+			if ctx.Err() != nil {
+				return
+			}
+			// Retried until the wait ends: a healthy channel never reconnects, so nothing else
+			// would read the state again.
+			retry := utils.IsTransientRequestError(err)
+			if attempt == 0 || !retry { // once per run of failures, so a retried read does not repeat the notice
+				select {
+				case w.catchUpFailed <- err:
+				default:
+				}
+			}
+			if !retry {
+				return
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(utils.NextPollBackoff(catchUpRetryTick, attempt, utils.RetryAfter(err))):
+			}
 		}
-		result <- subType
 	})
 	return result
 }

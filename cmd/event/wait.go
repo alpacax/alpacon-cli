@@ -51,9 +51,11 @@ sub types that end the wait with --until.
 
 For a type with a built-in end condition, passing --target also reads the
 current state once over REST after subscribing, so an outcome that landed
-between the subscribe and the first publish is not missed; the read is repeated
-after every reconnect, since events published while disconnected are lost—the
-event channel has no history to replay. No other type gets that read.
+between the subscribe and the first publish is not missed. A read that fails
+with an error that may clear (a dropped connection, a 5xx, a 429) is tried
+again until the wait ends, and the read is repeated after every reconnect,
+since events published while disconnected are lost—the event channel has no
+history to replay. No other type gets that read.
 
 Run 'alpacon work-session ls' or the Alpacon console to find a target ID.`,
 		Example: `  alpacon event wait --type work_session --target 550e8400-e29b-41d4-a716-446655440000
