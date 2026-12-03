@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -238,10 +240,44 @@ func TestRunWait_TimeoutNamesRunningTheWaitAgain(t *testing.T) {
 	}
 
 	_, stderr, code := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command { return newWaitCommand(newClient, ios) },
-		"--type", "work_session", "--target", sessionID, "--until", "activated,resumed", "--fail-fast", "--timeout", "1s")
+		"--type", "work_session", "--target", sessionID, "--until", "activated,resumed", "--fail-fast", "--timeout", "3s")
 
 	assert.Equal(t, utils.ExitCodePendingApproval, code)
 	assert.Contains(t, stderr, "  run the same command again to keep waiting, or raise --timeout\n")
+}
+
+func TestRunWait_TimeoutAfterTheCatchUpNeverReadTheStatePointsAtTheSourceFirst(t *testing.T) {
+	t.Parallel()
+	const sessionID = "550e8400-e29b-41d4-a716-446655440000"
+	tests := []struct {
+		name   string
+		status int
+	}{
+		{"persistent unavailable", http.StatusServiceUnavailable},
+		{"refused", http.StatusForbidden},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ts := newEventServer(t, http.StatusCreated, `{}`)
+			ts.Config.Handler.(*http.ServeMux).HandleFunc("GET /api/work-sessions/sessions/"+sessionID+"/", func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(`{"detail":"no"}`))
+			})
+			newClient := func() (*client.AlpaconClient, error) {
+				return &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}, nil
+			}
+
+			stdout, _, code := cmdtest.RunJSON(func(ios *utils.IOStreams) *cobra.Command { return newWaitCommand(newClient, ios) },
+				"--type", "work_session", "--target", sessionID, "--until", "activated,resumed", "--fail-fast", "--timeout", "1s")
+
+			// This run never read the state, so nothing shows a rerun would find an activation already missed.
+			assert.Equal(t, utils.ExitCodePendingApproval, code)
+			assert.Contains(t, stdout, `"description": "an event published before the next run starts is not delivered to it, so check its source for one first; then run the same command again to wait for later events, or raise --timeout"`)
+			assert.NotContains(t, stdout, `"run the same command again to keep waiting, or raise --timeout"`)
+		})
+	}
 }
 
 func newSessionDetailServer(t *testing.T, sessionID, detail string, push <-chan string, served chan<- struct{}) *httptest.Server {
@@ -394,4 +430,54 @@ func TestRunWait_FailFastEndsAnUntilActivatedWaitOnARejectedSession(t *testing.T
 		"--type", "work_session", "--target", sessionID, "--until", "activated", "--fail-fast", "--timeout", "30s")
 
 	assert.Equal(t, utils.ExitCodeNotApproved, code)
+}
+
+// slowWarningWriter records each write in order, holding a write that carries slow for delay first,
+// as a terminal that blocks mid-warning would.
+type slowWarningWriter struct {
+	mu     sync.Mutex
+	writes []string
+	slow   string
+	delay  time.Duration
+}
+
+func (w *slowWarningWriter) Write(p []byte) (int, error) {
+	if strings.Contains(string(p), w.slow) {
+		time.Sleep(w.delay)
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.writes = append(w.writes, string(p))
+	return len(p), nil
+}
+
+func TestRunWait_AWarningStillBeingWrittenFinishesBeforeTheTimeoutLine(t *testing.T) {
+	t.Parallel()
+	const sessionID = "550e8400-e29b-41d4-a716-446655440000"
+	ts := newEventServer(t, http.StatusCreated, `{}`)
+	ts.Config.Handler.(*http.ServeMux).HandleFunc("GET /api/work-sessions/sessions/"+sessionID+"/", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"detail":"no"}`))
+	})
+	newClient := func() (*client.AlpaconClient, error) {
+		return &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}, nil
+	}
+	ios, _, _ := utils.TestIOStreams()
+	errOut := &slowWarningWriter{slow: "Could not read the current state", delay: 1500 * time.Millisecond}
+	ios.ErrOut = errOut
+	cmd := newWaitCommand(newClient, ios)
+	cmd.SetArgs([]string{"--type", "work_session", "--target", sessionID, "--until", "activated,resumed", "--fail-fast", "--timeout", "1s"})
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+
+	_ = cmd.Execute()
+
+	errOut.mu.Lock()
+	defer errOut.mu.Unlock()
+	joined := strings.Join(errOut.writes, "")
+	warning, timeout := strings.Index(joined, "Could not read the current state"), strings.Index(joined, "Timed out after")
+	require.NotEqual(t, -1, warning, "%q", joined)
+	require.NotEqual(t, -1, timeout, "%q", joined)
+	assert.Less(t, warning, timeout, "the warning must land before the outcome: %q", joined)
 }

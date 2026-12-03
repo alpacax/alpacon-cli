@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
+// waitAgainAction is the exit-4 advice; without recovered, a rerun can miss an event published in between.
 func waitAgainAction(recovered bool) utils.NextAction {
 	if recovered {
 		return utils.NextAction{Description: "run the same command again to keep waiting, or raise --timeout"}
@@ -30,21 +31,25 @@ func newWaitCommand(newClient func() (*client.AlpaconClient, error), ios *utils.
 
 The outcome is carried by the exit code, so a script never has to parse prose:
 
-  0  an event in the success set arrived
+  0  an event in the success set arrived, or the current-state read
+     below showed one
   1  the wait could not run: connection failed, the subscription was
      rejected, or the current-state read answered for another target
   2  a flag or argument was rejected
   4  timed out or interrupted—the outcome is still open
-  6  an event in the failure set arrived. Only a type with a built-in end
-     condition has a failure set (work_session's is rejected, expired,
-     revoked, cancelled, or completed). --until replaces it along with the
-     success condition; add --fail-fast to keep it, less any sub type
-     --until lists, so '--until activated --fail-fast' ends on a refused
-     session instead of timing out
+  6  an event in the failure set arrived, or the current-state read
+     showed one. Only a type with a built-in end condition has a failure
+     set (work_session's is rejected, expired, revoked, cancelled, or
+     completed). --until replaces it along with the success condition;
+     add --fail-fast to keep it, less any sub type --until lists, so
+     '--until activated --fail-fast' ends on a refused session instead
+     of timing out
 
-One line is written to stdout, in the same shape 'alpacon event watch' uses:
-with --output json the server frame compacted to a single line, otherwise four
-fixed fields. Everything else goes to stderr.
+On exit 0 or 6, one line is written to stdout, in the same shape 'alpacon
+event watch' uses: with --output json the server frame (or, from the
+current-state read, a frame marked "source": "catch_up") compacted to a
+single line, otherwise four fixed fields. On exit 4 with --output json, the
+pending_approval envelope goes to stdout. Everything else goes to stderr.
 
 For work_session the end condition is built in. For any other type, name the
 sub types that end the wait with --until.
@@ -52,15 +57,15 @@ sub types that end the wait with --until.
 For a type with a built-in end condition, passing --target also reads the
 current state once over REST after subscribing, so an outcome that landed
 between the subscribe and the first publish is not missed. A read that fails
-with an error that may clear (a dropped connection, a 5xx, a 429) is tried
-again until the wait ends, and the read is repeated after every reconnect,
+with an error that may clear (no answer or one it cannot read, a 5xx, a 429)
+is tried again until the wait ends, and the read is repeated after every reconnect,
 since events published while disconnected are lost—the event channel has no
 history to replay. No other type gets that read.
 
 Run 'alpacon work-session ls' or the Alpacon console to find a target ID.`,
 		Example: `  alpacon event wait --type work_session --target 550e8400-e29b-41d4-a716-446655440000
   alpacon event wait --type work_session --target 550e8400-e29b-41d4-a716-446655440000 --timeout 30m
-  alpacon event wait --type work_session --target 550e8400-e29b-41d4-a716-446655440000 --until activated --fail-fast
+  alpacon event wait --type work_session --target 550e8400-e29b-41d4-a716-446655440000 --until activated,resumed --fail-fast
   alpacon event wait --type notification --until created`,
 		Args: cobra.NoArgs,
 		RunE: utils.WithExitError(func(cmd *cobra.Command, _ []string) error { return runWait(ios, cmd, newClient) }),
@@ -127,12 +132,12 @@ func runWait(ios *utils.IOStreams, cmd *cobra.Command, newClient func() (*client
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(sigChan)
-	// Closed on return, so neither goroutine outlives runWait; the reporter is also joined, so
-	// no warning it was already printing lands after the failure line.
+	// Closed and joined once Wait returns, before the outcome prints, so no warning the reporter
+	// was writing lands after or inside it; deferred too, for the paths that return earlier.
 	var reporter sync.WaitGroup
-	defer reporter.Wait()
 	done := make(chan struct{})
-	defer close(done)
+	stopReporting := sync.OnceFunc(func() { close(done); reporter.Wait() })
+	defer stopReporting()
 	go func() {
 		select {
 		case <-sigChan:
@@ -154,6 +159,7 @@ func runWait(ios *utils.IOStreams, cmd *cobra.Command, newClient func() (*client
 	ios.Progress("Waiting for a %s event (timeout %s). Press Ctrl+C to stop.", displayType, timeout)
 
 	frame, outcome, err := waiter.Wait()
+	stopReporting()
 	if err != nil {
 		// Stripped because the server wrote it and it lands in a terminal.
 		return utils.NewEnvelopeExitError(opWait, err, "%s.", strip(err.Error()))
@@ -163,12 +169,12 @@ func runWait(ios *utils.IOStreams, cmd *cobra.Command, newClient func() (*client
 	case eventapi.OutcomeTimeout:
 		ios.PrintPendingApprovalAwaiting(
 			fmt.Sprintf("Timed out after %s with no matching %s event. The outcome is still open.", timeout, displayType),
-			"", waitAgainAction(catchUpRecovers(eventapi.EventType(eventType), opts)), utils.NextAction{})
+			"", waitAgainAction(waiter.CaughtUp() && catchUpRecovers(eventapi.EventType(eventType), opts)), utils.NextAction{})
 		return utils.NewSilentExitError(utils.ExitCodePendingApproval)
 	case eventapi.OutcomeCanceled:
 		ios.PrintPendingApprovalAwaiting(
 			fmt.Sprintf("Interrupted before a matching %s event arrived. The outcome is still open.", displayType),
-			"", waitAgainAction(catchUpRecovers(eventapi.EventType(eventType), opts)), utils.NextAction{})
+			"", waitAgainAction(waiter.CaughtUp() && catchUpRecovers(eventapi.EventType(eventType), opts)), utils.NextAction{})
 		return utils.NewSilentExitError(utils.ExitCodePendingApproval)
 	}
 

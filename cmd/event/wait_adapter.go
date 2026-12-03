@@ -127,6 +127,8 @@ func attachCatchUp(ac *client.AlpaconClient, eventType eventapi.EventType, targe
 	return opts
 }
 
+// catchUpRecovers reports whether a rerun's catch-up read would still show every success sub type
+// in opts, so an exit-4 rerun loses nothing published before it starts.
 func catchUpRecovers(eventType eventapi.EventType, opts eventapi.WaitOptions) bool {
 	adapter, registered := waitAdapters[eventType]
 	if !registered || opts.CatchUp == nil {
