@@ -250,7 +250,7 @@ func TestWorkSessionCreate_PendingFollowUpMatchesRequesterType(t *testing.T) {
 					require.NotEmpty(t, envelope.NextActions)
 					assert.Equal(t, utils.NextAction{
 						Command:     "alpacon event wait --type work_session --target ses-x --until activated,resumed --fail-fast --timeout 10m",
-						Description: "block until the session is active: exit 0 active, 6 not approved, 4 not active before the timeout (run it again)",
+						Description: "block until the session is active: exit 0 active, 6 session ended, 4 not active before the timeout (run it again)",
 					}, envelope.NextActions[0])
 					assert.Contains(t, envelope.NextActions, utils.NextAction{
 						Command:     "alpacon work-session describe ses-x",

@@ -701,7 +701,7 @@ func eventWaitAction(id string) utils.NextAction {
 	}
 	return utils.NextAction{
 		Command:     fmt.Sprintf("alpacon event wait --type work_session --target %s --until activated,resumed --fail-fast --timeout 10m", quoted),
-		Description: "block until the session is active: exit 0 active, 6 not approved, 4 not active before the timeout (run it again)",
+		Description: "block until the session is active: exit 0 active, 6 session ended, 4 not active before the timeout (run it again)",
 	}
 }
 
