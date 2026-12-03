@@ -507,16 +507,15 @@ func TestKubeLoginStepsUpOnceWhenTheOpenNeedsMFA(t *testing.T) {
 
 func TestWaitForWorkSession_AnIDWithNoResumeCommandIsDescribedNotRun(t *testing.T) {
 	t.Parallel()
-	const fallback = "press Ctrl+C and once the session is active, run alpacon kube login for the cluster with this session's ID in --work-session"
 	tests := []struct {
 		name string
 		in   kubeLoginInput
 		want string
 	}{
-		{"defaults", kubeLoginInput{cluster: "prod-east"}, fallback + "."},
-		{"file and proxy", kubeLoginInput{cluster: "prod-east", kubeconfig: "/home/alice/kube configs/alpacon", proxyPort: 18443}, fallback + ", passing --kubeconfig and --proxy-port as this run did."},
-		{"file only", kubeLoginInput{cluster: "prod-east", kubeconfig: "/home/alice/alpacon"}, fallback + ", passing --kubeconfig as this run did."},
-		{"proxy only", kubeLoginInput{cluster: "prod-east", proxyPort: 18443}, fallback + ", passing --proxy-port as this run did."},
+		{"defaults", kubeLoginInput{cluster: "prod-east"}, "press Ctrl+C and once the session is active, run alpacon kube login prod-east with this session's ID in --work-session."},
+		{"file and proxy", kubeLoginInput{cluster: "prod-east", kubeconfig: "/home/alice/alpacon", proxyPort: 18443}, "press Ctrl+C and once the session is active, run alpacon kube login prod-east --kubeconfig /home/alice/alpacon --proxy-port 18443 with this session's ID in --work-session."},
+		{"file only", kubeLoginInput{cluster: "prod-east", kubeconfig: "/home/alice/alpacon"}, "press Ctrl+C and once the session is active, run alpacon kube login prod-east --kubeconfig /home/alice/alpacon with this session's ID in --work-session."},
+		{"proxy only", kubeLoginInput{cluster: "prod-east", proxyPort: 18443}, "press Ctrl+C and once the session is active, run alpacon kube login prod-east --proxy-port 18443 with this session's ID in --work-session."},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
