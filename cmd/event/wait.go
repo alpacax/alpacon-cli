@@ -15,6 +15,14 @@ import (
 	"github.com/spf13/cobra"
 )
 
+// waitAgainAction is the exit-4 advice; without recovered, a rerun can miss an event published in between.
+func waitAgainAction(recovered bool) utils.NextAction {
+	if recovered {
+		return utils.NextAction{Description: "run the same command again to keep waiting, or raise --timeout"}
+	}
+	return utils.NextAction{Description: "an event published before the next run starts is not delivered to it, so check its source for one first; then run the same command again to wait for later events, or raise --timeout"}
+}
+
 func newWaitCommand(newClient func() (*client.AlpaconClient, error), ios *utils.IOStreams) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "wait",
@@ -23,39 +31,49 @@ func newWaitCommand(newClient func() (*client.AlpaconClient, error), ios *utils.
 
 The outcome is carried by the exit code, so a script never has to parse prose:
 
-  0  an event in the success set arrived
-  1  the wait could not run: connection failed or the subscription was
-     rejected
+  0  an event in the success set arrived, or the current-state read
+     below showed one
+  1  the wait could not run: connection failed, the subscription was
+     rejected, or the current-state read answered for another target
   2  a flag or argument was rejected
   4  timed out or interrupted—the outcome is still open
-  6  an event in the failure set arrived. Only a type with a built-in end
-     condition has a failure set (work_session's is rejected, expired,
-     revoked, cancelled, or completed), so this cannot happen when --until
-     names the end condition instead
+  6  an event in the failure set arrived, or the current-state read
+     showed one. Only a type with a built-in end condition has a failure
+     set (work_session's is rejected, expired, revoked, cancelled, or
+     completed). --until replaces it along with the success condition;
+     add --fail-fast to keep it, less any sub type --until lists, so
+     '--until activated --fail-fast' ends on a refused session instead
+     of timing out
 
-One line is written to stdout, in the same shape 'alpacon event watch' uses:
-with --output json the server frame compacted to a single line, otherwise four
-fixed fields. Everything else goes to stderr.
+On exit 0 or 6, one line is written to stdout, in the same shape 'alpacon
+event watch' uses: with --output json the server frame (or, from the
+current-state read, a frame with "catch_up" in payload.source) compacted to a
+single line, otherwise four fixed fields. On exit 4 with --output json, the
+pending_approval envelope goes to stdout. Everything else goes to stderr.
 
 For work_session the end condition is built in. For any other type, name the
 sub types that end the wait with --until.
 
 For a type with a built-in end condition, passing --target also reads the
 current state once over REST after subscribing, so an outcome that landed
-between the subscribe and the first publish is not missed; the read is repeated
-after every reconnect, since events published while disconnected are lost—the
-event channel has no history to replay. No other type gets that read.
+between the subscribe and the first publish is not missed. A read that fails
+with an error that may clear (no answer or one it cannot read, a 5xx, a 429)
+is tried again until the wait ends, and the read is repeated after every reconnect,
+since events published while disconnected are lost—the event channel has no
+history to replay. No other type gets that read.
 
 Run 'alpacon work-session ls' or the Alpacon console to find a target ID.`,
 		Example: `  alpacon event wait --type work_session --target 550e8400-e29b-41d4-a716-446655440000
   alpacon event wait --type work_session --target 550e8400-e29b-41d4-a716-446655440000 --timeout 30m
+  alpacon event wait --type work_session --target 550e8400-e29b-41d4-a716-446655440000 --until activated,resumed --fail-fast
   alpacon event wait --type notification --until created`,
 		Args: cobra.NoArgs,
 		RunE: utils.WithExitError(func(cmd *cobra.Command, _ []string) error { return runWait(ios, cmd, newClient) }),
 	}
 	cmd.Flags().String("type", "", "Event type to subscribe to, e.g. work_session (required)")
 	cmd.Flags().String("target", "", "Target resource ID; omit where the server allows a subscription without one")
-	cmd.Flags().StringSlice("until", nil, "Sub types that end the wait (comma-separated). Overrides the built-in condition, and is required for a type this CLI has none for")
+	cmd.Flags().StringSlice("until", nil, "Sub types that end the wait (comma-separated). Replaces the built-in condition; required for a type this CLI has none for")
+	cmd.Flags().Bool("fail-fast", false, "With --until, still end with exit 6 on the type's built-in failure sub types")
 	cmd.Flags().Duration("timeout", utils.DefaultApprovalWaitTimeout, "How long to wait before giving up")
 	return cmd
 }
@@ -76,6 +94,7 @@ func runWait(ios *utils.IOStreams, cmd *cobra.Command, newClient func() (*client
 	target, _ := cmd.Flags().GetString("target")
 	untilRaw, _ := cmd.Flags().GetStringSlice("until")
 	timeout, _ := cmd.Flags().GetDuration("timeout")
+	failFast, _ := cmd.Flags().GetBool("fail-fast")
 	target, err := validateEventTarget(target)
 	if err != nil {
 		return utils.NewUsageEnvelopeExitError(opWait, "%s.", strip(err.Error()))
@@ -97,27 +116,28 @@ func runWait(ios *utils.IOStreams, cmd *cobra.Command, newClient func() (*client
 		return utils.NewUsageEnvelopeExitError(opWait, "--timeout must be positive.")
 	}
 
+	opts, err := resolveWaitOptions(eventapi.EventType(eventType), until, failFast, timeout)
+	if err != nil {
+		return utils.NewUsageEnvelopeExitError(opWait, "%s.", strip(err.Error()))
+	}
+
 	alpaconClient, err := newClient()
 	if err != nil {
 		return utils.NewEnvelopeExitError(opWait, err, "Connection to Alpacon API failed: %s. Consider re-logging.", err)
 	}
-
-	opts, err := resolveWaitOptions(alpaconClient, eventapi.EventType(eventType), target, until, timeout)
-	if err != nil {
-		return utils.NewUsageEnvelopeExitError(opWait, "%s.", strip(err.Error()))
-	}
+	opts = attachCatchUp(alpaconClient, eventapi.EventType(eventType), target, opts)
 
 	waiter := eventapi.NewWaiter(alpaconClient, eventapi.EventType(eventType), target, opts)
 
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(sigChan)
-	// Closed on return, so neither goroutine outlives runWait; the reporter is also joined, so
-	// no warning it was already printing lands after the failure line.
+	// Closed and joined once Wait returns, before the outcome prints, so no warning the reporter
+	// was writing lands after or inside it; deferred too, for the paths that return earlier.
 	var reporter sync.WaitGroup
-	defer reporter.Wait()
 	done := make(chan struct{})
-	defer close(done)
+	stopReporting := sync.OnceFunc(func() { close(done); reporter.Wait() })
+	defer stopReporting()
 	go func() {
 		select {
 		case <-sigChan:
@@ -139,25 +159,22 @@ func runWait(ios *utils.IOStreams, cmd *cobra.Command, newClient func() (*client
 	ios.Progress("Waiting for a %s event (timeout %s). Press Ctrl+C to stop.", displayType, timeout)
 
 	frame, outcome, err := waiter.Wait()
+	stopReporting()
 	if err != nil {
 		// Stripped because the server wrote it and it lands in a terminal.
 		return utils.NewEnvelopeExitError(opWait, err, "%s.", strip(err.Error()))
 	}
 
-	// PrintPendingApproval, not CliError: exit 4 owes a machine consumer the
-	// pending_approval envelope under --output json, the same as every other surface
-	// that returns it. No retry action: unlike exec's and create's, the only retry here
-	// is the invocation the consumer just ran, so naming it back carries nothing.
 	switch outcome {
 	case eventapi.OutcomeTimeout:
-		ios.PrintPendingApproval(
+		ios.PrintPendingApprovalAwaiting(
 			fmt.Sprintf("Timed out after %s with no matching %s event. The outcome is still open.", timeout, displayType),
-			"", utils.NextAction{})
+			"", waitAgainAction(waiter.CaughtUp() && catchUpRecovers(eventapi.EventType(eventType), opts)), utils.NextAction{})
 		return utils.NewSilentExitError(utils.ExitCodePendingApproval)
 	case eventapi.OutcomeCanceled:
-		ios.PrintPendingApproval(
+		ios.PrintPendingApprovalAwaiting(
 			fmt.Sprintf("Interrupted before a matching %s event arrived. The outcome is still open.", displayType),
-			"", utils.NextAction{})
+			"", waitAgainAction(waiter.CaughtUp() && catchUpRecovers(eventapi.EventType(eventType), opts)), utils.NextAction{})
 		return utils.NewSilentExitError(utils.ExitCodePendingApproval)
 	}
 

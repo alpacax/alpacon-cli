@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -263,6 +265,105 @@ func TestWaiter_ReconnectRerunsCatchUp(t *testing.T) {
 	})
 }
 
+func TestWaiter_ReplacedCatchUpCannotEndTheWaitWithAWrongTarget(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var catchUps atomic.Int32
+		replacementStarted := make(chan struct{})
+		staleReturned := make(chan struct{})
+
+		ts, _, _ := newWatcherTestServer(t, alwaysCreated, alwaysUpgrade, alwaysCreated, func(conn *websocket.Conn, n int32) {
+			if n == 1 {
+				_ = conn.Close()
+				return
+			}
+			holdOpen(conn, n)
+		})
+
+		w := newTestWaiter(t, ts, WaitOptions{
+			CatchUp: func(context.Context) (string, error) {
+				if catchUps.Add(1) == 1 {
+					// A response already read, whose ID check finishes after the reconnect replaced it.
+					<-replacementStarted
+					defer close(staleReturned)
+					return "", ErrWrongTarget
+				}
+				close(replacementStarted)
+				<-staleReturned
+				time.Sleep(time.Second)
+				return "approved", nil
+			},
+			OK:      []string{"approved"},
+			Timeout: time.Minute,
+		})
+
+		_, outcome, err := w.Wait()
+
+		require.NoError(t, err)
+		assert.Equal(t, OutcomeMatched, outcome)
+	})
+}
+
+func TestWaiter_QueuedReconnectSupersedesACatchUpResultReadyAtTheSameTime(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		read catchUpRead
+	}{
+		{"wrong target", catchUpRead{err: ErrWrongTarget}},
+		{"undecided sub type", catchUpRead{subType: "pending"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var reads atomic.Int32
+			w := NewWaiter(&client.AlpaconClient{}, "work_session", "ws-uuid", WaitOptions{
+				CatchUp: func(context.Context) (string, error) { reads.Add(1); return "approved", nil },
+				OK:      []string{"approved"},
+				Fail:    []string{"rejected"},
+			})
+			w.reconnected <- struct{}{} // queued beside the old read's result, as the wait loop's select can find them
+			var catchUp <-chan catchUpRead
+
+			_, _, err, decided := w.takeCatchUp(tt.read, &catchUp)
+
+			assert.False(t, decided, "a read made before the reconnect must not decide the wait")
+			require.NoError(t, err)
+			assert.False(t, w.CaughtUp())
+			require.NotNil(t, catchUp)
+			assert.Equal(t, catchUpRead{subType: "approved"}, <-catchUp)
+			assert.Equal(t, int32(1), reads.Load())
+		})
+	}
+}
+
+func TestWaiter_DecidingCatchUpResultIsKeptDespiteAQueuedReconnect(t *testing.T) {
+	t.Parallel()
+	w := NewWaiter(&client.AlpaconClient{}, "work_session", "ws-uuid", WaitOptions{OK: []string{"approved"}, Fail: []string{"rejected"}})
+	w.reconnected <- struct{}{} // the session may have moved on since, and the frame for this state is gone
+	var catchUp <-chan catchUpRead
+
+	_, outcome, err, decided := w.takeCatchUp(catchUpRead{subType: "rejected"}, &catchUp)
+
+	assert.True(t, decided)
+	require.NoError(t, err)
+	assert.Equal(t, OutcomeFailed, outcome)
+	assert.Nil(t, catchUp)
+}
+
+func TestWaiter_CatchUpResultDecidesWhenNoReconnectIsQueued(t *testing.T) {
+	t.Parallel()
+	w := NewWaiter(&client.AlpaconClient{}, "work_session", "ws-uuid", WaitOptions{OK: []string{"approved"}})
+	var catchUp <-chan catchUpRead
+
+	_, outcome, err, decided := w.takeCatchUp(catchUpRead{err: ErrWrongTarget}, &catchUp)
+
+	assert.True(t, decided)
+	assert.Equal(t, OutcomeError, outcome)
+	require.ErrorIs(t, err, ErrWrongTarget)
+	assert.Nil(t, catchUp, "no fresh read without a reconnect")
+}
+
 func TestWaiter_WaitReturnsOnlyOnceACatchUpStillInFlightHasStopped(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -318,5 +419,241 @@ func TestWaiter_StopDuringTheFirstSubscriptionCancelsTheWait(t *testing.T) {
 		// Wait has joined the listener, so a cancelled subscription recorded as a refusal would show
 		// here; whether Wait itself read it first is down to scheduling.
 		require.NoError(t, w.Err())
+	})
+}
+
+type statusError int
+
+func (e statusError) Error() string       { return fmt.Sprintf("status %d", int(e)) }
+func (e statusError) HTTPStatusCode() int { return int(e) }
+
+func TestWaiter_CatchUpRetriesAFailureThatMayClearWithoutAReconnect(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		err  error
+	}{
+		{"service unavailable", statusError(http.StatusServiceUnavailable)},
+		{"throttled", statusError(http.StatusTooManyRequests)},
+		{"no response", errors.New("connection reset by peer")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				var reads atomic.Int32
+				ts, _, _ := newWatcherTestServer(t, alwaysCreated, alwaysUpgrade, alwaysCreated, holdOpen)
+				w := newTestWaiter(t, ts, WaitOptions{
+					CatchUp: func(context.Context) (string, error) {
+						if reads.Add(1) < 3 {
+							return "", tt.err
+						}
+						return "approved", nil
+					},
+					OK:      []string{"approved"},
+					Timeout: time.Minute,
+				})
+				var notices atomic.Int32
+				stop := make(chan struct{})
+				go func() { // drains as the command's reporter does, so every notice sent is counted
+					for {
+						select {
+						case <-w.CatchUpFailed():
+							notices.Add(1)
+						case <-stop:
+							return
+						}
+					}
+				}()
+
+				_, outcome, err := w.Wait()
+				synctest.Wait()
+				close(stop)
+
+				require.NoError(t, err)
+				// The channel never drops, so a reconnect cannot be what reads the state again.
+				assert.Equal(t, OutcomeMatched, outcome)
+				assert.Equal(t, int32(3), reads.Load())
+				assert.Equal(t, int32(1), notices.Load(), "a run of failures is reported once")
+			})
+		})
+	}
+}
+
+func TestWaiter_CatchUpDoesNotRetryARefusal(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var reads atomic.Int32
+		ts, _, _ := newWatcherTestServer(t, alwaysCreated, alwaysUpgrade, alwaysCreated, holdOpen)
+		w := newTestWaiter(t, ts, WaitOptions{
+			CatchUp: func(context.Context) (string, error) {
+				reads.Add(1)
+				return "", statusError(http.StatusNotFound)
+			},
+			OK:      []string{"approved"},
+			Timeout: time.Minute,
+		})
+
+		_, outcome, err := w.Wait()
+
+		require.NoError(t, err)
+		assert.Equal(t, OutcomeTimeout, outcome)
+		assert.Equal(t, int32(1), reads.Load())
+		require.Len(t, w.CatchUpFailed(), 1)
+		assert.Equal(t, statusError(http.StatusNotFound), <-w.CatchUpFailed())
+	})
+}
+
+func TestWaiter_CaughtUpReportsWhetherTheCurrentCatchUpReadTheState(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		read func(n int32) (string, error)
+		drop bool
+		want bool
+	}{
+		{"read an undecided state", func(int32) (string, error) { return "pending", nil }, false, true},
+		{"never read", func(int32) (string, error) { return "", statusError(http.StatusForbidden) }, false, false},
+		{"a 200 with no status", func(int32) (string, error) { return "", nil }, false, false},
+		{"read before a reconnect, not after", func(n int32) (string, error) {
+			if n == 1 {
+				return "pending", nil
+			}
+			return "", statusError(http.StatusForbidden)
+		}, true, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				var reads atomic.Int32
+				ts, _, _ := newWatcherTestServer(t, alwaysCreated, alwaysUpgrade, alwaysCreated, func(conn *websocket.Conn, n int32) {
+					if tt.drop && n == 1 {
+						time.Sleep(time.Second) // let the first read land before the reconnect
+						_ = conn.Close()
+						return
+					}
+					holdOpen(conn, n)
+				})
+				w := newTestWaiter(t, ts, WaitOptions{
+					CatchUp: func(context.Context) (string, error) { return tt.read(reads.Add(1)) },
+					OK:      []string{"approved"},
+					Timeout: time.Minute,
+				})
+
+				_, outcome, err := w.Wait()
+
+				require.NoError(t, err)
+				assert.Equal(t, OutcomeTimeout, outcome)
+				assert.Equal(t, tt.want, w.CaughtUp())
+				if tt.drop {
+					assert.Equal(t, int32(2), reads.Load(), "the reconnect must have read again")
+				}
+			})
+		})
+	}
+}
+
+func TestWaiter_ARefusalAfterTransientFailuresReplacesTheNoticeNotYetTaken(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var reads atomic.Int32
+		ts, _, _ := newWatcherTestServer(t, alwaysCreated, alwaysUpgrade, alwaysCreated, holdOpen)
+		w := newTestWaiter(t, ts, WaitOptions{
+			CatchUp: func(context.Context) (string, error) {
+				if reads.Add(1) == 1 {
+					return "", statusError(http.StatusServiceUnavailable)
+				}
+				return "", statusError(http.StatusForbidden)
+			},
+			OK:      []string{"approved"},
+			Timeout: time.Minute,
+		})
+
+		_, outcome, err := w.Wait()
+
+		require.NoError(t, err)
+		assert.Equal(t, OutcomeTimeout, outcome)
+		// Nobody took the 503 notice; the 403 that ended the reads is what the caller must see.
+		require.Len(t, w.CatchUpFailed(), 1)
+		assert.Equal(t, statusError(http.StatusForbidden), <-w.CatchUpFailed())
+	})
+}
+
+func TestWaiter_UndecidedEndForgetsAReadFromBeforeAQueuedReconnect(t *testing.T) {
+	t.Parallel()
+	w := NewWaiter(&client.AlpaconClient{}, "work_session", "ws-uuid", WaitOptions{})
+	w.caughtUp = true
+	w.reconnected <- struct{}{} // ready beside the timer, as the wait loop's select can find them
+
+	_, outcome, err := w.undecided(OutcomeTimeout)
+
+	require.NoError(t, err)
+	assert.Equal(t, OutcomeTimeout, outcome)
+	assert.False(t, w.CaughtUp())
+}
+
+func TestWaiter_StopDuringACatchUpBackoffReturnsAtOnce(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		ts, _, _ := newWatcherTestServer(t, alwaysCreated, alwaysUpgrade, alwaysCreated, holdOpen)
+		w := newTestWaiter(t, ts, WaitOptions{
+			CatchUp: func(context.Context) (string, error) { return "", statusError(http.StatusServiceUnavailable) },
+			OK:      []string{"approved"},
+			Timeout: time.Hour,
+		})
+		go func() {
+			time.Sleep(1500 * time.Millisecond) // inside the second gap, which runs to the 3s mark
+			w.Stop()
+		}()
+		start := time.Now()
+
+		_, outcome, err := w.Wait()
+
+		require.NoError(t, err)
+		assert.Equal(t, OutcomeCanceled, outcome)
+		assert.Less(t, time.Since(start), 2*time.Second, "Stop must cut the backoff short, not wait it out")
+	})
+}
+
+func TestWaiter_ReconnectEndsThePreviousCatchUpsRetries(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var mu sync.Mutex
+		seen := map[context.Context]int{}
+		var order []int
+		ts, _, _ := newWatcherTestServer(t, alwaysCreated, alwaysUpgrade, alwaysCreated, func(conn *websocket.Conn, n int32) {
+			if n == 1 {
+				time.Sleep(1500 * time.Millisecond)
+				_ = conn.Close()
+				return
+			}
+			holdOpen(conn, n)
+		})
+		w := newTestWaiter(t, ts, WaitOptions{
+			CatchUp: func(ctx context.Context) (string, error) {
+				mu.Lock()
+				id, ok := seen[ctx]
+				if !ok {
+					id = len(seen)
+					seen[ctx] = id
+				}
+				order = append(order, id)
+				mu.Unlock()
+				return "", statusError(http.StatusServiceUnavailable)
+			},
+			OK:      []string{"approved"},
+			Timeout: 20 * time.Second,
+		})
+
+		_, outcome, err := w.Wait()
+
+		require.NoError(t, err)
+		assert.Equal(t, OutcomeTimeout, outcome)
+		mu.Lock()
+		defer mu.Unlock()
+		require.Len(t, seen, 2, "the reconnect must have started a second catch-up: %v", order)
+		second := slices.Index(order, 1)
+		assert.NotContains(t, order[second:], 0, "the first catch-up kept retrying after the reconnect: %v", order)
 	})
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -983,7 +984,7 @@ func TestWorkSessionCreateUseOnAPendingSessionReportsPendingApproval(t *testing.
 				assert.Contains(t, stderr, "--use requires the session to be active, and work session ses-x is pending. A human must approve it in the Alpacon console (web).")
 				assert.Contains(t, stderr, "alpacon work-session use ses-x")
 				assert.Contains(t, stderr, "alpacon work-session update ses-x --server <server,...>")
-				assert.Equal(t, 1, strings.Count(stderr, "--wait-approval"), "stderr: %s", stderr)
+				assert.NotContains(t, stderr, "on the original command", "re-running create with --wait would file a second session")
 				return
 			}
 			var envelope struct {
@@ -1007,7 +1008,13 @@ func TestWorkSessionCreateUseOnAPendingSessionReportsPendingApproval(t *testing.
 			for _, action := range envelope.NextActions {
 				commands = append(commands, action.Command)
 			}
-			assert.Equal(t, []string{"alpacon work-session use ses-x", "", "alpacon work-session update ses-x --server <server,...>"}, commands)
+			assert.Equal(t, []string{
+				"alpacon event wait --type work_session --target ses-x --until activated,resumed --fail-fast --timeout 10m",
+				"alpacon work-session use ses-x",
+				"",
+				"alpacon work-session describe ses-x",
+				"alpacon work-session update ses-x --server <server,...>",
+			}, commands)
 		})
 	}
 }
@@ -1105,14 +1112,14 @@ func TestWaitExitErrorReturnsTheExitInsteadOfTakingIt(t *testing.T) {
 		wantText string
 	}{
 		{name: "settled", err: &terminalWaitError{message: "work session was rejected", sessionID: session.ID}, wantCode: utils.ExitCodeNotApproved, wantText: "work session was rejected"},
-		{name: "still_pending", err: &pendingWaitError{message: "timed out waiting for approval after 1s"}, wantCode: utils.ExitCodePendingApproval, wantText: "The outcome is still open"},
+		{name: "still_pending", err: &pendingWaitError{message: "timed out waiting for approval after 1s"}, wantCode: utils.ExitCodePendingApproval, wantText: "The outcome is still open.\n  alpacon event wait"},
 		{name: "polling_failed", err: fmt.Errorf("polling failed: %w", os.ErrDeadlineExceeded), wantCode: utils.ExitCodeGeneralError, wantText: "polling failed"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ios, _, errOut := utils.TestIOStreams()
-			err := WaitExitError(ios, opCreate, session, utils.NextAction{}, tc.err)
+			err := WaitExitError(ios, opCreate, session, eventWaitAction(session.ID), utils.NextAction{}, tc.err)
 			stderr := errOut.String()
 
 			var exitErr *utils.ExitError
@@ -1273,4 +1280,109 @@ func createExampleArgs(t *testing.T, example string) [][]string {
 		out = append(out, args)
 	}
 	return out
+}
+
+func TestCreateFollowUps_QuoteTheSessionIDOrDropTheCommand(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name      string
+		id        string
+		wantQuote string
+	}{
+		{"spaces and metacharacters are quoted", "a b$(x)", "'a b$(x)'"},
+		{"a quote leaves no command", `a'b`, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			session := &wsapi.WorkSession{ID: tt.id, Status: wsapi.StatusPending}
+
+			actions := append([]utils.NextAction{
+				eventWaitAction(tt.id),
+				afterApprovalAction("user", tt.id, ""),
+				afterApprovalAction("agent", tt.id, ""),
+				KubeLoginAction("my-cluster", tt.id),
+				describeAction(tt.id),
+			}, createUpdateNextActions("", session)...)
+
+			for _, action := range actions {
+				if tt.wantQuote == "" {
+					assert.Empty(t, action.Command)
+					assert.NotContains(t, action.Description, tt.id)
+					assert.NotEmpty(t, action.Description)
+					continue
+				}
+				assert.Contains(t, action.Command+action.Description, " "+tt.wantQuote)
+			}
+		})
+	}
+}
+
+func TestClusterKubeLoginAction_QuotesTheClusterOrDropsTheCommand(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		cluster string
+		id      string
+		want    utils.NextAction
+	}{
+		{"a cluster with a space is quoted", "prod east", "550e8400-e29b-41d4-a716-446655440000", utils.NextAction{
+			Command:     "alpacon kube login 'prod east' --work-session 550e8400-e29b-41d4-a716-446655440000",
+			Description: "once the session is active",
+		}},
+		{"a quote in the cluster leaves no command", `prod'east`, "550e8400-e29b-41d4-a716-446655440000", kubeLoginFallback},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got := clusterKubeLoginAction(tt.cluster, tt.id)
+
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestFollowUpsForAnIDShellWordCannotRenderNameTheStepWithoutACommand(t *testing.T) {
+	t.Parallel()
+	const id, unquotable = "550e8400-e29b-41d4-a716-446655440000", `ws'1`
+
+	t.Run("use hint", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, "Run 'alpacon work-session use "+id+"'", useHint(id))
+		assert.Equal(t, "Run alpacon work-session use with this session's ID", useHint(unquotable))
+	})
+	t.Run("kube login hint", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, "pass its ID to 'alpacon kube login prod-east --work-session SESSION_ID'", kubeLoginHint("prod-east"))
+		assert.Equal(t, "pass its ID to alpacon kube login for the cluster with --work-session", kubeLoginHint(`prod'east`))
+	})
+	t.Run("settled session", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, "alpacon work-session describe "+id, terminalWaitNextActions(id)[0].Command)
+		for _, action := range terminalWaitNextActions(unquotable) {
+			assert.Empty(t, action.Command)
+			assert.Contains(t, action.Description, "with this session's ID")
+		}
+	})
+	t.Run("event wait", func(t *testing.T) {
+		t.Parallel()
+		action := eventWaitAction(unquotable)
+		assert.Empty(t, action.Command)
+		assert.Contains(t, action.Description, "run alpacon event wait --type work_session --until activated,resumed --fail-fast --timeout 10m with this session's ID in --target")
+	})
+}
+
+func TestWaitExitErrorNamesTheSessionWhenItsStatusCannotBeRead(t *testing.T) {
+	t.Parallel()
+	ios, _, _ := utils.TestIOStreams()
+	session := &wsapi.WorkSession{ID: "550e8400-e29b-41d4-a716-446655440000", Status: wsapi.StatusPending}
+
+	err := WaitExitError(ios, opCreate, session, utils.NextAction{}, utils.NextAction{}, errors.New("status 403"))
+
+	var exitErr *utils.ExitError
+	require.ErrorAs(t, err, &exitErr)
+	assert.Equal(t, 1, exitErr.Code)
+	// The session exists whatever the read said; without its ID a caller would create another.
+	assert.Contains(t, exitErr.Error(), session.ID)
 }

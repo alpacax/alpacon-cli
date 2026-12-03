@@ -4,10 +4,14 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -69,7 +73,6 @@ func TestWaitAndWatch_RefuseWhatTheyCannotRun(t *testing.T) {
 		args       []string
 		wantCode   int
 		wantLine   string
-		connects   bool // the client factory succeeds
 		wantClient bool
 	}{
 		{name: "wait invalid target", command: opWait, args: []string{"--type", "command", "--target", "../x"}, wantCode: utils.ExitCodeUsageError, wantLine: "invalid target ID"},
@@ -78,7 +81,8 @@ func TestWaitAndWatch_RefuseWhatTheyCannotRun(t *testing.T) {
 		{name: "watch without a type", command: opWatch, wantCode: utils.ExitCodeUsageError, wantLine: "--type is required."},
 		{name: "wait with a blank until", command: opWait, args: []string{"--type", "work_session", "--until", " , "}, wantCode: utils.ExitCodeUsageError, wantLine: "--until needs at least one sub type."},
 		{name: "wait with a zero timeout", command: opWait, args: []string{"--type", "work_session", "--timeout", "0s"}, wantCode: utils.ExitCodeUsageError, wantLine: "--timeout must be positive."},
-		{name: "wait for an unknown type without until", command: opWait, args: []string{"--type", "notification"}, wantCode: utils.ExitCodeUsageError, wantLine: "--until is required for notification", connects: true, wantClient: true},
+		{name: "wait for an unknown type without until", command: opWait, args: []string{"--type", "notification"}, wantCode: utils.ExitCodeUsageError, wantLine: "--until is required for notification"},
+		{name: "wait fail-fast on a type with no failure set", command: opWait, args: []string{"--type", "notification", "--until", "created", "--fail-fast"}, wantCode: utils.ExitCodeUsageError, wantLine: "--fail-fast needs a type with built-in failure sub types"},
 		{name: "wait without a client", command: opWait, args: []string{"--type", "work_session"}, wantCode: utils.ExitCodeGeneralError, wantLine: "Connection to Alpacon API failed: no client. Consider re-logging.", wantClient: true},
 		{name: "watch without a client", command: opWatch, args: []string{"--type", "work_session"}, wantCode: utils.ExitCodeGeneralError, wantLine: "Connection to Alpacon API failed: no client. Consider re-logging.", wantClient: true},
 	}
@@ -88,9 +92,6 @@ func TestWaitAndWatch_RefuseWhatTheyCannotRun(t *testing.T) {
 			clientCalled := false
 			newClient := func() (*client.AlpaconClient, error) {
 				clientCalled = true
-				if tc.connects {
-					return &client.AlpaconClient{}, nil
-				}
 				return nil, errors.New("no client")
 			}
 			cmd := newCommands[tc.command](newClient, utils.Stdio)
@@ -139,7 +140,7 @@ func TestRunWait_JSONEndsARefusedWaitWithOneEnvelope(t *testing.T) {
 	t.Parallel()
 	const sessionID = "550e8400-e29b-41d4-a716-446655440000"
 	ts := newEventServer(t, http.StatusCreated, `{}`)
-	ts.Config.Handler.(*http.ServeMux).HandleFunc("GET /api/work-sessions/sessions/"+sessionID+"/", func(w http.ResponseWriter, _ *http.Request) {
+	ts.Config.Handler.(*http.ServeMux).HandleFunc("GET /api/work-sessions/sessions/"+url.PathEscape(sessionID)+"/", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"id":"` + sessionID + `","status":"rejected"}`))
 	})
@@ -167,6 +168,11 @@ func newRejectingEventServer(t *testing.T) *httptest.Server {
 // newEventServer opens an event session and its WebSocket, then answers the subscription with status and body.
 func newEventServer(t *testing.T, status int, body string) *httptest.Server {
 	t.Helper()
+	return newPushingEventServer(t, status, body, nil)
+}
+
+func newPushingEventServer(t *testing.T, status int, body string, push <-chan string) *httptest.Server {
+	t.Helper()
 	mux := http.NewServeMux()
 	ts := httptest.NewServer(mux)
 	t.Cleanup(ts.Close)
@@ -188,9 +194,21 @@ func newEventServer(t *testing.T, status int, body string) *httptest.Server {
 		if err != nil {
 			return
 		}
+		closed := make(chan struct{})
+		go func() {
+			defer close(closed)
+			for {
+				if _, _, err := conn.ReadMessage(); err != nil {
+					return
+				}
+			}
+		}()
 		for {
-			if _, _, err := conn.ReadMessage(); err != nil {
+			select {
+			case <-closed:
 				return
+			case frame := <-push:
+				_ = conn.WriteMessage(websocket.TextMessage, []byte(frame))
 			}
 		}
 	})
@@ -211,4 +229,255 @@ func waitGoroutines(signal bool) []string {
 		}
 	}
 	return found
+}
+
+func TestRunWait_TimeoutNamesRunningTheWaitAgain(t *testing.T) {
+	t.Parallel()
+	const sessionID = "550e8400-e29b-41d4-a716-446655440000"
+	ts := newSessionDetailServer(t, sessionID, `{"id":"`+sessionID+`","status":"pending"}`, nil, nil)
+	newClient := func() (*client.AlpaconClient, error) {
+		return &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}, nil
+	}
+
+	_, stderr, code := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command { return newWaitCommand(newClient, ios) },
+		"--type", "work_session", "--target", sessionID, "--until", "activated,resumed", "--fail-fast", "--timeout", "3s")
+
+	assert.Equal(t, utils.ExitCodePendingApproval, code)
+	assert.Contains(t, stderr, "  run the same command again to keep waiting, or raise --timeout\n")
+}
+
+func TestRunWait_TimeoutAfterTheCatchUpNeverReadTheStatePointsAtTheSourceFirst(t *testing.T) {
+	t.Parallel()
+	const sessionID = "550e8400-e29b-41d4-a716-446655440000"
+	tests := []struct {
+		name   string
+		status int
+	}{
+		{"persistent unavailable", http.StatusServiceUnavailable},
+		{"refused", http.StatusForbidden},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ts := newEventServer(t, http.StatusCreated, `{}`)
+			ts.Config.Handler.(*http.ServeMux).HandleFunc("GET /api/work-sessions/sessions/"+sessionID+"/", func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(`{"detail":"no"}`))
+			})
+			newClient := func() (*client.AlpaconClient, error) {
+				return &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}, nil
+			}
+
+			stdout, _, code := cmdtest.RunJSON(func(ios *utils.IOStreams) *cobra.Command { return newWaitCommand(newClient, ios) },
+				"--type", "work_session", "--target", sessionID, "--until", "activated,resumed", "--fail-fast", "--timeout", "1s")
+
+			// This run never read the state, so nothing shows a rerun would find an activation already missed.
+			assert.Equal(t, utils.ExitCodePendingApproval, code)
+			assert.Contains(t, stdout, `"description": "an event published before the next run starts is not delivered to it, so check its source for one first; then run the same command again to wait for later events, or raise --timeout"`)
+			assert.NotContains(t, stdout, `"run the same command again to keep waiting, or raise --timeout"`)
+		})
+	}
+}
+
+func newSessionDetailServer(t *testing.T, sessionID, detail string, push <-chan string, served chan<- struct{}) *httptest.Server {
+	t.Helper()
+	ts := newPushingEventServer(t, http.StatusCreated, `{}`, push)
+	ts.Config.Handler.(*http.ServeMux).HandleFunc("GET /api/work-sessions/sessions/"+url.PathEscape(sessionID)+"/", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(detail))
+		if served != nil {
+			select {
+			case served <- struct{}{}:
+			default:
+			}
+		}
+	})
+	return ts
+}
+
+func TestRunWait_ResumeEndsAWaitThatStartedOnAPausedSession(t *testing.T) {
+	t.Parallel()
+	const sessionID = "550e8400-e29b-41d4-a716-446655440000"
+	push := make(chan string, 1)
+	served := make(chan struct{}, 1)
+	ts := newSessionDetailServer(t, sessionID, `{"id":"`+sessionID+`","status":"paused"}`, push, served)
+	go func() {
+		<-served
+		push <- `{"event_type":"work_session","payload":{"sub_type":"resumed"}}`
+	}()
+	newClient := func() (*client.AlpaconClient, error) {
+		return &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}, nil
+	}
+
+	stdout, _, code := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command { return newWaitCommand(newClient, ios) },
+		"--type", "work_session", "--target", sessionID, "--until", "activated,resumed", "--timeout", "30s")
+
+	assert.Equal(t, 0, code)
+	assert.Contains(t, stdout, "resumed")
+}
+
+func TestRunWait_CatchUpNamingAnotherSessionEndsTheWait(t *testing.T) {
+	t.Parallel()
+	const sessionID = "550e8400-e29b-41d4-a716-446655440000"
+	const otherID = "3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47"
+	ts := newSessionDetailServer(t, sessionID, `{"id":"`+otherID+`","status":"active"}`, nil, nil)
+	newClient := func() (*client.AlpaconClient, error) {
+		return &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}, nil
+	}
+
+	stdout, stderr, code := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command { return newWaitCommand(newClient, ios) },
+		"--type", "work_session", "--target", sessionID, "--until", "activated", "--timeout", "30s")
+
+	assert.Equal(t, utils.ExitCodeGeneralError, code)
+	assert.Empty(t, stdout)
+	assert.Contains(t, stderr, `work session "`+otherID+`" instead of "`+sessionID+`"`)
+}
+
+func TestRunWait_CatchUpRetriesAFailedReadOnAHealthyChannel(t *testing.T) {
+	t.Parallel()
+	const sessionID = "550e8400-e29b-41d4-a716-446655440000"
+	ts := newPushingEventServer(t, http.StatusCreated, `{}`, nil)
+	var reads atomic.Int32
+	ts.Config.Handler.(*http.ServeMux).HandleFunc("GET /api/work-sessions/sessions/"+sessionID+"/", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if reads.Add(1) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"detail":"try again"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":"` + sessionID + `","status":"active"}`))
+	})
+	newClient := func() (*client.AlpaconClient, error) {
+		return &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}, nil
+	}
+
+	stdout, _, code := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command { return newWaitCommand(newClient, ios) },
+		"--type", "work_session", "--target", sessionID, "--until", "activated,resumed", "--fail-fast", "--timeout", "10s")
+
+	// The session activated before the subscription, so no frame will come: only a second read ends this.
+	assert.Equal(t, 0, code)
+	assert.Contains(t, stdout, "activated")
+	assert.Equal(t, int32(2), reads.Load())
+}
+
+func TestRunWait_CatchUpMatchesATargetTheServerSpellsDifferently(t *testing.T) {
+	t.Parallel()
+	const sessionID = "550e8400-e29b-41d4-a716-446655440000"
+	tests := []struct {
+		name    string
+		typedID string
+	}{
+		{"uppercase hex", "550E8400-E29B-41D4-A716-446655440000"},
+		{"no hyphens", "550e8400e29b41d4a716446655440000"},
+		{"urn prefix", "urn:uuid:550e8400-e29b-41d4-a716-446655440000"},
+		{"braces", "{550e8400-e29b-41d4-a716-446655440000}"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ts := newSessionDetailServer(t, tt.typedID, `{"id":"`+sessionID+`","status":"active"}`, nil, nil)
+			newClient := func() (*client.AlpaconClient, error) {
+				return &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}, nil
+			}
+
+			_, _, code := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command { return newWaitCommand(newClient, ios) },
+				"--type", "work_session", "--target", tt.typedID, "--until", "activated", "--timeout", "30s")
+
+			assert.Equal(t, 0, code)
+		})
+	}
+}
+
+func TestRunWait_TimeoutOnATransitionTheCatchUpCannotReadPointsAtTheSourceFirst(t *testing.T) {
+	t.Parallel()
+	const sessionID = "550e8400-e29b-41d4-a716-446655440000"
+	ts := newSessionDetailServer(t, sessionID, `{"id":"`+sessionID+`","status":"paused"}`, nil, nil)
+	newClient := func() (*client.AlpaconClient, error) {
+		return &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}, nil
+	}
+
+	_, stderr, code := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command { return newWaitCommand(newClient, ios) },
+		"--type", "work_session", "--target", sessionID, "--until", "resumed", "--timeout", "1s")
+
+	assert.Equal(t, utils.ExitCodePendingApproval, code)
+	assert.Contains(t, stderr, "check its source for one first; then run the same command again to wait for later events")
+}
+
+func TestRunWait_TimeoutWithoutCatchUpPointsAtTheSourceFirst(t *testing.T) {
+	t.Parallel()
+	ts := newEventServer(t, http.StatusCreated, `{}`)
+	newClient := func() (*client.AlpaconClient, error) {
+		return &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}, nil
+	}
+
+	_, stderr, code := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command { return newWaitCommand(newClient, ios) },
+		"--type", "notification", "--until", "created", "--timeout", "1s")
+
+	assert.Equal(t, utils.ExitCodePendingApproval, code)
+	assert.Contains(t, stderr, "check its source for one first; then run the same command again to wait for later events")
+}
+
+func TestRunWait_FailFastEndsAnUntilActivatedWaitOnARejectedSession(t *testing.T) {
+	t.Parallel()
+	const sessionID = "550e8400-e29b-41d4-a716-446655440000"
+	ts := newSessionDetailServer(t, sessionID, `{"id":"`+sessionID+`","status":"rejected"}`, nil, nil)
+	newClient := func() (*client.AlpaconClient, error) {
+		return &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}, nil
+	}
+
+	_, _, code := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command { return newWaitCommand(newClient, ios) },
+		"--type", "work_session", "--target", sessionID, "--until", "activated", "--fail-fast", "--timeout", "30s")
+
+	assert.Equal(t, utils.ExitCodeNotApproved, code)
+}
+
+// slowWarningWriter records each write in order, holding a write that carries slow for delay first,
+// as a terminal that blocks mid-warning would.
+type slowWarningWriter struct {
+	mu     sync.Mutex
+	writes []string
+	slow   string
+	delay  time.Duration
+}
+
+func (w *slowWarningWriter) Write(p []byte) (int, error) {
+	if strings.Contains(string(p), w.slow) {
+		time.Sleep(w.delay)
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.writes = append(w.writes, string(p))
+	return len(p), nil
+}
+
+func TestRunWait_AWarningStillBeingWrittenFinishesBeforeTheTimeoutLine(t *testing.T) {
+	t.Parallel()
+	const sessionID = "550e8400-e29b-41d4-a716-446655440000"
+	ts := newEventServer(t, http.StatusCreated, `{}`)
+	ts.Config.Handler.(*http.ServeMux).HandleFunc("GET /api/work-sessions/sessions/"+sessionID+"/", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"detail":"no"}`))
+	})
+	newClient := func() (*client.AlpaconClient, error) {
+		return &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}, nil
+	}
+	ios, _, _ := utils.TestIOStreams()
+	errOut := &slowWarningWriter{slow: "Could not read the current state", delay: 1500 * time.Millisecond}
+	ios.ErrOut = errOut
+	cmd := newWaitCommand(newClient, ios)
+	cmd.SetArgs([]string{"--type", "work_session", "--target", sessionID, "--until", "activated,resumed", "--fail-fast", "--timeout", "1s"})
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+
+	_ = cmd.Execute()
+
+	errOut.mu.Lock()
+	defer errOut.mu.Unlock()
+	joined := strings.Join(errOut.writes, "")
+	warning, timeout := strings.Index(joined, "Could not read the current state"), strings.Index(joined, "Timed out after")
+	require.NotEqual(t, -1, warning, "%q", joined)
+	require.NotEqual(t, -1, timeout, "%q", joined)
+	assert.Less(t, warning, timeout, "the warning must land before the outcome: %q", joined)
 }

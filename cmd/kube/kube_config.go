@@ -710,15 +710,23 @@ func printKubeConfigNext(ios *utils.IOStreams, result *kubeConfigResult) {
 	}
 	if kubeconfig.ReadByDefault(result.Kubeconfig) {
 		ios.Info("Next: kubectl get pods -A")
+	} else if path, ok := shellWord(result.Kubeconfig); ok {
+		ios.Info("Next: kubectl --kubeconfig %s get pods -A", path)
 	} else {
-		ios.Info("Next: kubectl --kubeconfig %s get pods -A", shellQuote(result.Kubeconfig))
+		ios.Info("Next: kubectl get pods -A, with --kubeconfig set to the path %s", utils.SanitizeTerminalText(result.Kubeconfig))
 	}
 }
 
-// shellQuote leaves a plain path as it is and quotes any other, so the printed
-// command can be pasted into the platform's usual shell.
-func shellQuote(s string) string {
-	return shellQuoteFor(runtime.GOOS, s)
+// shellWord is s quoted for this platform's shell, or false when no quoting keeps it literal.
+func shellWord(s string) (string, bool) { return shellWordFor(runtime.GOOS, s) }
+
+// shellWordFor is shellQuoteFor, refusing on Windows a value with $, ` or %: double quotes leave
+// PowerShell expanding $ and `, and cmd.exe expanding %, so the line would name another value.
+func shellWordFor(goos, s string) (string, bool) {
+	if goos == "windows" && strings.ContainsAny(s, "$`%\"") {
+		return "", false
+	}
+	return shellQuoteFor(goos, s), true
 }
 
 // shellQuoteFor quotes for a POSIX shell, or on Windows with double quotes,
