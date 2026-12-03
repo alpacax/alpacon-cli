@@ -21,6 +21,7 @@ func TestIsCommandInlineCredentialError(t *testing.T) {
 	}{
 		{name: "inline credential code matches", err: hintedRefusal{code: utils.CommandInlineCredential}, want: true},
 		{name: "different code does not match", err: hintedRefusal{code: utils.WorkSessionRequired}},
+		{name: "code in message text does not match", err: errors.New("code: " + utils.CommandInlineCredential + "; source: command")},
 		{name: "nil does not match"},
 	}
 	for _, tt := range tests {

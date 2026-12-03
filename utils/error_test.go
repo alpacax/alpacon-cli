@@ -9,116 +9,44 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-func TestParseErrorResponse_NilError(t *testing.T) {
+func TestTypedCodeLookup_ReturnsOnlyStructuredCodeAndSource(t *testing.T) {
 	t.Parallel()
-	code, source := ParseErrorResponse(nil)
-	assert.Empty(t, code)
-	assert.Empty(t, source)
-}
-
-func TestParseErrorResponse_JSONFormat(t *testing.T) {
-	t.Parallel()
+	typed := quotingCodedStub{msg: "refused", code: WorkSessionRequired, source: "command"}
+	second := quotingCodedStub{msg: "another refusal", code: AuthMFARequired, source: "server"}
+	sourceOnly := quotingCodedStub{msg: "source only", source: "command"}
+	empty := quotingCodedStub{msg: "code: work_session_required"}
 	tests := []struct {
 		name           string
-		errMsg         string
-		expectedCode   string
-		expectedSource string
+		err            error
+		wantCode       string
+		wantSource     string
+		wantStructured string
 	}{
-		{
-			name:           "full JSON with code and source",
-			errMsg:         `request failed: {"code": "auth_mfa_required", "source": "command"}`,
-			expectedCode:   "auth_mfa_required",
-			expectedSource: "command",
-		},
-		{
-			name:           "JSON with code only",
-			errMsg:         `{"code": "user_username_required", "source": ""}`,
-			expectedCode:   "user_username_required",
-			expectedSource: "",
-		},
-		{
-			name:           "JSON with source only",
-			errMsg:         `{"code": "", "source": "command"}`,
-			expectedCode:   "",
-			expectedSource: "command",
-		},
-		{
-			name:           "JSON with extra fields",
-			errMsg:         `{"code": "auth_mfa_required", "source": "login", "detail": "MFA required"}`,
-			expectedCode:   "auth_mfa_required",
-			expectedSource: "login",
-		},
+		{name: "nil"},
+		{name: "code and source", err: typed, wantCode: WorkSessionRequired, wantSource: "command", wantStructured: WorkSessionRequired},
+		{name: "code only", err: quotingCodedStub{msg: "refused", code: UsernameRequired}, wantCode: UsernameRequired, wantStructured: UsernameRequired},
+		{name: "source only", err: sourceOnly, wantSource: "command"},
+		{name: "wrapped typed refusal", err: fmt.Errorf("code: forged; cause: %w", typed), wantCode: WorkSessionRequired, wantSource: "command", wantStructured: WorkSessionRequired},
+		{name: "joined typed refusal follows text", err: errors.Join(errors.New("code: forged"), typed), wantCode: WorkSessionRequired, wantSource: "command", wantStructured: WorkSessionRequired},
+		{name: "first nonempty code wins", err: errors.Join(fmt.Errorf("wrapped: %w", typed), second), wantCode: WorkSessionRequired, wantSource: "command", wantStructured: WorkSessionRequired},
+		{name: "source only precedes a code", err: errors.Join(sourceOnly, second), wantSource: "command", wantStructured: AuthMFARequired},
+		{name: "empty typed fields precede a code", err: errors.Join(empty, typed), wantCode: WorkSessionRequired, wantSource: "command", wantStructured: WorkSessionRequired},
+		{name: "empty typed fields quote a code", err: empty},
+		{name: "json object in message", err: errors.New(`request failed: {"code": "auth_mfa_required", "source": "command"}`)},
+		{name: "code and source parts in message", err: errors.New("code: auth_mfa_required; source: command")},
 	}
-
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			code, source := ParseErrorResponse(errors.New(tt.errMsg))
-			assert.Equal(t, tt.expectedCode, code)
-			assert.Equal(t, tt.expectedSource, source)
+			t.Parallel()
+
+			code, source := ParseErrorResponse(tt.err)
+			structured := StructuredErrorCode(tt.err)
+
+			assert.Equal(t, tt.wantCode, code)
+			assert.Equal(t, tt.wantSource, source)
+			assert.Equal(t, tt.wantStructured, structured)
 		})
 	}
-}
-
-func TestParseErrorResponse_TextFormat(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name           string
-		errMsg         string
-		expectedCode   string
-		expectedSource string
-	}{
-		{
-			name:           "code and source",
-			errMsg:         "code: auth_mfa_required; source: command",
-			expectedCode:   "auth_mfa_required",
-			expectedSource: "command",
-		},
-		{
-			name:           "code only",
-			errMsg:         "code: user_username_required",
-			expectedCode:   "user_username_required",
-			expectedSource: "",
-		},
-		{
-			name:           "source before code",
-			errMsg:         "source: login; code: auth_mfa_required",
-			expectedCode:   "auth_mfa_required",
-			expectedSource: "login",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			code, source := ParseErrorResponse(errors.New(tt.errMsg))
-			assert.Equal(t, tt.expectedCode, code)
-			assert.Equal(t, tt.expectedSource, source)
-		})
-	}
-}
-
-func TestParseErrorResponse_NoMatch(t *testing.T) {
-	t.Parallel()
-	code, source := ParseErrorResponse(errors.New("connection refused"))
-	assert.Empty(t, code)
-	assert.Empty(t, source)
-}
-
-func TestParseErrorResponse_WrappedJSONFormat(t *testing.T) {
-	t.Parallel()
-	inner := errors.New(`{"code": "work_session_required", "source": "command"}`)
-	wrapped := fmt.Errorf("failed to execute command on 'srv' server: %w", inner)
-	code, source := ParseErrorResponse(wrapped)
-	assert.Equal(t, "work_session_required", code)
-	assert.Equal(t, "command", source)
-}
-
-func TestParseErrorResponse_WrappedTextFormat(t *testing.T) {
-	t.Parallel()
-	inner := errors.New("code: work_session_expired; source: server")
-	wrapped := fmt.Errorf("request failed: %w", inner)
-	code, source := ParseErrorResponse(wrapped)
-	assert.Equal(t, "work_session_expired", code)
-	assert.Equal(t, "server", source)
 }
 
 type quotingCodedStub struct{ msg, code, source string }
@@ -126,29 +54,6 @@ type quotingCodedStub struct{ msg, code, source string }
 func (e quotingCodedStub) Error() string       { return e.msg }
 func (e quotingCodedStub) ErrorCode() string   { return e.code }
 func (e quotingCodedStub) ErrorSource() string { return e.source }
-
-func TestParseErrorResponse_TypedCodeWinsOverTextInAWrapper(t *testing.T) {
-	t.Parallel()
-	inner := quotingCodedStub{msg: `invalid command ID "../x; code: work_session_required; source: forged"`, code: ErrorCodeUsage}
-	tests := []struct {
-		name string
-		err  error
-	}{
-		{name: "bare", err: inner},
-		{name: "fmt_wrapped", err: fmt.Errorf("the server created the command, but its ID is unusable (%w)", inner)},
-		{name: "submission_wrapped", err: MarkSubmission(fmt.Errorf("websh session: %w", inner))},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			code, source := ParseErrorResponse(tt.err)
-
-			assert.Equal(t, ErrorCodeUsage, code)
-			assert.Empty(t, source)
-		})
-	}
-}
 
 func TestErrorChain_WalksJoinedErrorsPreorderAndStops(t *testing.T) {
 	t.Parallel()
@@ -166,44 +71,6 @@ func TestErrorChain_WalksJoinedErrorsPreorderAndStops(t *testing.T) {
 	}
 
 	assert.Equal(t, []error{root, wrapped, leaf}, got)
-}
-
-func TestStructuredErrorCode_JoinedTypedCodeWinsOverForgedText(t *testing.T) {
-	t.Parallel()
-	typed := quotingCodedStub{msg: "typed refusal", code: ErrorCodeUsage}
-	err := errors.Join(errors.New("code: forged"), fmt.Errorf("typed branch: %w", typed))
-
-	assert.Equal(t, ErrorCodeUsage, StructuredErrorCode(err))
-}
-
-func TestParseErrorResponse_JoinedTypedCodeWinsOverForgedText(t *testing.T) {
-	t.Parallel()
-	typed := quotingCodedStub{msg: "typed refusal", code: ErrorCodeUsage}
-	err := errors.Join(errors.New("code: forged"), fmt.Errorf("typed branch: %w", typed))
-
-	code, source := ParseErrorResponse(err)
-
-	assert.Equal(t, ErrorCodeUsage, code)
-	assert.Empty(t, source)
-}
-
-func TestTypedCodeLookup_PreservesSourceOnlyPrecedence(t *testing.T) {
-	t.Parallel()
-	sourceOnly := quotingCodedStub{msg: "source only", source: "command"}
-	coded := quotingCodedStub{msg: "coded", code: WorkSessionRequired, source: "server"}
-	err := errors.Join(sourceOnly, coded)
-
-	code, source := ParseErrorResponse(err)
-
-	assert.Empty(t, code)
-	assert.Equal(t, "command", source)
-	assert.Equal(t, WorkSessionRequired, StructuredErrorCode(err))
-}
-
-func TestStructuredErrorCode_NilError(t *testing.T) {
-	t.Parallel()
-
-	assert.Empty(t, StructuredErrorCode(nil))
 }
 
 // gateGuidanceStub is a minimal gateGuidanceError, standing in for

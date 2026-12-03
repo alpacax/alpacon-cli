@@ -87,13 +87,8 @@ func HTTPErrorCode(status int) string {
 	return fmt.Sprintf("http_%d", status)
 }
 
-// ClassifyError picks the error_code for err: the server's code, else http_<status>, else
-// network_error for a transport failure, else cli_error. A missing config file is not_logged_in.
 func ClassifyError(err error) string {
 	if code := StructuredErrorCode(err); code != "" {
-		return code
-	}
-	if code, _ := ParseErrorResponse(err); IsServerErrorCode(code) {
 		return code
 	}
 	if errors.Is(err, ErrNotLoggedIn) {
