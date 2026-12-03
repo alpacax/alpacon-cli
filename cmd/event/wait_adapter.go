@@ -61,10 +61,28 @@ func workSessionCatchUp(ac *client.AlpaconClient, targetID string) eventapi.Catc
 	}
 }
 
-// sameUUID compares two UUIDs by value: the server accepts uppercase hex and no hyphens,
-// and answers in lowercase canonical form.
+// sameUUID compares two UUIDs by value, since the server answers in canonical form whichever
+// spelling it was sent; a value that is not a UUID compares as written.
 func sameUUID(a, b string) bool {
-	return strings.EqualFold(strings.ReplaceAll(a, "-", ""), strings.ReplaceAll(b, "-", ""))
+	av, aok := uuidHex(a)
+	bv, bok := uuidHex(b)
+	if !aok || !bok {
+		return a == b
+	}
+	return av == bv
+}
+
+// uuidHex returns s's 32 hex digits in lowercase, reading the spellings the server parses:
+// any case, with or without hyphens, braces or a urn:uuid: prefix.
+func uuidHex(s string) (string, bool) {
+	s = strings.ToLower(s)
+	s = strings.TrimPrefix(s, "urn:")
+	s = strings.TrimPrefix(s, "uuid:")
+	s = strings.ReplaceAll(strings.Trim(s, "{}"), "-", "")
+	if len(s) != 32 || strings.Trim(s, "0123456789abcdef") != "" {
+		return "", false
+	}
+	return s, true
 }
 
 func resolveWaitOptions(eventType eventapi.EventType, until []string, failFast bool, timeout time.Duration) (eventapi.WaitOptions, error) {

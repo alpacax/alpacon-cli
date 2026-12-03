@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"runtime"
 	"strings"
 	"testing"
@@ -136,7 +137,7 @@ func TestRunWait_JSONEndsARefusedWaitWithOneEnvelope(t *testing.T) {
 	t.Parallel()
 	const sessionID = "550e8400-e29b-41d4-a716-446655440000"
 	ts := newEventServer(t, http.StatusCreated, `{}`)
-	ts.Config.Handler.(*http.ServeMux).HandleFunc("GET /api/work-sessions/sessions/"+sessionID+"/", func(w http.ResponseWriter, _ *http.Request) {
+	ts.Config.Handler.(*http.ServeMux).HandleFunc("GET /api/work-sessions/sessions/"+url.PathEscape(sessionID)+"/", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"id":"` + sessionID + `","status":"rejected"}`))
 	})
@@ -245,7 +246,7 @@ func TestRunWait_TimeoutNamesRunningTheWaitAgain(t *testing.T) {
 func newSessionDetailServer(t *testing.T, sessionID, detail string, push <-chan string, served chan<- struct{}) *httptest.Server {
 	t.Helper()
 	ts := newPushingEventServer(t, http.StatusCreated, `{}`, push)
-	ts.Config.Handler.(*http.ServeMux).HandleFunc("GET /api/work-sessions/sessions/"+sessionID+"/", func(w http.ResponseWriter, _ *http.Request) {
+	ts.Config.Handler.(*http.ServeMux).HandleFunc("GET /api/work-sessions/sessions/"+url.PathEscape(sessionID)+"/", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(detail))
 		if served != nil {
@@ -305,6 +306,8 @@ func TestRunWait_CatchUpMatchesATargetTheServerSpellsDifferently(t *testing.T) {
 	}{
 		{"uppercase hex", "550E8400-E29B-41D4-A716-446655440000"},
 		{"no hyphens", "550e8400e29b41d4a716446655440000"},
+		{"urn prefix", "urn:uuid:550e8400-e29b-41d4-a716-446655440000"},
+		{"braces", "{550e8400-e29b-41d4-a716-446655440000}"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
