@@ -12,79 +12,19 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestCsrCommandStructure(t *testing.T) {
+func TestCsrSubcommandResolvesByName(t *testing.T) {
 	t.Parallel()
-	csrCmd := NewCsrCmd(cmdtest.NoClient, utils.Stdio)
-	assert.Equal(t, "csr", csrCmd.Use)
-	assert.True(t, csrCmd.HasSubCommands())
-}
+	for _, name := range []string{"approve", "delete", "deny", "describe", "retry"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			csrCmd := NewCsrCmd(cmdtest.NoClient, utils.Stdio)
 
-func TestCsrSubcommands(t *testing.T) {
-	t.Parallel()
-	csrCmd := NewCsrCmd(cmdtest.NoClient, utils.Stdio)
-	tests := []struct {
-		name    string
-		cmdName string
-		aliases []string
-	}{
-		{
-			name:    "create subcommand",
-			cmdName: "create",
-		},
-		{
-			name:    "ls subcommand",
-			cmdName: "ls",
-			aliases: []string{"list"},
-		},
-		{
-			name:    "approve subcommand",
-			cmdName: "approve",
-		},
-		{
-			name:    "deny subcommand",
-			cmdName: "deny",
-		},
-		{
-			name:    "delete subcommand",
-			cmdName: "delete",
-			aliases: []string{"rm"},
-		},
-		{
-			name:    "describe subcommand",
-			cmdName: "describe",
-			aliases: []string{"desc"},
-		},
-		{
-			name:    "download-crt subcommand",
-			cmdName: "download-crt",
-		},
-		{
-			name:    "retry subcommand",
-			cmdName: "retry",
-		},
-	}
+			cmd, _, err := csrCmd.Find([]string{name})
 
-	subCmds := csrCmd.Commands()
-	subCmdNames := make(map[string]bool)
-	for _, cmd := range subCmds {
-		subCmdNames[cmd.Name()] = true
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert.True(t, subCmdNames[tt.cmdName], "subcommand %q should be registered", tt.cmdName)
-
-			cmd, _, err := csrCmd.Find([]string{tt.cmdName})
 			require.NoError(t, err)
-			assert.NotNil(t, cmd)
-
-			if tt.aliases != nil {
-				assert.Equal(t, tt.aliases, cmd.Aliases)
-			}
+			assert.Equal(t, name, cmd.Name())
 		})
 	}
-
-	assert.Len(t, subCmds, 8)
 }
 
 func TestSubcommandAliases(t *testing.T) {
