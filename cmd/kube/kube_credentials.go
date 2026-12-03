@@ -102,7 +102,7 @@ func (r *refusedCheck) Unwrap() []error { return []error{errSessionGone, r.err} 
 // check, so a 401 sends the user to alpacon login first and a 403 names the
 // refusal.
 func sessionGoneMessage(cluster string, err error) (string, []any) {
-	relogin := fmt.Sprintf("run 'alpacon kube login %s'", shellQuote(cluster))
+	relogin := reloginStep(cluster)
 	var refused *refusedCheck
 	if !errors.As(err, &refused) {
 		return "The kube session for %s has ended; %s.", []any{cluster, relogin}
@@ -113,8 +113,16 @@ func sessionGoneMessage(cluster string, err error) (string, []any) {
 	return "The server refused to check the kube session for %s, so the saved token is not used: %s. Resolve that refusal, then %s.", []any{cluster, refused.err, relogin}
 }
 
+// reloginStep names kube login for cluster, as a command when shellWord keeps the name literal.
+func reloginStep(cluster string) string {
+	if quoted, ok := shellWord(cluster); ok {
+		return fmt.Sprintf("run 'alpacon kube login %s'", quoted)
+	}
+	return "run alpacon kube login for the cluster named " + cluster
+}
+
 func runKubeCredentials(ios *utils.IOStreams, newClient clientFactory, stdout io.Writer, cluster string) error {
-	relogin := fmt.Sprintf("run 'alpacon kube login %s'", shellQuote(cluster))
+	relogin := reloginStep(cluster)
 
 	store, err := defaultKubeSessionStore()
 	if err != nil {

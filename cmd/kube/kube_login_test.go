@@ -539,3 +539,40 @@ func TestWaitForWorkSession_AnIDWithNoResumeCommandIsDescribedNotRun(t *testing.
 		})
 	}
 }
+
+func TestResumeActionOnWindowsNamesAPathPowerShellWouldExpandAsProse(t *testing.T) {
+	t.Parallel()
+	const id = "550e8400-e29b-41d4-a716-446655440000"
+	tests := []struct {
+		name        string
+		in          kubeLoginInput
+		wantCommand string
+		wantProse   string
+	}{
+		{
+			name:        "plain path stays a command",
+			in:          kubeLoginInput{cluster: "prod-east", kubeconfig: `C:\Users\alice\config`, proxyPort: 18443},
+			wantCommand: `alpacon kube login prod-east --work-session ` + id + ` --kubeconfig C:\Users\alice\config --proxy-port 18443`,
+		},
+		{
+			name:      "dollar in the path",
+			in:        kubeLoginInput{cluster: "prod-east", kubeconfig: `C:\Team $Name\config`, proxyPort: 18443},
+			wantProse: `once the session is active, run alpacon kube login for the cluster named prod-east, with --kubeconfig set to the path C:\Team $Name\config, --proxy-port 18443, and this session's ID in --work-session`,
+		},
+		{
+			name:      "percent in the cluster",
+			in:        kubeLoginInput{cluster: "prod%east"},
+			wantProse: `once the session is active, run alpacon kube login for the cluster named prod%east, and this session's ID in --work-session`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			action := resumeActionFor("windows", tt.in, id)
+			assert.Equal(t, tt.wantCommand, action.Command)
+			if tt.wantProse != "" {
+				assert.Equal(t, tt.wantProse, action.Description)
+			}
+		})
+	}
+}
