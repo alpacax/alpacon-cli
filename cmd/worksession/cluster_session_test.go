@@ -87,7 +87,7 @@ func TestTargetErrorHint(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.code, func(t *testing.T) {
 			t.Parallel()
-			hint := TargetErrorHint(errors.New(`{"code":"` + tt.code + `"}`))
+			hint := TargetErrorHint(&testCodedError{code: tt.code, msg: "refused"})
 			if tt.want == "" {
 				assert.Empty(t, hint)
 				return
