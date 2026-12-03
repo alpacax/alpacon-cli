@@ -44,7 +44,7 @@ type httpStatusError struct {
 	location   string
 	body       []byte
 	retryAfter time.Duration
-	cause      error // an MFA wait that ended on this response
+	cause      error // a response read error or an MFA wait that ended on this response
 }
 
 type mfaRequiredError struct{}
@@ -84,6 +84,7 @@ func newHTTPStatusError(response *client.RawResponse) *httpStatusError {
 }
 
 func (e *httpStatusError) Error() string { return fmt.Sprintf("HTTP %d", e.status) }
+func (e *httpStatusError) Unwrap() error { return e.cause }
 
 func (e *httpStatusError) exitError() error {
 	return utils.NewFailureExitErrorFunc(utils.ExitCodeGeneralError, e.failure, e.printTable)
@@ -290,9 +291,8 @@ func runAPI(ac *client.AlpaconClient, opts options, request preparedRequest, std
 		// the attempt that ends it is shown: the refused ones in between repeat the
 		// first exchange, which is already on stderr.
 		var lastAttempt bytes.Buffer
-		// Whether the attempt that ended the wait got no response at all: then the
-		// response held from an earlier attempt answers a different request and
-		// must not be rendered as this one's.
+		// An attempt with no complete response must not render the response held
+		// from an earlier attempt.
 		var noResponse bool
 		retry := func() error {
 			lastAttempt.Reset()
@@ -309,8 +309,8 @@ func runAPI(ac *client.AlpaconClient, opts options, request preparedRequest, std
 			if mfaRequired {
 				return utils.MarkSubmission(mfaRequiredError{})
 			}
-			// SendRawRequest returns every status without an error, so a 429 or 503
-			// has to be named here for the wait to ride through it.
+			// A complete 429 or 503 arrives without an error. Tag the status so
+			// the wait can ride through it.
 			if response.StatusCode == http.StatusTooManyRequests || response.StatusCode == http.StatusServiceUnavailable {
 				return utils.MarkSubmission(unprocessedResponseError{status: response.StatusCode, retryAfter: utils.RetryAfterFromHeader(response.Header)})
 			}
@@ -363,6 +363,11 @@ func sendAPIRequest(ac *client.AlpaconClient, opts options, request preparedRequ
 	}
 	response, err := ac.SendRawRequest(request.Method, request.Path, reader, request.Headers)
 	if err != nil {
+		if response != nil {
+			statusErr := newHTTPStatusError(response)
+			statusErr.cause = err
+			return nil, statusErr
+		}
 		return nil, err
 	}
 	if opts.Verbose {
@@ -374,7 +379,8 @@ func sendAPIRequest(ac *client.AlpaconClient, opts options, request preparedRequ
 }
 
 func refusalForMFA(response *client.RawResponse) (required, issuedStep bool) {
-	if response.StatusCode >= http.StatusOK && response.StatusCode < http.StatusMultipleChoices {
+	if response.StatusCode == http.StatusTooManyRequests ||
+		response.StatusCode >= http.StatusOK && response.StatusCode < http.StatusMultipleChoices {
 		return false, false
 	}
 	parsed, ok := utils.DecodeErrorObject(response.Body)

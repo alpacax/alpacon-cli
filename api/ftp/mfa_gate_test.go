@@ -1,6 +1,7 @@
 package ftp
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/alpacax/alpacon-cli/client"
 	"github.com/alpacax/alpacon-cli/pkg/testutil"
+	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -88,6 +90,34 @@ func TestPollTransfer_SiblingsShareAFailedMFAWait(t *testing.T) {
 		require.Error(t, err, "poll %d", i)
 		assert.Contains(t, err.Error(), "may already have completed", "poll %d", i)
 	}
+}
+
+func TestTransferStepThrottleKeepsItsStatusAfterASiblingMFAWait(t *testing.T) {
+	t.Parallel()
+	const statusPath = "/api/webftp/uploads/t-1/status/"
+	var requests []string
+	ac := &client.AlpaconClient{
+		BaseURL: testutil.StubBaseURL,
+		HTTPClient: testutil.StubClient(func(r *http.Request) (int, string) {
+			requests = append(requests, r.URL.Path)
+			return http.StatusTooManyRequests, mfaRefusal
+		}),
+	}
+	// An overlapping transfer already finished an MFA wait. Its error would
+	// replace this transfer's 429 if the throttle entered the shared gate.
+	ended := time.Now()
+	key := mfaGateKey{ac: ac, serverID: "srv-id"}
+	mfaGates.Store(key, &mfaGate{endedAt: ended, endErr: errors.New("MFA wait expired")})
+	t.Cleanup(func() { mfaGates.Delete(key) })
+	err := transferStepProbed(ac, key.serverID, ended.Add(-time.Second), func() error {
+		_, err := ac.SendGetRequest(statusPath)
+		return err
+	}, nil)
+
+	require.Error(t, err)
+	assert.Equal(t, http.StatusTooManyRequests, utils.HTTPStatusCode(err))
+	assert.Equal(t, utils.AuthMFARequired, utils.StructuredErrorCode(err))
+	assert.Equal(t, []string{statusPath}, requests)
 }
 
 func TestPollTransfer_SiblingsShareASuccessfulMFAWait(t *testing.T) {

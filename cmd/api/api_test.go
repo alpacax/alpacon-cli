@@ -13,12 +13,14 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 	"time"
 
 	"github.com/alpacax/alpacon-cli/client"
 	"github.com/alpacax/alpacon-cli/config"
 	"github.com/alpacax/alpacon-cli/pkg/cmdtest"
+	"github.com/alpacax/alpacon-cli/pkg/testutil"
 	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
@@ -993,47 +995,16 @@ func TestRunAPI_DifferentCodeSkipsMFA(t *testing.T) {
 // A 429 during the MFA wait waits the Retry-After the response carried before
 // the next attempt, not the usual one-second interval.
 func TestRunAPI_MFAWaitHonorsRetryAfterOn429(t *testing.T) {
-	ac, calls := mfaTestServer(t, func(n int) (int, string, string) {
-		switch n {
-		case 1:
-			return http.StatusForbidden, "application/json", `{"code":"auth_mfa_required"}`
-		case 2:
-			return http.StatusTooManyRequests, "application/json", `{"code":"api_rate_limited"}`
-		default:
-			return http.StatusOK, "application/json", `{"ok":true}`
-		}
-	})
-	inner := ac.HTTPClient.Transport
-	ac.HTTPClient.Transport = apiRoundTripFunc(func(r *http.Request) (*http.Response, error) {
-		resp, err := inner.RoundTrip(r)
-		if err == nil && resp.StatusCode == http.StatusTooManyRequests {
-			resp.Header = http.Header{"Retry-After": []string{"7"}}
-		}
-		return resp, err
-	})
-	var stdout, stderr bytes.Buffer
-
-	var elapsed time.Duration
-	synctest.Test(t, func(t *testing.T) {
-		start := time.Now()
-		code, err := runAPITest(ac, options{Endpoint: "/x"}, &stdout, &stderr, strings.NewReader(""))
-		elapsed = time.Since(start)
-		require.NoError(t, err)
-		assert.Equal(t, 0, code)
-	})
-
-	assert.Equal(t, int32(3), calls.Load())
-	assert.GreaterOrEqual(t, elapsed, 8*time.Second, "one interval before the retry that is throttled, then its Retry-After")
-}
-
-func TestRunAPI_MFAWaitStopsOnIssuedStepAndKeepsRawResponse(t *testing.T) {
 	const job = "5f0c6c1e-8f4a-4d7e-9a51-2b7c1d3e4f60"
-	const step = `"next_step":{"kind":"wait_for_command","command":"` + job + `","status_path":"/api/events/commands/` + job + `/","fixture_number":1e400}`
-	for _, tc := range []struct{ name, body string }{
-		{"complete outcome", `{"code":"api_rate_limited","reason_class":"execution_order",` + step + `}`},
-		{"wait step", `{"code":"api_rate_limited",` + step + `}`},
-		{"invalid class", `{"code":"api_rate_limited","reason_class":"Not an identifier",` + step + `}`},
-		{"wait step without a code", `{` + step + `}`},
+	for _, tc := range []struct {
+		name, body string
+		truncated  bool
+	}{
+		{name: "plain", body: `{"code":"api_rate_limited"}`},
+		{name: "rate stop", body: `{"code":"api_rate_limited","reason_class":"rate","next_step":{"kind":"stop"}}`},
+		{name: "validated command wait", body: `{"code":"api_rate_limited","reason_class":"execution_order","next_step":{"kind":"wait_for_command","command":"` + job + `","status_path":"/api/events/commands/` + job + `/"}}`},
+		{name: "malformed JSON", body: `{"code":`},
+		{name: "truncated framing", body: `{"code":"api_rate_limited"}`, truncated: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ac, calls := mfaTestServer(t, func(n int) (int, string, string) {
@@ -1043,21 +1014,102 @@ func TestRunAPI_MFAWaitStopsOnIssuedStepAndKeepsRawResponse(t *testing.T) {
 				case 2:
 					return http.StatusTooManyRequests, "application/json", tc.body
 				default:
+					return http.StatusOK, "application/json", `{"ok":true}`
+				}
+			})
+			inner := ac.HTTPClient.Transport
+			ac.HTTPClient.Transport = apiRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+				resp, err := inner.RoundTrip(r)
+				if err == nil && resp.StatusCode == http.StatusTooManyRequests {
+					resp.Header.Set("Retry-After", "7")
+					if tc.truncated {
+						resp.Body = io.NopCloser(io.MultiReader(resp.Body, iotest.ErrReader(io.ErrUnexpectedEOF)))
+					}
+				}
+				return resp, err
+			})
+			var stdout, stderr bytes.Buffer
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				code, err := runAPITest(ac, options{Endpoint: "/x"}, &stdout, &stderr, strings.NewReader(""))
+				require.NoError(t, err)
+				assert.Zero(t, code)
+				assert.Equal(t, 8*time.Second, time.Since(start))
+			})
+			assert.Equal(t, int32(3), calls.Load())
+			assert.JSONEq(t, `{"ok":true}`, stdout.String())
+		})
+	}
+}
+
+func TestRunAPI_MFAWaitStopsOnIssuedStepAndPreservesResponseFields(t *testing.T) {
+	const job = "5f0c6c1e-8f4a-4d7e-9a51-2b7c1d3e4f60"
+	const step = `"next_step":{"kind":"wait_for_command","command":"` + job + `","status_path":"/api/events/commands/` + job + `/","fixture_number":1e400}`
+	for _, tc := range []struct{ name, body string }{
+		{"plan stop", `{"code":"workspace_plan_update_required","gate":"plan","reason_class":"plan","next_step":{"kind":"stop"}}`},
+		{"complete outcome", `{"code":"workspace_plan_update_required","reason_class":"execution_order",` + step + `}`},
+		{"wait step", `{"code":"workspace_plan_update_required",` + step + `}`},
+		{"invalid class", `{"code":"workspace_plan_update_required","reason_class":"Not an identifier",` + step + `}`},
+		{"wait step without a code", `{` + step + `}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ac, calls := mfaTestServer(t, func(n int) (int, string, string) {
+				switch n {
+				case 1:
+					return http.StatusForbidden, "application/json", `{"code":"auth_mfa_required"}`
+				case 2:
+					return http.StatusPaymentRequired, "application/json", tc.body
+				default:
 					t.Errorf("unexpected request after issued step, attempt %d", n)
 					return http.StatusInternalServerError, "application/json", `{}`
 				}
 			})
 			var stdout, stderr bytes.Buffer
-			synctest.Test(t, func(t *testing.T) {
-				code, err := runAPITest(ac, options{Endpoint: "/x", Method: http.MethodPost, MethodSet: true}, &stdout, &stderr, strings.NewReader(""))
-				require.EqualError(t, err, "HTTP 429")
-				assert.Equal(t, 1, code)
+			_, progress := testutil.CaptureOutput(t, func() {
+				synctest.Test(t, func(t *testing.T) {
+					code, err := runAPITest(ac, options{Endpoint: "/x", Method: http.MethodPost, MethodSet: true}, &stdout, &stderr, strings.NewReader(""))
+					require.EqualError(t, err, "HTTP 402")
+					assert.Equal(t, 1, code)
+				})
 			})
 			assert.Equal(t, int32(2), calls.Load())
-			assert.Equal(t, tc.body, stdout.String())
+			want, valid := utils.DecodeErrorObject([]byte(tc.body))
+			require.True(t, valid, "invalid fixture: %s", tc.body)
+			got, valid := utils.DecodeErrorObject(stdout.Bytes())
+			require.True(t, valid, "invalid response: %s", stdout.String())
+			assert.Equal(t, want, got)
+			assert.NotContains(t, progress, "MFA authentication completed")
 			assert.NotContains(t, stderr.String(), "exec logs")
 		})
 	}
+}
+
+func TestAPICommandReportsTheLastTruncatedThrottle(t *testing.T) {
+	ac, calls := mfaTestServer(t, func(n int) (int, string, string) {
+		if n == 1 {
+			return http.StatusForbidden, "application/json", `{"code":"auth_mfa_required"}`
+		}
+		return http.StatusTooManyRequests, "application/json", `{"code":"api_rate_limited"}`
+	})
+	inner := ac.HTTPClient.Transport
+	ac.HTTPClient.Transport = apiRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		resp, err := inner.RoundTrip(r)
+		if err == nil && resp.StatusCode == http.StatusTooManyRequests {
+			resp.Header.Set("Retry-After", "7")
+			resp.Body = io.NopCloser(io.MultiReader(resp.Body, iotest.ErrReader(io.ErrUnexpectedEOF)))
+		}
+		return resp, err
+	})
+	build := func(_ *utils.IOStreams) *cobra.Command {
+		return NewApiCmd(func() (*client.AlpaconClient, error) { return ac, nil })
+	}
+	synctest.Test(t, func(t *testing.T) {
+		stdout, stderr, code := cmdtest.RunJSON(build, "/x")
+		assert.Equal(t, 1, code)
+		assert.Empty(t, stdout)
+		assert.JSONEq(t, `{"ok":false,"exit_code":1,"error_code":"api_rate_limited","message":"unexpected EOF","context":{"operation":"api"},"http_status":429,"retry_after":7}`, stderr)
+	})
+	assert.Equal(t, int32(1+utils.MaxConsecutivePollFailures), calls.Load())
 }
 
 func TestAPICommandJSONReportsHTTPFailureAndPreservesTheBody(t *testing.T) {

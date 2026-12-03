@@ -721,16 +721,17 @@ func fetchFromURL(ac *client.AlpaconClient, url string, maxAttempts int) (*http.
 		if utils.IsRetryLaterStatus(resp.StatusCode) {
 			budget = min(budget, throttledMaxAttempts)
 		}
-		if utils.IsRefusalStatus(resp.StatusCode) {
-			refusal := fetchRefusal(ac, resp, body, count+1)
-			if refusal.outcome.HasStep() || count >= budget-1 {
-				return nil, refusal
-			}
-		}
 		if count >= budget-1 {
+			if utils.IsRefusalStatus(resp.StatusCode) {
+				return nil, fetchRefusal(ac, resp, body, count+1)
+			}
 			return nil, fmt.Errorf("download failed after %d attempts (last status: %d)", count+1, resp.StatusCode)
 		}
-		time.Sleep(backoffDelay(count, initialDownloadRetryDelay, maxDownloadRetryDelay))
+		delay := backoffDelay(count, initialDownloadRetryDelay, maxDownloadRetryDelay)
+		if retryAfter := utils.RetryAfterFromHeader(resp.Header); resp.StatusCode == http.StatusTooManyRequests && retryAfter > 0 {
+			delay = utils.NextPollBackoff(initialDownloadRetryDelay, 0, retryAfter)
+		}
+		time.Sleep(delay)
 	}
 	return resp, nil
 }
@@ -1150,6 +1151,10 @@ func (e fetchStatusError) ErrorFields() map[string]any { return e.fields }
 func (e fetchStatusError) ErrorGate() string           { gate, _ := e.fields["gate"].(string); return gate }
 func fetchRefusal(ac *client.AlpaconClient, resp *http.Response, body []byte, attempts int) fetchStatusError {
 	result := fetchStatusError{status: resp.StatusCode, attempts: attempts, hint: utils.ParseRefusalHint(body, resp.StatusCode)}
+	retryAfter := utils.RetryAfterFromHeader(resp.Header)
+	if resp.StatusCode == http.StatusTooManyRequests {
+		result.retryAfter = retryAfter
+	}
 	fields, ok := utils.DecodeErrorObject(body)
 	if !ok {
 		return result
@@ -1162,7 +1167,7 @@ func fetchRefusal(ac *client.AlpaconClient, resp *http.Response, body []byte, at
 	if utils.HasRefusalOutcome(result) {
 		result.code, _ = fields["code"].(string)
 		result.source, _ = fields["source"].(string)
-		result.retryAfter = utils.RetryAfterFromHeader(resp.Header)
+		result.retryAfter = retryAfter
 		delete(fields, "code")
 	} else if attempts != 0 || resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 		var refusal utils.ErrorResponse
@@ -1244,7 +1249,7 @@ func transferStepProbed(ac *client.AlpaconClient, serverID string, refusedAt tim
 	waits := 0
 	for {
 		err := step()
-		if utils.StructuredErrorCode(err) != utils.AuthMFARequired || utils.HasIssuedRefusalStep(err) {
+		if utils.HTTPStatusCode(err) == http.StatusTooManyRequests || utils.StructuredErrorCode(err) != utils.AuthMFARequired || utils.HasIssuedRefusalStep(err) {
 			return err
 		}
 		// A step still refused after this many waits of its own is not a lapse
