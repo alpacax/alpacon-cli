@@ -71,11 +71,16 @@ purpose; an agent should also pass --purpose on each exec, which skips the
 purpose demand.
 
 Without --wait or --wait-approval, create returns once the session exists and
-prints its ID, so a caller can report the ID before blocking; wait on that
-session later with 'alpacon event wait --type work_session --target SESSION_ID
---until activated,resumed --fail-fast', or check it with 'alpacon work-session
-describe SESSION_ID' when the token cannot subscribe to events. Running create
-again with --wait would file a second session.
+prints its ID, so a caller can report the ID before blocking. Wait on that
+session later with:
+
+  alpacon event wait --type work_session --target SESSION_ID --until activated,resumed --fail-fast
+
+or, when the token cannot subscribe to events, check it with:
+
+  alpacon work-session describe SESSION_ID
+
+Running create again with --wait would file a second session.
 
 --sudo pre-declares sudo command patterns, so a caller with no terminal (e.g. an
 AI agent running 'exec') can run matching sudo commands in the approved session
