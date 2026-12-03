@@ -47,7 +47,7 @@ The outcome is carried by the exit code, so a script never has to parse prose:
 
 On exit 0 or 6, one line is written to stdout, in the same shape 'alpacon
 event watch' uses: with --output json the server frame (or, from the
-current-state read, a frame marked "source": "catch_up") compacted to a
+current-state read, a frame with "catch_up" in payload.source) compacted to a
 single line, otherwise four fixed fields. On exit 4 with --output json, the
 pending_approval envelope goes to stdout. Everything else goes to stderr.
 
