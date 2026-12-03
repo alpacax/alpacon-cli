@@ -139,11 +139,8 @@ func (w *Waiter) Wait() ([]byte, Outcome, error) {
 		case <-w.Reconnected():
 			catchUp = w.startCatchUp()
 		case read := <-catchUp:
-			if read.err != nil {
-				return nil, OutcomeError, read.err
-			}
-			if outcome, decided := w.classify(read.subType); decided {
-				return w.synthesize(read.subType), outcome, nil
+			if frame, outcome, err, decided := w.takeCatchUp(read, &catchUp); decided {
+				return frame, outcome, err
 			}
 		case raw := <-w.Frames():
 			if outcome, decided := w.classify(subTypeOf(raw)); decided {
@@ -151,6 +148,24 @@ func (w *Waiter) Wait() ([]byte, Outcome, error) {
 			}
 		}
 	}
+}
+
+// takeCatchUp decides the wait on read unless a reconnect is already queued: select picks at
+// random when both are ready, and read predates the reconnect, so it starts a fresh catch-up.
+func (w *Waiter) takeCatchUp(read catchUpRead, catchUp *<-chan catchUpRead) ([]byte, Outcome, error, bool) {
+	select {
+	case <-w.Reconnected():
+		*catchUp = w.startCatchUp()
+		return nil, OutcomeError, nil, false
+	default:
+	}
+	if read.err != nil {
+		return nil, OutcomeError, read.err, true
+	}
+	if outcome, decided := w.classify(read.subType); decided {
+		return w.synthesize(read.subType), outcome, nil, true
+	}
+	return nil, OutcomeError, nil, false
 }
 
 func (w *Waiter) isStopped() bool {

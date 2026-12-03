@@ -302,6 +302,51 @@ func TestWaiter_ReplacedCatchUpCannotEndTheWaitWithAWrongTarget(t *testing.T) {
 	})
 }
 
+func TestWaiter_QueuedReconnectSupersedesACatchUpResultReadyAtTheSameTime(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		read catchUpRead
+	}{
+		{"wrong target", catchUpRead{err: ErrWrongTarget}},
+		{"deciding sub type", catchUpRead{subType: "rejected"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var reads atomic.Int32
+			w := NewWaiter(&client.AlpaconClient{}, "work_session", "ws-uuid", WaitOptions{
+				CatchUp: func(context.Context) (string, error) { reads.Add(1); return "approved", nil },
+				OK:      []string{"approved"},
+				Fail:    []string{"rejected"},
+			})
+			w.reconnected <- struct{}{} // queued beside the old read's result, as the wait loop's select can find them
+			var catchUp <-chan catchUpRead
+
+			_, _, err, decided := w.takeCatchUp(tt.read, &catchUp)
+
+			assert.False(t, decided, "a read made before the reconnect must not decide the wait")
+			require.NoError(t, err)
+			require.NotNil(t, catchUp)
+			assert.Equal(t, catchUpRead{subType: "approved"}, <-catchUp)
+			assert.Equal(t, int32(1), reads.Load())
+		})
+	}
+}
+
+func TestWaiter_CatchUpResultDecidesWhenNoReconnectIsQueued(t *testing.T) {
+	t.Parallel()
+	w := NewWaiter(&client.AlpaconClient{}, "work_session", "ws-uuid", WaitOptions{OK: []string{"approved"}})
+	var catchUp <-chan catchUpRead
+
+	_, outcome, err, decided := w.takeCatchUp(catchUpRead{err: ErrWrongTarget}, &catchUp)
+
+	assert.True(t, decided)
+	assert.Equal(t, OutcomeError, outcome)
+	require.ErrorIs(t, err, ErrWrongTarget)
+	assert.Nil(t, catchUp, "no fresh read without a reconnect")
+}
+
 func TestWaiter_WaitReturnsOnlyOnceACatchUpStillInFlightHasStopped(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
