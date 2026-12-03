@@ -1438,6 +1438,97 @@ func TestRunCommandStreaming_NormalFlow(t *testing.T) {
 	})
 }
 
+type submissionRecorder struct {
+	bytes.Buffer
+	ids           []string
+	outputAtStart []int
+}
+
+func (r *submissionRecorder) CommandSubmitted(commandID string) {
+	r.ids = append(r.ids, commandID)
+	r.outputAtStart = append(r.outputAtStart, r.Len())
+}
+
+func TestCommandStreamNamesTheSubmittedCommandBeforeItsOutput(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name          string
+		sessionStatus int
+		file          bool
+	}{
+		{name: "streaming"},
+		{name: "polling fallback", sessionStatus: http.StatusInternalServerError},
+		{name: "file lane", file: true},
+		{name: "file lane polling fallback", sessionStatus: http.StatusInternalServerError, file: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				ac := newStreamingServers(t, streamingServerConfig{
+					cmdID:         "550e8400-e29b-41d4-a716-446655440000",
+					serverID:      "srv-uuid",
+					wsChunks:      []ChunkEvent{{Seq: 0, Content: "hello\n"}},
+					runningPolls:  1,
+					terminal:      EventDetails{Status: "completed", Success: new(true), Result: "hello\n"},
+					sessionStatus: tc.sessionStatus,
+				})
+				out := &submissionRecorder{}
+
+				var err error
+				if tc.file {
+					err = RunFileCommandStreaming(ac, "srv", FileExecution{Path: "/opt/run.sh", Content: "echo hello\n"}, "", "", "", "", out)
+				} else {
+					err = runCommandStreamingWithWriter(ac, "srv", "echo hello", "", "", nil, "", "", out)
+				}
+
+				require.NoError(t, err)
+				assert.Equal(t, []string{"550e8400-e29b-41d4-a716-446655440000"}, out.ids)
+				assert.Equal(t, []int{0}, out.outputAtStart)
+				assert.Equal(t, "hello\n", out.String())
+			})
+		})
+	}
+}
+
+func TestCommandStreamNamesNoCommandForARefusedSubmission(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name          string
+		sessionStatus int
+	}{
+		{name: "streaming"},
+		{name: "polling fallback", sessionStatus: http.StatusInternalServerError},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				ac := newStreamingServers(t, streamingServerConfig{
+					cmdID:          "550e8400-e29b-41d4-a716-446655440000",
+					serverID:       "srv-uuid",
+					runningPolls:   1,
+					terminal:       EventDetails{Status: "completed", Success: new(true)},
+					submitRefusals: 1,
+					sessionStatus:  tc.sessionStatus,
+				})
+				stream := NewCommandStream(ac)
+				defer stream.Close()
+				out := &submissionRecorder{}
+
+				refused := stream.RunCommand("srv", "uptime", "", "", nil, "", "", out)
+				idsAfterRefusal := slices.Clone(out.ids)
+				accepted := stream.RunCommand("srv", "uptime", "", "", nil, "", "", out)
+
+				require.Error(t, refused)
+				assert.Empty(t, idsAfterRefusal)
+				require.NoError(t, accepted)
+				assert.Equal(t, []string{"550e8400-e29b-41d4-a716-446655440000"}, out.ids)
+			})
+		})
+	}
+}
+
 // startStream connects a listener the way the streaming entry points do and runs
 // streamSubscribed on it, so a test can drive the stream past the submission.
 func startStream(t *testing.T, ac *client.AlpaconClient, cmdID, serverID string, out io.Writer, waitApproval bool) <-chan error {
@@ -3996,7 +4087,7 @@ func rejectionOf(cause, gate types.SentString) CommandRejection {
 func TestEventAttributesTableKeepsItsColumns(t *testing.T) {
 	out := testutil.CaptureStdout(t, func() {
 		assert.NoError(t, utils.PrintTable([]EventAttributes{{
-			Server: "prod", Shell: "bash", Command: "uptime", Result: utils.Truncate("ok", 70), Status: "null", StatusCell: "rejected: risk_denied, gate risk",
+			ID: "550e8400-e29b-41d4-a716-446655440000", Server: "prod", Shell: "bash", Command: "uptime", Result: utils.Truncate("ok", 70), Status: "null", StatusCell: "rejected: risk_denied, gate risk",
 			Operator: "alice", RequestedAt: utils.NewTimestamp(time.Time{}, "now"),
 			CommandRejection: CommandRejection{
 				RejectionCause: types.SentString{Value: "risk_denied", Sent: true},
@@ -4006,7 +4097,8 @@ func TestEventAttributesTableKeepsItsColumns(t *testing.T) {
 	})
 
 	header, _, _ := strings.Cut(out, "\n")
-	assert.Equal(t, []string{"SERVER", "SHELL", "COMMAND", "RESULT", "STATUS", "OPERATOR", "REQUESTED", "AT"}, strings.Fields(header))
+	assert.Equal(t, []string{"ID", "SERVER", "SHELL", "COMMAND", "RESULT", "STATUS", "OPERATOR", "REQUESTED", "AT"}, strings.Fields(header))
+	assert.Contains(t, out, "550e8400-e29b-41d4-a716-446655440000")
 	assert.Contains(t, out, "rejected: risk_denied, gate risk")
 	assert.NotContains(t, out, "null")
 	assert.NotContains(t, out, "REJECTION")

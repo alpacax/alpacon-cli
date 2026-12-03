@@ -197,7 +197,7 @@ type AwaitingPurposeError struct {
 }
 
 type EventAttributes struct {
-	ID                    string              `json:"id" table:"-"`
+	ID                    string              `json:"id"`
 	Server                string              `json:"server"`
 	Shell                 string              `json:"shell"`
 	Command               string              `json:"command"`

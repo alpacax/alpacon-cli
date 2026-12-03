@@ -15,8 +15,12 @@ import (
 func newLogsCommand(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
 	return &cobra.Command{
 		Use:   "logs JOB_ID",
-		Short: "Fetch the result of a detached command",
-		Long: `Fetch the result of a command submitted with --detach.
+		Short: "Fetch the result of a submitted command",
+		Long: `Fetch the result of a submitted command. JOB_ID is the ID that 'alpacon exec'
+prints on stderr as "Command ID: <id>" in either output format. --detach prints it
+on stdout instead, as "Job submitted: <id>" or as the job_id field, a
+purpose_required object carries it as command_id, and 'alpacon exec ls' lists
+every command's ID.
 
 If the command is still running, prints the current status and exits.
 Run the command again later to check for completion.

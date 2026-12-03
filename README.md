@@ -323,6 +323,8 @@ $ alpacon exec --env="PGPASSWORD" <server> -- psql -h localhost -U app -c 'SELEC
 
 Flags go before the server name; everything after is the remote command.
 
+Once the server accepts a command, `exec` and Websh command mode print its ID to stderr as `Command ID: <id>` before that command's output, under `--output json` as well, so stdout carries only the remote command's output and `alpacon exec <server> cat file > out` stays byte for byte. A command run again after a sudo approval or an MFA step-up is a new command and gets its own line. In table mode each line comes right before its command's output; under `--output json` the output is written when the run ends, after every line, so stdout can hold the earlier attempt's output as well as the re-run's, and the last line names the last command submitted. Use the ID with `alpacon exec logs`, the API, or the console; `alpacon exec ls` shows it in its `ID` column. `--detach` prints the ID on stdout instead: `Job submitted: <id>`, or an object whose `job_id` field holds it under `--output json`. Under `--output json` a command held for approval or for its purpose without `--detach` prints its status object on stdout in place of output (see [Exit codes](#exit-codes)), so a redirect there can hold that object rather than the remote file; a `purpose_required` object names the command in `command_id`.
+
 Never put a secret on the command line: the server refuses the recognizable forms before the command runs. Pass it with `--env="KEY"` as shown above. The same applies to `alpacon websh` when it runs a command. See [When a command is denied](#when-a-command-is-denied) for the exact forms the server rejects and the machine-readable refusal.
 
 #### Verified file execution
@@ -684,6 +686,8 @@ Stdout carries data. Warnings and messages go to stderr, as does help when the e
 Set `ALPACON_OUTPUT=json` on a CI step to choose JSON for its CLI calls. Detected agents using JSON get no color, spinners, progress, or local prompts. Missing interactive inputs produce exit `2` with the flag or argument to supply. Use `--output table` or `ALPACON_OUTPUT=table` to restore the human interface.
 
 A person must run `authority create`, `group create`, `user create`, and the editor-based `update` commands for authorities, groups, notes, servers, users, webhooks, and workspace access control, authentication, and preferences. This also applies to Command ACL operations when browser authorization is needed, and to CSR creation when the endpoint requires confirmation for plain HTTP. Browser login needs a person. Agents can use `login --token` or, on a workspace that supports password login, supply both `--username` and `--password`. An agent can supply `--editor` or set `ALPACON_EDITOR` for `edit` and `--force` when an oversized file would need confirmation.
+
+`exec` and Websh command mode write `Command ID: <id>` to stderr once the server accepts a command, in either format, so a person and an agent both get the ID that `alpacon exec logs` takes while stdout keeps only the remote command's output. `--detach` reports the ID on stdout instead, and a `purpose_required` object carries it as `command_id`.
 
 In agent mode, a standalone `tunnel` or `kube proxy` writes a single JSON readiness line to stderr with `status` set to `ready`, `local_address` containing the bound host and port, and `remote_address` containing the destination. For `tunnel --local 0`, use the port in `local_address`.
 
