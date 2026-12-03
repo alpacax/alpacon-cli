@@ -28,8 +28,12 @@ var waitAdapters = map[eventapi.EventType]waitAdapter{
 		ok:      []string{"approved", workSessionActivatedEvent},
 		fail:    wsapi.EndedStatuses(),
 		catchUp: workSessionCatchUp,
-		// An approved session that starts reads back as active, never as approved again.
-		supersededBy: map[string]string{"approved": workSessionActivatedEvent},
+		// A pause is listed as resumed, the frame that ends a wait on a paused session.
+		after: map[string][]string{
+			"approved":                append([]string{workSessionActivatedEvent}, wsapi.EndedStatuses()...),
+			workSessionActivatedEvent: append([]string{"resumed"}, wsapi.EndedStatuses()...),
+		},
+		readAs: map[string]string{"resumed": workSessionActivatedEvent},
 	},
 }
 
@@ -39,8 +43,11 @@ type waitAdapter struct {
 	ok      []string
 	fail    []string
 	catchUp func(ac *client.AlpaconClient, targetID string) eventapi.CatchUpFunc
-	// supersededBy maps a sub type to the one the current state reads as once it moves on.
-	supersededBy map[string]string
+	// after lists the sub types the state can move on to from a success sub type; each must
+	// still end the wait, or a catch-up read made after the move hides the event asked for.
+	after map[string][]string
+	// readAs maps a transition sub type to the one current state shows once it has happened.
+	readAs map[string]string
 }
 
 // workSessionStatusSubType translates a REST status into the event channel's vocabulary
@@ -125,10 +132,19 @@ func catchUpRecovers(eventType eventapi.EventType, opts eventapi.WaitOptions) bo
 	if !registered || opts.CatchUp == nil {
 		return false
 	}
+	decides := func(subType string) bool {
+		return slices.Contains(opts.OK, subType) || slices.Contains(opts.Fail, subType)
+	}
 	return !slices.ContainsFunc(opts.OK, func(subType string) bool {
-		if next, moves := adapter.supersededBy[subType]; moves && !slices.Contains(opts.OK, next) {
+		if shown, transition := adapter.readAs[subType]; transition {
+			if !slices.Contains(opts.OK, shown) {
+				return true
+			}
+			subType = shown
+		}
+		if !slices.Contains(adapter.ok, subType) && !slices.Contains(adapter.fail, subType) {
 			return true
 		}
-		return !slices.Contains(adapter.ok, subType) && !slices.Contains(adapter.fail, subType)
+		return slices.ContainsFunc(adapter.after[subType], func(next string) bool { return !decides(next) })
 	})
 }

@@ -237,7 +237,7 @@ func TestRunWait_TimeoutNamesRunningTheWaitAgain(t *testing.T) {
 	}
 
 	_, stderr, code := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command { return newWaitCommand(newClient, ios) },
-		"--type", "work_session", "--target", sessionID, "--timeout", "1s")
+		"--type", "work_session", "--target", sessionID, "--until", "activated,resumed", "--fail-fast", "--timeout", "1s")
 
 	assert.Equal(t, utils.ExitCodePendingApproval, code)
 	assert.Contains(t, stderr, "  run the same command again to keep waiting, or raise --timeout\n")

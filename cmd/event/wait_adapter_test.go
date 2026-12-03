@@ -126,22 +126,24 @@ func TestResolveWaitOptions_FailFastNeedsABuiltInFailureSet(t *testing.T) {
 func TestCatchUpRecovers_OnlySubTypesTheCurrentStateCanShow(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
-		name   string
-		target string
-		until  []string
-		want   bool
+		name     string
+		target   string
+		until    []string
+		failFast bool
+		want     bool
 	}{
-		{"activated is read back from active", "ws-uuid", []string{"activated"}, true},
-		{"a failure status is read back as itself", "ws-uuid", []string{"completed"}, true},
-		{"resumed is a transition the current state cannot show", "ws-uuid", []string{"activated", "resumed"}, false},
-		{"approved alone is lost once the session starts", "ws-uuid", []string{"approved"}, false},
-		{"approved beside activated is read back as activated", "ws-uuid", []string{"approved", "activated"}, true},
-		{"no target leaves nothing to read", "", []string{"activated"}, false},
+		{"create's suggested wait reads every state it can move to", "ws-uuid", []string{"activated", "resumed"}, true, true},
+		{"a failure status is read back as itself", "ws-uuid", []string{"completed"}, false, true},
+		{"activated alone is hidden by a pause after activation", "ws-uuid", []string{"activated"}, true, false},
+		{"activated without fail-fast is hidden by a session that ends", "ws-uuid", []string{"activated", "resumed"}, false, false},
+		{"resumed alone is read back as activated", "ws-uuid", []string{"resumed"}, true, false},
+		{"approved alone is lost once the session starts", "ws-uuid", []string{"approved"}, true, false},
+		{"no target leaves nothing to read", "", []string{"activated", "resumed"}, true, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			opts, err := resolveWaitOptions("work_session", tt.until, false, time.Minute)
+			opts, err := resolveWaitOptions("work_session", tt.until, tt.failFast, time.Minute)
 			require.NoError(t, err)
 			opts = attachCatchUp(nil, "work_session", tt.target, opts)
 
