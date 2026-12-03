@@ -222,7 +222,6 @@ func (w *Waiter) startCatchUp() <-chan catchUpRead {
 	return result
 }
 
-// catchUpRead is one catch-up's answer: a sub type, or an error that ends the wait.
 type catchUpRead struct {
 	subType string
 	err     error
