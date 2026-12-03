@@ -187,20 +187,21 @@ func installSubmittingStream(t *testing.T, runs ...submittedRun) {
 }
 
 // Serial: these swap the newCommandStream and selectWorkSession seams.
-func TestExecNamesTheSubmittedCommandOnStderrUnlessJSON(t *testing.T) {
+func TestExecNamesTheSubmittedCommandOnStderrInEitherFormat(t *testing.T) {
 	failed := &event.RemoteCommandError{ReportedExitCode: new(3)}
 	tests := []struct {
-		name       string
-		format     string
-		file       bool
-		runErr     error
-		wantErrOut string
-		wantCode   int
+		name     string
+		format   string
+		file     bool
+		runErr   error
+		wantCode int
 	}{
-		{name: "table", format: utils.OutputFormatTable, wantErrOut: "Command ID: " + submittedCommandID + "\n"},
-		{name: "table file lane", format: utils.OutputFormatTable, file: true, wantErrOut: "Command ID: " + submittedCommandID + "\n"},
-		{name: "table failed command", format: utils.OutputFormatTable, runErr: failed, wantErrOut: "Command ID: " + submittedCommandID + "\n", wantCode: 3},
+		{name: "table", format: utils.OutputFormatTable},
+		{name: "table file lane", format: utils.OutputFormatTable, file: true},
+		{name: "table failed command", format: utils.OutputFormatTable, runErr: failed, wantCode: 3},
 		{name: "json", format: utils.OutputFormatJSON},
+		{name: "json file lane", format: utils.OutputFormatJSON, file: true},
+		{name: "json failed command", format: utils.OutputFormatJSON, runErr: failed, wantCode: 3},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -223,7 +224,7 @@ func TestExecNamesTheSubmittedCommandOnStderrUnlessJSON(t *testing.T) {
 			err := RemoteExec(ios, testClientFactory("https://workspace.example"), stdout, stderr, parsed)
 
 			assert.Equal(t, "prod-web-1\n", stdout.String())
-			assert.Equal(t, tt.wantErrOut, stderr.String())
+			assert.Equal(t, "Command ID: "+submittedCommandID+"\n", stderr.String())
 			if tt.wantCode == 0 {
 				require.NoError(t, err)
 				return
