@@ -1,7 +1,6 @@
 package utils
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"iter"
@@ -456,48 +455,14 @@ func RetryAfterFromHeader(header http.Header) time.Duration {
 	return time.Duration(seconds) * time.Second
 }
 
-// StructuredErrorCode returns the code a typed error in err's chain carries, or
-// "" if none does. Unlike ParseErrorResponse it never reads a code out of
-// message text, so a code that only appears inside a message, such as an
-// agent's transfer report, does not count.
 func StructuredErrorCode(err error) string {
 	code, _ := typedCode(err, func(code, _ string) bool { return code != "" })
 	return code
 }
 
-// ParseErrorResponse prefers a typed code anywhere in the chain over text: a wrapper's
-// message can quote server-supplied text, such as a rejected ID, that reads as a code.
+// ParseErrorResponse returns a typed error's code and source, never text a server message could forge.
 func ParseErrorResponse(err error) (string, string) {
-	if code, source := typedCode(err, func(code, source string) bool { return code != "" || source != "" }); code != "" || source != "" {
-		return code, source
-	}
-
-	for e := range codeChain(err) {
-		errStr := e.Error()
-
-		start := strings.Index(errStr, "{")
-		if start != -1 {
-			var errorResp ErrorResponse
-			if jsonErr := json.Unmarshal([]byte(errStr[start:]), &errorResp); jsonErr == nil && (errorResp.Code != "" || errorResp.Source != "") {
-				return errorResp.Code, errorResp.Source
-			}
-		}
-
-		var iterCode, iterSource string
-		for part := range strings.SplitSeq(errStr, "; ") {
-			part = strings.TrimSpace(part)
-			if after, ok := strings.CutPrefix(part, "code: "); ok {
-				iterCode = after
-			} else if after, ok := strings.CutPrefix(part, "source: "); ok {
-				iterSource = after
-			}
-		}
-		if iterCode != "" {
-			return iterCode, iterSource
-		}
-	}
-
-	return "", ""
+	return typedCode(err, func(code, source string) bool { return code != "" || source != "" })
 }
 
 func typedCode(err error, accept func(code, source string) bool) (string, string) {
@@ -573,11 +538,6 @@ func InteractiveOnly(err error, action string) error {
 	return err
 }
 
-// ParseErrorGateAndMissing returns the "gate" and "missing" fields a coded
-// 402/403/405/429 carried, or ("", nil) if err carries none. Unlike
-// ParseErrorResponse this has no textual fallback: every producer of these
-// fields is a *apiError in client/client.go, which always implements
-// gateGuidanceError, so there is no legacy string form to recover one from.
 func ParseErrorGateAndMissing(err error) (string, []string) {
 	for e := err; e != nil; e = errors.Unwrap(e) {
 		if gg, ok := e.(gateGuidanceError); ok {

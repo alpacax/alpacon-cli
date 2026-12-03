@@ -3,7 +3,6 @@ package iam
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -215,20 +214,22 @@ func TestRoleFlagKeepsOneMeaning(t *testing.T) {
 func TestLooksLikePermission(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
+		name string
 		arg  string
 		want bool
 	}{
-		{"server:update", true},
-		{"server:*", true},
-		{"*:read", true},
-		{"*", true},
-		{"john", false},
-		{"server-update", false},
-		{"john_doe", false},
+		{"explicit resource and action", "server:update", true},
+		{"wildcard action", "server:*", true},
+		{"wildcard resource", "*:read", true},
+		{"standalone wildcard", "*", true},
+		{"plain name", "john", false},
+		{"hyphenated name", "server-update", false},
+		{"underscored name", "john_doe", false},
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.arg, func(t *testing.T) {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			assert.Equal(t, tt.want, looksLikePermission(tt.arg))
 		})
 	}
@@ -354,9 +355,7 @@ func TestDescribeRBACError_CodelessForbidden(t *testing.T) {
 func TestDescribeRBACError_CodedRefusalIgnoresTheGate(t *testing.T) {
 	t.Parallel()
 	ac := &client.AlpaconClient{Token: "alpat-token"}
-	// ParseErrorResponse reads "code: X" only when the prefix starts its own "; " segment,
-	// which a status-prefixed message never does—hence the JSON envelope.
-	coded := fmt.Errorf("request failed with status 400: {\"code\": %q}", codeSuperuserLastRemoval)
+	coded := codedForbiddenError{code: codeSuperuserLastRemoval}
 
 	for _, gate := range []rbacGate{gateRoleRead, gateRoleWrite, gateAuditRead, gateUserRead, gatePermissionIntrospect} {
 		got := describeRBACError(ac, gate, coded)
@@ -482,25 +481,22 @@ func TestDescribeRBACError_DefersToTheServerHint(t *testing.T) {
 	assert.Contains(t, got.Error(), "requires the superuser role")
 }
 
-// A coded 403 never reaches the codeless branch, so it needs a case of its own.
 func TestDescribeRBACError_MapsPermissionDenied(t *testing.T) {
 	t.Parallel()
 	ac := &client.AlpaconClient{}
 	ac.SetAccessToken("bearer-token")
-	coded := fmt.Errorf("request failed with status 403: {\"code\": %q}", codePermissionDenied)
+	coded := codedForbiddenError{code: codePermissionDenied}
 
 	got := describeRBACError(ac, gateRoleRead, coded)
 	require.Error(t, got)
 	assert.Contains(t, got.Error(), "not an account you may read")
 }
 
-// describeRBACError is reachable from the role-write gate too, where codePermissionDenied's read
-// wording would misdescribe a write refusal as a visibility problem.
 func TestDescribeRBACError_MapsPermissionDeniedForWrite(t *testing.T) {
 	t.Parallel()
 	ac := &client.AlpaconClient{}
 	ac.SetAccessToken("bearer-token")
-	coded := fmt.Errorf("request failed with status 403: {\"code\": %q}", codePermissionDenied)
+	coded := codedForbiddenError{code: codePermissionDenied}
 
 	got := describeRBACError(ac, gateRoleWrite, coded)
 	require.Error(t, got)
@@ -598,9 +594,7 @@ func TestDescribeRBACError_KeepsTheCauseInTheChain(t *testing.T) {
 	assert.NotContains(t, got.Error(), "forbidden", "the raw refusal must not pad the operator's line")
 	assert.Equal(t, http.StatusForbidden, utils.HTTPStatusCode(got))
 
-	// Nothing consumes the code downstream today—HandleCommonErrors and IsDuplicateBinding
-	// both see the raw error and the rewrite runs after them—so this pins a forward contract.
-	coded := fmt.Errorf("request failed with status 400: {\"code\": %q}", codeSuperuserLastRemoval)
+	coded := codedForbiddenError{code: codeSuperuserLastRemoval}
 	code, _ := utils.ParseErrorResponse(describeRBACError(ac, gateRoleWrite, coded))
 	assert.Equal(t, codeSuperuserLastRemoval, code)
 }

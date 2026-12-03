@@ -424,9 +424,8 @@ func TestLoadFileExecution(t *testing.T) {
 	})
 }
 
-// coded builds the error a coded server refusal reaches the exec command as.
 func coded(code string) error {
-	return errors.New("code: " + code + "; source: command")
+	return hintedRefusal{code: code}
 }
 
 // TestFileExecRefusal covers the code-to-guidance table: each server code is

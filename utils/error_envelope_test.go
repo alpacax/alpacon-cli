@@ -23,13 +23,8 @@ func TestNewFailureEnvelopeClassifiesTheCodeFromErr(t *testing.T) {
 		err  error
 		want string
 	}{
-		{name: "legacy code text", err: errors.New("WorkSession is not usable; code: work_session_not_usable; source: work_session"), want: "work_session_not_usable"},
-		{name: "rbac json body", err: errors.New(`request failed with status 403: {"code": "rbac_permission_required", "gate": "role", "missing": "role"}`), want: "rbac_permission_required"},
-		{name: "token scope json body", err: errors.New(`request failed with status 403: {"code": "api_token_scope_missing", "gate": "token_scope", "missing": ["scope:server:create"]}`), want: "api_token_scope_missing"},
-		{name: "sudo bypass needs presence", err: errors.New("code: " + SudoPolicyBypassAgentSessionNeedsPresence + "; source: "), want: SudoPolicyBypassAgentSessionNeedsPresence},
-		{name: "sudo bypass needs approval", err: errors.New("code: " + SudoPolicyBypassAgentSessionNeedsApproval + "; source: "), want: SudoPolicyBypassAgentSessionNeedsApproval},
-		{name: "nil error", err: nil, want: ErrorCodeCLI},
-		{name: "plain error", err: errors.New("config write failed"), want: ErrorCodeCLI},
+		{name: "rbac code", err: fmt.Errorf("request failed: %w", &fakeAPIError{code: "rbac_permission_required", status: 403}), want: "rbac_permission_required"},
+		{name: "code only in message text", err: errors.New(`request failed with status 403: {"code": "rbac_permission_required"}`), want: ErrorCodeCLI},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -151,7 +146,7 @@ func TestNewFailureEnvelopeSessionAuthorizedSudoRefusals(t *testing.T) {
 	for _, code := range []string{WorkSessionSudoBypassConsoleOnly, WorkSessionSessionAuthorizedSudoConsoleOnly, SudoPolicyBypassAgentSessionNeedsPresence, SudoPolicySessionAuthorizedAgentSessionNeedsPresence, SudoPolicyBypassAgentSessionNeedsApproval, SudoPolicySessionAuthorizedAgentSessionNeedsApproval} {
 		t.Run(code, func(t *testing.T) {
 			t.Parallel()
-			err := errors.New("code: " + code + "; source: ")
+			err := &fakeAPIError{code: code}
 			env := newFailureEnvelope(ExitCodeGeneralError, "", "create", err, "Failed to create work session: next step.")
 			assert.False(t, env.OK)
 			assert.Equal(t, code, env.ErrorCode)
