@@ -718,7 +718,6 @@ func eventWaitAction(id string) utils.NextAction {
 	}
 }
 
-// useHint names 'alpacon work-session use' for id, as a command when ShellWord can render id.
 func useHint(id string) string {
 	if quoted, ok := ShellWord(id); ok {
 		return "Run 'alpacon work-session use " + quoted + "'"
@@ -726,7 +725,6 @@ func useHint(id string) string {
 	return "Run alpacon work-session use with this session's ID"
 }
 
-// kubeLoginHint names 'alpacon kube login' for clusterName, as a command when ShellWord can render it.
 func kubeLoginHint(clusterName string) string {
 	if quoted, ok := ShellWord(clusterName); ok {
 		return "pass its ID to 'alpacon kube login " + quoted + " --work-session SESSION_ID'"
