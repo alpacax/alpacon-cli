@@ -5,6 +5,7 @@ import (
 	"time"
 
 	eventapi "github.com/alpacax/alpacon-cli/api/event"
+	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -150,6 +151,28 @@ func TestCatchUpRecovers_OnlySubTypesTheCurrentStateCanShow(t *testing.T) {
 			got := catchUpRecovers("work_session", opts)
 
 			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestOpenWaitActionsAdvisesOnTheLastStateOnlyForATarget(t *testing.T) {
+	t.Parallel()
+	again := waitAgainAction(true)
+	resume := waitAdapters["work_session"].advice["paused"]
+	tests := []struct {
+		name     string
+		target   string
+		lastSeen string
+		want     []utils.NextAction
+	}{
+		{"paused target", "550e8400-e29b-41d4-a716-446655440000", "paused", []utils.NextAction{resume, again}},
+		{"paused with no target", "", "paused", []utils.NextAction{again}},
+		{"pending target", "550e8400-e29b-41d4-a716-446655440000", "pending", []utils.NextAction{again}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, openWaitActions("work_session", tt.target, tt.lastSeen, true))
 		})
 	}
 }

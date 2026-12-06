@@ -583,7 +583,7 @@ func TestWaiter_ARefusalAfterTransientFailuresReplacesTheNoticeNotYetTaken(t *te
 func TestWaiter_UndecidedEndForgetsAReadFromBeforeAQueuedReconnect(t *testing.T) {
 	t.Parallel()
 	w := NewWaiter(&client.AlpaconClient{}, "work_session", "ws-uuid", WaitOptions{})
-	w.caughtUp = true
+	w.caughtUp, w.lastSubType = true, "paused"
 	w.reconnected <- struct{}{} // ready beside the timer, as the wait loop's select can find them
 
 	_, outcome, err := w.undecided(OutcomeTimeout)
@@ -591,6 +591,31 @@ func TestWaiter_UndecidedEndForgetsAReadFromBeforeAQueuedReconnect(t *testing.T)
 	require.NoError(t, err)
 	assert.Equal(t, OutcomeTimeout, outcome)
 	assert.False(t, w.CaughtUp())
+	assert.Empty(t, w.LastSubType())
+}
+
+func TestWaiter_ReadOvertakenByAFrameDoesNotBecomeTheLastState(t *testing.T) {
+	t.Parallel()
+	w := NewWaiter(&client.AlpaconClient{}, "work_session", "ws-uuid", WaitOptions{OK: []string{"completed"}})
+	w.lastSubType, w.framed = "resumed", true // the frame landed while the read was in flight
+	var catchUp <-chan catchUpRead
+
+	_, _, err, decided := w.takeCatchUp(catchUpRead{subType: "paused"}, &catchUp)
+
+	require.NoError(t, err)
+	assert.False(t, decided)
+	assert.Equal(t, "resumed", w.LastSubType())
+}
+
+func TestWaiter_ReconnectForgetsTheStateSeenBefore(t *testing.T) {
+	t.Parallel()
+	w := NewWaiter(&client.AlpaconClient{}, "work_session", "ws-uuid", WaitOptions{})
+	w.lastSubType, w.framed = "paused", true
+
+	w.startCatchUp()
+
+	assert.Empty(t, w.LastSubType())
+	assert.False(t, w.framed)
 }
 
 func TestWaiter_StopDuringACatchUpBackoffReturnsAtOnce(t *testing.T) {
@@ -656,4 +681,43 @@ func TestWaiter_ReconnectEndsThePreviousCatchUpsRetries(t *testing.T) {
 		second := slices.Index(order, 1)
 		assert.NotContains(t, order[second:], 0, "the first catch-up kept retrying after the reconnect: %v", order)
 	})
+}
+
+func TestWaiter_LastSubTypeIsTheLatestStateSeen(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name  string
+		frame string
+		read  string
+		want  string
+	}{
+		{"from a read", "", "paused", "paused"},
+		{"a frame after the read", `{"event_type":"work_session","payload":{"sub_type":"paused"}}`, "pending", "paused"},
+		{"nothing seen", "", "", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				ts, _, _ := newWatcherTestServer(t, alwaysCreated, alwaysUpgrade, alwaysCreated, func(conn *websocket.Conn, n int32) {
+					if tt.frame != "" {
+						time.Sleep(time.Second) // after the read has landed
+						_ = conn.WriteMessage(websocket.TextMessage, []byte(tt.frame))
+					}
+					holdOpen(conn, n)
+				})
+				w := newTestWaiter(t, ts, WaitOptions{
+					CatchUp: func(context.Context) (string, error) { return tt.read, nil },
+					OK:      []string{"approved"},
+					Timeout: time.Minute,
+				})
+
+				_, outcome, err := w.Wait()
+
+				require.NoError(t, err)
+				assert.Equal(t, OutcomeTimeout, outcome)
+				assert.Equal(t, tt.want, w.LastSubType())
+			})
+		})
+	}
 }

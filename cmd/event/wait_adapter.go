@@ -10,6 +10,7 @@ import (
 	eventapi "github.com/alpacax/alpacon-cli/api/event"
 	wsapi "github.com/alpacax/alpacon-cli/api/worksession"
 	"github.com/alpacax/alpacon-cli/client"
+	"github.com/alpacax/alpacon-cli/utils"
 )
 
 const (
@@ -34,6 +35,9 @@ var waitAdapters = map[eventapi.EventType]waitAdapter{
 			workSessionActivatedEvent: append([]string{"resumed"}, wsapi.EndedStatuses()...),
 		},
 		readAs: map[string]string{"resumed": workSessionActivatedEvent},
+		advice: map[string]utils.NextAction{
+			"paused": {Description: "the session was paused when last seen: an authorized person must use Resume on it in the Alpacon web console before it can be used"},
+		},
 	},
 }
 
@@ -48,6 +52,17 @@ type waitAdapter struct {
 	after map[string][]string
 	// readAs maps a transition sub type to the one current state shows once it has happened.
 	readAs map[string]string
+	advice map[string]utils.NextAction
+}
+
+// openWaitActions advises on the target's last state only with a target, since without one the
+// sub type may be any resource's.
+func openWaitActions(eventType eventapi.EventType, targetID, lastSubType string, recovered bool) []utils.NextAction {
+	again := waitAgainAction(recovered)
+	if advice, ok := waitAdapters[eventType].advice[lastSubType]; ok && targetID != "" {
+		return []utils.NextAction{advice, again}
+	}
+	return []utils.NextAction{again}
 }
 
 // workSessionStatusSubType translates a REST status into the event channel's vocabulary

@@ -134,3 +134,30 @@ func TestPrintPendingApprovalAwaiting_LeadsWithTheWaitAndDropsTheRerunAdvice(t *
 		})
 	}
 }
+
+func TestPrintPendingOutcomeCarriesOnlyTheCallersActions(t *testing.T) {
+	t.Parallel()
+	action := NextAction{Description: "run the same command again to keep waiting, or raise --timeout"}
+	t.Run("json", func(t *testing.T) {
+		t.Parallel()
+		ios, out, errOut := TestIOStreams()
+		format := OutputFormatJSON
+		ios.format = &format
+
+		ios.PrintPendingOutcome("Timed out.", action)
+
+		assert.Empty(t, errOut.String())
+		assert.JSONEq(t, `{"ok":false,"status":"pending_approval","exit_code":4,"message":"Timed out.","context":{},"next_actions":[{"description":"run the same command again to keep waiting, or raise --timeout"}]}`, out.String())
+	})
+	t.Run("table", func(t *testing.T) {
+		t.Parallel()
+		ios, out, errOut := TestIOStreams()
+
+		ios.PrintPendingOutcome("Timed out.", action)
+
+		assert.Empty(t, out.String())
+		assert.Contains(t, errOut.String(), "Timed out.")
+		assert.Contains(t, errOut.String(), "  run the same command again to keep waiting, or raise --timeout\n")
+		assert.NotContains(t, errOut.String(), "Alpacon console")
+	})
+}

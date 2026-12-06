@@ -165,16 +165,13 @@ func runWait(ios *utils.IOStreams, cmd *cobra.Command, newClient func() (*client
 		return utils.NewEnvelopeExitError(opWait, err, "%s.", strip(err.Error()))
 	}
 
-	switch outcome {
-	case eventapi.OutcomeTimeout:
-		ios.PrintPendingApprovalAwaiting(
-			fmt.Sprintf("Timed out after %s with no matching %s event. The outcome is still open.", timeout, displayType),
-			"", waitAgainAction(waiter.CaughtUp() && catchUpRecovers(eventapi.EventType(eventType), opts)), utils.NextAction{})
-		return utils.NewSilentExitError(utils.ExitCodePendingApproval)
-	case eventapi.OutcomeCanceled:
-		ios.PrintPendingApprovalAwaiting(
-			fmt.Sprintf("Interrupted before a matching %s event arrived. The outcome is still open.", displayType),
-			"", waitAgainAction(waiter.CaughtUp() && catchUpRecovers(eventapi.EventType(eventType), opts)), utils.NextAction{})
+	if outcome == eventapi.OutcomeTimeout || outcome == eventapi.OutcomeCanceled {
+		message := fmt.Sprintf("Timed out after %s with no matching %s event. The outcome is still open.", timeout, displayType)
+		if outcome == eventapi.OutcomeCanceled {
+			message = fmt.Sprintf("Interrupted before a matching %s event arrived. The outcome is still open.", displayType)
+		}
+		recovered := waiter.CaughtUp() && catchUpRecovers(eventapi.EventType(eventType), opts)
+		ios.PrintPendingOutcome(message, openWaitActions(eventapi.EventType(eventType), target, waiter.LastSubType(), recovered)...)
 		return utils.NewSilentExitError(utils.ExitCodePendingApproval)
 	}
 

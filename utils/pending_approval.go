@@ -85,7 +85,16 @@ func (s *IOStreams) printPendingApproval(message, requestID string, cause error,
 			break
 		}
 	}
-	actions := pendingApprovalNextActions(wait, retry, sessionStatus, fields["work_session_paused"] == true, extra...)
+	s.printPending(message, requestID, fields, pendingApprovalNextActions(wait, retry, sessionStatus, fields["work_session_paused"] == true, extra...))
+}
+
+// PrintPendingOutcome is the pending envelope with the caller's actions alone, for an open outcome
+// that may wait on no approval at all, so no console pointer is added.
+func (s *IOStreams) PrintPendingOutcome(message string, actions ...NextAction) {
+	s.printPending(message, "", nil, actions)
+}
+
+func (s *IOStreams) printPending(message, requestID string, fields map[string]any, actions []NextAction) {
 	if s.IsJSON() {
 		envelope := pendingApprovalJSON{
 			OK:          false,
