@@ -58,7 +58,7 @@ func TestMFAFailureReturnsBeforeRetryAndRunsCleanup(t *testing.T) {
 	retried, cleaned := false, false
 	run := func() error {
 		defer func() { cleaned = true }()
-		return HandleCommonErrors(MarkSubmission(errors.New(mfaRefusal)), "my-server", ErrorHandlerCallbacks{OnMFARequired: func(string) error { return cause }, RetryOperation: func() error { retried = true; return nil }})
+		return HandleCommonErrors(MarkSubmission(typedMFARefusal()), "my-server", ErrorHandlerCallbacks{OnMFARequired: func(string) error { return cause }, RetryOperation: func() error { retried = true; return nil }})
 	}
 	err := run()
 	var exitErr *ExitError

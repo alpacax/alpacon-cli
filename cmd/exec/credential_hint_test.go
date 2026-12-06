@@ -12,28 +12,27 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestIsCommandInlineCredentialError covers the pure code-matching helper: it
-// must fire only on utils.CommandInlineCredential, never on other codes, a nil
-// err, or a plain error without a code.
 func TestIsCommandInlineCredentialError(t *testing.T) {
 	t.Parallel()
-	t.Run("true when the error carries the inline-credential code", func(t *testing.T) {
-		err := errors.New("code: " + utils.CommandInlineCredential + "; source: command")
-		assert.True(t, isCommandInlineCredentialError(err))
-	})
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "inline credential code matches", err: hintedRefusal{code: utils.CommandInlineCredential}, want: true},
+		{name: "different code does not match", err: hintedRefusal{code: utils.WorkSessionRequired}},
+		{name: "code in message text does not match", err: errors.New("code: " + utils.CommandInlineCredential + "; source: command")},
+		{name: "nil does not match"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	t.Run("false for a different code", func(t *testing.T) {
-		err := errors.New("code: " + utils.WorkSessionRequired + "; source: command")
-		assert.False(t, isCommandInlineCredentialError(err))
-	})
+			got := isCommandInlineCredentialError(tt.err)
 
-	t.Run("false for a plain error without a code", func(t *testing.T) {
-		assert.False(t, isCommandInlineCredentialError(errors.New("boom")))
-	})
-
-	t.Run("false for nil", func(t *testing.T) {
-		assert.False(t, isCommandInlineCredentialError(nil))
-	})
+			assert.Equal(t, tt.want, got)
+		})
+	}
 }
 
 // hintedRefusal is a coded refusal carrying the server's hint.

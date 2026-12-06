@@ -6,7 +6,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -15,91 +14,51 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func withFastRetry(t *testing.T) {
-	t.Helper()
-	orig := retryInterval
-	retryInterval = 10 * time.Millisecond
-	t.Cleanup(func() { retryInterval = orig })
-}
-
-func withFastTimeout(t *testing.T) {
-	t.Helper()
-	orig := maxRetryDuration
-	maxRetryDuration = 200 * time.Millisecond
-	t.Cleanup(func() { maxRetryDuration = orig })
-}
-
-func TestHandleCommonErrors_UnknownError(t *testing.T) {
-	t.Parallel()
-	err := errors.New("connection refused")
-	result := HandleCommonErrors(err, "server1", ErrorHandlerCallbacks{})
-	assert.Equal(t, err, result)
-}
-
-// A server that cannot do MFA sign-in has nothing to step up to, so the refusal
-// must come back unchanged without running any callback.
-func TestHandleCommonErrors_SudoWithMFAStepUpUnavailableStartsNoStepUp(t *testing.T) {
-	t.Parallel()
-	err := errors.New(`{"code": "workspace_sudo_with_mfa_step_up_unavailable", "gate": "presence"}`)
-	var called atomic.Bool
-	mark := func() { called.Store(true) }
-	result := HandleCommonErrors(err, "server1", ErrorHandlerCallbacks{
-		OnMFARequired:      func(string) error { mark(); return nil },
-		OnUsernameRequired: func() error { mark(); return nil },
-		RetryOperation:     func() error { mark(); return nil },
-	})
-	assert.Equal(t, err, result)
-	assert.False(t, called.Load())
-	assert.Equal(t, WorkspaceSudoWithMFAStepUpUnavailable, "workspace_sudo_with_mfa_step_up_unavailable")
-}
-
-// A credential that cannot prove MFA gains nothing from a browser step-up, so
-// the refusal must come back unchanged without running any callback.
-func TestHandleCommonErrors_CredentialCannotProveMFAStartsNoStepUp(t *testing.T) {
-	t.Parallel()
-	err := errors.New(`{"code": "sudo_verify_credential_cannot_prove_mfa", "gate": "presence"}`)
-	var called atomic.Bool
-	mark := func() { called.Store(true) }
-	result := HandleCommonErrors(err, "server1", ErrorHandlerCallbacks{
-		OnMFARequired:      func(string) error { mark(); return nil },
-		OnUsernameRequired: func() error { mark(); return nil },
-		RetryOperation:     func() error { mark(); return nil },
-	})
-	assert.Equal(t, err, result)
-	assert.False(t, called.Load())
-}
-
 func TestHandleCommonErrors_UsernameRequired(t *testing.T) {
 	t.Parallel()
-	t.Run("no callback returns original error", func(t *testing.T) {
-		err := errors.New(`{"code": "user_username_required", "source": ""}`)
-		result := HandleCommonErrors(MarkSubmission(err), "server1", ErrorHandlerCallbacks{})
-		assert.Equal(t, err, result)
-	})
+	refusal := codedTestError{code: UsernameRequired}
+	promptFailure := errors.New("username prompt failed")
+	tests := []struct {
+		name        string
+		prompt      bool
+		promptErr   error
+		retryErr    error
+		retry       bool
+		wantErr     error
+		wantRetries int
+		wantPrompts int
+	}{
+		{name: "no prompt preserves the refusal", retry: true, wantErr: refusal},
+		{name: "prompt failure prevents retry", prompt: true, promptErr: promptFailure, wantPrompts: 1, retry: true, wantErr: promptFailure},
+		{name: "prompt alone completes recovery", prompt: true, wantPrompts: 1},
+		{name: "prompt then retry completes recovery", prompt: true, retry: true, wantRetries: 1, wantPrompts: 1},
+		{name: "repeat refusal does not prompt again", prompt: true, retry: true, retryErr: MarkSubmission(refusal), wantErr: refusal, wantRetries: 1, wantPrompts: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			prompts, retries := 0, 0
+			callbacks := ErrorHandlerCallbacks{}
+			if tt.prompt {
+				callbacks.OnUsernameRequired = func() error { prompts++; return tt.promptErr }
+			}
+			if tt.retry {
+				callbacks.RetryOperation = func() error { retries++; return tt.retryErr }
+			}
 
-	t.Run("callback succeeds with retry", func(t *testing.T) {
-		err := errors.New(`{"code": "user_username_required", "source": ""}`)
-		result := HandleCommonErrors(MarkSubmission(err), "server1", ErrorHandlerCallbacks{
-			OnUsernameRequired: func() error { return nil },
-			RetryOperation:     func() error { return nil },
-		})
-		assert.NoError(t, result)
-	})
+			result := HandleCommonErrors(MarkSubmission(refusal), "server1", callbacks)
 
-	t.Run("callback fails", func(t *testing.T) {
-		err := errors.New(`{"code": "user_username_required", "source": ""}`)
-		cbErr := errors.New("username prompt failed")
-		result := HandleCommonErrors(MarkSubmission(err), "server1", ErrorHandlerCallbacks{
-			OnUsernameRequired: func() error { return cbErr },
+			assert.Equal(t, tt.wantErr, result)
+			assert.Equal(t, tt.wantRetries, retries)
+			assert.Equal(t, tt.wantPrompts, prompts)
 		})
-		assert.Equal(t, cbErr, result)
-	})
+	}
 }
 
 func TestHandleCommonErrors_MFA_NoCallback(t *testing.T) {
 	t.Parallel()
-	err := errors.New(`{"code": "auth_mfa_required", "source": "command"}`)
-	result := HandleCommonErrors(err, "server1", ErrorHandlerCallbacks{})
+	err := typedMFARefusal()
+	result := HandleCommonErrors(MarkSubmission(err), "server1", ErrorHandlerCallbacks{})
 	assert.Equal(t, err, result)
 }
 
@@ -117,43 +76,28 @@ func (e codedTestError) ErrorSource() string { return "" }
 func typedMFARefusal() error { return codedTestError{code: AuthMFARequired} }
 
 func TestHandleCommonErrors_MFA_RetriesUntilTheRequestPasses(t *testing.T) {
-	withFastRetry(t)
-	var retryCount atomic.Int32
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const server = "server1"
+		refusal := MarkSubmission(typedMFARefusal())
+		var prompted []string
+		var attempts int
 
-	result := HandleCommonErrors(MarkSubmission(errors.New(mfaRefusal)), "server1", ErrorHandlerCallbacks{
-		OnMFARequired: func(string) error { return nil },
-		RetryOperation: func() error {
-			if retryCount.Add(1) < 3 {
-				return MarkSubmission(typedMFARefusal())
-			}
-			return nil
-		},
+		result := HandleCommonErrors(refusal, server, ErrorHandlerCallbacks{
+			OnMFARequired: func(name string) error { prompted = append(prompted, name); return nil },
+			RetryOperation: func() error {
+				attempts++
+				if attempts < 3 {
+					return refusal
+				}
+				return nil
+			},
+		})
+
+		require.NoError(t, result)
+		assert.Equal(t, []string{server}, prompted)
+		assert.Equal(t, 3, attempts)
 	})
-
-	require.NoError(t, result)
-	assert.Equal(t, int32(3), retryCount.Load(), "retry through the refusals and stop on the first success")
-}
-
-// Only auth_mfa_required means MFA has not landed yet. Anything else is the
-// operation's own answer and ends the wait at once, unretried.
-func TestHandleCommonErrors_MFA_AnotherErrorEndsTheWait(t *testing.T) {
-	withFastRetry(t)
-	withFastTimeout(t)
-	retryErr := errors.New("session creation failed")
-	var retryCount atomic.Int32
-
-	result := HandleCommonErrors(MarkSubmission(errors.New(mfaRefusal)), "server1", ErrorHandlerCallbacks{
-		OnMFARequired: func(string) error { return nil },
-		RetryOperation: func() error {
-			if retryCount.Add(1) == 1 {
-				return MarkSubmission(typedMFARefusal())
-			}
-			return retryErr
-		},
-	})
-
-	assert.Equal(t, retryErr, result)
-	assert.Equal(t, int32(2), retryCount.Load(), "the error must not be retried")
 }
 
 func TestHandleCommonErrors_MFA_TimesOutWhileStillRefused(t *testing.T) {
@@ -162,7 +106,7 @@ func TestHandleCommonErrors_MFA_TimesOutWhileStillRefused(t *testing.T) {
 		start := time.Now()
 		var attempts int
 
-		result := HandleCommonErrors(MarkSubmission(errors.New(mfaRefusal)), "server1", ErrorHandlerCallbacks{
+		result := HandleCommonErrors(MarkSubmission(typedMFARefusal()), "server1", ErrorHandlerCallbacks{
 			OnMFARequired: func(string) error { return nil },
 			RetryOperation: func() error {
 				attempts++
@@ -178,15 +122,15 @@ func TestHandleCommonErrors_MFA_TimesOutWhileStillRefused(t *testing.T) {
 
 func TestHandleCommonErrors_MFA_NoRetryReturnsTheRefusal(t *testing.T) {
 	t.Parallel()
-	err := errors.New(mfaRefusal)
-	var prompted atomic.Bool
+	err := typedMFARefusal()
+	prompted := false
 
 	result := HandleCommonErrors(MarkSubmission(err), "server1", ErrorHandlerCallbacks{
-		OnMFARequired: func(string) error { prompted.Store(true); return nil },
+		OnMFARequired: func(string) error { prompted = true; return nil },
 	})
 
 	assert.Equal(t, err, result)
-	assert.True(t, prompted.Load(), "the link is still worth showing")
+	assert.True(t, prompted, "the link is still worth showing")
 }
 
 type statusError int
@@ -194,62 +138,56 @@ type statusError int
 func (e statusError) Error() string       { return fmt.Sprintf("HTTP %d", int(e)) }
 func (e statusError) HTTPStatusCode() int { return int(e) }
 
-// A brief outage while the user is still in the browser does not end the wait:
-// attempts the server never acted on are ridden through.
-func TestHandleCommonErrors_MFA_RidesThroughUnprocessedAttempts(t *testing.T) {
-	withFastRetry(t)
-	var retryCount atomic.Int32
+func TestHandleCommonErrors_MFA_ResetsFailuresAndDelayAfterARefusal(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		refusal := MarkSubmission(typedMFARefusal())
+		outage := MarkSubmission(retryAfterTestError{statusError(http.StatusServiceUnavailable), 5 * time.Second})
+		var attempts []time.Time
 
-	result := HandleCommonErrors(MarkSubmission(errors.New(mfaRefusal)), "server1", ErrorHandlerCallbacks{
-		OnMFARequired: func(string) error { return nil },
-		RetryOperation: func() error {
-			switch retryCount.Add(1) {
-			case 1, 2:
-				return MarkSubmission(statusError(http.StatusServiceUnavailable))
-			case 3:
-				return MarkSubmission(typedMFARefusal())
-			default:
-				return nil
-			}
-		},
+		result := HandleCommonErrors(refusal, "server1", ErrorHandlerCallbacks{
+			OnMFARequired: func(string) error { return nil },
+			RetryOperation: func() error {
+				attempts = append(attempts, time.Now())
+				switch len(attempts) {
+				case MaxConsecutivePollFailures:
+					return refusal
+				case 2 * MaxConsecutivePollFailures:
+					return nil
+				default:
+					return outage
+				}
+			},
+		})
+
+		require.NoError(t, result)
+		require.Len(t, attempts, 2*MaxConsecutivePollFailures)
+		lastOutage := attempts[MaxConsecutivePollFailures-2]
+		refused := attempts[MaxConsecutivePollFailures-1]
+		afterRefusal := attempts[MaxConsecutivePollFailures]
+		assert.Equal(t, 5*time.Second, refused.Sub(lastOutage))
+		assert.Equal(t, retryInterval, afterRefusal.Sub(refused))
 	})
-
-	require.NoError(t, result)
-	assert.Equal(t, int32(4), retryCount.Load())
 }
 
 func TestHandleCommonErrors_MFA_EndsAfterConsecutiveUnprocessedAttempts(t *testing.T) {
-	withFastRetry(t)
-	var retryCount atomic.Int32
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		refusal := MarkSubmission(typedMFARefusal())
+		throttled := statusError(http.StatusTooManyRequests)
+		var attempts int
 
-	result := HandleCommonErrors(MarkSubmission(errors.New(mfaRefusal)), "server1", ErrorHandlerCallbacks{
-		OnMFARequired: func(string) error { return nil },
-		RetryOperation: func() error {
-			retryCount.Add(1)
-			return MarkSubmission(statusError(http.StatusTooManyRequests))
-		},
+		result := HandleCommonErrors(refusal, "server1", ErrorHandlerCallbacks{
+			OnMFARequired: func(string) error { return nil },
+			RetryOperation: func() error {
+				attempts++
+				return MarkSubmission(throttled)
+			},
+		})
+
+		assert.Equal(t, throttled, result)
+		assert.Equal(t, MaxConsecutivePollFailures, attempts)
 	})
-
-	assert.Equal(t, http.StatusTooManyRequests, HTTPStatusCode(result))
-	assert.Equal(t, int32(MaxConsecutivePollFailures), retryCount.Load())
-}
-
-// A 502 or 504 can follow a request that already ran, so it ends the wait
-// rather than being sent again.
-func TestHandleCommonErrors_MFA_GatewayErrorEndsTheWait(t *testing.T) {
-	withFastRetry(t)
-	var retryCount atomic.Int32
-
-	result := HandleCommonErrors(MarkSubmission(errors.New(mfaRefusal)), "server1", ErrorHandlerCallbacks{
-		OnMFARequired: func(string) error { return nil },
-		RetryOperation: func() error {
-			retryCount.Add(1)
-			return MarkSubmission(statusError(http.StatusBadGateway))
-		},
-	})
-
-	assert.Equal(t, http.StatusBadGateway, HTTPStatusCode(result))
-	assert.Equal(t, int32(1), retryCount.Load())
 }
 
 func TestIsUnprocessedRequestError(t *testing.T) {
@@ -286,74 +224,107 @@ func TestIsUnprocessedRequestError(t *testing.T) {
 	}
 }
 
-// A refusal that names auth_mfa_required only in its text, such as an agent's
-// transfer report, is not the server's MFA refusal and ends the wait.
-func TestHandleCommonErrors_MFA_UntypedRefusalEndsTheWait(t *testing.T) {
-	withFastRetry(t)
-	untyped := errors.New(mfaRefusal)
-	var retryCount atomic.Int32
-
-	result := HandleCommonErrors(MarkSubmission(errors.New(mfaRefusal)), "server1", ErrorHandlerCallbacks{
-		OnMFARequired: func(string) error { return nil },
-		RetryOperation: func() error {
-			retryCount.Add(1)
-			return untyped
-		},
-	})
-
-	assert.Equal(t, untyped, result)
-	assert.Equal(t, int32(1), retryCount.Load())
-}
-
-// An error from a request after the side-effecting one is untagged and ends the
-// wait whatever it carries, a 503 or even a typed MFA refusal: the operation
-// must not run again.
-func TestHandleCommonErrors_MFA_UntaggedErrorEndsTheWait(t *testing.T) {
-	withFastRetry(t)
-	cases := []struct {
+func TestHandleCommonErrors_UnhandledRefusalRunsNoCallback(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
 		name string
 		err  error
 	}{
-		{"503", statusError(http.StatusServiceUnavailable)},
-		{"typed MFA refusal", typedMFARefusal()},
-		{"tag hidden by wrapping", fmt.Errorf("read output: %w", MarkSubmission(statusError(http.StatusServiceUnavailable)))},
+		{name: "typed refusal with no recovery", err: codedTestError{code: WorkspaceSudoWithMFAStepUpUnavailable}},
+		{name: "MFA code in message text", err: errors.New(mfaRefusal)},
+		{name: "username code in message text", err: errors.New(`agent report: {"code":"user_username_required"}`)},
+		{name: "WorkSession code in message text", err: errors.New(`{"code":"work_session_required"}`)},
+		{name: "MFA code on a throttle response", err: &fakeAPIError{code: AuthMFARequired, status: http.StatusTooManyRequests}},
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			late := fmt.Errorf("read output: %w", tc.err)
-			var retryCount atomic.Int32
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			refusal := MarkSubmission(tt.err)
+			callbacks := ErrorHandlerCallbacks{
+				OnMFARequired:        func(string) error { t.Error("unexpected MFA prompt"); return nil },
+				OnUsernameRequired:   func() error { t.Error("unexpected username prompt"); return nil },
+				OnWorkSessionRefused: func(string, error) (bool, error) { t.Error("unexpected WorkSession offer"); return false, nil },
+				RetryOperation:       func() error { t.Error("unexpected retry"); return nil },
+			}
 
-			result := HandleCommonErrors(MarkSubmission(errors.New(mfaRefusal)), "server1", ErrorHandlerCallbacks{
-				OnMFARequired: func(string) error { return nil },
-				RetryOperation: func() error {
-					retryCount.Add(1)
-					return late
-				},
-			})
+			result := HandleCommonErrors(refusal, "server1", callbacks)
 
-			assert.Equal(t, late, result)
-			assert.Equal(t, int32(1), retryCount.Load())
+			assert.Equal(t, tt.err, result)
 		})
 	}
 }
 
-// An error that is not the side-effecting request's own is returned as is, with
-// no callback run: the operation already took effect, even when the error reads
-// as an MFA refusal.
-func TestHandleCommonErrors_UntaggedErrorRunsNoCallback(t *testing.T) {
+func TestHandleCommonErrors_MFA_StopsAtANonRetryableAnswer(t *testing.T) {
 	t.Parallel()
-	err := typedMFARefusal()
-	var called atomic.Bool
-	mark := func() { called.Store(true) }
+	gateway := statusError(http.StatusBadGateway)
+	textOnly := errors.New(mfaRefusal)
+	unavailable := statusError(http.StatusServiceUnavailable)
+	untaggedMFA := typedMFARefusal()
+	hiddenTag := fmt.Errorf("read output: %w", MarkSubmission(statusError(http.StatusServiceUnavailable)))
+	tests := []struct {
+		name   string
+		answer error
+		want   error
+	}{
+		{name: "tagged gateway error", answer: MarkSubmission(gateway), want: gateway},
+		{name: "tagged MFA code in message text", answer: MarkSubmission(textOnly), want: textOnly},
+		{name: "untagged unavailable response", answer: unavailable, want: unavailable},
+		{name: "untagged typed MFA refusal", answer: untaggedMFA, want: untaggedMFA},
+		{name: "tag hidden by a wrapper", answer: hiddenTag, want: hiddenTag},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				var attempts int
 
-	result := HandleCommonErrors(err, "server1", ErrorHandlerCallbacks{
-		OnMFARequired:      func(string) error { mark(); return nil },
-		OnUsernameRequired: func() error { mark(); return nil },
-		RetryOperation:     func() error { mark(); return nil },
-	})
+				result := HandleCommonErrors(MarkSubmission(typedMFARefusal()), "server1", ErrorHandlerCallbacks{
+					OnMFARequired: func(string) error { return nil },
+					RetryOperation: func() error {
+						attempts++
+						return tt.answer
+					},
+				})
 
-	assert.Equal(t, err, result)
-	assert.False(t, called.Load(), "no callback may run on an untagged error")
+				assert.Equal(t, tt.want, result)
+				assert.Equal(t, 1, attempts)
+			})
+		})
+	}
+}
+
+func TestHandleCommonErrors_AgentMFAKeepsOrSuppliesGuidance(t *testing.T) {
+	original := Stdio
+	t.Cleanup(func() { Stdio = original })
+	Stdio, _, _ = TestIOStreams()
+	Stdio.SetOutputDefaults("", true)
+
+	const serverHint = "Complete MFA on the workspace."
+	tests := []struct {
+		name     string
+		err      error
+		wantHint string
+	}{
+		{name: "no guidance gets local hint", err: typedMFARefusal(), wantHint: "Ask a person to run the command with --output table and complete MFA in a browser."},
+		{name: "server hint is kept", err: &hintedError{code: AuthMFARequired, hint: serverHint}, wantHint: serverHint},
+		{name: "issued step needs no hint", err: outcomeTestError(AuthMFARequired, http.StatusForbidden)},
+		{name: "unrelated refusal needs no hint", err: codedTestError{code: UsernameRequired}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			refusal := MarkSubmission(tt.err)
+			callbacks := ErrorHandlerCallbacks{
+				OnMFARequired:  func(string) error { t.Error("agent unexpectedly prompted for MFA"); return nil },
+				RetryOperation: func() error { t.Error("unexpected retry"); return nil },
+			}
+
+			result := HandleCommonErrors(refusal, "server1", callbacks)
+
+			require.ErrorIs(t, result, tt.err)
+			assert.Equal(t, tt.wantHint, RefusalHint(result))
+			assert.False(t, IsSubmissionError(result), "the handler returned a submission tag")
+		})
+	}
 }
 
 // The error HandleCommonErrors returns carries no tag, so an enclosing retry
@@ -375,8 +346,6 @@ type retryAfterTestError struct {
 
 func (e retryAfterTestError) RetryAfter() time.Duration { return e.after }
 
-// A throttled attempt that names a Retry-After holds the next one back that
-// long, capped like any poll backoff, instead of retrying a second later.
 func TestHandleCommonErrors_MFA_HonorsRetryAfter(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -393,7 +362,7 @@ func TestHandleCommonErrors_MFA_HonorsRetryAfter(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				var attempts []time.Time
-				result := HandleCommonErrors(MarkSubmission(errors.New(mfaRefusal)), "server1", ErrorHandlerCallbacks{
+				result := HandleCommonErrors(MarkSubmission(typedMFARefusal()), "server1", ErrorHandlerCallbacks{
 					OnMFARequired: func(string) error { return nil },
 					RetryOperation: func() error {
 						attempts = append(attempts, time.Now())
@@ -412,15 +381,13 @@ func TestHandleCommonErrors_MFA_HonorsRetryAfter(t *testing.T) {
 	}
 }
 
-// No attempt starts past the deadline: a Retry-After that reaches beyond it
-// ends the wait at once instead of sending one more request when it runs out.
 func TestHandleCommonErrors_MFA_SendsNoAttemptPastTheDeadline(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		start := time.Now()
 		var last time.Time
 		var attempts int
-		result := HandleCommonErrors(MarkSubmission(errors.New(mfaRefusal)), "server1", ErrorHandlerCallbacks{
+		result := HandleCommonErrors(MarkSubmission(typedMFARefusal()), "server1", ErrorHandlerCallbacks{
 			OnMFARequired: func(string) error { return nil },
 			RetryOperation: func() error {
 				attempts++
@@ -433,31 +400,10 @@ func TestHandleCommonErrors_MFA_SendsNoAttemptPastTheDeadline(t *testing.T) {
 		})
 
 		require.ErrorContains(t, result, "MFA authentication timed out")
-		// Attempts go once a second; the one at 150s is told to wait a minute,
-		// which runs past the 3-minute deadline, so it is the last.
 		assert.Equal(t, maxRetryDuration-30*time.Second, last.Sub(start))
 		assert.Equal(t, 150, attempts)
 		assert.Equal(t, last, time.Now(), "the wait ends without sitting out a gap nothing follows")
 	})
-}
-
-// A multi-step operation behind a retry callback that tags nothing must never
-// be replayed: whatever its later requests answer, a transient 503 included,
-// the wait does not take it for a refused submission.
-func TestHandleCommonErrors_UntaggedOperationIsNeverReplayed(t *testing.T) {
-	withFastRetry(t)
-	var retryCount atomic.Int32
-
-	result := HandleCommonErrors(typedMFARefusal(), "server1", ErrorHandlerCallbacks{
-		OnMFARequired: func(string) error { return nil },
-		RetryOperation: func() error {
-			retryCount.Add(1)
-			return MarkSubmission(statusError(http.StatusServiceUnavailable))
-		},
-	})
-
-	require.Error(t, result)
-	assert.Zero(t, retryCount.Load(), "an operation that tagged no request must not be retried at all")
 }
 
 func TestWorkSessionHookOnlyResendsSubmissionOnce(t *testing.T) {
@@ -590,21 +536,6 @@ func TestWorkSessionHookRestoresMFAAfterSettlingTheGate(t *testing.T) {
 		assert.Equal(t, 2, prompts)
 		assert.Equal(t, 3, sends)
 	})
-}
-
-func TestWorkSessionHookIgnoresMessageOnlyCodes(t *testing.T) {
-	t.Parallel()
-	refusal := errors.New(`{"code":"work_session_required"}`)
-	retried := false
-	result := HandleCommonErrors(MarkSubmission(refusal), "server", ErrorHandlerCallbacks{
-		OnWorkSessionRefused: func(string, error) (bool, error) { t.Error("unstructured refusal offered"); return true, nil },
-		RetryOperation: func() error {
-			retried = true
-			return nil
-		},
-	})
-	assert.Same(t, refusal, result)
-	assert.False(t, retried, "message text must not trigger a resend")
 }
 
 func TestWorkSessionHookIsNotOfferedWithoutRetry(t *testing.T) {

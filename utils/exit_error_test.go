@@ -238,7 +238,7 @@ func TestPrintExitError_SignalsThePauseItReports(t *testing.T) {
 
 func TestWorkSessionExitError_PrintsTheGateDiagnosticAndExits3(t *testing.T) {
 	t.Parallel()
-	refusal := errors.New(`{"code": "work_session_required"}`)
+	refusal := &fakeAPIError{code: WorkSessionRequired, status: 403}
 
 	err := WorkSessionExitError(refusal, OperationWebsh, "my-server", "Browser login", "")
 
@@ -258,7 +258,8 @@ func TestWorkSessionExitError_IsNilForAnyOtherError(t *testing.T) {
 		err  error
 	}{
 		{name: "nil", err: nil},
-		{name: "other code", err: errors.New(`{"code": "auth_mfa_required"}`)},
+		{name: "other code", err: &fakeAPIError{code: AuthMFARequired, status: 401}},
+		{name: "gate code only in message text", err: errors.New(`{"code": "work_session_required"}`)},
 		{name: "no code", err: errors.New("connection refused")},
 	}
 	for _, tc := range cases {

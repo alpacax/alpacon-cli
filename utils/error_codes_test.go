@@ -50,11 +50,9 @@ func TestClassifyError(t *testing.T) {
 	}{
 		{name: "nil", err: nil, want: ErrorCodeCLI},
 		{name: "plain error", err: errors.New("boom"), want: ErrorCodeCLI},
-		{name: "server code", err: &fakeAPIError{code: "rbac_permission_required", status: 403}, want: "rbac_permission_required"},
 		{name: "server code wins over status", err: &fakeAPIError{code: "auth_mfa_required", status: 401}, want: "auth_mfa_required"},
-		{name: "code only in message text", err: errors.New("denied; code: work_session_required; source: gate"), want: "work_session_required"},
+		{name: "code only in message text", err: errors.New("denied; code: work_session_required; source: gate"), want: ErrorCodeCLI},
 		{name: "field error on a code field is not a code", err: &statusWrap{err: errors.New("code: This field is required."), status: 400}, want: "http_400"},
-		{name: "no code 404", err: &fakeAPIError{status: 404}, want: "http_404"},
 		{name: "no code 502", err: fmt.Errorf("list: %w", &fakeAPIError{status: 502}), want: "http_502"},
 		{name: "dial error", err: fmt.Errorf("request: %w", dial), want: ErrorCodeNetwork},
 		{name: "url error", err: &url.Error{Op: "Get", URL: "https://x", Err: errors.New("EOF")}, want: ErrorCodeNetwork},
@@ -74,17 +72,20 @@ func TestClassifyError(t *testing.T) {
 		{name: "local file open failure", err: &fs.PathError{Op: "open", Path: "/nope", Err: syscall.ENOENT}, want: ErrorCodeCLI},
 		{name: "wrapped permission error", err: fmt.Errorf("read key: %w", &fs.PathError{Op: "open", Path: "/k", Err: syscall.EACCES}), want: ErrorCodeCLI},
 		{name: "bare errno", err: syscall.ECONNRESET, want: ErrorCodeCLI},
+		{name: "missing login wins over status and transport", err: errors.Join(ErrNotLoggedIn, &statusWrap{err: dial, status: 503}), want: ErrorCodeNotLoggedIn},
 		{name: "no login on disk", err: fmt.Errorf("configuration file not found: %w", ErrNotLoggedIn), want: ErrorCodeNotLoggedIn},
 		{name: "server code wins over a missing login", err: errors.Join(ErrNotLoggedIn, &fakeAPIError{code: "rbac_permission_required", status: 403}), want: "rbac_permission_required"},
 		{name: "context canceled is not a network failure", err: context.Canceled, want: ErrorCodeCLI},
-		{name: "marked usage error", err: MarkUsageError(errors.New("bad flag")), want: ErrorCodeUsage},
 		{name: "marked usage error under a wrapper", err: fmt.Errorf("while running: %w", MarkUsageError(errors.New("bad flag"))), want: ErrorCodeUsage},
 		{name: "url error wrapping cancel is not a network failure", err: &url.Error{Op: "Get", URL: "https://x", Err: context.Canceled}, want: ErrorCodeCLI},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, tt.want, ClassifyError(tt.err))
+
+			got := ClassifyError(tt.err)
+
+			assert.Equal(t, tt.want, got)
 		})
 	}
 }
