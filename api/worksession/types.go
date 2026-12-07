@@ -275,11 +275,15 @@ type TimelineItem struct {
 	Name string `json:"name"`
 	Size int64  `json:"size"`
 
-	// sudo_grant
-	GrantType string  `json:"grant_type"`
-	Status    string  `json:"status"`
-	Command   *string `json:"command"`
-	OneTime   bool    `json:"one_time"`
+	// sudo_grant: one item per sudo entered. Status is the grant's, shared by
+	// every sudo that used it; EntryOutcome is what became of this one, empty
+	// from a server that does not send it.
+	GrantType    string  `json:"grant_type"`
+	Status       string  `json:"status"`
+	EntryOutcome string  `json:"entry_outcome"`
+	AuthorizedAt *string `json:"authorized_at"`
+	Command      *string `json:"command"`
+	OneTime      bool    `json:"one_time"`
 
 	// websh_session: record_chunks_total is nil both when the server sends null
 	// (it could not count) and when it sends no key (it predates the count), so

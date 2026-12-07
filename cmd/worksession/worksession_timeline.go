@@ -285,7 +285,7 @@ func formatDetails(item *wsapi.TimelineItem) utils.TruncatedText {
 		return whole(fmt.Sprintf("↓ %s (%s)", utils.SanitizeTerminalText(item.Name), formatSize(item.Size)))
 
 	case "sudo_grant":
-		detail := fmt.Sprintf("%s: %s", item.GrantType, item.Status)
+		detail := fmt.Sprintf("%s: %s", item.GrantType, sudoEntryState(item))
 		if item.Command != nil && *item.Command != "" {
 			return truncatedAfter(detail+" — ", utils.SanitizeTerminalText(*item.Command), 40)
 		}
@@ -294,6 +294,38 @@ func formatDetails(item *wsapi.TimelineItem) utils.TruncatedText {
 	default:
 		return whole("")
 	}
+}
+
+// grantSpeaksForWait lists the grant states that say more than "waiting": a
+// decision still pending, or one that ended the wait.
+var grantSpeaksForWait = map[string]bool{
+	"pending_mfa":      true,
+	"pending_approval": true,
+	"expired":          true,
+	"rejected":         true,
+}
+
+// sudoEntryState says what became of this sudo, falling back to the grant's
+// status, which every sudo that used the grant shares.
+func sudoEntryState(item *wsapi.TimelineItem) string {
+	switch item.EntryOutcome {
+	case "allowed":
+		return "allowed"
+	case "not_allowed":
+		return "not allowed"
+	case "waiting":
+		// An approval can land before this sudo's wait settles; it is still waiting.
+		if !grantSpeaksForWait[item.Status] {
+			return "waiting"
+		}
+	case "held_for_approval":
+		// Approved later: this sudo did not run, the re-run did. Not the status,
+		// which a session end or an expiry moves on after the approval.
+		if item.AuthorizedAt != nil {
+			return "held"
+		}
+	}
+	return item.Status
 }
 
 func truncatedAfter(prefix, text string, width int) utils.TruncatedText {
