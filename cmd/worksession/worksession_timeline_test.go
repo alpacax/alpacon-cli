@@ -254,6 +254,7 @@ func TestFormatDetails_SudoEntryOutcome(t *testing.T) {
 		{"held, then refused", sudo("rejected", "held_for_approval", nil), "approval: rejected"},
 		{"waiting after the approval landed", sudo("authorized", "waiting", &approvedAt), "approval: waiting"},
 		{"waiting on a decision", sudo("pending_approval", "waiting", nil), "approval: pending_approval"},
+		{"waiting on MFA", sudo("pending_mfa", "waiting", nil), "approval: pending_mfa"},
 		{"waiting ended by expiry", sudo("expired", "waiting", nil), "approval: expired"},
 		{"waiting ended by refusal", sudo("rejected", "waiting", nil), "approval: rejected"},
 		{"unknown outcome", sudo("used", "something_new", nil), "approval: used"},
