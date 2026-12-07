@@ -234,6 +234,48 @@ func TestFormatDetails_SudoGrant(t *testing.T) {
 	}
 }
 
+// The held branch reads approval from authorized_at, not the grant's status,
+// which an expiry moves on after the approval.
+func TestFormatDetails_SudoHeldThenExpiredFromWire(t *testing.T) {
+	t.Parallel()
+	wire := `{"type":"sudo_grant","grant_type":"approval","status":"expired","entry_outcome":"held_for_approval","authorized_at":"2026-12-07T10:00:00Z"}`
+	var item wsapi.TimelineItem
+	require.NoError(t, json.Unmarshal([]byte(wire), &item))
+	assert.Equal(t, "approval: held", formatDetails(&item).String())
+}
+
+func TestFormatDetails_SudoEntryOutcome(t *testing.T) {
+	t.Parallel()
+	approvedAt := "2026-12-07T10:00:00Z"
+	sudo := func(status, outcome string, authorizedAt *string) wsapi.TimelineItem {
+		return wsapi.TimelineItem{Type: "sudo_grant", GrantType: "approval", Status: status, EntryOutcome: outcome, AuthorizedAt: authorizedAt}
+	}
+
+	tests := []struct {
+		name string
+		item wsapi.TimelineItem
+		want string
+	}{
+		{"no outcome from an older server", sudo("used", "", nil), "approval: used"},
+		{"allowed", sudo("used", "allowed", &approvedAt), "approval: allowed"},
+		{"not allowed", sudo("rejected", "not_allowed", nil), "approval: not allowed"},
+		{"held, then approved", sudo("used", "held_for_approval", &approvedAt), "approval: held"},
+		{"held, not yet decided", sudo("pending_approval", "held_for_approval", nil), "approval: pending_approval"},
+		{"held, then refused", sudo("rejected", "held_for_approval", nil), "approval: rejected"},
+		{"waiting after the approval landed", sudo("authorized", "waiting", &approvedAt), "approval: waiting"},
+		{"waiting on a decision", sudo("pending_approval", "waiting", nil), "approval: pending_approval"},
+		{"waiting on MFA", sudo("pending_mfa", "waiting", nil), "approval: pending_mfa"},
+		{"waiting ended by expiry", sudo("expired", "waiting", nil), "approval: expired"},
+		{"waiting ended by refusal", sudo("rejected", "waiting", nil), "approval: rejected"},
+		{"unknown outcome", sudo("used", "something_new", nil), "approval: used"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, formatDetails(&tc.item).String())
+		})
+	}
+}
+
 func TestFormatDetails_Unknown(t *testing.T) {
 	t.Parallel()
 	item := wsapi.TimelineItem{Type: "unknown_event"}
