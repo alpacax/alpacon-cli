@@ -275,9 +275,8 @@ type TimelineItem struct {
 	Name string `json:"name"`
 	Size int64  `json:"size"`
 
-	// sudo_grant: one item per sudo entered. Status is the grant's, shared by
-	// every sudo that used it; EntryOutcome is what became of this one, empty
-	// from a server that does not send it.
+	// sudo_grant: Status is shared by the grant's entries.
+	// EntryOutcome describes this entry and can be absent on older servers.
 	GrantType    string  `json:"grant_type"`
 	Status       string  `json:"status"`
 	EntryOutcome string  `json:"entry_outcome"`

@@ -319,8 +319,8 @@ func sudoEntryState(item *wsapi.TimelineItem) string {
 			return "waiting"
 		}
 	case "held_for_approval":
-		// Approved later: this sudo did not run, the re-run did. Not the status,
-		// which a session end or an expiry moves on after the approval.
+		// A later approval leaves this entry held. The timestamp preserves
+		// that decision after the grant expires or the session ends.
 		if item.AuthorizedAt != nil {
 			return "held"
 		}

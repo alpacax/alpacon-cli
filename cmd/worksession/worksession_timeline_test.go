@@ -234,6 +234,16 @@ func TestFormatDetails_SudoGrant(t *testing.T) {
 	}
 }
 
+// The held branch reads approval from authorized_at, not the grant's status,
+// which an expiry moves on after the approval.
+func TestFormatDetails_SudoHeldThenExpiredFromWire(t *testing.T) {
+	t.Parallel()
+	wire := `{"type":"sudo_grant","grant_type":"approval","status":"expired","entry_outcome":"held_for_approval","authorized_at":"2026-12-07T10:00:00Z"}`
+	var item wsapi.TimelineItem
+	require.NoError(t, json.Unmarshal([]byte(wire), &item))
+	assert.Equal(t, "approval: held", formatDetails(&item).String())
+}
+
 func TestFormatDetails_SudoEntryOutcome(t *testing.T) {
 	t.Parallel()
 	approvedAt := "2026-12-07T10:00:00Z"
