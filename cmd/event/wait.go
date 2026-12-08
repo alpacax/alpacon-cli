@@ -47,8 +47,12 @@ For work_session the end condition is built in. For any other type, name the
 sub types that end the wait with --until.
 
 For a type with a built-in end condition, passing --target also reads the
-current state once over REST after subscribing, so an outcome that landed
-between the subscribe and the first publish is not missed. A read that fails
+current state once over REST after subscribing. An event published once the
+subscription is live arrives over it. The read finds the state the target is
+in when read, so a state reached before the subscribe or while disconnected
+still ends the wait if the target has not left it. A sub type that names a
+change rather than a state, such as resumed, is never found this way. A read
+that fails
 with an error that may clear (no answer or one it cannot read, a 5xx, a 429)
 is tried again until the wait ends, and the read is repeated after every reconnect,
 since events published while disconnected are lost—the event channel has no
