@@ -39,6 +39,8 @@ const (
 
 const bareShellChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.@-"
 
+var kubeLoginFallback = utils.NextAction{Description: "once the session is active, run alpacon kube login for the cluster with this session's ID in --work-session"}
+
 var validScopePresets = []string{"command", "editor", "sudo", "tunnel", "webftp", "websh", ScopeKube, ScopeKubeExec}
 
 func newWorkSessionCreateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
@@ -68,6 +70,18 @@ or --expires-at are required. The assessor judges each command against the
 purpose; an agent should also pass --purpose on each exec, which skips the
 purpose demand.
 
+Without --wait or --wait-approval, create returns once the session exists and
+prints its ID, so a caller can report the ID before blocking. Wait on that
+session later with:
+
+  alpacon event wait --type work_session --target SESSION_ID --until activated,resumed --fail-fast
+
+or, when the token cannot subscribe to events, check it with:
+
+  alpacon work-session describe SESSION_ID
+
+Running create again with --wait would file a second session.
+
 --sudo pre-declares sudo command patterns, so a caller with no terminal (e.g. an
 AI agent running 'exec') can run matching sudo commands in the approved session
 without an MFA prompt. Write each without the leading sudo: "systemctl restart
@@ -93,8 +107,9 @@ CLUSTER' create the session itself.`,
   alpacon work-session create --scope command --server web-01 --expires-in 2h --purpose "deploy" --wait --use
   alpacon work-session create --scope command --server web-01 --expires-in 2h --purpose "deploy" --wait-approval 30m --use
 
-  # AI agent: no --use and no websh scope; name the session on each command instead
-  alpacon work-session create --scope command --server web-01 --expires-in 2h --purpose "auto-remediate disk-full alert on web-01: rotate logs, restart rsyslog" --requester-type agent --wait
+  # AI agent: no --use and no websh scope; take the ID first, wait on it, then name it on each command
+  alpacon work-session create --scope command --server web-01 --expires-in 2h --purpose "auto-remediate disk-full alert on web-01: rotate logs, restart rsyslog" --requester-type agent
+  alpacon event wait --type work_session --target 550e8400-e29b-41d4-a716-446655440000 --until activated,resumed --fail-fast --timeout 10m
   alpacon exec --work-session 550e8400-e29b-41d4-a716-446655440000 web-01 -- df -h
   alpacon work-session create --scope command,sudo --server web-01 --expires-in 1h --purpose "restart nginx" --account root
 
@@ -210,7 +225,7 @@ CLUSTER' create the session itself.`,
 			if clusterName != "" && useAfterCreate {
 				// The active slot holds the session exec, websh, cp and tunnel run
 				// under, and a cluster session serves none of them.
-				return utils.NewUsageEnvelopeExitError(opCreate, "--use cannot be combined with --cluster; a cluster session serves only 'alpacon kube', so pass its ID to 'alpacon kube login %s --work-session SESSION_ID' instead.", clusterName)
+				return utils.NewUsageEnvelopeExitError(opCreate, "--use cannot be combined with --cluster; a cluster session serves only 'alpacon kube', so %s instead.", kubeLoginHint(clusterName))
 			}
 			if clusterName != "" {
 				flags := clusterSessionFlags{accountSet: cmd.Flags().Changed("account"), sudoSet: len(createSudo) > 0}
@@ -277,7 +292,7 @@ CLUSTER' create the session itself.`,
 			}
 			afterApproval := afterApprovalAction(sessionRequesterType, session.ID, pendingAccountRunGuidance("exec", account))
 			if clusterName != "" {
-				afterApproval = KubeLoginAction(clusterName, session.ID)
+				afterApproval = clusterKubeLoginAction(clusterName, session.ID)
 			}
 
 			if !ios.IsJSON() {
@@ -291,7 +306,7 @@ CLUSTER' create the session itself.`,
 				activeSession, err := RunUseSession(ac, session.ID)
 				if err != nil {
 					// Partial success (created, use failed)—nil omits the server error_code.
-					return utils.NewEnvelopeExitError(opCreate, nil, "Work session created (%s) but failed to set as active: %s. Run 'alpacon work-session use %s' to retry.", session.ID, err, session.ID)
+					return utils.NewEnvelopeExitError(opCreate, nil, "Work session created (%s) but failed to set as active: %s. %s to retry.", session.ID, err, useHint(session.ID))
 				}
 				message := activeWorkSessionSetMessage("", activeSession.ID, activeSession.Description)
 				if ios.IsJSON() {
@@ -307,14 +322,14 @@ CLUSTER' create the session itself.`,
 					if ios.IsJSON() {
 						return printWorkSessionMutationJSON(ios, newWorkSessionMutationOutput(opCreate, createSuccessMessage(session), session, nil))
 					}
-					ios.Info("Session is scheduled to activate. Run 'alpacon work-session use %s' once active.", session.ID)
+					ios.Info("Session is scheduled to activate. %s once active.", useHint(session.ID))
 					PrintSessionAdvisories(ios, session)
 					printCreateNext(ios, clusterName, session)
 					return nil
 				}
 			case useDecisionNeedsApproval:
 				if !shouldWait {
-					return pendingExitError(ios, session, afterApproval, fmt.Sprintf("--use requires the session to be active, and work session %s is pending. A human must approve it in the Alpacon console (web).", session.ID), createUpdateNextActions(clusterName, session)...)
+					return pendingExitError(ios, session, eventWaitAction(session.ID), afterApproval, fmt.Sprintf("--use requires the session to be active, and work session %s is pending. A human must approve it in the Alpacon console (web).", session.ID), pendingFollowUps(clusterName, session)...)
 				}
 			case useDecisionSettled:
 				if !shouldWait {
@@ -330,7 +345,7 @@ CLUSTER' create the session itself.`,
 			if !shouldWait {
 				// Pending is not success, so a machine consumer can branch on the exit code.
 				if session.Status == wsapi.StatusPending {
-					return pendingExitError(ios, session, afterApproval, fmt.Sprintf("Approval required—work session %s is pending. A human must approve it in the Alpacon console (web).", session.ID), createUpdateNextActions(clusterName, session)...)
+					return pendingExitError(ios, session, eventWaitAction(session.ID), afterApproval, fmt.Sprintf("Approval required—work session %s is pending. A human must approve it in the Alpacon console (web).", session.ID), pendingFollowUps(clusterName, session)...)
 				}
 				if ios.IsJSON() {
 					return printWorkSessionMutationJSON(ios, newWorkSessionMutationOutput(opCreate, createSuccessMessage(session), session, nil))
@@ -343,7 +358,7 @@ CLUSTER' create the session itself.`,
 			// Phase 2: poll. With --use we wait for active; otherwise approved is enough.
 			finalSession, err := waitForApproval(context.Background(), ios, ac, session.ID, useAfterCreate, ApprovalPollInterval, waitTimeout, approvalSignaled)
 			if err != nil {
-				return WaitExitError(ios, opCreate, session, afterApproval, err, createUpdateNextActions(clusterName, session)...)
+				return WaitExitError(ios, opCreate, session, eventWaitAction(session.ID), afterApproval, err, pendingFollowUps(clusterName, session)...)
 			}
 
 			if !useAfterCreate {
@@ -361,7 +376,7 @@ CLUSTER' create the session itself.`,
 			desc, err := RunUse(ac, session.ID)
 			if err != nil {
 				// Partial success (approved, use failed)—nil omits the server error_code.
-				return utils.NewEnvelopeExitError(opCreate, nil, "Work session %s approved but failed to set as active: %s. Run 'alpacon work-session use %s' to retry.", session.ID, err, session.ID)
+				return utils.NewEnvelopeExitError(opCreate, nil, "Work session %s approved but failed to set as active: %s. %s to retry.", session.ID, err, useHint(session.ID))
 			}
 			message := activeWorkSessionSetMessage(fmt.Sprintf("Work session %s approved. ", session.ID), session.ID, desc)
 			if ios.IsJSON() {
@@ -393,8 +408,8 @@ CLUSTER' create the session itself.`,
 }
 
 // WaitExitError is a failed wait on session, as 'alpacon event wait' exits: 6 settled, 4 still open
-// (printed here, offering next), 1 for a polling failure, which the caller prints.
-func WaitExitError(ios *utils.IOStreams, operation string, session *wsapi.WorkSession, next utils.NextAction, err error, pendingNext ...utils.NextAction) error {
+// (printed here, offering wait and next), 1 for a polling failure, which the caller prints.
+func WaitExitError(ios *utils.IOStreams, operation string, session *wsapi.WorkSession, wait, next utils.NextAction, err error, pendingNext ...utils.NextAction) error {
 	var terminal *terminalWaitError
 	if errors.As(err, &terminal) {
 		return terminalWaitExitError(ios, operation, terminal, err)
@@ -402,14 +417,15 @@ func WaitExitError(ios *utils.IOStreams, operation string, session *wsapi.WorkSe
 	var pending *pendingWaitError
 	if errors.As(err, &pending) {
 		// The refusal a timed-out wait ended on, if any, adds its hint.
-		return pendingExitError(ios, session, next, fmt.Sprintf("Work session %s: %s. The outcome is still open.", session.ID, err), append(utils.RefusalNextActions(err), pendingNext...)...)
+		return pendingExitError(ios, session, wait, next, fmt.Sprintf("Work session %s: %s. The outcome is still open.", session.ID, err), append(utils.RefusalNextActions(err), pendingNext...)...)
 	}
-	return utils.NewEnvelopeExitError(operation, err, "%s", err)
+	// Named, since the session exists whatever the read said: a caller that lost the ID would create another.
+	return utils.NewEnvelopeExitError(operation, err, "Could not read the status of work session %s: %s", session.ID, err)
 }
 
 // pendingExitError prints the pending approval and returns exit 4.
-func pendingExitError(ios *utils.IOStreams, session *wsapi.WorkSession, next utils.NextAction, message string, extra ...utils.NextAction) error {
-	ios.PrintPendingApproval(message, session.ApprovalRequestID, next, extra...)
+func pendingExitError(ios *utils.IOStreams, session *wsapi.WorkSession, wait, next utils.NextAction, message string, extra ...utils.NextAction) error {
+	ios.PrintPendingApprovalAwaiting(message, session.ApprovalRequestID, wait, next, extra...)
 	return utils.NewSilentExitError(utils.ExitCodePendingApproval)
 }
 
@@ -504,9 +520,16 @@ func printTerminalWaitErrorJSON(ios *utils.IOStreams, operation string, terminal
 // use`—that is the pending path's follow-up, and RunUseSession refuses anything
 // but an active session, which none of these statuses can become again.
 func terminalWaitNextActions(sessionID string) []utils.NextAction {
+	quoted, ok := ShellWord(sessionID)
+	if !ok {
+		return []utils.NextAction{
+			{Description: "run alpacon work-session describe with this session's ID to see why it settled"},
+			{Description: "run alpacon work-session complete with this session's ID"},
+		}
+	}
 	return []utils.NextAction{
-		{Command: fmt.Sprintf("alpacon work-session describe %s", sessionID), Description: "why it settled"},
-		{Command: fmt.Sprintf("alpacon work-session complete %s", sessionID)},
+		{Command: "alpacon work-session describe " + quoted, Description: "why it settled"},
+		{Command: "alpacon work-session complete " + quoted},
 	}
 }
 
@@ -620,6 +643,10 @@ func resolveRequesterType(flagValue string, flagSet bool, detected aiagent.Detec
 	return "agent", nil
 }
 
+// onceActive opens the follow-up of a session not yet active: approval alone may leave it
+// approved until its scheduled start, and neither 'use' nor --work-session takes it before then.
+const onceActive = "once the session is active"
+
 // afterApprovalAction is the follow-up for a session still waiting on approval.
 // A user session is attached with 'work-session use'; an agent session cannot
 // be, so its ID goes to each subsequent command with --work-session instead.
@@ -627,10 +654,17 @@ func afterApprovalAction(requesterType, id, accountGuidance string) utils.NextAc
 	if accountGuidance != "" {
 		accountGuidance = "; " + accountGuidance
 	}
+	quoted, ok := ShellWord(id)
 	if requesterType == "agent" {
-		return utils.NextAction{Description: fmt.Sprintf("after approval, pass --work-session %s to each subsequent command (exec, cp, tunnel)%s", id, accountGuidance)}
+		if !ok {
+			return utils.NextAction{Description: onceActive + ", pass this session's ID with --work-session to each subsequent command (exec, cp, tunnel)" + accountGuidance}
+		}
+		return utils.NextAction{Description: fmt.Sprintf("%s, pass --work-session %s to each subsequent command (exec, cp, tunnel)%s", onceActive, quoted, accountGuidance)}
 	}
-	return utils.NextAction{Command: fmt.Sprintf("alpacon work-session use %s", id), Description: "after approval" + accountGuidance}
+	if !ok {
+		return utils.NextAction{Description: onceActive + ", attach this session with alpacon work-session use" + accountGuidance}
+	}
+	return utils.NextAction{Command: "alpacon work-session use " + quoted, Description: onceActive + accountGuidance}
 }
 
 // accountRunGuidance tells the user to run command as the account a session was created for;
@@ -672,30 +706,89 @@ func ShellWord(value string) (quoted string, ok bool) {
 	return "'" + value + "'", true
 }
 
-// KubeLoginAction is the follow-up for a cluster session: 'kube login' opens
-// a kube session under it and writes the kubeconfig context. It takes the
-// session by ID for a person and an agent alike, since a cluster session is
-// never attached as the active one.
-func KubeLoginAction(clusterName, id string) utils.NextAction {
+// eventWaitAction is the wait create suggests for a pending session id, ending once it is active.
+func eventWaitAction(id string) utils.NextAction {
+	quoted, ok := ShellWord(id)
+	if !ok {
+		return utils.NextAction{Description: "run alpacon event wait --type work_session --until activated,resumed --fail-fast --timeout 10m with this session's ID in --target; running create again would file a second session"}
+	}
 	return utils.NextAction{
-		Command:     fmt.Sprintf("alpacon kube login %s --work-session %s", clusterName, id),
+		Command:     fmt.Sprintf("alpacon event wait --type work_session --target %s --until activated,resumed --fail-fast --timeout 10m", quoted),
+		Description: "block until the session is active: exit 0 active, 6 session ended, 4 not active before the timeout (follow its next action)",
+	}
+}
+
+func useHint(id string) string {
+	if quoted, ok := ShellWord(id); ok {
+		return "Run 'alpacon work-session use " + quoted + "'"
+	}
+	return "Run alpacon work-session use with this session's ID"
+}
+
+func kubeLoginHint(clusterName string) string {
+	if quoted, ok := ShellWord(clusterName); ok {
+		return "pass its ID to 'alpacon kube login " + quoted + " --work-session SESSION_ID'"
+	}
+	return "pass its ID to alpacon kube login for the cluster with --work-session"
+}
+
+func clusterKubeLoginAction(clusterName, id string) utils.NextAction {
+	quoted, ok := ShellWord(clusterName)
+	if !ok {
+		return kubeLoginFallback
+	}
+	return KubeLoginAction(quoted, id)
+}
+
+// KubeLoginAction is 'kube login' for a cluster session, which is never attached as the active one.
+// clusterName arrives quoted for the caller's shell; id is quoted here, or the step becomes prose.
+func KubeLoginAction(clusterName, id string) utils.NextAction {
+	quoted, ok := ShellWord(id)
+	if !ok {
+		return kubeLoginFallback
+	}
+	return utils.NextAction{
+		Command:     fmt.Sprintf("alpacon kube login %s --work-session %s", clusterName, quoted),
 		Description: "once the session is active",
 	}
+}
+
+func pendingFollowUps(clusterName string, session *wsapi.WorkSession) []utils.NextAction {
+	return append([]utils.NextAction{describeAction(session.ID)}, createUpdateNextActions(clusterName, session)...)
+}
+
+func describeAction(id string) utils.NextAction {
+	const description = "check the session's status here when the wait exits 1, as it does for a token that cannot subscribe to events"
+	quoted, ok := ShellWord(id)
+	if !ok {
+		return utils.NextAction{Description: "with alpacon work-session describe and this session's ID, " + description}
+	}
+	return utils.NextAction{Command: "alpacon work-session describe " + quoted, Description: description}
 }
 
 func createUpdateNextActions(clusterName string, session *wsapi.WorkSession) []utils.NextAction {
 	if clusterName != "" || (session.Status != wsapi.StatusPending && session.Status != wsapi.StatusApproved && session.Status != wsapi.StatusActive) {
 		return nil
 	}
+	const description = "add servers to this session; include every server to keep (--server replaces the whole list); an added server may need approval"
+	quoted, ok := ShellWord(session.ID)
+	if !ok {
+		return []utils.NextAction{{Description: "with alpacon work-session update and --server, " + description}}
+	}
 	return []utils.NextAction{{
-		Command:     fmt.Sprintf("alpacon work-session update %s --server <server,...>", session.ID),
-		Description: "add servers to this session; include every server to keep (--server replaces the whole list); an added server may need approval",
+		Command:     fmt.Sprintf("alpacon work-session update %s --server <server,...>", quoted),
+		Description: description,
 	}}
 }
 
 func printCreateNext(ios *utils.IOStreams, clusterName string, session *wsapi.WorkSession) {
 	if clusterName != "" {
-		ios.Info("Next: %s", KubeLoginAction(clusterName, session.ID).Command)
+		action := clusterKubeLoginAction(clusterName, session.ID)
+		if action.Command == "" {
+			ios.Info("Next: %s", action.Description)
+			return
+		}
+		ios.Info("Next: %s", action.Command)
 		return
 	}
 	for _, action := range createUpdateNextActions(clusterName, session) {

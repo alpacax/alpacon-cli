@@ -504,3 +504,75 @@ func TestKubeLoginStepsUpOnceWhenTheOpenNeedsMFA(t *testing.T) {
 	assert.Len(t, readKubeconfig(t, path).Contexts, 1)
 	assert.NoFileExists(t, path+".lock")
 }
+
+func TestWaitForWorkSession_AnIDWithNoResumeCommandIsDescribedNotRun(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		in   kubeLoginInput
+		want string
+	}{
+		{"defaults", kubeLoginInput{cluster: "prod-east"}, "press Ctrl+C and once the session is active, run alpacon kube login prod-east with this session's ID in --work-session."},
+		{"file and proxy", kubeLoginInput{cluster: "prod-east", kubeconfig: "/home/alice/alpacon", proxyPort: 18443}, "press Ctrl+C and once the session is active, run alpacon kube login prod-east --kubeconfig /home/alice/alpacon --proxy-port 18443 with this session's ID in --work-session."},
+		{"file only", kubeLoginInput{cluster: "prod-east", kubeconfig: "/home/alice/alpacon"}, "press Ctrl+C and once the session is active, run alpacon kube login prod-east --kubeconfig /home/alice/alpacon with this session's ID in --work-session."},
+		{"proxy only", kubeLoginInput{cluster: "prod-east", proxyPort: 18443}, "press Ctrl+C and once the session is active, run alpacon kube login prod-east --proxy-port 18443 with this session's ID in --work-session."},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"id":"ws'1","status":"rejected"}`))
+			}))
+			defer ts.Close()
+			ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+			ws := &wsapi.WorkSession{ID: `ws'1`, Status: "pending"}
+			in := tt.in
+			in.waitTimeout = time.Minute
+			ios, _, errOut := utils.TestIOStreams()
+
+			_, err := waitForWorkSession(ios, ac, in, ws, true)
+
+			require.Error(t, err)
+			assert.NotContains(t, errOut.String(), "run ''")
+			assert.Contains(t, errOut.String(), tt.want)
+		})
+	}
+}
+
+func TestResumeActionOnWindowsNamesAPathPowerShellWouldExpandAsProse(t *testing.T) {
+	t.Parallel()
+	const id = "550e8400-e29b-41d4-a716-446655440000"
+	tests := []struct {
+		name        string
+		in          kubeLoginInput
+		wantCommand string
+		wantProse   string
+	}{
+		{
+			name:        "plain path stays a command",
+			in:          kubeLoginInput{cluster: "prod-east", kubeconfig: `C:\Users\alice\config`, proxyPort: 18443},
+			wantCommand: `alpacon kube login prod-east --work-session ` + id + ` --kubeconfig C:\Users\alice\config --proxy-port 18443`,
+		},
+		{
+			name:      "dollar in the path",
+			in:        kubeLoginInput{cluster: "prod-east", kubeconfig: `C:\Team $Name\config`, proxyPort: 18443},
+			wantProse: `once the session is active, run alpacon kube login for the cluster named prod-east, with --kubeconfig set to the path C:\Team $Name\config, --proxy-port 18443, and this session's ID in --work-session`,
+		},
+		{
+			name:      "percent in the cluster",
+			in:        kubeLoginInput{cluster: "prod%east"},
+			wantProse: `once the session is active, run alpacon kube login for the cluster named prod%east, and this session's ID in --work-session`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			action := resumeActionFor("windows", tt.in, id)
+			assert.Equal(t, tt.wantCommand, action.Command)
+			if tt.wantProse != "" {
+				assert.Equal(t, tt.wantProse, action.Description)
+			}
+		})
+	}
+}

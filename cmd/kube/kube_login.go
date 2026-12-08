@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -514,11 +515,15 @@ func createClusterWorkSession(ios *utils.IOStreams, ac *client.AlpaconClient, in
 // to it, since Ctrl+C or the timeout leaves it waiting on approval.
 func waitForWorkSession(ios *utils.IOStreams, ac *client.AlpaconClient, in kubeLoginInput, ws *wsapi.WorkSession, created bool) (workSessionChoice, error) {
 	resume := resumeAction(in, ws.ID)
-	ios.Progress("WorkSession %s is %s; waiting up to %s for it to become active. To stop and come back later, press Ctrl+C and run '%s'.",
-		utils.SanitizeTerminalText(ws.ID), utils.SanitizeTerminalText(ws.Status), in.waitTimeout, utils.SanitizeTerminalText(resume.Command))
+	comeBack := "run '" + resume.Command + "'"
+	if resume.Command == "" {
+		comeBack = resume.Description
+	}
+	ios.Progress("WorkSession %s is %s; waiting up to %s for it to become active. To stop and come back later, press Ctrl+C and %s.",
+		utils.SanitizeTerminalText(ws.ID), utils.SanitizeTerminalText(ws.Status), in.waitTimeout, utils.SanitizeTerminalText(comeBack))
 	final, err := worksession.WaitForApproval(ios, ac, ws.ID, true, worksession.ApprovalPollInterval, in.waitTimeout)
 	if err != nil {
-		return workSessionChoice{}, worksession.WaitExitError(ios, opKubeLogin, ws, resume, err)
+		return workSessionChoice{}, worksession.WaitExitError(ios, opKubeLogin, ws, utils.NextAction{}, resume, err)
 	}
 	if !ios.IsJSON() {
 		worksession.PrintSessionAdvisories(ios, final)
@@ -529,14 +534,41 @@ func waitForWorkSession(ios *utils.IOStreams, ac *client.AlpaconClient, in kubeL
 // resumeAction is the command that comes back to the WorkSession id, writing
 // the same kubeconfig file through the same local proxy as this run.
 func resumeAction(in kubeLoginInput, id string) utils.NextAction {
-	action := worksession.KubeLoginAction(shellQuote(in.cluster), id)
+	return resumeActionFor(runtime.GOOS, in, id)
+}
+
+func resumeActionFor(goos string, in kubeLoginInput, id string) utils.NextAction {
+	cluster, clusterOK := shellWordFor(goos, in.cluster)
+	path, pathOK := shellWordFor(goos, in.kubeconfig)
+	if !clusterOK || (in.kubeconfig != "" && !pathOK) {
+		return utils.NextAction{Description: resumeProse(in)}
+	}
+	flags := ""
 	if in.kubeconfig != "" {
-		action.Command += " --kubeconfig " + shellQuote(in.kubeconfig)
+		flags += " --kubeconfig " + path
 	}
 	if in.proxyPort != 0 {
-		action.Command += fmt.Sprintf(" --proxy-port %d", in.proxyPort)
+		flags += fmt.Sprintf(" --proxy-port %d", in.proxyPort)
 	}
+	action := worksession.KubeLoginAction(cluster, id)
+	if action.Command == "" { // only the ID could not be rendered, so the rest of the line still can
+		action.Description = "once the session is active, run alpacon kube login " + cluster + flags + " with this session's ID in --work-session"
+		return action
+	}
+	action.Command += flags
 	return action
+}
+
+// resumeProse is the resume step as prose, naming each value as typed, for a line no quoting keeps literal.
+func resumeProse(in kubeLoginInput) string {
+	text := "once the session is active, run alpacon kube login for the cluster named " + in.cluster
+	if in.kubeconfig != "" {
+		text += ", with --kubeconfig set to the path " + in.kubeconfig
+	}
+	if in.proxyPort != 0 {
+		text += fmt.Sprintf(", --proxy-port %d", in.proxyPort)
+	}
+	return text + ", and this session's ID in --work-session"
 }
 
 var kubeScopeChoices = []struct {

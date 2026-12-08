@@ -102,3 +102,62 @@ func TestPrintPendingApproval_CarriesARefusalHint(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(out), &got), "stdout: %s", out)
 	assert.Contains(t, got.NextActions, NextAction{Description: hint})
 }
+
+func TestPrintPendingApprovalAwaiting_LeadsWithTheWaitAndDropsTheRerunAdvice(t *testing.T) {
+	t.Parallel()
+	wait := NextAction{Command: "alpacon event wait --type work_session --target s-1 --timeout 10m"}
+	retry := NextAction{Command: "alpacon work-session use s-1", Description: "after approval"}
+	extra := NextAction{Command: "alpacon work-session update s-1 --server <server,...>"}
+	for _, format := range []string{OutputFormatJSON, OutputFormatTable} {
+		t.Run(format, func(t *testing.T) {
+			t.Parallel()
+			ios, out, errOut := TestIOStreams()
+			require.NoError(t, ios.SetOutputFormat(format))
+
+			ios.PrintPendingApprovalAwaiting("needs approval", "apr-1", wait, retry, extra)
+
+			want := []NextAction{wait, retry, {Description: "Approve it out of band in the Alpacon console (web/Slack)."}, extra}
+			if format == OutputFormatJSON {
+				var got struct {
+					NextActions []NextAction `json:"next_actions"`
+				}
+				require.NoError(t, json.Unmarshal(out.Bytes(), &got), "output: %s", out)
+				assert.Equal(t, want, got.NextActions)
+				return
+			}
+			var lines strings.Builder
+			for _, action := range want {
+				lines.WriteString("  " + action.PlainText() + "\n")
+			}
+			assert.Contains(t, errOut.String(), lines.String())
+			assert.NotContains(t, errOut.String(), "on the original command")
+		})
+	}
+}
+
+func TestPrintPendingOutcomeCarriesOnlyTheCallersActions(t *testing.T) {
+	t.Parallel()
+	action := NextAction{Description: "run the same command again to keep waiting, or raise --timeout"}
+	t.Run("json", func(t *testing.T) {
+		t.Parallel()
+		ios, out, errOut := TestIOStreams()
+		format := OutputFormatJSON
+		ios.format = &format
+
+		ios.PrintPendingOutcome("Timed out.", action)
+
+		assert.Empty(t, errOut.String())
+		assert.JSONEq(t, `{"ok":false,"status":"pending_approval","exit_code":4,"message":"Timed out.","context":{},"next_actions":[{"description":"run the same command again to keep waiting, or raise --timeout"}]}`, out.String())
+	})
+	t.Run("table", func(t *testing.T) {
+		t.Parallel()
+		ios, out, errOut := TestIOStreams()
+
+		ios.PrintPendingOutcome("Timed out.", action)
+
+		assert.Empty(t, out.String())
+		assert.Contains(t, errOut.String(), "Timed out.")
+		assert.Contains(t, errOut.String(), "  run the same command again to keep waiting, or raise --timeout\n")
+		assert.NotContains(t, errOut.String(), "Alpacon console")
+	})
+}

@@ -709,7 +709,11 @@ func notFoundLines(result *kubeLogoutResult) []string {
 	}
 	lines := []string{fmt.Sprintf("No kube login for %s was found.", result.Cluster)}
 	if name, ok := strings.CutPrefix(result.Cluster, contextPrefix); ok && name != "" {
-		lines = append(lines, fmt.Sprintf("CLUSTER is the cluster's name, without the %s prefix: alpacon kube logout %s", contextPrefix, shellQuote(name)))
+		if quoted, ok := shellWord(name); ok {
+			lines = append(lines, fmt.Sprintf("CLUSTER is the cluster's name, without the %s prefix: alpacon kube logout %s", contextPrefix, quoted))
+		} else {
+			lines = append(lines, fmt.Sprintf("CLUSTER is the cluster's name, without the %s prefix: run alpacon kube logout for the cluster named %s", contextPrefix, name))
+		}
 	}
 	return lines
 }

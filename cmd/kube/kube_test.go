@@ -274,7 +274,7 @@ func TestKubeConfigNextStepNamesAFileKubectlDoesNotRead(t *testing.T) {
 		want    string
 	}{
 		{name: "file kubectl reads", written: read, want: "Next: kubectl get pods -A"},
-		{name: "separate file", written: filepath.Join(dir, "alpacon"), want: "Next: kubectl --kubeconfig " + shellQuote(filepath.Join(dir, "alpacon")) + " get pods -A"},
+		{name: "separate file", written: filepath.Join(dir, "alpacon"), want: "Next: kubectl --kubeconfig " + mustShellWord(t, filepath.Join(dir, "alpacon")) + " get pods -A"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -410,6 +410,36 @@ func TestKubeConfigWarnsWhenTheSessionOpenedOnADriftedCluster(t *testing.T) {
 					}
 				})
 			}
+		})
+	}
+}
+
+func mustShellWord(t *testing.T, s string) string {
+	t.Helper()
+	word, ok := shellWord(s)
+	require.True(t, ok, "test path %q has no literal shell word here", s)
+	return word
+}
+
+func TestShellWordForRefusesWhatAWindowsShellWouldExpand(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name, goos, in, want string
+		ok                   bool
+	}{
+		{"windows plain path", "windows", `C:\Users\alice\config`, `C:\Users\alice\config`, true},
+		{"windows space", "windows", `C:\Team Name\config`, `"C:\Team Name\config"`, true},
+		{"windows dollar", "windows", `C:\Team $Name\config`, "", false},
+		{"windows backtick", "windows", "C:\\a`b\\config", "", false},
+		{"windows percent", "windows", `C:\%USERPROFILE%\config`, "", false},
+		{"posix dollar is quoted literally", "linux", "/home/a $b/config", `'/home/a $b/config'`, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got, ok := shellWordFor(tt.goos, tt.in)
+			assert.Equal(t, tt.ok, ok)
+			assert.Equal(t, tt.want, got)
 		})
 	}
 }

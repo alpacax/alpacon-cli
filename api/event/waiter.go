@@ -3,12 +3,14 @@ package event
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
 	"time"
 
 	"github.com/alpacax/alpacon-cli/client"
+	"github.com/alpacax/alpacon-cli/utils"
 )
 
 const (
@@ -19,6 +21,10 @@ const (
 	// catchUpSource marks a frame the CLI built from a REST read. A server frame never
 	// carries it, so a consumer can tell the two apart.
 	catchUpSource = "catch_up"
+
+	// catchUpRetryTick paces a catch-up read that failed with an error that may clear; the
+	// gap widens through utils.NextPollBackoff, and the wait's own deadline ends it.
+	catchUpRetryTick = time.Second
 )
 
 const (
@@ -39,6 +45,9 @@ type Outcome int
 // ctx is cancelled when the wait ends, so a read still in flight stops with it.
 type CatchUpFunc func(ctx context.Context) (subType string, err error)
 
+// ErrWrongTarget is what a CatchUpFunc returns when the read answered for another resource; it ends the wait.
+var ErrWrongTarget = errors.New("the catch-up read answered for another resource")
+
 // WaitOptions carries everything type-specific about a wait. Keeping it injected is why
 // this package needs no knowledge of any event type.
 type WaitOptions struct {
@@ -55,7 +64,8 @@ type Waiter struct {
 	*Watcher
 	opts          WaitOptions
 	catchUpFailed chan error
-	catchUps      sync.WaitGroup // reads startCatchUp began; Wait joins them before returning
+	catchUps      sync.WaitGroup     // reads startCatchUp began; Wait joins them before returning
+	stopCatchUp   context.CancelFunc // ends the previous catch-up's retries; touched only by Wait
 }
 
 // waitFrame reads only the field that decides a wait; the frame reaches the caller
@@ -129,9 +139,9 @@ func (w *Waiter) Wait() ([]byte, Outcome, error) {
 			return nil, OutcomeTimeout, nil
 		case <-w.Reconnected():
 			catchUp = w.startCatchUp()
-		case subType := <-catchUp:
-			if outcome, decided := w.classify(subType); decided {
-				return w.synthesize(subType), outcome, nil
+		case read := <-catchUp:
+			if frame, outcome, err, decided := w.takeCatchUp(read, &catchUp); decided {
+				return frame, outcome, err
 			}
 		case raw := <-w.Frames():
 			if outcome, decided := w.classify(subTypeOf(raw)); decided {
@@ -139,6 +149,26 @@ func (w *Waiter) Wait() ([]byte, Outcome, error) {
 			}
 		}
 	}
+}
+
+// takeCatchUp decides the wait on a read that shows a deciding state, which happened whenever it was
+// read. Anything else yields to a queued reconnect, since it predates it, and a fresh read starts.
+func (w *Waiter) takeCatchUp(read catchUpRead, catchUp *<-chan catchUpRead) ([]byte, Outcome, error, bool) {
+	if read.err == nil {
+		if outcome, decided := w.classify(read.subType); decided {
+			return w.synthesize(read.subType), outcome, nil, true
+		}
+	}
+	select {
+	case <-w.Reconnected():
+		*catchUp = w.startCatchUp()
+		return nil, OutcomeError, nil, false
+	default:
+	}
+	if read.err != nil {
+		return nil, OutcomeError, read.err, true
+	}
+	return nil, OutcomeError, nil, false
 }
 
 func (w *Waiter) isStopped() bool {
@@ -150,26 +180,72 @@ func (w *Waiter) isStopped() bool {
 	}
 }
 
-// startCatchUp runs the read off the wait loop because the REST call has no deadline
-// of its own: inline, a server that never answers would outlast Timeout. Stop cancels it. It returns nil when there is nothing to read, which blocks forever in a select.
-func (w *Waiter) startCatchUp() <-chan string {
+// startCatchUp runs the read off the wait loop, since the REST call has no deadline of its own, and
+// ends the previous one's; nil when there is nothing to read, which blocks forever in a select.
+func (w *Waiter) startCatchUp() <-chan catchUpRead {
 	if w.opts.CatchUp == nil {
 		return nil
 	}
+	if w.stopCatchUp != nil {
+		w.stopCatchUp()
+	}
+	ctx, cancel := context.WithCancel(w.ctx)
+	w.stopCatchUp = cancel
 
-	result := make(chan string, 1)
+	result := make(chan catchUpRead, 1) // replaced on reconnect, so a stale read is dropped
 	w.catchUps.Go(func() {
-		subType, err := w.opts.CatchUp(w.ctx)
-		if err != nil {
-			select {
-			case w.catchUpFailed <- err:
-			default:
+		for attempt := 0; ; attempt++ {
+			subType, err := w.opts.CatchUp(ctx)
+			if err == nil || errors.Is(err, ErrWrongTarget) {
+				result <- catchUpRead{subType: subType, err: err}
+				return
 			}
-			return
+			if ctx.Err() != nil {
+				return
+			}
+			// Retried until the wait ends: a healthy channel never reconnects, so nothing else
+			// would read the state again.
+			retry := utils.IsTransientRequestError(err)
+			if attempt == 0 || !retry { // once per run of failures, so a retried read does not repeat the notice
+				w.notifyCatchUpFailed(err, !retry)
+			}
+			if !retry {
+				return
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(utils.NextPollBackoff(catchUpRetryTick, attempt, utils.RetryAfter(err))):
+			}
 		}
-		result <- subType
 	})
 	return result
+}
+
+// notifyCatchUpFailed posts err without blocking; final replaces a notice not yet taken,
+// so a read that stops retrying is not hidden behind the failure it followed.
+func (w *Waiter) notifyCatchUpFailed(err error, final bool) {
+	select {
+	case w.catchUpFailed <- err:
+		return
+	default:
+	}
+	if !final {
+		return
+	}
+	select {
+	case <-w.catchUpFailed:
+	default:
+	}
+	select {
+	case w.catchUpFailed <- err:
+	default:
+	}
+}
+
+type catchUpRead struct {
+	subType string
+	err     error
 }
 
 func (w *Waiter) classify(subType string) (Outcome, bool) {
