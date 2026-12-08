@@ -29,15 +29,8 @@ var waitAdapters = map[eventapi.EventType]waitAdapter{
 		ok:      []string{"approved", workSessionActivatedEvent},
 		fail:    wsapi.EndedStatuses(),
 		catchUp: workSessionCatchUp,
-		// A pause is listed as resumed, the frame that ends a wait on a paused session.
-		after: map[string][]string{
-			"approved":                append([]string{workSessionActivatedEvent}, wsapi.EndedStatuses()...),
-			workSessionActivatedEvent: append([]string{"resumed"}, wsapi.EndedStatuses()...),
-		},
-		readAs: map[string]string{"resumed": workSessionActivatedEvent},
-		advice: map[string]utils.NextAction{
-			"paused": {Description: "the session was paused when last seen: an authorized person must use Resume on it in the Alpacon web console before it can be used"},
-		},
+		check:   utils.NextAction{Description: "run alpacon work-session describe with the --target ID to see the session's current state: it may already be active or ended, and a paused session needs an authorized person to use Resume on it in the Alpacon web console before it can be used again. describe shows only the current state, not the changes the session went through to reach it"},
+		again:   utils.NextAction{Description: "run the same command again, or raise --timeout, only if alpacon work-session describe shows the session has not ended and has not yet made the change this command waits for: a change it already made is not delivered again"},
 	},
 }
 
@@ -47,22 +40,19 @@ type waitAdapter struct {
 	ok      []string
 	fail    []string
 	catchUp func(ac *client.AlpaconClient, targetID string) eventapi.CatchUpFunc
-	// after lists the sub types the state can move on to from a success sub type; each must
-	// still end the wait, or a catch-up read made after the move hides the event asked for.
-	after map[string][]string
-	// readAs maps a transition sub type to the one current state shows once it has happened.
-	readAs map[string]string
-	advice map[string]utils.NextAction
+	check   utils.NextAction // how to read the target's current state; zero when the type has no reader
+	again   utils.NextAction // when a rerun after check can still see the awaited change
 }
 
-// openWaitActions advises on the target's last state only with a target, since without one the
-// sub type may be any resource's.
-func openWaitActions(eventType eventapi.EventType, targetID, lastSubType string, recovered bool) []utils.NextAction {
-	again := waitAgainAction(recovered)
-	if advice, ok := waitAdapters[eventType].advice[lastSubType]; ok && targetID != "" {
-		return []utils.NextAction{advice, again}
+var waitAgainUnchecked = utils.NextAction{Description: "an event published before the next run starts is not delivered to it, so check its source for one first; then run the same command again to wait for later events, or raise --timeout"}
+
+// openWaitActions is the exit-4 advice. It never rests on what this run saw, since an event
+// published before a rerun subscribes reaches neither run.
+func openWaitActions(eventType eventapi.EventType, targetID string) []utils.NextAction {
+	if adapter := waitAdapters[eventType]; targetID != "" && adapter.check.Description != "" {
+		return []utils.NextAction{adapter.check, adapter.again}
 	}
-	return []utils.NextAction{again}
+	return []utils.NextAction{waitAgainUnchecked}
 }
 
 // workSessionStatusSubType translates a REST status into the event channel's vocabulary
@@ -140,28 +130,4 @@ func attachCatchUp(ac *client.AlpaconClient, eventType eventapi.EventType, targe
 		opts.CatchUp = adapter.catchUp(ac, targetID)
 	}
 	return opts
-}
-
-// catchUpRecovers reports whether a rerun's catch-up read would still show every success sub type
-// in opts, so an exit-4 rerun loses nothing published before it starts.
-func catchUpRecovers(eventType eventapi.EventType, opts eventapi.WaitOptions) bool {
-	adapter, registered := waitAdapters[eventType]
-	if !registered || opts.CatchUp == nil {
-		return false
-	}
-	decides := func(subType string) bool {
-		return slices.Contains(opts.OK, subType) || slices.Contains(opts.Fail, subType)
-	}
-	return !slices.ContainsFunc(opts.OK, func(subType string) bool {
-		if shown, transition := adapter.readAs[subType]; transition {
-			if !slices.Contains(opts.OK, shown) {
-				return true
-			}
-			subType = shown
-		}
-		if !slices.Contains(adapter.ok, subType) && !slices.Contains(adapter.fail, subType) {
-			return true
-		}
-		return slices.ContainsFunc(adapter.after[subType], func(next string) bool { return !decides(next) })
-	})
 }

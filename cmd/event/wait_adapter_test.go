@@ -5,7 +5,6 @@ import (
 	"time"
 
 	eventapi "github.com/alpacax/alpacon-cli/api/event"
-	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -122,57 +121,4 @@ func TestResolveWaitOptions_FailFastNeedsABuiltInFailureSet(t *testing.T) {
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "--fail-fast needs a type with built-in failure sub types")
-}
-
-func TestCatchUpRecovers_OnlySubTypesTheCurrentStateCanShow(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name     string
-		target   string
-		until    []string
-		failFast bool
-		want     bool
-	}{
-		{"create's suggested wait reads every state it can move to", "ws-uuid", []string{"activated", "resumed"}, true, true},
-		{"a failure status is read back as itself", "ws-uuid", []string{"completed"}, false, true},
-		{"activated alone is hidden by a pause after activation", "ws-uuid", []string{"activated"}, true, false},
-		{"activated without fail-fast is hidden by a session that ends", "ws-uuid", []string{"activated", "resumed"}, false, false},
-		{"resumed alone is read back as activated", "ws-uuid", []string{"resumed"}, true, false},
-		{"approved alone is lost once the session starts", "ws-uuid", []string{"approved"}, true, false},
-		{"no target leaves nothing to read", "", []string{"activated", "resumed"}, true, false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			opts, err := resolveWaitOptions("work_session", tt.until, tt.failFast, time.Minute)
-			require.NoError(t, err)
-			opts = attachCatchUp(nil, "work_session", tt.target, opts)
-
-			got := catchUpRecovers("work_session", opts)
-
-			assert.Equal(t, tt.want, got)
-		})
-	}
-}
-
-func TestOpenWaitActionsAdvisesOnTheLastStateOnlyForATarget(t *testing.T) {
-	t.Parallel()
-	again := waitAgainAction(true)
-	resume := waitAdapters["work_session"].advice["paused"]
-	tests := []struct {
-		name     string
-		target   string
-		lastSeen string
-		want     []utils.NextAction
-	}{
-		{"paused target", "550e8400-e29b-41d4-a716-446655440000", "paused", []utils.NextAction{resume, again}},
-		{"paused with no target", "", "paused", []utils.NextAction{again}},
-		{"pending target", "550e8400-e29b-41d4-a716-446655440000", "pending", []utils.NextAction{again}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			assert.Equal(t, tt.want, openWaitActions("work_session", tt.target, tt.lastSeen, true))
-		})
-	}
 }

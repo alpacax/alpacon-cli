@@ -231,30 +231,21 @@ func waitGoroutines(signal bool) []string {
 	return found
 }
 
-func TestRunWait_TimeoutNamesRunningTheWaitAgain(t *testing.T) {
-	t.Parallel()
-	const sessionID = "550e8400-e29b-41d4-a716-446655440000"
-	ts := newSessionDetailServer(t, sessionID, `{"id":"`+sessionID+`","status":"pending"}`, nil, nil)
-	newClient := func() (*client.AlpaconClient, error) {
-		return &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}, nil
-	}
-
-	_, stderr, code := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command { return newWaitCommand(newClient, ios) },
-		"--type", "work_session", "--target", sessionID, "--until", "activated,resumed", "--fail-fast", "--timeout", "3s")
-
-	assert.Equal(t, utils.ExitCodePendingApproval, code)
-	assert.Contains(t, stderr, "  run the same command again to keep waiting, or raise --timeout\n")
-}
-
-func TestRunWait_TimeoutAfterTheCatchUpNeverReadTheStatePointsAtTheSourceFirst(t *testing.T) {
+func TestRunWait_TimeoutOnATargetedSessionGivesTheSameAdviceWhateverTheRunSaw(t *testing.T) {
 	t.Parallel()
 	const sessionID = "550e8400-e29b-41d4-a716-446655440000"
 	tests := []struct {
 		name   string
 		status int
+		body   string
+		until  string
 	}{
-		{"persistent unavailable", http.StatusServiceUnavailable},
-		{"refused", http.StatusForbidden},
+		{"read pending", http.StatusOK, `{"id":"` + sessionID + `","status":"pending"}`, "activated,resumed"},
+		{"read paused", http.StatusOK, `{"id":"` + sessionID + `","status":"paused"}`, "activated,resumed"},
+		{"read paused waiting on a transition", http.StatusOK, `{"id":"` + sessionID + `","status":"paused"}`, "resumed"},
+		{"read active waiting on completed", http.StatusOK, `{"id":"` + sessionID + `","status":"active"}`, "completed"},
+		{"read keeps failing", http.StatusServiceUnavailable, `{"detail":"no"}`, "activated,resumed"},
+		{"read refused", http.StatusForbidden, `{"detail":"no"}`, "activated,resumed"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -263,19 +254,19 @@ func TestRunWait_TimeoutAfterTheCatchUpNeverReadTheStatePointsAtTheSourceFirst(t
 			ts.Config.Handler.(*http.ServeMux).HandleFunc("GET /api/work-sessions/sessions/"+sessionID+"/", func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(tt.status)
-				_, _ = w.Write([]byte(`{"detail":"no"}`))
+				_, _ = w.Write([]byte(tt.body))
 			})
 			newClient := func() (*client.AlpaconClient, error) {
 				return &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}, nil
 			}
 
 			stdout, _, code := cmdtest.RunJSON(func(ios *utils.IOStreams) *cobra.Command { return newWaitCommand(newClient, ios) },
-				"--type", "work_session", "--target", sessionID, "--until", "activated,resumed", "--fail-fast", "--timeout", "1s")
+				"--type", "work_session", "--target", sessionID, "--until", tt.until, "--timeout", "1s")
 
-			// This run never read the state, so nothing shows a rerun would find an activation already missed.
 			assert.Equal(t, utils.ExitCodePendingApproval, code)
-			assert.Contains(t, stdout, `"description": "an event published before the next run starts is not delivered to it, so check its source for one first; then run the same command again to wait for later events, or raise --timeout"`)
-			assert.NotContains(t, stdout, `"run the same command again to keep waiting, or raise --timeout"`)
+			assert.JSONEq(t, `{"ok":false,"status":"pending_approval","exit_code":4,"message":"Timed out after 1s with no matching work_session event. The outcome is still open.","context":{},"next_actions":[`+
+				`{"description":"run alpacon work-session describe with the --target ID to see the session's current state: it may already be active or ended, and a paused session needs an authorized person to use Resume on it in the Alpacon web console before it can be used again. describe shows only the current state, not the changes the session went through to reach it"},`+
+				`{"description":"run the same command again, or raise --timeout, only if alpacon work-session describe shows the session has not ended and has not yet made the change this command waits for: a change it already made is not delivered again"}]}`, stdout)
 		})
 	}
 }
@@ -389,51 +380,33 @@ func TestRunWait_CatchUpMatchesATargetTheServerSpellsDifferently(t *testing.T) {
 	}
 }
 
-func TestRunWait_TimeoutOnATransitionTheCatchUpCannotReadPointsAtTheSourceFirst(t *testing.T) {
-	t.Parallel()
-	const sessionID = "550e8400-e29b-41d4-a716-446655440000"
-	ts := newSessionDetailServer(t, sessionID, `{"id":"`+sessionID+`","status":"paused"}`, nil, nil)
-	newClient := func() (*client.AlpaconClient, error) {
-		return &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}, nil
-	}
-
-	_, stderr, code := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command { return newWaitCommand(newClient, ios) },
-		"--type", "work_session", "--target", sessionID, "--until", "resumed", "--timeout", "1s")
-
-	assert.Equal(t, utils.ExitCodePendingApproval, code)
-	assert.Contains(t, stderr, "check its source for one first; then run the same command again to wait for later events")
-}
-
 func TestRunWait_TimeoutWithoutCatchUpPointsAtTheSourceFirst(t *testing.T) {
 	t.Parallel()
-	ts := newEventServer(t, http.StatusCreated, `{}`)
-	newClient := func() (*client.AlpaconClient, error) {
-		return &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}, nil
+	tests := []struct {
+		name      string
+		eventType string
+		args      []string
+	}{
+		{"type with no state reader", "notification", []string{"--until", "created"}},
+		{"work session with no target", "work_session", nil},
+		{"type with no state reader and a target", "notification", []string{"--target", "550e8400-e29b-41d4-a716-446655440000", "--until", "created"}},
 	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ts := newEventServer(t, http.StatusCreated, `{}`)
+			newClient := func() (*client.AlpaconClient, error) {
+				return &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}, nil
+			}
 
-	stdout, _, code := cmdtest.RunJSON(func(ios *utils.IOStreams) *cobra.Command { return newWaitCommand(newClient, ios) },
-		"--type", "notification", "--until", "created", "--timeout", "1s")
+			stdout, _, code := cmdtest.RunJSON(func(ios *utils.IOStreams) *cobra.Command { return newWaitCommand(newClient, ios) },
+				append([]string{"--type", tt.eventType, "--timeout", "1s"}, tt.args...)...)
 
-	// A notification has no approval to find, so the source check is the whole guidance.
-	assert.Equal(t, utils.ExitCodePendingApproval, code)
-	assert.JSONEq(t, `{"ok":false,"status":"pending_approval","exit_code":4,"message":"Timed out after 1s with no matching notification event. The outcome is still open.","context":{},"next_actions":[{"description":"an event published before the next run starts is not delivered to it, so check its source for one first; then run the same command again to wait for later events, or raise --timeout"}]}`, stdout)
-}
-
-func TestRunWait_TimeoutOnAPausedSessionNamesResume(t *testing.T) {
-	t.Parallel()
-	const sessionID = "550e8400-e29b-41d4-a716-446655440000"
-	ts := newSessionDetailServer(t, sessionID, `{"id":"`+sessionID+`","status":"paused"}`, nil, nil)
-	newClient := func() (*client.AlpaconClient, error) {
-		return &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}, nil
+			// With no target or no state reader there is nothing to describe, so the source check is the whole guidance.
+			assert.Equal(t, utils.ExitCodePendingApproval, code)
+			assert.JSONEq(t, `{"ok":false,"status":"pending_approval","exit_code":4,"message":"Timed out after 1s with no matching `+tt.eventType+` event. The outcome is still open.","context":{},"next_actions":[{"description":"an event published before the next run starts is not delivered to it, so check its source for one first; then run the same command again to wait for later events, or raise --timeout"}]}`, stdout)
+		})
 	}
-
-	stdout, _, code := cmdtest.RunJSON(func(ios *utils.IOStreams) *cobra.Command { return newWaitCommand(newClient, ios) },
-		"--type", "work_session", "--target", sessionID, "--until", "activated,resumed", "--fail-fast", "--timeout", "3s")
-
-	assert.Equal(t, utils.ExitCodePendingApproval, code)
-	assert.JSONEq(t, `{"ok":false,"status":"pending_approval","exit_code":4,"message":"Timed out after 3s with no matching work_session event. The outcome is still open.","context":{},"next_actions":[`+
-		`{"description":"the session was paused when last seen: an authorized person must use Resume on it in the Alpacon web console before it can be used"},`+
-		`{"description":"run the same command again to keep waiting, or raise --timeout"}]}`, stdout)
 }
 
 func TestRunWait_FailFastEndsAnUntilActivatedWaitOnARejectedSession(t *testing.T) {

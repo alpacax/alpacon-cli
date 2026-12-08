@@ -15,14 +15,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// waitAgainAction is the exit-4 advice; without recovered, a rerun can miss an event published in between.
-func waitAgainAction(recovered bool) utils.NextAction {
-	if recovered {
-		return utils.NextAction{Description: "run the same command again to keep waiting, or raise --timeout"}
-	}
-	return utils.NextAction{Description: "an event published before the next run starts is not delivered to it, so check its source for one first; then run the same command again to wait for later events, or raise --timeout"}
-}
-
 func newWaitCommand(newClient func() (*client.AlpaconClient, error), ios *utils.IOStreams) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "wait",
@@ -170,8 +162,7 @@ func runWait(ios *utils.IOStreams, cmd *cobra.Command, newClient func() (*client
 		if outcome == eventapi.OutcomeCanceled {
 			message = fmt.Sprintf("Interrupted before a matching %s event arrived. The outcome is still open.", displayType)
 		}
-		recovered := waiter.CaughtUp() && catchUpRecovers(eventapi.EventType(eventType), opts)
-		ios.PrintPendingOutcome(message, openWaitActions(eventapi.EventType(eventType), target, waiter.LastSubType(), recovered)...)
+		ios.PrintPendingOutcome(message, openWaitActions(eventapi.EventType(eventType), target)...)
 		return utils.NewSilentExitError(utils.ExitCodePendingApproval)
 	}
 
