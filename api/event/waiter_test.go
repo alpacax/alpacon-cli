@@ -329,7 +329,6 @@ func TestWaiter_QueuedReconnectSupersedesACatchUpResultReadyAtTheSameTime(t *tes
 
 			assert.False(t, decided, "a read made before the reconnect must not decide the wait")
 			require.NoError(t, err)
-			assert.False(t, w.CaughtUp())
 			require.NotNil(t, catchUp)
 			assert.Equal(t, catchUpRead{subType: "approved"}, <-catchUp)
 			assert.Equal(t, int32(1), reads.Load())
@@ -504,56 +503,6 @@ func TestWaiter_CatchUpDoesNotRetryARefusal(t *testing.T) {
 	})
 }
 
-func TestWaiter_CaughtUpReportsWhetherTheCurrentCatchUpReadTheState(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name string
-		read func(n int32) (string, error)
-		drop bool
-		want bool
-	}{
-		{"read an undecided state", func(int32) (string, error) { return "pending", nil }, false, true},
-		{"never read", func(int32) (string, error) { return "", statusError(http.StatusForbidden) }, false, false},
-		{"a 200 with no status", func(int32) (string, error) { return "", nil }, false, false},
-		{"read before a reconnect, not after", func(n int32) (string, error) {
-			if n == 1 {
-				return "pending", nil
-			}
-			return "", statusError(http.StatusForbidden)
-		}, true, false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			synctest.Test(t, func(t *testing.T) {
-				var reads atomic.Int32
-				ts, _, _ := newWatcherTestServer(t, alwaysCreated, alwaysUpgrade, alwaysCreated, func(conn *websocket.Conn, n int32) {
-					if tt.drop && n == 1 {
-						time.Sleep(time.Second) // let the first read land before the reconnect
-						_ = conn.Close()
-						return
-					}
-					holdOpen(conn, n)
-				})
-				w := newTestWaiter(t, ts, WaitOptions{
-					CatchUp: func(context.Context) (string, error) { return tt.read(reads.Add(1)) },
-					OK:      []string{"approved"},
-					Timeout: time.Minute,
-				})
-
-				_, outcome, err := w.Wait()
-
-				require.NoError(t, err)
-				assert.Equal(t, OutcomeTimeout, outcome)
-				assert.Equal(t, tt.want, w.CaughtUp())
-				if tt.drop {
-					assert.Equal(t, int32(2), reads.Load(), "the reconnect must have read again")
-				}
-			})
-		})
-	}
-}
-
 func TestWaiter_ARefusalAfterTransientFailuresReplacesTheNoticeNotYetTaken(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -578,44 +527,6 @@ func TestWaiter_ARefusalAfterTransientFailuresReplacesTheNoticeNotYetTaken(t *te
 		require.Len(t, w.CatchUpFailed(), 1)
 		assert.Equal(t, statusError(http.StatusForbidden), <-w.CatchUpFailed())
 	})
-}
-
-func TestWaiter_UndecidedEndForgetsAReadFromBeforeAQueuedReconnect(t *testing.T) {
-	t.Parallel()
-	w := NewWaiter(&client.AlpaconClient{}, "work_session", "ws-uuid", WaitOptions{})
-	w.caughtUp, w.lastSubType = true, "paused"
-	w.reconnected <- struct{}{} // ready beside the timer, as the wait loop's select can find them
-
-	_, outcome, err := w.undecided(OutcomeTimeout)
-
-	require.NoError(t, err)
-	assert.Equal(t, OutcomeTimeout, outcome)
-	assert.False(t, w.CaughtUp())
-	assert.Empty(t, w.LastSubType())
-}
-
-func TestWaiter_ReadOvertakenByAFrameDoesNotBecomeTheLastState(t *testing.T) {
-	t.Parallel()
-	w := NewWaiter(&client.AlpaconClient{}, "work_session", "ws-uuid", WaitOptions{OK: []string{"completed"}})
-	w.lastSubType, w.framed = "resumed", true // the frame landed while the read was in flight
-	var catchUp <-chan catchUpRead
-
-	_, _, err, decided := w.takeCatchUp(catchUpRead{subType: "paused"}, &catchUp)
-
-	require.NoError(t, err)
-	assert.False(t, decided)
-	assert.Equal(t, "resumed", w.LastSubType())
-}
-
-func TestWaiter_ReconnectForgetsTheStateSeenBefore(t *testing.T) {
-	t.Parallel()
-	w := NewWaiter(&client.AlpaconClient{}, "work_session", "ws-uuid", WaitOptions{})
-	w.lastSubType, w.framed = "paused", true
-
-	w.startCatchUp()
-
-	assert.Empty(t, w.LastSubType())
-	assert.False(t, w.framed)
 }
 
 func TestWaiter_StopDuringACatchUpBackoffReturnsAtOnce(t *testing.T) {
@@ -681,43 +592,4 @@ func TestWaiter_ReconnectEndsThePreviousCatchUpsRetries(t *testing.T) {
 		second := slices.Index(order, 1)
 		assert.NotContains(t, order[second:], 0, "the first catch-up kept retrying after the reconnect: %v", order)
 	})
-}
-
-func TestWaiter_LastSubTypeIsTheLatestStateSeen(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name  string
-		frame string
-		read  string
-		want  string
-	}{
-		{"from a read", "", "paused", "paused"},
-		{"a frame after the read", `{"event_type":"work_session","payload":{"sub_type":"paused"}}`, "pending", "paused"},
-		{"nothing seen", "", "", ""},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			synctest.Test(t, func(t *testing.T) {
-				ts, _, _ := newWatcherTestServer(t, alwaysCreated, alwaysUpgrade, alwaysCreated, func(conn *websocket.Conn, n int32) {
-					if tt.frame != "" {
-						time.Sleep(time.Second) // after the read has landed
-						_ = conn.WriteMessage(websocket.TextMessage, []byte(tt.frame))
-					}
-					holdOpen(conn, n)
-				})
-				w := newTestWaiter(t, ts, WaitOptions{
-					CatchUp: func(context.Context) (string, error) { return tt.read, nil },
-					OK:      []string{"approved"},
-					Timeout: time.Minute,
-				})
-
-				_, outcome, err := w.Wait()
-
-				require.NoError(t, err)
-				assert.Equal(t, OutcomeTimeout, outcome)
-				assert.Equal(t, tt.want, w.LastSubType())
-			})
-		})
-	}
 }

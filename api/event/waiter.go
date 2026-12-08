@@ -66,9 +66,6 @@ type Waiter struct {
 	catchUpFailed chan error
 	catchUps      sync.WaitGroup     // reads startCatchUp began; Wait joins them before returning
 	stopCatchUp   context.CancelFunc // ends the previous catch-up's retries; touched only by Wait
-	caughtUp      bool               // the current catch-up has read the state; touched only by Wait
-	lastSubType   string             // the latest sub type a frame or a read showed; touched only by Wait
-	framed        bool               // a frame arrived since the current catch-up began; touched only by Wait
 }
 
 // waitFrame reads only the field that decides a wait; the frame reaches the caller
@@ -99,14 +96,6 @@ func NewWaiter(ac *client.AlpaconClient, eventType EventType, targetID string, o
 		catchUpFailed: make(chan error, 1),
 	}
 }
-
-// CaughtUp reports whether the catch-up since the last (re)connect read the current state.
-// Call it once Wait has returned.
-func (w *Waiter) CaughtUp() bool { return w.caughtUp }
-
-// LastSubType is the latest sub type seen since the last (re)connect, from a frame or a catch-up
-// read that no frame has overtaken; "" if none. Call it once Wait has returned.
-func (w *Waiter) LastSubType() string { return w.lastSubType }
 
 // CatchUpFailed reports a catch-up that could not be read. Buffered at one: a caller
 // that misses a notice loses nothing a later one does not also carry.
@@ -145,9 +134,9 @@ func (w *Waiter) Wait() ([]byte, Outcome, error) {
 	for {
 		select {
 		case <-w.done:
-			return w.undecided(OutcomeCanceled)
+			return nil, OutcomeCanceled, nil
 		case <-timer.C:
-			return w.undecided(OutcomeTimeout)
+			return nil, OutcomeTimeout, nil
 		case <-w.Reconnected():
 			catchUp = w.startCatchUp()
 		case read := <-catchUp:
@@ -155,26 +144,11 @@ func (w *Waiter) Wait() ([]byte, Outcome, error) {
 				return frame, outcome, err
 			}
 		case raw := <-w.Frames():
-			subType := subTypeOf(raw)
-			if subType != "" {
-				w.lastSubType, w.framed = subType, true
-			}
-			if outcome, decided := w.classify(subType); decided {
+			if outcome, decided := w.classify(subTypeOf(raw)); decided {
 				return raw, outcome, nil
 			}
 		}
 	}
-}
-
-// undecided ends the wait with no event. A queued reconnect clears what was seen, since it
-// came from the connection before.
-func (w *Waiter) undecided(outcome Outcome) ([]byte, Outcome, error) {
-	select {
-	case <-w.Reconnected():
-		w.caughtUp, w.lastSubType = false, ""
-	default:
-	}
-	return nil, outcome, nil
 }
 
 // takeCatchUp decides the wait on a read that shows a deciding state, which happened whenever it was
@@ -182,7 +156,6 @@ func (w *Waiter) undecided(outcome Outcome) ([]byte, Outcome, error) {
 func (w *Waiter) takeCatchUp(read catchUpRead, catchUp *<-chan catchUpRead) ([]byte, Outcome, error, bool) {
 	if read.err == nil {
 		if outcome, decided := w.classify(read.subType); decided {
-			w.noteRead(read.subType)
 			return w.synthesize(read.subType), outcome, nil, true
 		}
 	}
@@ -195,16 +168,7 @@ func (w *Waiter) takeCatchUp(read catchUpRead, catchUp *<-chan catchUpRead) ([]b
 	if read.err != nil {
 		return nil, OutcomeError, read.err, true
 	}
-	w.caughtUp = read.subType != "" // a 200 with no status read nothing
-	w.noteRead(read.subType)
 	return nil, OutcomeError, nil, false
-}
-
-// noteRead records a catch-up read as the last state unless a frame since it began is newer.
-func (w *Waiter) noteRead(subType string) {
-	if subType != "" && !w.framed {
-		w.lastSubType = subType
-	}
 }
 
 func (w *Waiter) isStopped() bool {
@@ -219,7 +183,6 @@ func (w *Waiter) isStopped() bool {
 // startCatchUp runs the read off the wait loop, since the REST call has no deadline of its own, and
 // ends the previous one's; nil when there is nothing to read, which blocks forever in a select.
 func (w *Waiter) startCatchUp() <-chan catchUpRead {
-	w.caughtUp, w.lastSubType, w.framed = false, "", false // what was seen before a reconnect may be gone
 	if w.opts.CatchUp == nil {
 		return nil
 	}
