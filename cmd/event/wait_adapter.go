@@ -30,7 +30,7 @@ var waitAdapters = map[eventapi.EventType]waitAdapter{
 		fail:    wsapi.EndedStatuses(),
 		catchUp: workSessionCatchUp,
 		check:   utils.NextAction{Description: "run alpacon work-session describe with the --target ID to see the session's current state: it may already be active or ended, and a paused session needs an authorized person to use Resume on it in the Alpacon web console before it can be used again. describe shows only the current state, not the changes the session went through to reach it"},
-		again:   utils.NextAction{Description: "run the same command again, or raise --timeout, only if alpacon work-session describe shows the session has not ended and has not yet made the change this command waits for: a change it already made is not delivered again"},
+		again:   utils.NextAction{Description: "if alpacon work-session describe shows the session has not ended, run the same command again, or raise --timeout, to wait for the next matching change. Events are not replayed: the new run sees a change made before it subscribes only through its current-state read, which finds the state the session is in, never a resume"},
 	},
 }
 
@@ -41,7 +41,7 @@ type waitAdapter struct {
 	fail    []string
 	catchUp func(ac *client.AlpaconClient, targetID string) eventapi.CatchUpFunc
 	check   utils.NextAction // how to read the target's current state; zero when the type has no reader
-	again   utils.NextAction // when a rerun after check can still see the awaited change
+	again   utils.NextAction // when a rerun can still see a matching change
 }
 
 var waitAgainUnchecked = utils.NextAction{Description: "an event published before the next run starts is not delivered to it, so check its source for one first; then run the same command again to wait for later events, or raise --timeout"}
