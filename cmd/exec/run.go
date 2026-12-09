@@ -889,18 +889,19 @@ func pendingApprovalFailure(ios *utils.IOStreams, stderr io.Writer, err error, p
 			}
 		}
 		message := "Approval required—this command is held for human approval in the Alpacon web console. " +
-			"It runs automatically once approved; pass --wait (or --wait-approval DURATION for a longer wait) to block until then."
+			"It runs automatically once approved."
 		if pendingErr.AssigneeConfirms() {
 			message = "Confirmation required—this command is held for your own confirmation as the session's assignee, not for an approver. " +
 				"Confirm or reject it in the Alpacon web console through the console link. " +
-				"It runs automatically once confirmed; pass --wait (or --wait-approval DURATION for a longer wait) to block until then."
+				"It runs automatically once confirmed."
 		}
 		message = withSessionResumeGuidance(message, pendingErr)
-		ios.PrintPendingApprovalWithError(
+		ios.PrintPendingApprovalAwaitingWithError(
 			message,
 			"", // the command detail carries no approval request id
 			pendingErr,
-			utils.NextAction{Command: fmt.Sprintf("alpacon exec logs %s", pendingErr.CommandID)},
+			heldJobAction(pendingErr.CommandID, pendingErr.WorkSessionStatus),
+			utils.NextAction{}, // retry: a re-run would submit it again
 			extra...,
 		)
 		return utils.NewSilentExitError(utils.ExitCodePendingApproval)
@@ -931,6 +932,19 @@ func pendingApprovalFailure(ios *utils.IOStreams, stderr io.Writer, err error, p
 		utils.RefusalNextActions(err)...,
 	)
 	return utils.NewSilentExitError(utils.ExitCodePendingApproval)
+}
+
+// heldJobAction points at a held command, which a re-run would submit a second time unless its
+// work session has ended. Callers pass it as the wait action so the console pointer drops its --wait advice.
+func heldJobAction(commandID, sessionStatus string) utils.NextAction {
+	description := "Read the held command's state; running the command again would submit it a second time"
+	if apiworksession.IsEndedStatus(sessionStatus) {
+		description = "Read the held command's state; it cannot run in its ended work session"
+	}
+	return utils.NextAction{
+		Command:     fmt.Sprintf("alpacon exec logs %s", commandID),
+		Description: description,
+	}
 }
 
 func mergePendingApprovalMetadata(latest, known *event.PendingApprovalError) {

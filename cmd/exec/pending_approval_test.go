@@ -153,7 +153,7 @@ func TestExecStatusAwaitingApprovalExits4WithJSONSignal(t *testing.T) {
 	assert.Equal(t, utils.PendingApprovalStatus, got.Status)
 	assert.Equal(t, utils.ExitCodePendingApproval, got.ExitCode)
 	require.NotEmpty(t, got.NextActions)
-	assert.Equal(t, "alpacon exec logs cmd-1", got.NextActions[0].Command, "hint should point at exec logs for the held job")
+	assert.Equal(t, heldJobAction("cmd-1", ""), got.NextActions[0], "hint should point at exec logs for the held job")
 }
 
 func TestPausedApprovalOutputKeepsPauseAndResumeGuidance(t *testing.T) {
@@ -317,7 +317,9 @@ func TestEndedSessionApprovalDoesNotPromiseExecution(t *testing.T) {
 				ts := newHeldCommandServer(t, fmt.Sprintf(`,"work_session":{"id":%q,"status":%q}`, assigneeJobID, status))
 				var stdout, stderr string
 				var code int
+				jobID := "cmd-1"
 				if surface == "logs" {
+					jobID = assigneeJobID
 					stdout, stderr, code = runExecLogsHelper(t, ts.URL, utils.OutputFormatJSON, assigneeJobID)
 				} else {
 					args := []string{"--output", "json"}
@@ -337,6 +339,10 @@ func TestEndedSessionApprovalDoesNotPromiseExecution(t *testing.T) {
 				assert.NotContains(t, stdout, "Resume")
 				assert.NotContains(t, stderr, "output streams once")
 				require.Len(t, got.NextActions, 2)
+				assert.Equal(t, utils.NextAction{
+					Command:     "alpacon exec logs " + jobID,
+					Description: "Read the held command's state; it cannot run in its ended work session",
+				}, got.NextActions[0])
 				assert.NotContains(t, got.NextActions[1].Description, "Approve it out of band")
 			})
 		}
@@ -627,7 +633,7 @@ func TestExecLogsAwaitingApprovalExits4(t *testing.T) {
 		assert.Equal(t, utils.PendingApprovalStatus, got.Status)
 		assert.Equal(t, utils.ExitCodePendingApproval, got.ExitCode)
 		require.NotEmpty(t, got.NextActions)
-		assert.Equal(t, "alpacon exec logs "+jobID, got.NextActions[0].Command)
+		assert.Equal(t, heldJobAction(jobID, ""), got.NextActions[0])
 	})
 }
 
@@ -1016,6 +1022,65 @@ func TestExecPendingApproval_BadStatusPathIsDropped(t *testing.T) {
 			var got pendingApprovalSignal
 			require.NoError(t, json.Unmarshal([]byte(stdout), &got), "stdout: %s", stdout)
 			assert.Equal(t, append([]utils.NextAction{reRunAction, consoleAction}, heldActions[:2]...), got.NextActions)
+		})
+	}
+}
+
+// A held command runs on its own once approved, so its guidance names the held job and never
+// a re-run with --wait, which would submit the command a second time.
+func TestHeldCommandGuidanceNamesTheHeldJobNotARerunWithWait(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		logs  bool
+		json  bool
+		wait  bool
+		lane  string
+		jobID string
+	}{
+		{name: "exec table", jobID: "cmd-1"},
+		{name: "exec JSON", json: true, jobID: "cmd-1"},
+		{name: "exec assignee JSON", json: true, lane: "assignee", jobID: "cmd-1"},
+		{name: "exec wait timeout JSON", json: true, wait: true, jobID: "cmd-1"},
+		{name: "logs table", logs: true, jobID: assigneeJobID},
+		{name: "logs JSON", logs: true, json: true, jobID: assigneeJobID},
+		{name: "logs assignee JSON", logs: true, json: true, lane: "assignee", jobID: assigneeJobID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			laneField := ""
+			if tc.lane != "" {
+				laneField = fmt.Sprintf(`,"approval_lane":%q`, tc.lane)
+			}
+			ts := newHeldCommandServer(t, laneField)
+			format := utils.OutputFormatTable
+			if tc.json {
+				format = utils.OutputFormatJSON
+			}
+
+			var stdout, stderr string
+			var exitCode int
+			if tc.logs {
+				stdout, stderr, exitCode = runExecLogsHelper(t, ts.URL, format, tc.jobID)
+			} else {
+				args := []string{"--output", format}
+				if tc.wait {
+					args = append(args, "--wait-approval", "1ms")
+				}
+				stdout, stderr, exitCode = runExecHelper(t, ts.URL, append(args, "prod", "--", "sudo", "reboot")...)
+			}
+
+			assert.Equal(t, utils.ExitCodePendingApproval, exitCode)
+			assert.NotContains(t, stdout+stderr, "--wait")
+			want := []utils.NextAction{
+				{Command: "alpacon exec logs " + tc.jobID, Description: "Read the held command's state; running the command again would submit it a second time"},
+				{Description: "Approve it out of band in the Alpacon console (web/Slack)."},
+			}
+			if tc.json {
+				var got pendingApprovalSignal
+				require.NoError(t, json.Unmarshal([]byte(stdout), &got), "stdout: %s", stdout)
+				assert.Equal(t, want, got.NextActions)
+				return
+			}
+			assert.Contains(t, stderr, "  "+want[0].PlainText()+"\n  "+want[1].PlainText()+"\n")
 		})
 	}
 }

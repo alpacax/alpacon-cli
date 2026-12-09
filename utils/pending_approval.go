@@ -71,6 +71,11 @@ func (s *IOStreams) PrintPendingApprovalAwaiting(message, requestID string, wait
 	s.printPendingApproval(message, requestID, nil, wait, retry, extra...)
 }
 
+// PrintPendingApprovalAwaitingWithError is PrintPendingApprovalAwaiting that keeps the cause's server fields.
+func (s *IOStreams) PrintPendingApprovalAwaitingWithError(message, requestID string, cause error, wait, retry NextAction, extra ...NextAction) {
+	s.printPendingApproval(message, requestID, cause, wait, retry, extra...)
+}
+
 // PrintPendingApprovalWithError preserves the cause's server fields in the pending envelope.
 func (s *IOStreams) PrintPendingApprovalWithError(message, requestID string, cause error, retry NextAction, extra ...NextAction) {
 	s.printPendingApproval(message, requestID, cause, NextAction{}, retry, extra...)
