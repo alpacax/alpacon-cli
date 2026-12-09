@@ -108,7 +108,7 @@ func NewEnvelopeExitErrorWithCode(code int, operation string, err error, msg str
 	return newEnvelopeExitError(code, false, operation, err, msg, args)
 }
 
-// NewSessionEnvelopeExitError is NewEnvelopeExitError for a failure that leaves session sessionID behind:
+// NewSessionEnvelopeExitError is NewEnvelopeExitError for a failure that leaves the session sessionID behind:
 // the json context names it and next follows the refusal's own next actions, both dropped for a usage error.
 func NewSessionEnvelopeExitError(operation, sessionID string, next []NextAction, err error, msg string, args ...any) error {
 	e := newEnvelopeExitError(ExitCodeGeneralError, true, operation, err, msg, args)
