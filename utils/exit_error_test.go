@@ -450,3 +450,30 @@ func TestNewSessionEnvelopeExitError_NamesTheSessionAfterTheRefusalsOwnNextActio
 		})
 	}
 }
+
+func TestNewSessionEnvelopeExitError_ExplicitJSONKeepsTheSessionAfterTheExecutableStep(t *testing.T) {
+	t.Parallel()
+	sessionID := "550e8400-e29b-41d4-a716-446655440000"
+	describe := NextAction{Command: "alpacon work-session describe " + sessionID, Description: "read its status"}
+	commandID := "5f0c6c1e-8f4a-4d7e-9a51-2b7c1d3e4f60"
+	executable := &issuedRefusalError{
+		outcome: RefusalOutcome{reasonClass: "execution_order", kind: waitForCommand, commandID: commandID},
+		code:    "future_denied",
+		status:  http.StatusForbidden,
+	}
+	err := NewSessionEnvelopeExitError("create", sessionID, []NextAction{describe}, executable, "status read failed: %s", executable)
+	exitErr, ok := errors.AsType[*ExitError](err)
+	require.True(t, ok, "want an ExitError, got %v", err)
+	ios, _, _ := TestIOStreams()
+	require.NoError(t, ios.SetExplicitOutputFormat(OutputFormatJSON))
+	var out bytes.Buffer
+
+	ios.FprintExitError(&out, exitErr)
+
+	var got struct {
+		NextActions []NextAction `json:"next_actions"`
+	}
+	require.NoError(t, json.Unmarshal(out.Bytes(), &got), "stderr: %s", out.String())
+	want := []NextAction{{Command: "alpacon --output json exec logs " + commandID, Argv: []string{"alpacon", "--output", "json", "exec", "logs", commandID}}, describe}
+	assert.Equal(t, want, got.NextActions)
+}

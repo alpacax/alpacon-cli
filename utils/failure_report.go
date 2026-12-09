@@ -67,7 +67,7 @@ func (s *IOStreams) FprintFailureJSON(w io.Writer, f Failure) {
 	envelope := f.envelope()
 	if s.outputFlag && s.IsJSON() {
 		if outcome := refusalOutcome(f.Err); outcome.executable() {
-			envelope.NextActions = []NextAction{outcome.action(true)}
+			envelope.NextActions = append([]NextAction{outcome.action(true)}, f.FollowUps...)
 		}
 	}
 	PrintJSONError(w, envelope)
