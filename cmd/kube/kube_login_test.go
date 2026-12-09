@@ -471,6 +471,29 @@ func TestWaitForWorkSessionReturnsARefusalInsteadOfExiting(t *testing.T) {
 	}
 }
 
+func TestWaitForWorkSessionTimeoutNamesTheSessionInsteadOfRerunningWithWait(t *testing.T) {
+	t.Parallel()
+	const sessionID = "550e8400-e29b-41d4-a716-446655440000"
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"` + sessionID + `","status":"pending"}`))
+	}))
+	defer ts.Close()
+	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+	ws := &wsapi.WorkSession{ID: sessionID, Status: "pending"}
+	in := kubeLoginInput{cluster: "prod-east", waitTimeout: 10 * time.Millisecond}
+	ios, _, errOut := utils.TestIOStreams()
+
+	_, err := waitForWorkSession(ios, ac, in, ws, true)
+
+	var exitErr *utils.ExitError
+	require.ErrorAs(t, err, &exitErr)
+	assert.Equal(t, utils.ExitCodePendingApproval, exitErr.Code)
+	stderr := errOut.String()
+	assert.Contains(t, stderr, "  alpacon kube login prod-east --work-session "+sessionID+"  # waits until the session is active, then writes the kubeconfig\n")
+	assert.NotContains(t, stderr, "on the original command")
+}
+
 // kube login on a workspace requiring MFA for kube exec prints the step-up
 // link once, then opens and saves the session.
 // Serial: it sets HOME and env and swaps stdio. On the real clock, since the
