@@ -523,9 +523,11 @@ func waitForWorkSession(ios *utils.IOStreams, ac *client.AlpaconClient, in kubeL
 		utils.SanitizeTerminalText(ws.ID), utils.SanitizeTerminalText(ws.Status), in.waitTimeout, utils.SanitizeTerminalText(comeBack))
 	final, err := worksession.WaitForApproval(ios, ac, ws.ID, true, worksession.ApprovalPollInterval, in.waitTimeout)
 	if err != nil {
-		wait := resume
-		if wait.Command != "" { // the re-run waits on ws itself, so it is the wait, not a step for after it
+		wait := resume // the re-run waits on ws itself, so it is the wait, not a step for after it
+		if wait.Command != "" {
 			wait.Description = "waits until the session is active, then writes the kubeconfig"
+		} else {
+			wait.Description = strings.TrimPrefix(wait.Description, "once the session is active, ") + "; it waits until the session is active, then writes the kubeconfig"
 		}
 		return workSessionChoice{}, worksession.WaitExitError(ios, opKubeLogin, ws, wait, utils.NextAction{}, err)
 	}
