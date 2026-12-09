@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"testing"
 
 	"github.com/alpacax/alpacon-cli/pkg/localsignal"
@@ -374,6 +375,78 @@ func TestNewEnvelopeExitErrorWithCode_KeepsTheChosenExitAndDropsTheFooter(t *tes
 			assert.Equal(t, tc.wantCode, exitErr.Code)
 			assert.Contains(t, out.String(), tc.wantLine)
 			assert.NotContains(t, out.String(), gitIssueURL)
+		})
+	}
+}
+
+func TestNewSessionEnvelopeExitError_NamesTheSessionAfterTheRefusalsOwnNextActions(t *testing.T) {
+	t.Parallel()
+	const sessionID = "550e8400-e29b-41d4-a716-446655440000"
+	describe := NextAction{Command: "alpacon work-session describe " + sessionID, Description: "read its status"}
+	executable := &issuedRefusalError{
+		outcome: RefusalOutcome{reasonClass: "execution_order", kind: waitForCommand, commandID: "5f0c6c1e-8f4a-4d7e-9a51-2b7c1d3e4f60"},
+		code:    "future_denied",
+		status:  http.StatusForbidden,
+	}
+	require.True(t, HasExecutableRefusalStep(executable))
+	cases := []struct {
+		name       string
+		cause      error
+		wantCode   int
+		wantCtx    string
+		wantNext   []NextAction
+		wantTable  string
+		noFollowUp bool
+	}{
+		{
+			name: "plain cause", cause: errors.New("boom"), wantCode: ExitCodeGeneralError,
+			wantCtx:   `{"operation":"create","work_session_id":"` + sessionID + `"}`,
+			wantNext:  []NextAction{describe},
+			wantTable: "Error: status read failed: boom\nNext:\n  alpacon work-session describe " + sessionID + "  # read its status\n",
+		},
+		{
+			name: "hinted refusal keeps its hint first", cause: &hintedError{code: "permission_denied", hint: sampleHint}, wantCode: ExitCodeGeneralError,
+			wantCtx:   `{"operation":"create","work_session_id":"` + sessionID + `"}`,
+			wantNext:  []NextAction{{Description: sampleHint}, describe},
+			wantTable: "Next:\n  alpacon work-session describe " + sessionID + "  # read its status\n",
+		},
+		{
+			name: "executable step keeps the session after it", cause: executable, wantCode: ExitCodeGeneralError,
+			wantCtx:   `{"operation":"create","work_session_id":"` + sessionID + `"}`,
+			wantNext:  []NextAction{RefusalNextActions(executable)[0], describe},
+			wantTable: "Next: " + RefusalNextActions(executable)[0].Command + "\nNext: alpacon work-session describe " + sessionID + "  # read its status\n",
+		},
+		{
+			name: "usage cause exits two without the session", cause: MarkUsageError(errors.New("bad flag")), wantCode: ExitCodeUsageError,
+			wantCtx: `{"operation":"create"}`, noFollowUp: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := NewSessionEnvelopeExitError("create", sessionID, []NextAction{describe}, tc.cause, "status read failed: %s", tc.cause)
+			exitErr, ok := errors.AsType[*ExitError](err)
+			require.True(t, ok, "want an ExitError, got %v", err)
+			jsonIOS, _, _ := TestIOStreams()
+			require.NoError(t, jsonIOS.SetOutputFormat(OutputFormatJSON))
+			tableIOS, _, _ := TestIOStreams()
+			var jsonOut, tableOut bytes.Buffer
+
+			jsonIOS.FprintExitError(&jsonOut, exitErr)
+			tableIOS.FprintExitError(&tableOut, exitErr)
+
+			assert.Equal(t, tc.wantCode, exitErr.Code)
+			var got struct {
+				Context     json.RawMessage `json:"context"`
+				NextActions []NextAction    `json:"next_actions"`
+			}
+			require.NoError(t, json.Unmarshal(jsonOut.Bytes(), &got), "stderr: %s", jsonOut.String())
+			assert.JSONEq(t, tc.wantCtx, string(got.Context))
+			assert.Equal(t, tc.wantNext, got.NextActions)
+			assert.Contains(t, tableOut.String(), tc.wantTable)
+			if tc.noFollowUp {
+				assert.NotContains(t, tableOut.String(), "work-session describe")
+			}
 		})
 	}
 }

@@ -306,7 +306,7 @@ CLUSTER' create the session itself.`,
 				activeSession, err := RunUseSession(ac, session.ID)
 				if err != nil {
 					// Partial success (created, use failed)—nil omits the server error_code.
-					return utils.NewEnvelopeExitError(opCreate, nil, "Work session created (%s) but failed to set as active: %s. %s to retry.", session.ID, err, useHint(session.ID))
+					return utils.NewSessionEnvelopeExitError(opCreate, session.ID, []utils.NextAction{statusReadAction(session.ID)}, nil, "Work session created (%s) but failed to set as active: %s. %s to retry.", session.ID, err, useHint(session.ID))
 				}
 				message := activeWorkSessionSetMessage("", activeSession.ID, activeSession.Description)
 				if ios.IsJSON() {
@@ -338,7 +338,7 @@ CLUSTER' create the session itself.`,
 				}
 			case useDecisionUnknownStatus:
 				if !shouldWait {
-					return utils.NewEnvelopeExitError(opCreate, nil, "--use requires the session to be active, but work session %s is %s.", session.ID, session.Status)
+					return utils.NewSessionEnvelopeExitError(opCreate, session.ID, []utils.NextAction{statusReadAction(session.ID)}, nil, "--use requires the session to be active, but work session %s is %s.", session.ID, session.Status)
 				}
 			}
 
@@ -376,7 +376,7 @@ CLUSTER' create the session itself.`,
 			desc, err := RunUse(ac, session.ID)
 			if err != nil {
 				// Partial success (approved, use failed)—nil omits the server error_code.
-				return utils.NewEnvelopeExitError(opCreate, nil, "Work session %s approved but failed to set as active: %s. %s to retry.", session.ID, err, useHint(session.ID))
+				return utils.NewSessionEnvelopeExitError(opCreate, session.ID, []utils.NextAction{statusReadAction(session.ID)}, nil, "Work session %s approved but failed to set as active: %s. %s to retry.", session.ID, err, useHint(session.ID))
 			}
 			message := activeWorkSessionSetMessage(fmt.Sprintf("Work session %s approved. ", session.ID), session.ID, desc)
 			if ios.IsJSON() {
@@ -408,7 +408,8 @@ CLUSTER' create the session itself.`,
 }
 
 // WaitExitError is a failed wait on session, as 'alpacon event wait' exits: 6 settled, 4 still open
-// (printed here, offering wait and next), 1 for a polling failure, which the caller prints.
+// (printed here, offering wait and next), 1 for a polling failure, which names the session and its
+// describe command for the caller to print.
 func WaitExitError(ios *utils.IOStreams, operation string, session *wsapi.WorkSession, wait, next utils.NextAction, err error, pendingNext ...utils.NextAction) error {
 	var terminal *terminalWaitError
 	if errors.As(err, &terminal) {
@@ -420,7 +421,8 @@ func WaitExitError(ios *utils.IOStreams, operation string, session *wsapi.WorkSe
 		return pendingExitError(ios, session, wait, next, fmt.Sprintf("Work session %s: %s. The outcome is still open.", session.ID, err), append(utils.RefusalNextActions(err), pendingNext...)...)
 	}
 	// Named, since the session exists whatever the read said: a caller that lost the ID would create another.
-	return utils.NewEnvelopeExitError(operation, err, "Could not read the status of work session %s: %s", session.ID, err)
+	return utils.NewSessionEnvelopeExitError(operation, session.ID, []utils.NextAction{statusReadAction(session.ID)},
+		err, "Could not read the status of work session %s: %s", session.ID, err)
 }
 
 // pendingExitError prints the pending approval and returns exit 4.
@@ -758,7 +760,14 @@ func pendingFollowUps(clusterName string, session *wsapi.WorkSession) []utils.Ne
 }
 
 func describeAction(id string) utils.NextAction {
-	const description = "check the session's status here when the wait exits 1, as it does for a token that cannot subscribe to events"
+	return describeActionFor(id, "check the session's status here when the wait exits 1, as it does for a token that cannot subscribe to events")
+}
+
+func statusReadAction(id string) utils.NextAction {
+	return describeActionFor(id, "the session exists; read its status instead of creating another")
+}
+
+func describeActionFor(id, description string) utils.NextAction {
 	quoted, ok := ShellWord(id)
 	if !ok {
 		return utils.NextAction{Description: "with alpacon work-session describe and this session's ID, " + description}

@@ -444,6 +444,7 @@ func TestWaitForWorkSessionReturnsARefusalInsteadOfExiting(t *testing.T) {
 		{name: "rejected", status: http.StatusOK, body: `{"id":"550e8400-e29b-41d4-a716-446655440000","status":"rejected"}`, wantCode: utils.ExitCodeNotApproved, wantText: "work session was rejected"},
 		{name: "polling_failed", status: http.StatusBadRequest, body: `{"detail":"bad"}`, wantCode: utils.ExitCodeGeneralError, wantText: "polling failed"},
 	}
+	const describe = "alpacon work-session describe 550e8400-e29b-41d4-a716-446655440000" // the session outlives either failure
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -467,6 +468,7 @@ func TestWaitForWorkSessionReturnsARefusalInsteadOfExiting(t *testing.T) {
 			var failure strings.Builder
 			utils.FprintExitError(&failure, exitErr)
 			assert.Contains(t, stderr+failure.String(), tc.wantText) // what cmd.Execute leaves on stderr
+			assert.Contains(t, stderr+failure.String(), describe)
 		})
 	}
 }

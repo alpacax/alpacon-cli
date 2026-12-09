@@ -1089,15 +1089,17 @@ func TestWorkSessionCreateUseOnAnUnknownStatusExitsGeneralError(t *testing.T) {
 			assert.Empty(t, stdout)
 			const message = "--use requires the session to be active, but work session ses-x is paused."
 			if outputFormat == utils.OutputFormatTable {
-				assert.Contains(t, stderr, message)
+				assert.Contains(t, stderr, message+"\nNext:\n  alpacon work-session describe ses-x  # the session exists; read its status instead of creating another\n")
 				return
 			}
-			var got errorEnvelope
-			require.NoError(t, json.Unmarshal([]byte(stderr), &got), "stderr: %s", stderr)
-			assert.Equal(t, utils.ExitCodeGeneralError, got.ExitCode)
-			assert.Equal(t, utils.ErrorCodeCLI, got.ErrorCode)
-			assert.Equal(t, opCreate, got.Context.Operation)
-			assert.Equal(t, message, got.Message)
+			assert.JSONEq(t, `{
+				"ok": false,
+				"exit_code": 1,
+				"error_code": "cli_error",
+				"message": "`+message+`",
+				"context": {"operation": "create", "work_session_id": "ses-x"},
+				"next_actions": [{"command": "alpacon work-session describe ses-x", "description": "the session exists; read its status instead of creating another"}]
+			}`, stderr)
 		})
 	}
 }
@@ -1303,6 +1305,7 @@ func TestCreateFollowUps_QuoteTheSessionIDOrDropTheCommand(t *testing.T) {
 				afterApprovalAction("agent", tt.id, ""),
 				KubeLoginAction("my-cluster", tt.id),
 				describeAction(tt.id),
+				statusReadAction(tt.id),
 			}, createUpdateNextActions("", session)...)
 
 			for _, action := range actions {
@@ -1365,6 +1368,13 @@ func TestFollowUpsForAnIDShellWordCannotRenderNameTheStepWithoutACommand(t *test
 			assert.Contains(t, action.Description, "with this session's ID")
 		}
 	})
+	t.Run("status read", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, "alpacon work-session describe "+id, statusReadAction(id).Command)
+		action := statusReadAction(unquotable)
+		assert.Empty(t, action.Command)
+		assert.Equal(t, "with alpacon work-session describe and this session's ID, the session exists; read its status instead of creating another", action.Description)
+	})
 	t.Run("event wait", func(t *testing.T) {
 		t.Parallel()
 		action := eventWaitAction(unquotable)
@@ -1385,4 +1395,49 @@ func TestWaitExitErrorNamesTheSessionWhenItsStatusCannotBeRead(t *testing.T) {
 	assert.Equal(t, 1, exitErr.Code)
 	// The session exists whatever the read said; without its ID a caller would create another.
 	assert.Contains(t, exitErr.Error(), session.ID)
+}
+
+func TestWorkSessionCreateWaitNamesTheCreatedSessionWhenItsStatusCannotBeRead(t *testing.T) {
+	t.Parallel()
+	const sessionID, otherID = "550e8400-e29b-41d4-a716-446655440000", "3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47"
+	const message = "Could not read the status of work session " + sessionID + ": polling failed: the server answered for a different work session"
+	cases := []struct {
+		name string
+		run  func(cmdtest.Build, ...string) (string, string, int)
+		want func(t *testing.T, stderr string)
+	}{
+		{name: "json", run: cmdtest.RunJSON, want: func(t *testing.T, stderr string) {
+			t.Helper()
+			assert.JSONEq(t, `{
+				"ok": false,
+				"exit_code": 1,
+				"error_code": "cli_error",
+				"message": "`+message+`",
+				"context": {"operation": "create", "work_session_id": "`+sessionID+`"},
+				"next_actions": [{"command": "alpacon work-session describe `+sessionID+`", "description": "the session exists; read its status instead of creating another"}]
+			}`, stderr)
+		}},
+		{name: "table", run: cmdtest.RunCaptured, want: func(t *testing.T, stderr string) {
+			t.Helper()
+			assert.Contains(t, stderr, "Error: "+message+"\nNext:\n  alpacon work-session describe "+sessionID+"  # the session exists; read its status instead of creating another\n")
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ts := cmdtest.Server(t, map[string]cmdtest.Reply{
+				"GET /api/servers/servers/":                          {Status: http.StatusOK, Body: `{"count":1,"results":[{"id":"` + otherID + `","name":"web-01"}]}`},
+				"POST /api/work-sessions/sessions/":                  {Status: http.StatusCreated, Body: `{"id":"` + sessionID + `","status":"pending","approval_request_id":"` + otherID + `"}`},
+				"GET /api/work-sessions/sessions/" + sessionID + "/": {Status: http.StatusOK, Body: `{"id":"` + otherID + `","status":"pending"}`},
+			})
+			build := func(ios *utils.IOStreams) *cobra.Command { return newWorkSessionCreateCmd(ts.Factory(), ios) }
+
+			stdout, stderr, code := tc.run(build, "--scope", "command", "--server", "web-01", "--expires-in", "1h", "--purpose", "restart nginx", "--wait")
+
+			assert.Equal(t, utils.ExitCodeGeneralError, code)
+			assert.Empty(t, stdout)
+			tc.want(t, stderr)
+			assert.Equal(t, 1, ts.Hits("POST /api/work-sessions/sessions/"))
+		})
+	}
 }
