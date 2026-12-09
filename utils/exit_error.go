@@ -17,7 +17,9 @@ type ExitError struct {
 	footer    bool
 	envelope  bool // built by NewEnvelopeExitError: json mode classifies cause under operation
 	operation string
-	errorCode string // the json error_code when the failure names one instead of classifying it
+	errorCode string       // the json error_code when the failure names one instead of classifying it
+	sessionID string       // a work session the failure left behind, named in the json context
+	next      []NextAction // follow-ups printed after the refusal's own next actions
 	cause     error
 	msg       string
 	args      []any
@@ -106,6 +108,16 @@ func NewEnvelopeExitErrorWithCode(code int, operation string, err error, msg str
 	return newEnvelopeExitError(code, false, operation, err, msg, args)
 }
 
+// NewSessionEnvelopeExitError is NewEnvelopeExitError for a failure that leaves the session sessionID behind:
+// the json context names it and next follows the refusal's own next actions, both dropped for a usage error.
+func NewSessionEnvelopeExitError(operation, sessionID string, next []NextAction, err error, msg string, args ...any) error {
+	e := newEnvelopeExitError(ExitCodeGeneralError, true, operation, err, msg, args)
+	if !e.usage {
+		e.sessionID, e.next = sessionID, next
+	}
+	return e
+}
+
 // NewUsageEnvelopeExitError is the failure CliUsageErrorEnvelopeWithExit reports.
 func NewUsageEnvelopeExitError(operation, msg string, args ...any) error {
 	return newUsageExitError(operation, msg, args)
@@ -169,14 +181,32 @@ func (s *IOStreams) FprintExitError(w io.Writer, e *ExitError) {
 		case e.usage:
 			failure.ErrorCode, failure.Operation, failure.Err = ErrorCodeUsage, e.operation, nil
 		case e.envelope:
-			failure = Failure{ExitCode: e.Code, Operation: e.operation, Err: e.cause, Message: failure.Message, NextActions: RefusalNextActions(refusalGuidance(e.cause, e.args))}
+			failure = Failure{ExitCode: e.Code, Operation: e.operation, WorkSessionID: e.sessionID, Err: e.cause, Message: failure.Message, NextActions: RefusalNextActions(refusalGuidance(e.cause, e.args)), FollowUps: e.next}
 		}
 		s.FprintFailureJSON(w, failure)
 		return
 	}
-	s.printCliErrorTo(w, refusalGuidance(e.cause, e.args), e.msg, e.args...)
+	guidance := refusalGuidance(e.cause, e.args)
+	s.printCliErrorTo(w, guidance, e.msg, e.args...)
+	s.printFollowUps(w, guidance, e.next)
 	if e.footer {
 		printIssueFooter(w, append([]any{e.cause}, e.args...)...)
+	}
+}
+
+func (s *IOStreams) printFollowUps(w io.Writer, refusal error, next []NextAction) {
+	if len(next) == 0 {
+		return
+	}
+	if HasExecutableRefusalStep(refusal) {
+		for _, action := range next {
+			_, _ = fmt.Fprintf(w, "%s %s\n", s.Yellow("Next:"), action.PlainText())
+		}
+		return
+	}
+	_, _ = fmt.Fprintln(w, "Next:")
+	for _, action := range next {
+		_, _ = fmt.Fprintf(w, "  %s\n", action.PlainText())
 	}
 }
 

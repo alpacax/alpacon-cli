@@ -14,9 +14,11 @@ type Failure struct {
 	Err            error
 	Message        string
 	Operation      string
+	WorkSessionID  string
 	RemoteExitCode *int
 	Partial        *PartialInfo
 	NextActions    []NextAction
+	FollowUps      []NextAction // appended after whichever next actions the envelope keeps
 	HTTPStatus     int
 	RetryAfter     time.Duration
 	Server         map[string]any
@@ -24,11 +26,13 @@ type Failure struct {
 
 func (f Failure) envelope() JSONErrorEnvelope[cliErrorCtx] {
 	env := newFailureEnvelope(f.ExitCode, f.ErrorCode, f.Operation, f.Err, f.Message)
+	env.Context.WorkSessionID = f.WorkSessionID
 	env.RemoteExitCode = f.RemoteExitCode
 	env.Partial = f.Partial
 	if f.NextActions != nil && !HasExecutableRefusalStep(f.Err) {
 		env.NextActions = f.NextActions
 	}
+	env.NextActions = append(env.NextActions, f.FollowUps...)
 	if f.HTTPStatus != 0 {
 		env.HTTPStatus = f.HTTPStatus
 	}
@@ -63,7 +67,7 @@ func (s *IOStreams) FprintFailureJSON(w io.Writer, f Failure) {
 	envelope := f.envelope()
 	if s.outputFlag && s.IsJSON() {
 		if outcome := refusalOutcome(f.Err); outcome.executable() {
-			envelope.NextActions = []NextAction{outcome.action(true)}
+			envelope.NextActions = append([]NextAction{outcome.action(true)}, f.FollowUps...)
 		}
 	}
 	PrintJSONError(w, envelope)

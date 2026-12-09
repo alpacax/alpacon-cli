@@ -8,9 +8,10 @@ import (
 // CommandName is the full command path without the root name ("workspace ls"), set by the entry point.
 var CommandName string
 
-// cliErrorCtx mirrors the "operation" key of the mutation success outputs.
+// cliErrorCtx is the error envelope's context; operation mirrors the key of the mutation success outputs.
 type cliErrorCtx struct {
-	Operation string `json:"operation"`
+	Operation     string `json:"operation"`
+	WorkSessionID string `json:"work_session_id,omitempty"` // a session the failed operation left behind
 }
 
 // newFailureEnvelope classifies an empty errorCode from err, then from exitCode; an empty
