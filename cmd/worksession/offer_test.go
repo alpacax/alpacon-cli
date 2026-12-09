@@ -166,8 +166,12 @@ func TestOfferWaitTimeoutReturnsPendingExitAndResumeAction(t *testing.T) {
 	var exitErr *utils.ExitError
 	require.ErrorAs(t, failure, &exitErr)
 	assert.Equal(t, utils.ExitCodePendingApproval, exitErr.Code)
-	assert.Contains(t, stderr.String(), "alpacon work-session use pending-session")
-	assert.Contains(t, stderr.String(), "-u root")
+	out := stderr.String()
+	assert.Contains(t, out, "alpacon work-session use pending-session")
+	assert.Contains(t, out, "-u root")
+	assert.Contains(t, out, "  "+eventWaitAction("pending-session").PlainText()+"\n")
+	assert.Less(t, strings.Index(out, "alpacon event wait"), strings.Index(out, "Approve it out of band"))
+	assert.NotContains(t, out, "on the original command")
 	assert.Equal(t, "old-session", selection.ID())
 }
 
