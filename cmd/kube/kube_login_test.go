@@ -1,6 +1,7 @@
 package kube
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -469,6 +470,49 @@ func TestWaitForWorkSessionReturnsARefusalInsteadOfExiting(t *testing.T) {
 			utils.FprintExitError(&failure, exitErr)
 			assert.Contains(t, stderr+failure.String(), tc.wantText) // what cmd.Execute leaves on stderr
 			assert.Contains(t, stderr+failure.String(), describe)
+		})
+	}
+}
+
+func TestWaitForWorkSessionTimeoutNamesTheSessionInsteadOfRerunningWithWait(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name      string
+		sessionID string
+		wantLine  string
+	}{
+		{
+			name:      "renderable ID",
+			sessionID: "550e8400-e29b-41d4-a716-446655440000",
+			wantLine:  "  alpacon kube login prod-east --work-session 550e8400-e29b-41d4-a716-446655440000  # waits until the session is active, then writes the kubeconfig\n",
+		},
+		{
+			name:      "unrenderable ID",
+			sessionID: "550e8400'e29b",
+			wantLine:  "  run alpacon kube login prod-east with this session's ID in --work-session; it waits until the session is active, then writes the kubeconfig\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]string{"id": tt.sessionID, "status": "pending"})
+			}))
+			defer ts.Close()
+			ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+			ws := &wsapi.WorkSession{ID: tt.sessionID, Status: "pending"}
+			in := kubeLoginInput{cluster: "prod-east", waitTimeout: 10 * time.Millisecond}
+			ios, _, errOut := utils.TestIOStreams()
+
+			_, err := waitForWorkSession(ios, ac, in, ws, true)
+
+			var exitErr *utils.ExitError
+			require.ErrorAs(t, err, &exitErr)
+			assert.Equal(t, utils.ExitCodePendingApproval, exitErr.Code)
+			stderr := errOut.String()
+			assert.Contains(t, stderr, tt.wantLine)
+			assert.NotContains(t, stderr, "on the original command")
 		})
 	}
 }
