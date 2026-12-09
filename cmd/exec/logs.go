@@ -103,12 +103,7 @@ whenever the server reported an exit status.`,
 					ApprovalLane:      details.ApprovalLane,
 				}
 				message = withSessionResumeGuidance(message, pending)
-				ios.PrintPendingApprovalWithError(
-					message,
-					requestID,
-					pending,
-					utils.NextAction{Command: fmt.Sprintf("alpacon exec logs %s", jobID)},
-				)
+				ios.PrintPendingApprovalAwaitingWithError(message, requestID, pending, heldJobAction(jobID, pending.WorkSessionStatus), utils.NextAction{} /* retry: a re-run would submit it again */)
 				return utils.NewSilentExitError(utils.ExitCodePendingApproval)
 			}
 

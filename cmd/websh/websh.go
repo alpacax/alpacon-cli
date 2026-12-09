@@ -205,8 +205,12 @@ Command execution does not accept exec-only flags such as --detach, --wait, or -
 
 Exit code 3 indicates a WorkSession gate denial; run with --output json to
 parse a machine-readable diagnostic on stderr.
-Exit code 4 indicates the sudo command is pending human approval; approve it in
-the Alpacon console (web), then re-run—or use 'alpacon exec --wait' to block.
+Exit code 4 indicates the command is pending human approval. A held command runs
+after approval and any required WorkSession resume, and never runs in a
+WorkSession that has ended: check it with 'alpacon exec logs JOB_ID' instead
+of running it again, which would submit it a second time. A sudo command
+denied pending approval does not run on approval: approve it in the Alpacon
+console (web), then re-run—or use 'alpacon exec --wait' to block.
 Exit code 7 indicates the verification gate held the command and is asking what
 it is for. websh command mode has no --purpose, so it cannot state one up front:
 answer with 'alpacon exec purpose JOB_ID "..."', or submit through
