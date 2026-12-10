@@ -87,13 +87,14 @@ whenever the server reported an exit status.`,
 			held := (event.IsAwaitingApprovalStatus(details.Status) || event.IsApprovedHandoff(details)) && !apiworksession.IsEndedStatus(details.WorkSessionStatus())
 			if wait && (held || event.IsRunningStatus(details.Status)) {
 				first := details
-				if !ios.AgentMode() { // an agent reads only the result, as exec's own wait spinner shows it nothing
-					ios.Info("%s", logsWaitMessage(details))
-				}
-				waited, werr := event.WaitCommand(alpaconClient, jobID, details, timeout, func(d event.EventDetails) bool {
+				ios.Progress("%s", logsWaitMessage(details))
+				waited, lastHold, werr := event.WaitCommand(alpaconClient, jobID, details, timeout, func(d event.EventDetails) bool {
 					return apiworksession.IsEndedStatus(d.WorkSessionStatus())
 				})
-				details = waited
+				details, held = waited, held || lastHold.Status != ""
+				if lastHold.Status != "" {
+					first = lastHold // the latest hold read knows the session best
+				}
 				keepKnownSessionFields(&details, first)
 				_, waitTimedOut = errors.AsType[*event.ClientTimeoutError](werr)
 				if waitTimedOut && details.Status == "verifying" {

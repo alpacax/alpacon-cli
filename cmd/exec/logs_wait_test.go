@@ -413,11 +413,58 @@ func TestExecLogsWaitReportsATimeoutDuringVerificationAgainstTheApprovalWait(t *
 	assert.Equal(t, "alpacon exec logs --wait "+logsWaitJobID, got.NextActions[0].Command)
 }
 
+// A server that sends no verification_status shows the hold only mid-wait, before the step after approval.
+func TestExecLogsWaitKeepsAHoldFirstSeenWhileWaitingOpen(t *testing.T) {
+	ts, _ := newJobServer(t, ok(`{"id":"`+logsWaitJobID+`","status":"verifying"}`), ok(heldJob), ok(transientJob))
+
+	stdout, _, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatJSON, "--wait", "--timeout", "300ms", logsWaitJobID)
+
+	assert.Equal(t, utils.ExitCodePendingApproval, exitCode, "stdout: %s", stdout)
+	var got struct {
+		Message     string             `json:"message"`
+		NextActions []utils.NextAction `json:"next_actions"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(stdout), &got), "stdout: %s", stdout)
+	assert.Contains(t, got.Message, "was approved and has not started yet")
+}
+
+// The approval the server confirmed is the hold evidence, so the error after it is the step before the run.
+func TestExecLogsWaitFollowsAConfirmedApprovalThroughAPlainErrorToTheResult(t *testing.T) {
+	ts, reads := newJobServer(t, ok(`{"id":"`+logsWaitJobID+`","status":"verifying"}`), ok(handoffJob), ok(transientJob), ok(finishedJob))
+
+	stdout, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatTable, "--wait", logsWaitJobID)
+
+	assert.Equal(t, 0, exitCode, "stderr: %s", stderr)
+	assert.Equal(t, "hello\n", stdout)
+	assert.Equal(t, int64(4), reads.Load())
+}
+
 func TestExecLogsWaitKeepsTheSessionFieldsALaterReadLeavesOut(t *testing.T) {
 	paused := ok(`{"id":"` + logsWaitJobID + `","status":"awaiting_approval","work_session_paused":true,"console_url":"https://example.com/console","work_session":{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","status":"paused"}}`)
 	ts, _ := newJobServer(t, paused, ok(transientJob))
 
 	stdout, _, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatJSON, "--wait", "--timeout", "100ms", logsWaitJobID)
+
+	assert.Equal(t, utils.ExitCodePendingApproval, exitCode, "stdout: %s", stdout)
+	var got struct {
+		Server      map[string]any     `json:"server"`
+		NextActions []utils.NextAction `json:"next_actions"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(stdout), &got), "stdout: %s", stdout)
+	assert.Equal(t, map[string]any{
+		"work_session_paused": true,
+		"work_session_id":     "3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47",
+		"console_url":         "https://example.com/console",
+	}, got.Server)
+	require.Len(t, got.NextActions, 2)
+	assert.Contains(t, got.NextActions[1].Description, "must use Resume on the paused work session")
+}
+
+func TestExecLogsWaitKeepsTheSessionFieldsOfAHoldSeenWhileWaiting(t *testing.T) {
+	paused := ok(`{"id":"` + logsWaitJobID + `","status":"awaiting_approval","work_session_paused":true,"console_url":"https://example.com/console","work_session":{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","status":"paused"}}`)
+	ts, _ := newJobServer(t, ok(`{"id":"`+logsWaitJobID+`","status":"verifying"}`), paused, ok(transientJob))
+
+	stdout, _, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatJSON, "--wait", "--timeout", "300ms", logsWaitJobID)
 
 	assert.Equal(t, utils.ExitCodePendingApproval, exitCode, "stdout: %s", stdout)
 	var got struct {
@@ -446,4 +493,18 @@ func TestExecLogsWaitKeepsATopLevelSessionIDALaterReadLeavesOut(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal([]byte(stdout), &got), "stdout: %s", stdout)
 	assert.Equal(t, map[string]any{"work_session_id": "3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47"}, got.Server)
+}
+
+func TestExecLogsWaitTakesTheSessionStateFromTheLatestHoldRead(t *testing.T) {
+	paused := ok(`{"id":"` + logsWaitJobID + `","status":"awaiting_approval","work_session":{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","status":"paused"}}`)
+	resumed := ok(`{"id":"` + logsWaitJobID + `","status":"awaiting_approval","work_session":{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","status":"active"}}`)
+	ts, _ := newJobServer(t, paused, resumed, ok(transientJob))
+
+	stdout, _, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatJSON, "--wait", "--timeout", "300ms", logsWaitJobID)
+
+	assert.Equal(t, utils.ExitCodePendingApproval, exitCode, "stdout: %s", stdout)
+	var got pendingApprovalSignal
+	require.NoError(t, json.Unmarshal([]byte(stdout), &got), "stdout: %s", stdout)
+	require.Len(t, got.NextActions, 1, "the session was resumed, so no Resume step")
+	assert.Equal(t, "alpacon exec logs "+logsWaitJobID, got.NextActions[0].Command)
 }
