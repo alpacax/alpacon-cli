@@ -340,14 +340,16 @@ func workSessionNextActions(code, operation, target, activeWS string) []NextActi
 	}
 }
 
-// workSessionFlag carries the selected session into a suggested command, so a
-// retry names the session the refused command used; an agent session cannot be
-// attached with 'work-session use' and has no other way to select one.
+// workSessionFlag names the refused command's session in a suggested retry, as <ID> when ShellWord
+// refuses it; an agent session cannot be attached with 'work-session use' and has no other way to select one.
 func workSessionFlag(activeWS string) string {
 	if activeWS == "" {
 		return ""
 	}
-	return " --work-session " + activeWS
+	if quoted, ok := ShellWord(activeWS); ok {
+		return " --work-session " + quoted
+	}
+	return " --work-session <ID>"
 }
 
 // kubeWorkSessionNextActions suggests a session that targets the cluster with
@@ -382,8 +384,8 @@ func kubeWorkSessionNextActions(code, clusterName, activeWS string) []NextAction
 		// A cluster session is never the active one, so 'work-session current'
 		// cannot show it; 'kube login' waits on one still pending approval.
 		wait := NextAction{Command: fmt.Sprintf("alpacon kube login %s --work-session <ID>", cluster), Description: "pending/approved: waits until it is active; completed/revoked/cancelled: create or reuse below"}
-		if activeWS != "" {
-			wait.Command = fmt.Sprintf("alpacon kube login %s --work-session %s", cluster, activeWS)
+		if quoted, ok := ShellWord(activeWS); ok {
+			wait.Command = fmt.Sprintf("alpacon kube login %s --work-session %s", cluster, quoted)
 		}
 		return []NextAction{wait, reuse, login, agentCreate}
 	case WorkSessionExpired:

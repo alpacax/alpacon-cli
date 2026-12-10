@@ -19,7 +19,7 @@ import (
 
 func TestUseFileExecutionRefusal(t *testing.T) {
 	t.Parallel()
-	const wantMessage = "the server refused command cmd-1 on 'prod': its command line carries a script body, which runs only as a verified file (use_file_execution)"
+	const wantMessage = "the server refused command 8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f on 'prod': its command line carries a script body, which runs only as a verified file (use_file_execution)"
 	cases := []struct {
 		name         string
 		server       string
@@ -69,7 +69,7 @@ func TestUseFileExecutionRefusal(t *testing.T) {
 		{
 			name:        "server name with shell syntax is quoted",
 			server:      "prod;id",
-			wantMessage: "the server refused command cmd-1 on 'prod;id': its command line carries a script body, which runs only as a verified file (use_file_execution)",
+			wantMessage: "the server refused command 8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f on 'prod;id': its command line carries a script body, which runs only as a verified file (use_file_execution)",
 			wantCommands: []string{
 				"alpacon exec --upload --file /path/to/script.sh --file-from ./script.sh 'prod;id'",
 				"alpacon exec --file /path/to/script.sh --from-server 'prod;id'",
@@ -78,7 +78,7 @@ func TestUseFileExecutionRefusal(t *testing.T) {
 		{
 			name:        "missing server gets a placeholder",
 			server:      "",
-			wantMessage: "the server refused command cmd-1 on 'SERVER': its command line carries a script body, which runs only as a verified file (use_file_execution)",
+			wantMessage: "the server refused command 8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f on 'SERVER': its command line carries a script body, which runs only as a verified file (use_file_execution)",
 			wantCommands: []string{
 				"alpacon exec --upload --file /path/to/script.sh --file-from ./script.sh SERVER",
 				"alpacon exec --file /path/to/script.sh --from-server SERVER",
@@ -88,7 +88,7 @@ func TestUseFileExecutionRefusal(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			message, actions := useFileExecutionRefusal("cmd-1", tc.server, tc.accountFlags, tc.withEnv, "")
+			message, actions := useFileExecutionRefusal("8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f", tc.server, tc.accountFlags, tc.withEnv, "")
 			assert.Equal(t, tc.wantMessage, message)
 			commands := make([]string, 0, len(actions))
 			for _, a := range actions {
@@ -384,6 +384,12 @@ func TestLogsAccountFlags(t *testing.T) {
 		wantNote  string
 	}{
 		{
+			name:      "no account and a work session id no shell word keeps",
+			details:   event.EventDetails{WorkSession: &event.CommandWorkSession{ID: "a'b"}},
+			wantFlags: []string{"-u ACCOUNT", "-g GROUP", "--work-session WORK_SESSION"},
+			wantNote:  "the command detail does not name the account the command ran as, so replace ACCOUNT with that account and GROUP with its group, or drop -g if it had none: without -u the command runs as the server's default account; replace WORK_SESSION with the work session's ID, which the command detail names but no shell word can carry",
+		},
+		{
 			name:      "username without groupname and no work session",
 			details:   event.EventDetails{Username: "root"},
 			wantFlags: []string{"-u root"},
@@ -392,6 +398,23 @@ func TestLogsAccountFlags(t *testing.T) {
 			name:      "username without groupname with a work session",
 			details:   event.EventDetails{Username: "root", WorkSession: &event.CommandWorkSession{ID: "ses-1"}},
 			wantFlags: []string{"-u root", "--work-session ses-1"},
+		},
+		{
+			name:      "a work session id that needs quoting",
+			details:   event.EventDetails{Username: "root", WorkSession: &event.CommandWorkSession{ID: "a b$(x)"}},
+			wantFlags: []string{"-u root", "--work-session 'a b$(x)'"},
+		},
+		{
+			name:      "a work session id no shell word keeps",
+			details:   event.EventDetails{Username: "root", WorkSession: &event.CommandWorkSession{ID: "a'b"}},
+			wantFlags: []string{"-u root", "--work-session WORK_SESSION"},
+			wantNote:  "replace WORK_SESSION with the work session's ID, which the command detail names but no shell word can carry",
+		},
+		{
+			name:      "a work session id with control text",
+			details:   event.EventDetails{Username: "root", WorkSession: &event.CommandWorkSession{ID: "ses-1\x1b[2K"}},
+			wantFlags: []string{"-u root", "--work-session WORK_SESSION"},
+			wantNote:  "replace WORK_SESSION with the work session's ID, which the command detail names but no shell word can carry",
 		},
 		{
 			name:      "username and groupname and no work session",

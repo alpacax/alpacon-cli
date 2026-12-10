@@ -234,7 +234,7 @@ func reusePrompt(session *wsapi.WorkSession, wait bool, account string) string {
 
 // promptAccount shows account as it is when it is printable ASCII, or says it cannot be shown.
 func promptAccount(account string) string {
-	if printableASCII(account) {
+	if utils.PrintableASCII(account) {
 		return account
 	}
 	return "(cannot be shown)"

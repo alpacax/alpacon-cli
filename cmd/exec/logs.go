@@ -212,24 +212,33 @@ func heldCommandMessage(assignee bool, requestID, status string) string {
 // field the viewer cannot see) gets an -u ACCOUNT placeholder and a note to
 // fill it in: a command without -u would run as the server's default account.
 // -g gets a placeholder too unless the detail names the group, since the
-// original may have carried one.
+// original may have carried one, and so does a session ID no shell word keeps.
 func logsAccountFlags(details event.EventDetails) (flags []string, note string) {
-	original := RemoteExecArgs{Username: details.Username, Groupname: details.Groupname}
-	if details.WorkSession != nil {
-		original.WorkSessionID = details.WorkSession.ID
+	flags = runAsFlags(RemoteExecArgs{Username: details.Username, Groupname: details.Groupname})
+	if details.WorkSession != nil && details.WorkSession.ID != "" {
+		// ShellWord, not argvQuote, which is POSIX-only.
+		quoted, ok := utils.ShellWord(details.WorkSession.ID)
+		if !ok {
+			quoted = "WORK_SESSION"
+			note = "replace WORK_SESSION with the work session's ID, which the command detail names but no shell word can carry"
+		}
+		flags = append(flags, "--work-session "+quoted)
 	}
-	flags = runAsFlags(original)
 	if details.Username != "" {
-		return flags, ""
+		return flags, note
 	}
 	// Bare words, not <account>: a shell reads angle brackets as redirections.
 	placeholders := []string{"-u ACCOUNT"}
+	sessionNote := note
 	note = "the command detail does not name the account the command ran as, so replace ACCOUNT with that account"
 	if details.Groupname == "" {
 		placeholders = append(placeholders, "-g GROUP")
 		note += " and GROUP with its group, or drop -g if it had none"
 	}
 	note += ": without -u the command runs as the server's default account"
+	if sessionNote != "" {
+		note += "; " + sessionNote
+	}
 	return append(placeholders, flags...), note
 }
 

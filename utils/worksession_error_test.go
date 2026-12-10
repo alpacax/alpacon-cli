@@ -562,3 +562,40 @@ func TestWorkSessionNextActions_AccountNotApprovedRetriesTheTunnel(t *testing.T)
 	require.NotEmpty(t, actions)
 	assert.Equal(t, "alpacon tunnel --work-session 550e8400-e29b-41d4-a716-446655440000 -u <approved account> prod-1 -l <LOCAL_PORT> -r <REMOTE_PORT>", actions[0].Command)
 }
+
+func TestWorkSessionNextActions_QuoteTheSessionIDOrKeepThePlaceholder(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name, id, wantRetry, wantKube string
+	}{
+		{
+			name:      "plain uuid",
+			id:        "550e8400-e29b-41d4-a716-446655440000",
+			wantRetry: "alpacon exec --work-session 550e8400-e29b-41d4-a716-446655440000 -u <approved account> web-01 -- <command>",
+			wantKube:  "alpacon kube login prod-east --work-session 550e8400-e29b-41d4-a716-446655440000",
+		},
+		{
+			name:      "needs quoting",
+			id:        "a b$(x)",
+			wantRetry: "alpacon exec --work-session 'a b$(x)' -u <approved account> web-01 -- <command>",
+			wantKube:  "alpacon kube login prod-east --work-session 'a b$(x)'",
+		},
+		{
+			name:      "refused",
+			id:        `a'b`,
+			wantRetry: "alpacon exec --work-session <ID> -u <approved account> web-01 -- <command>",
+			wantKube:  "alpacon kube login prod-east --work-session <ID>",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			retry := workSessionNextActions(WorkSessionAccountNotApproved, OperationCommand, "web-01", tt.id)[0]
+			kube := kubeWorkSessionNextActions(WorkSessionNotActive, "prod-east", tt.id)[0]
+
+			assert.Equal(t, tt.wantRetry, retry.Command)
+			assert.Equal(t, tt.wantKube, kube.Command)
+		})
+	}
+}

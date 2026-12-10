@@ -26,7 +26,7 @@ import (
 
 const (
 	heldRequestUUID = "3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47"
-	heldStatusPath  = "/api/events/commands/cmd-1/"
+	heldStatusPath  = "/api/events/commands/8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f/"
 	heldDeadline    = "2999-11-06T17:20:00+09:00"
 )
 
@@ -50,10 +50,10 @@ func newApprovalDenialServer(denialLine string) *httptest.Server {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/servers/servers/":
 			_, _ = w.Write([]byte(`{"count":1,"results":[{"id":"srv-1","name":"prod"}]}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/events/commands/":
-			_, _ = fmt.Fprintf(w, `[{"id":"cmd-1"}]`)
-		case r.Method == http.MethodGet && r.URL.Path == "/api/events/commands/cmd-1/":
+			_, _ = fmt.Fprintf(w, `[{"id":"8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f"}]`)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/events/commands/8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f/":
 			resp := map[string]any{
-				"id":          "cmd-1",
+				"id":          "8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f",
 				"status":      "completed",
 				"success":     false,
 				"exit_code":   1,
@@ -77,10 +77,10 @@ func newAwaitingApprovalServer() *httptest.Server {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/servers/servers/":
 			_, _ = w.Write([]byte(`{"count":1,"results":[{"id":"srv-1","name":"prod"}]}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/events/commands/":
-			_, _ = fmt.Fprintf(w, `[{"id":"cmd-1"}]`)
-		case r.Method == http.MethodGet && r.URL.Path == "/api/events/commands/cmd-1/":
+			_, _ = fmt.Fprintf(w, `[{"id":"8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f"}]`)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/events/commands/8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f/":
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"id":     "cmd-1",
+				"id":     "8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f",
 				"status": "awaiting_approval",
 			})
 		default:
@@ -153,7 +153,10 @@ func TestExecStatusAwaitingApprovalExits4WithJSONSignal(t *testing.T) {
 	assert.Equal(t, utils.PendingApprovalStatus, got.Status)
 	assert.Equal(t, utils.ExitCodePendingApproval, got.ExitCode)
 	require.NotEmpty(t, got.NextActions)
-	assert.Equal(t, heldJobAction("cmd-1", ""), got.NextActions[0], "hint should point at exec logs for the held job")
+	assert.Equal(t, utils.NextAction{
+		Command:     "alpacon exec logs 8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f",
+		Description: "Read the held command's state; running the command again would submit it a second time",
+	}, got.NextActions[0])
 }
 
 func TestPausedApprovalOutputKeepsPauseAndResumeGuidance(t *testing.T) {
@@ -177,7 +180,7 @@ func TestPausedApprovalOutputKeepsPauseAndResumeGuidance(t *testing.T) {
 			}
 			var stdout, stderr string
 			var exitCode int
-			jobID := "cmd-1"
+			jobID := "8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f"
 			if tc.logs {
 				jobID = assigneeJobID
 				stdout, stderr, exitCode = runExecLogsHelper(t, ts.URL, format, jobID)
@@ -317,7 +320,7 @@ func TestEndedSessionApprovalDoesNotPromiseExecution(t *testing.T) {
 				ts := newHeldCommandServer(t, fmt.Sprintf(`,"work_session":{"id":%q,"status":%q}`, assigneeJobID, status))
 				var stdout, stderr string
 				var code int
-				jobID := "cmd-1"
+				jobID := "8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f"
 				if surface == "logs" {
 					jobID = assigneeJobID
 					stdout, stderr, code = runExecLogsHelper(t, ts.URL, utils.OutputFormatJSON, assigneeJobID)
@@ -387,14 +390,14 @@ func TestApprovalWaitKeepsLatestFileGuidance(t *testing.T) {
 				case "/api/servers/servers/":
 					_, _ = w.Write([]byte(`{"count":1,"results":[{"id":"srv-1","name":"prod"}]}`))
 				case "/api/events/commands/":
-					_, _ = w.Write([]byte(`[{"id":"cmd-1"}]`))
-				case "/api/events/commands/cmd-1/":
+					_, _ = w.Write([]byte(`[{"id":"8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f"}]`))
+				case "/api/events/commands/8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f/":
 					field := tc.refresh
 					if reads.Add(1) == 1 {
 						field = tc.field
 					}
 					if field != "" {
-						_, _ = fmt.Fprintf(w, `{"id":"cmd-1","status":"awaiting_approval"%s}`, field)
+						_, _ = fmt.Fprintf(w, `{"id":"8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f","status":"awaiting_approval"%s}`, field)
 						return
 					}
 					w.WriteHeader(http.StatusServiceUnavailable)
@@ -457,12 +460,12 @@ func TestPausedApprovalSurvivesFailedTimeoutRefresh(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
 			synctest.Test(t, func(t *testing.T) {
 				const sessionID = "550e8400-e29b-41d4-a716-446655440000"
-				const consoleURL = "https://alpacon.io/acme/commands/cmd-1"
+				const consoleURL = "https://alpacon.io/acme/commands/8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f"
 				var reads atomic.Int32
 				var finalRefresh atomic.Bool
 				pollEnded := make(chan struct{})
 				ts := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					if r.URL.Path != "/api/events/commands/cmd-1/" {
+					if r.URL.Path != "/api/events/commands/8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f/" {
 						http.NotFound(w, r)
 						return
 					}
@@ -470,7 +473,7 @@ func TestPausedApprovalSurvivesFailedTimeoutRefresh(t *testing.T) {
 					if !tc.initialPause {
 						switch reads.Add(1) {
 						case 1:
-							_, _ = fmt.Fprintf(w, `{"id":"cmd-1","status":"awaiting_approval","work_session_paused":true,"work_session_id":%q,"console_url":%q}`, sessionID, consoleURL)
+							_, _ = fmt.Fprintf(w, `{"id":"8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f","status":"awaiting_approval","work_session_paused":true,"work_session_id":%q,"console_url":%q}`, sessionID, consoleURL)
 							return
 						case 2:
 							select {
@@ -491,7 +494,7 @@ func TestPausedApprovalSurvivesFailedTimeoutRefresh(t *testing.T) {
 				originalTick := event.CommandPollTick
 				t.Cleanup(func() { event.CommandPollTick = originalTick })
 				event.CommandPollTick = 10 * time.Millisecond
-				initial := &event.PendingApprovalError{CommandID: "cmd-1", WorkSessionPaused: tc.initialPause, WorkSessionID: sessionID, ConsoleURL: consoleURL}
+				initial := &event.PendingApprovalError{CommandID: "8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f", WorkSessionPaused: tc.initialPause, WorkSessionID: sessionID, ConsoleURL: consoleURL}
 				ios, stdout, _ := utils.TestIOStreams()
 				require.NoError(t, ios.SetOutputFormat(utils.OutputFormatJSON))
 				err := runWithApprovalWait(ios, ac, func() error { return initial }, tc.wait, io.Discard)
@@ -557,10 +560,10 @@ func TestExecWaitTimeoutCarriesTheApprovalRequestID(t *testing.T) {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/servers/servers/":
 			_, _ = w.Write([]byte(`{"count":1,"results":[{"id":"srv-1","name":"prod"}]}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/events/commands/":
-			_, _ = fmt.Fprintf(w, `[{"id":"cmd-1"}]`)
-		case r.Method == http.MethodGet && r.URL.Path == "/api/events/commands/cmd-1/":
+			_, _ = fmt.Fprintf(w, `[{"id":"8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f"}]`)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/events/commands/8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f/":
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"id":                       "cmd-1",
+				"id":                       "8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f",
 				"status":                   "completed",
 				"success":                  false,
 				"exit_code":                1,
@@ -682,9 +685,9 @@ func TestExecRejectedExits6(t *testing.T) {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/servers/servers/":
 			_, _ = w.Write([]byte(`{"count":1,"results":[{"id":"srv-1","name":"prod"}]}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/events/commands/":
-			_, _ = fmt.Fprintf(w, `[{"id":"cmd-1"}]`)
-		case r.Method == http.MethodGet && r.URL.Path == "/api/events/commands/cmd-1/":
-			_ = json.NewEncoder(w).Encode(map[string]any{"id": "cmd-1", "status": "rejected"})
+			_, _ = fmt.Fprintf(w, `[{"id":"8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f"}]`)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/events/commands/8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f/":
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f", "status": "rejected"})
 		default:
 			http.NotFound(w, r)
 		}
@@ -693,7 +696,7 @@ func TestExecRejectedExits6(t *testing.T) {
 
 	_, stderr, exitCode := runExecHelper(t, ts.URL, "prod", "--", "sudo", "reboot")
 	assert.Equal(t, utils.ExitCodeNotApproved, exitCode)
-	assert.Contains(t, stderr, "Error: command cmd-1 was rejected; the server did not record why.\n")
+	assert.Contains(t, stderr, "Error: command 8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f was rejected; the server did not record why.\n")
 }
 
 // TestExecRejectedMidWaitExits6 traces the wait loop's rejection branch out to
@@ -707,13 +710,13 @@ func TestExecRejectedMidWaitExits6(t *testing.T) {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/servers/servers/":
 			_, _ = w.Write([]byte(`{"count":1,"results":[{"id":"srv-1","name":"prod"}]}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/events/commands/":
-			_, _ = fmt.Fprintf(w, `[{"id":"cmd-1"}]`)
-		case r.Method == http.MethodGet && r.URL.Path == "/api/events/commands/cmd-1/":
+			_, _ = fmt.Fprintf(w, `[{"id":"8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f"}]`)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/events/commands/8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f/":
 			// The first read is the submission's own completion poll: denied with
 			// an approval request in flight, so --wait enters the loop. A reviewer
 			// rejects it while the loop is waiting, seen on the next detail read.
 			resp := map[string]any{
-				"id":        "cmd-1",
+				"id":        "8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f",
 				"status":    "completed",
 				"success":   false,
 				"exit_code": 1,
@@ -835,8 +838,8 @@ func newResultPollServer(result func(http.ResponseWriter)) *httptest.Server {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/servers/servers/":
 			_, _ = w.Write([]byte(`{"count":1,"results":[{"id":"srv-1","name":"prod"}]}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/events/commands/":
-			_, _ = fmt.Fprintf(w, `[{"id":"cmd-1"}]`)
-		case r.Method == http.MethodGet && r.URL.Path == "/api/events/commands/cmd-1/":
+			_, _ = fmt.Fprintf(w, `[{"id":"8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f"}]`)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/events/commands/8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f/":
 			result(w)
 		default:
 			http.NotFound(w, r)
@@ -884,8 +887,8 @@ func TestExecResultPollFailureSaysTheCommandWasNotCancelled(t *testing.T) {
 	_, stderr, exitCode := runExecHelper(t, ts.URL, "prod", "--", "uptime")
 
 	assert.Equal(t, 1, exitCode, "stderr: %s", stderr)
-	assert.Contains(t, stderr, "command cmd-1 was submitted and not cancelled")
-	assert.Contains(t, stderr, "alpacon exec logs cmd-1")
+	assert.Contains(t, stderr, "command 8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f was submitted and not cancelled")
+	assert.Contains(t, stderr, "alpacon exec logs 8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f")
 	assert.NotContains(t, stderr, "failed to execute command")
 }
 
@@ -941,10 +944,10 @@ func newHeldDenialServer(held map[string]any) *httptest.Server {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/servers/servers/":
 			_, _ = w.Write([]byte(`{"count":1,"results":[{"id":"srv-1","name":"prod"}]}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/events/commands/":
-			_, _ = fmt.Fprintf(w, `[{"id":"cmd-1"}]`)
-		case r.Method == http.MethodGet && r.URL.Path == "/api/events/commands/cmd-1/":
+			_, _ = fmt.Fprintf(w, `[{"id":"8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f"}]`)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/events/commands/8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f/":
 			resp := map[string]any{
-				"id":        "cmd-1",
+				"id":        "8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f",
 				"status":    "completed",
 				"success":   false,
 				"exit_code": 1,
@@ -1007,7 +1010,7 @@ func TestExecPendingApproval_NoHeldKeyKeepsTodaysOutput(t *testing.T) {
 func TestExecPendingApproval_BadStatusPathIsDropped(t *testing.T) {
 	cases := []struct{ name, path string }{
 		{"dot-dot segment", "/api/events/../servers/"},
-		{"absolute URL", "https://evil.example.com/api/events/commands/cmd-1/"},
+		{"absolute URL", "https://evil.example.com/api/events/commands/8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f/"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1037,10 +1040,10 @@ func TestHeldCommandGuidanceNamesTheHeldJobNotARerunWithWait(t *testing.T) {
 		lane  string
 		jobID string
 	}{
-		{name: "exec table", jobID: "cmd-1"},
-		{name: "exec JSON", json: true, jobID: "cmd-1"},
-		{name: "exec assignee JSON", json: true, lane: "assignee", jobID: "cmd-1"},
-		{name: "exec wait timeout JSON", json: true, wait: true, jobID: "cmd-1"},
+		{name: "exec table", jobID: "8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f"},
+		{name: "exec JSON", json: true, jobID: "8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f"},
+		{name: "exec assignee JSON", json: true, lane: "assignee", jobID: "8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f"},
+		{name: "exec wait timeout JSON", json: true, wait: true, jobID: "8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f"},
 		{name: "logs table", logs: true, jobID: assigneeJobID},
 		{name: "logs JSON", logs: true, json: true, jobID: assigneeJobID},
 		{name: "logs assignee JSON", logs: true, json: true, lane: "assignee", jobID: assigneeJobID},

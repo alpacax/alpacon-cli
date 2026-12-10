@@ -941,10 +941,7 @@ func heldJobAction(commandID, sessionStatus string) utils.NextAction {
 	if apiworksession.IsEndedStatus(sessionStatus) {
 		description = "Read the held command's state; it cannot run in its ended work session"
 	}
-	return utils.NextAction{
-		Command:     fmt.Sprintf("alpacon exec logs %s", commandID),
-		Description: description,
-	}
+	return utils.ExecLogsAction(commandID, description)
 }
 
 func mergePendingApprovalMetadata(latest, known *event.PendingApprovalError) {
@@ -1082,10 +1079,7 @@ func commandResultFailure(ios *utils.IOStreams, stderr io.Writer, err error, inv
 // command twice. A server hint prints beside the action, since it cannot replace it.
 func commandPollFailure(ios *utils.IOStreams, stderr io.Writer, err error, failure *event.CommandPollError) error {
 	message := strings.TrimRight(utils.SanitizeTerminalText(failure.Error()), ".")
-	logs := utils.NextAction{
-		Command:     fmt.Sprintf("alpacon exec logs %s", failure.CommandID),
-		Description: "check the command before running it again",
-	}
+	logs := utils.ExecLogsAction(failure.CommandID, "check the command before running it again")
 	utils.SignalPaused(err)
 	if ios.IsJSON() {
 		ios.FprintFailureJSON(stderr, utils.Failure{ExitCode: 1, Operation: "command", Err: err, Message: message + ".", NextActions: []utils.NextAction{logs}})

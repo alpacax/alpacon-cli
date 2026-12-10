@@ -25,23 +25,20 @@ type commandRunningJSON struct {
 // It returns an error only when stdout took neither the envelope nor its fallback, since
 // exit 0 with an empty stdout would read as a finished command with no output.
 func (s *IOStreams) PrintCommandRunning(commandID, status string) error {
+	retry := ExecLogsAction(commandID, "Read the result once the command finishes; do not re-submit it") // from the raw id
 	// Both are server-supplied and reach the terminal.
 	commandID = SanitizeTerminalText(commandID)
 	status = SanitizeTerminalText(status)
-	retry := fmt.Sprintf("alpacon exec logs %s", commandID)
 
 	if s.IsJSON() {
 		envelope := commandRunningJSON{
-			OK:        true,
-			Status:    CommandRunningStatus,
-			ExitCode:  0,
-			Message:   fmt.Sprintf("command is still running (status: %s).", status),
-			CommandID: commandID,
-			Context:   commandRunningCtx{CommandID: commandID, CommandStatus: status},
-			NextActions: []NextAction{{
-				Command:     retry,
-				Description: "Read the result once the command finishes; do not re-submit it",
-			}},
+			OK:          true,
+			Status:      CommandRunningStatus,
+			ExitCode:    0,
+			Message:     fmt.Sprintf("command is still running (status: %s).", status),
+			CommandID:   commandID,
+			Context:     commandRunningCtx{CommandID: commandID, CommandStatus: status},
+			NextActions: []NextAction{retry},
 		}
 		if err := PrintJSONValue(s.Out, envelope); err != nil {
 			// Fall back to a minimal object that still carries the status field.
@@ -52,6 +49,10 @@ func (s *IOStreams) PrintCommandRunning(commandID, status string) error {
 		return nil
 	}
 
-	_, _ = fmt.Fprintf(s.ErrOut, "command is still running (status: %s).\nRun `%s` again to check later.\n", status, retry)
+	checkLater := "Run `" + retry.Command + "` again to check later."
+	if retry.Command == "" {
+		checkLater = "Run 'alpacon exec logs' with the command's ID to check later."
+	}
+	_, _ = fmt.Fprintf(s.ErrOut, "command is still running (status: %s).\n%s\n", status, checkLater)
 	return nil
 }

@@ -347,3 +347,61 @@ func TestPrintPurposeRefused_NextOrRetryWithoutHintKeepsTheGuess(t *testing.T) {
 		})
 	}
 }
+
+func TestPurposeOutputs_BuildNoCommandFromAnIDWithControlText(t *testing.T) {
+	t.Parallel()
+	const id = "550e8400-e29b-41d4-a716-446655440000\x1b[2K"
+	tests := []struct {
+		name  string
+		print func(ios *IOStreams)
+	}{
+		{name: "demand", print: func(ios *IOStreams) { ios.PrintPurposeDemand("held.", id, nil) }},
+		{name: "accepted", print: func(ios *IOStreams) { ios.PrintPurposeAccepted(id) }},
+		{name: "refused", print: func(ios *IOStreams) { ios.PrintPurposeRefused(id, errors.New("refused")) }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ios, out, errOut := TestIOStreams()
+			require.NoError(t, ios.SetOutputFormat(OutputFormatJSON))
+
+			tt.print(ios)
+
+			var got struct {
+				Message     string       `json:"message"`
+				NextActions []NextAction `json:"next_actions"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(out.String()+errOut.String()), &got))
+			require.NotEmpty(t, got.NextActions)
+			for _, action := range got.NextActions {
+				assert.Empty(t, action.Command, "description: %s", action.Description)
+			}
+			assert.NotContains(t, got.Message, "`alpacon exec logs")
+		})
+	}
+}
+
+func TestPrintPurposeDemand_MessageNamesTheLogsCommandOnlyForAUUID(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name, commandID, want string
+	}{
+		{name: "uuid", commandID: "550e8400-e29b-41d4-a716-446655440000", want: "Read the result with `alpacon exec logs 550e8400-e29b-41d4-a716-446655440000`; do not resubmit."},
+		{name: "shell syntax", commandID: "a b$(x)", want: "Read the result with 'alpacon exec logs' and the command's ID; do not resubmit."},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ios, out, _ := TestIOStreams()
+			require.NoError(t, ios.SetOutputFormat(OutputFormatJSON))
+
+			ios.PrintPurposeDemand("held.", tt.commandID, nil)
+
+			var got struct {
+				Message string `json:"message"`
+			}
+			require.NoError(t, json.Unmarshal(out.Bytes(), &got))
+			assert.Equal(t, "held. If no purpose arrives by the deadline, the command is judged again without one: it runs, waits for a human approver (who is notified then), or is refused. "+tt.want, got.Message)
+		})
+	}
+}

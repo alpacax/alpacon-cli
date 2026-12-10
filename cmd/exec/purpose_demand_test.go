@@ -46,10 +46,10 @@ func newAwaitingPurposeServer(submitted *atomic.Value) *httptest.Server {
 			if submitted != nil {
 				submitted.Store(body)
 			}
-			_, _ = fmt.Fprintf(w, `[{"id":"cmd-1"}]`)
-		case r.Method == http.MethodGet && r.URL.Path == "/api/events/commands/cmd-1/":
+			_, _ = fmt.Fprintf(w, `[{"id":"8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f"}]`)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/events/commands/8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f/":
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"id":                 "cmd-1",
+				"id":                 "8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f",
 				"status":             "awaiting_purpose",
 				"purpose_expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339),
 			})
@@ -74,7 +74,7 @@ func TestExecAwaitingPurposeExits7WithJSONSignal(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(stdout), &got), "stdout: %s", stdout)
 	assert.Equal(t, utils.PurposeRequiredStatus, got.Status)
 	assert.Equal(t, utils.ExitCodePurposeRequired, got.ExitCode)
-	assert.Equal(t, "cmd-1", got.CommandID)
+	assert.Equal(t, "8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f", got.CommandID)
 
 	// The two flags a consumer branches on. Inverted from the approval envelope
 	// because no approval request exists while the demand is open.
@@ -82,7 +82,7 @@ func TestExecAwaitingPurposeExits7WithJSONSignal(t *testing.T) {
 	assert.True(t, got.AnswerableByCaller, "the answer is this caller's to give")
 
 	require.NotEmpty(t, got.NextActions)
-	assert.Contains(t, got.NextActions[0].Command, "alpacon exec purpose cmd-1",
+	assert.Contains(t, got.NextActions[0].Command, "alpacon exec purpose 8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f",
 		"the leading action must be answering, not waiting")
 }
 
@@ -161,7 +161,7 @@ func TestExecLogsAwaitingPurposeExits7(t *testing.T) {
 func TestRunExecWithApprovalWait_DoesNotWaitOnAPurposeDemand(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		_ = stubApprovalWaitSeams(t, 10*time.Millisecond, "SUDO_APPROVAL_REQUIRED")
-		demand := &event.AwaitingPurposeError{CommandID: "cmd-1"}
+		demand := &event.AwaitingPurposeError{CommandID: "8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f"}
 		calls := 0
 		runPresenceStepUp = func(*utils.IOStreams, *client.AlpaconClient, string, string, string, string, map[string]string, *worksession.Selection, string, io.Writer) error {
 			calls++
