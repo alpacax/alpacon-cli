@@ -2309,6 +2309,36 @@ func TestPollingFallback_TerminalPhaseEndsApprovalWait(t *testing.T) {
 	})
 }
 
+func TestPollingFallback_KeepsWaitingWhenVerificationTurnsIntoAnApprovalHold(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		reads := []string{`{"status":"awaiting_approval"}`, `{"status":"completed","success":true,"exit_code":0,"result":"ok"}`}
+		var count atomic.Int32
+		ts := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, reads[min(int(count.Add(1)), len(reads))-1])
+		}))
+		ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+		approval := &streamApproval{held: &PendingApprovalError{CommandID: "held-1"}, setup: EventDetails{Status: "verifying"}}
+		var out strings.Builder
+
+		err := runCommandFallbackFromID(ac, testPathID(t, "held-1"), &out, time.Minute, time.Second, approval, errors.New("no stream"))
+
+		require.NoError(t, err)
+		assert.Equal(t, "ok", out.String())
+	})
+}
+
+func TestStreamPollError_KeepsAHoldThatFollowedVerification(t *testing.T) {
+	t.Parallel()
+	approval := &streamApproval{held: &PendingApprovalError{CommandID: "held-1"}, setup: EventDetails{Status: "verifying"}}
+
+	err := streamPollError(testPathID(t, "held-1"), EventDetails{Status: "awaiting_approval"}, &ClientTimeoutError{}, approval, func(EventDetails) error { return nil })
+
+	var pending *PendingApprovalError
+	require.ErrorAs(t, err, &pending)
+}
+
 func TestStreamPollError_MarksATimeoutAfterTheApprovalAsApproved(t *testing.T) {
 	t.Parallel()
 	approval := &streamApproval{held: &PendingApprovalError{CommandID: "held-1"}, setup: EventDetails{Status: "awaiting_approval"}}

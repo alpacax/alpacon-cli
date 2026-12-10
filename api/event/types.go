@@ -222,6 +222,7 @@ type EventDetails struct {
 	Success               *bool               `json:"success"`
 	ExitCode              *int                `json:"exit_code"`
 	ErrorPhase            *string             `json:"error_phase"`
+	VerificationStatus    string              `json:"verification_status"` // "approved" once the gate passed it; empty on an older server
 	Result                string              `json:"result"`
 	Status                string              `json:"status"`
 	DenialCode            types.SentString    `json:"denial_code,omitzero"`

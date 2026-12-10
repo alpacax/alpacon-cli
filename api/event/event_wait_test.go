@@ -3,6 +3,7 @@ package event
 import (
 	"encoding/json"
 	"net/http"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -77,7 +78,6 @@ func TestWaitCommandWaitsOnARunLongerThanTheHoldTimeout(t *testing.T) {
 	})
 }
 
-// A command already running has no hold left, so a --timeout shorter than one poll gap must not end it.
 func TestWaitCommandIgnoresTheHoldTimeoutForACommandAlreadyRunning(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -111,7 +111,6 @@ func TestWaitCommandKeepsTheKnownRunWhenTheExecTimeoutEndsBeforeTheFirstRead(t *
 	})
 }
 
-// A read that names no status is not the command's outcome, so it must not pass for the status known before it.
 func TestWaitCommandFailsOnAReadWithNoStatus(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -220,5 +219,102 @@ func TestWaitCommandFailsOnARunWithNoStatusAfterTheApprovalDeadline(t *testing.T
 
 		require.ErrorIs(t, err, ErrNoCommandStatus)
 		assert.Equal(t, "running", details.Status)
+	})
+}
+
+func TestWaitCommandKeepsWaitingWhenVerificationTurnsIntoAnApprovalHold(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		known string
+		reads []string
+	}{
+		{name: "verifying_first", known: "verifying", reads: []string{"awaiting_approval", "awaiting_approval", "completed"}},
+		{name: "verifying_during_the_hold", known: "awaiting_approval", reads: []string{"verifying", "awaiting_approval", "completed"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				var count atomic.Int64
+				ts := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					status := tc.reads[min(int(count.Add(1)), len(tc.reads))-1]
+					_ = json.NewEncoder(w).Encode(EventDetails{Status: status})
+				}))
+				ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+
+				details, err := waitCommand(ac, testPathID(t, "cmd-1"), EventDetails{Status: tc.known}, time.Minute, 100*time.Millisecond, nil)
+
+				require.NoError(t, err)
+				assert.Equal(t, "completed", details.Status)
+			})
+		})
+	}
+}
+
+func TestWaitCommandFailsOnAnApprovalDeadlineReadWithNoStatus(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		ts := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if time.Since(start) < 250*time.Millisecond {
+				_, _ = w.Write([]byte(`{"status":"awaiting_approval"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{}`))
+		}))
+		ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+
+		details, err := waitCommand(ac, testPathID(t, "cmd-1"), EventDetails{Status: "awaiting_approval"}, 250*time.Millisecond, 100*time.Millisecond, nil)
+
+		require.ErrorIs(t, err, ErrNoCommandStatus)
+		assert.Equal(t, "awaiting_approval", details.Status)
+	})
+}
+
+func TestWaitCommandReadsTheHoldAgainWhenTheDeadlineEndsDuringVerification(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		ts := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			status := "verifying"
+			if time.Since(start) >= 250*time.Millisecond {
+				status = "awaiting_approval"
+			}
+			_ = json.NewEncoder(w).Encode(EventDetails{Status: status})
+		}))
+		ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+
+		details, err := waitCommand(ac, testPathID(t, "cmd-1"), EventDetails{Status: "awaiting_approval"}, 250*time.Millisecond, 100*time.Millisecond, nil)
+
+		var timeout *ClientTimeoutError
+		require.ErrorAs(t, err, &timeout)
+		assert.Equal(t, "awaiting_approval", details.Status)
+	})
+}
+
+func TestWaitCommandFailsOnAnApprovalDeadlineReadThatIsRefused(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		ts := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if time.Since(start) < 250*time.Millisecond {
+				_, _ = w.Write([]byte(`{"status":"awaiting_approval"}`))
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"detail":"Not found."}`))
+		}))
+		ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+
+		_, err := waitCommand(ac, testPathID(t, "cmd-1"), EventDetails{Status: "awaiting_approval"}, 250*time.Millisecond, 100*time.Millisecond, nil)
+
+		require.Error(t, err)
+		var timeout *ClientTimeoutError
+		assert.NotErrorAs(t, err, &timeout)
+		assert.Equal(t, http.StatusNotFound, utils.HTTPStatusCode(err))
 	})
 }
