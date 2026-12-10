@@ -307,9 +307,9 @@ func newHeldScriptServer(fields string) *httptest.Server {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/servers/servers/":
 			_, _ = w.Write([]byte(`{"count":1,"results":[{"id":"srv-1","name":"prod"}]}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/events/commands/":
-			_, _ = w.Write([]byte(`[{"id":"cmd-1"}]`))
-		case r.Method == http.MethodGet && r.URL.Path == "/api/events/commands/cmd-1/":
-			_, _ = w.Write([]byte(`{"id":"cmd-1","status":"awaiting_approval"` + fields + `}`))
+			_, _ = w.Write([]byte(`[{"id":"8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f"}]`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/events/commands/8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f/":
+			_, _ = w.Write([]byte(`{"id":"8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f","status":"awaiting_approval"` + fields + `}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -329,7 +329,7 @@ func TestExecHeldScriptPrintsTheFromServerSuggestion(t *testing.T) {
 	t.Run("table", func(t *testing.T) {
 		_, stderr, exitCode := runExecHelper(t, ts.URL, "root@prod", "--", "bash", "/opt/deploy.sh", "--fast")
 		assert.Equal(t, utils.ExitCodePendingApproval, exitCode)
-		assert.Contains(t, stderr, "alpacon exec logs --wait cmd-1")
+		assert.Contains(t, stderr, "alpacon exec logs --wait 8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f")
 		assert.Contains(t, stderr, "  "+heldScriptSuggestionLine+"  # ")
 	})
 	t.Run("json", func(t *testing.T) {
@@ -338,7 +338,7 @@ func TestExecHeldScriptPrintsTheFromServerSuggestion(t *testing.T) {
 		var got pendingApprovalSignal
 		require.NoError(t, json.Unmarshal([]byte(strings.TrimSuffix(stdout, "PASS\n")), &got), "stdout: %s", stdout)
 		require.NotEmpty(t, got.NextActions)
-		assert.Equal(t, "alpacon exec logs --wait cmd-1", got.NextActions[0].Command)
+		assert.Equal(t, "alpacon exec logs --wait 8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f", got.NextActions[0].Command)
 		assert.Equal(t, heldScriptSuggestionLine, got.NextActions[len(got.NextActions)-1].Command)
 	})
 }
@@ -364,6 +364,6 @@ func TestExecHeldCommandWithoutSuggestionKeepsTodaysHint(t *testing.T) {
 
 	_, stderr, exitCode := runExecHelper(t, ts.URL, "root@prod", "--", "bash", "/opt/deploy.sh", "--fast")
 	assert.Equal(t, utils.ExitCodePendingApproval, exitCode)
-	assert.Contains(t, stderr, "alpacon exec logs --wait cmd-1")
+	assert.Contains(t, stderr, "alpacon exec logs --wait 8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f")
 	assert.NotContains(t, stderr, "--from-server")
 }

@@ -37,8 +37,6 @@ const (
 	useDecisionUnknownStatus
 )
 
-const bareShellChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.@-"
-
 var kubeLoginFallback = utils.NextAction{Description: "once the session is active, run alpacon kube login for the cluster with this session's ID in --work-session"}
 
 var validScopePresets = []string{"command", "editor", "sudo", "tunnel", "webftp", "websh", ScopeKube, ScopeKubeExec}
@@ -691,22 +689,8 @@ func pendingAccountRunGuidance(command, account string) string {
 	return guidance + "; the approver can change the account"
 }
 
-// printableASCII reports whether value is printable ASCII, which every terminal shows as written.
-func printableASCII(value string) bool {
-	return !strings.ContainsFunc(value, func(r rune) bool { return r < ' ' || r > '~' })
-}
-
-// ShellWord returns value as one word POSIX shells and PowerShell 5.1 and 7 all pass on unchanged; ok is
-// false for an empty or non-printable-ASCII value, a quote or backslash, and a leading dash (pwsh drops '--%').
-func ShellWord(value string) (quoted string, ok bool) {
-	if value == "" || value[0] == '-' || !printableASCII(value) || strings.ContainsAny(value, `'"\`) {
-		return "", false
-	}
-	if value[0] != '@' && strings.Trim(value, bareShellChars) == "" { // a leading @ splats in PowerShell
-		return value, true
-	}
-	return "'" + value + "'", true
-}
+// ShellWord is utils.ShellWord.
+func ShellWord(value string) (quoted string, ok bool) { return utils.ShellWord(value) }
 
 // eventWaitAction is the wait create suggests for a pending session id, ending once it is active.
 func eventWaitAction(id string) utils.NextAction {

@@ -165,19 +165,38 @@ func TestDetachResultLines(t *testing.T) {
 	assert.Equal(t, "Run `alpacon exec logs a1b2c3d4-1234-5678-abcd-000000000000` to check the result.", line2)
 }
 
-// The job id comes from the server's submit response and both lines are written raw (stdout and
-// stderr), outside the Cli* helpers.
-func TestDetachResultLinesSanitizesJobID(t *testing.T) {
+func TestDetachResultLines_NameTheLogsCommandOnlyForAUUID(t *testing.T) {
 	t.Parallel()
-	line1, line2 := detachResultLines("job-1\x1b[2K\u202e")
+	const fallback = "alpacon exec logs refuses the ID the server returned, so check the result in the Alpacon web console."
+	tests := []struct {
+		name      string
+		jobID     string
+		wantLine1 string
+		wantLine2 string
+	}{
+		{name: "not a uuid", jobID: "job-1\x1b[2K\u202e", wantLine1: "Job submitted: job-1", wantLine2: fallback},
+		{name: "shell syntax", jobID: "a b$(x)", wantLine1: "Job submitted: a b$(x)", wantLine2: fallback},
+		{
+			name:      "uuid with control text",
+			jobID:     "550e8400-e29b-41d4-a716-446655440000\x1b[2K",
+			wantLine1: "Job submitted: 550e8400-e29b-41d4-a716-446655440000",
+			wantLine2: fallback,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	assert.Equal(t, "Job submitted: job-1", line1)
-	assert.Equal(t, "Run `alpacon exec logs job-1` to check the result.", line2)
+			line1, line2 := detachResultLines(tt.jobID)
+
+			assert.Equal(t, tt.wantLine1, line1)
+			assert.Equal(t, tt.wantLine2, line2)
+		})
+	}
 }
 
-// stubApprovalWaitSeams swaps the wait loop's seams and poll interval, restored on cleanup, and
-// returns a denial carrying the plugin line for code. Its CommandID is "cmd-1", since a denial
-// without one never enters the loop.
+// stubApprovalWaitSeams swaps the wait loop's seams and poll interval until cleanup, and returns a
+// denial with a CommandID (one without never enters the loop) carrying the plugin line for code.
 func stubApprovalWaitSeams(t *testing.T, interval time.Duration, code string) *event.RemoteCommandError {
 	t.Helper()
 	origStepUp, origStream, origInterval, origGetCommand := runPresenceStepUp, streamApprovedCommand, approvalWaitPollInterval, getCommandByID
@@ -185,7 +204,7 @@ func stubApprovalWaitSeams(t *testing.T, interval time.Duration, code string) *e
 		runPresenceStepUp, streamApprovedCommand, approvalWaitPollInterval, getCommandByID = origStepUp, origStream, origInterval, origGetCommand
 	})
 	approvalWaitPollInterval = interval
-	return &event.RemoteCommandError{Output: denialLine(code), ReportedExitCode: new(1), CommandID: "cmd-1"}
+	return &event.RemoteCommandError{Output: denialLine(code), ReportedExitCode: new(1), CommandID: "8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f"}
 }
 
 func TestRunExecWithApprovalWait_NullHeldAfterCancelDoesNotEndTheWait(t *testing.T) {
@@ -541,7 +560,7 @@ func TestRunWithApprovalWait_DeniedCommandDoesNotResubmit(t *testing.T) {
 	t.Parallel()
 	var details event.EventDetails
 	require.NoError(t, json.Unmarshal([]byte(`{
-		"id":"cmd-1",
+		"id":"8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f",
 		"status":"denied",
 		"denial_code":"account_not_resolved",
 		"result":"Alpacon denied this sudo command (SUDO_APPROVAL_REQUIRED)."
@@ -903,12 +922,12 @@ func TestPollApprovalOnceLegacyExpiry(t *testing.T) {
 				}, nil
 			}
 
-			read, err := pollApprovalOnce(context.Background(), nil, "cmd-1")
+			read, err := pollApprovalOnce(context.Background(), nil, "8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f")
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, read.outcome)
 			assert.Equal(t, "apr-1", read.requestID)
 			assert.Equal(t, tc.cause, read.rejected.Cause)
-			assert.Equal(t, "cmd-1", read.rejected.CommandID)
+			assert.Equal(t, "8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f", read.rejected.CommandID)
 			assert.True(t, read.rejected.SudoGrant)
 			assert.True(t, read.rejected.Expired)
 		})
@@ -936,7 +955,7 @@ func TestPollApprovalOnceSettlesACompletedSignatureRefusal(t *testing.T) {
 				}, nil
 			}
 
-			read, err := pollApprovalOnce(context.Background(), nil, "cmd-1")
+			read, err := pollApprovalOnce(context.Background(), nil, "8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f")
 
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, read.outcome)
@@ -1235,7 +1254,7 @@ func TestRunWithApprovalWait_StalledGrantReadDoesNotResubmit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		denial := stubApprovalWaitSeams(t, time.Second, "SUDO_APPROVAL_REQUIRED")
 		ts := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			assert.Equal(t, "/api/events/commands/cmd-1/", r.URL.Path)
+			assert.Equal(t, "/api/events/commands/8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f/", r.URL.Path)
 			time.Sleep(time.Minute)
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = io.WriteString(w, `{"sudo_grant_status":"authorized"}`)
@@ -1536,4 +1555,57 @@ func TestPendingApprovalFailureReportsAnApprovedCommandWithoutAnApprovalPrompt(t
 	assert.NotContains(t, got.Message, "Approval required")
 	require.Len(t, got.NextActions, 1)
 	assert.Equal(t, "alpacon exec logs "+id, got.NextActions[0].Command, "a fresh --wait reads the error status as a failure")
+}
+
+func TestHeldJobAction_NamesTheLogsCommandOnlyForAUUID(t *testing.T) {
+	t.Parallel()
+	const id = "550e8400-e29b-41d4-a716-446655440000"
+	const description = "Wait for the held command to be decided; running the command again would submit it a second time"
+	tests := []struct {
+		name, commandID string
+		want            utils.NextAction
+	}{
+		{name: "uuid", commandID: id, want: utils.NextAction{Command: "alpacon exec logs --wait " + id, Description: description}},
+		{name: "shell syntax", commandID: "a b$(x)", want: utils.NextAction{Description: description + ": alpacon exec logs refuses the ID the server returned, so look the command up in the Alpacon web console"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got := heldJobAction(tt.commandID, "")
+
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestCommandPollFailure_NamesTheLogsCommandOnlyForAUUID(t *testing.T) {
+	t.Parallel()
+	const id = "550e8400-e29b-41d4-a716-446655440000"
+	tests := []struct {
+		name, commandID string
+		want            utils.NextAction
+	}{
+		{name: "uuid", commandID: id, want: utils.NextAction{Command: "alpacon exec logs " + id, Description: "check the command before running it again"}},
+		{name: "shell syntax", commandID: "a b$(x)", want: utils.NextAction{Description: "check the command before running it again: alpacon exec logs refuses the ID the server returned, so look the command up in the Alpacon web console"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ios, _, stderr := utils.TestIOStreams()
+			require.NoError(t, ios.SetOutputFormat(utils.OutputFormatJSON))
+			failure := &event.CommandPollError{CommandID: tt.commandID, Err: errors.New("poll failed")}
+
+			err := commandPollFailure(ios, stderr, failure, failure)
+
+			var exitErr *utils.ExitError
+			require.ErrorAs(t, err, &exitErr)
+			assert.Equal(t, utils.ExitCodeGeneralError, exitErr.Code)
+			var envelope struct {
+				NextActions []utils.NextAction `json:"next_actions"`
+			}
+			require.NoError(t, json.Unmarshal(stderr.Bytes(), &envelope), "stderr: %s", stderr)
+			assert.Equal(t, []utils.NextAction{tt.want}, envelope.NextActions)
+		})
+	}
 }

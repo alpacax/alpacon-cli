@@ -124,10 +124,10 @@ func (s *lengthRefusalServer) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 			_, _ = w.Write([]byte(s.response))
 			return
 		}
-		_, _ = w.Write([]byte(`[{"id":"cmd-1"}]`))
-	case r.Method == http.MethodGet && r.URL.Path == "/api/events/commands/cmd-1/":
-		_, _ = w.Write([]byte(`{"id":"cmd-1","status":"completed","success":true,"exit_code":0,"result":"remote output\n"}`))
-	case r.Method == http.MethodGet && r.URL.Path == "/api/events/commands/cmd-1/chunks/":
+		_, _ = w.Write([]byte(`[{"id":"8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f"}]`))
+	case r.Method == http.MethodGet && r.URL.Path == "/api/events/commands/8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f/":
+		_, _ = w.Write([]byte(`{"id":"8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f","status":"completed","success":true,"exit_code":0,"result":"remote output\n"}`))
+	case r.Method == http.MethodGet && r.URL.Path == "/api/events/commands/8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f/chunks/":
 		_, _ = w.Write([]byte(`{"count":0,"results":[]}`))
 	default:
 		s.record("unexpected " + r.Method + " " + r.URL.Path)

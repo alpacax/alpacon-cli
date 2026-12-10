@@ -474,18 +474,26 @@ func useFileExecutionFailure(ios *utils.IOStreams, stderr io.Writer, err error, 
 	if !errors.As(err, &rejected) || !rejected.WantsFileExecution() {
 		return nil
 	}
-	return reportUseFileExecution(ios, stderr, rejected, parsed.Server, runAsFlags(parsed), len(parsed.Env) > 0, "")
+	return reportUseFileExecution(ios, stderr, rejected, parsed.Server, runAsFlags(parsed), len(parsed.Env) > 0, "", true)
 }
 
 // reportUseFileExecution prints the use_file_execution refusal and returns exit 6, the
 // code every settled-without-a-grant command exits with: running the same line
 // again is refused the same way. Under --output json the envelope carries the
 // code as error_code and the replacement commands as next_actions.
-func reportUseFileExecution(ios *utils.IOStreams, stderr io.Writer, rejected *event.CommandRejectedError, server string, accountFlags []string, withEnv bool, accountNote string) error {
+func reportUseFileExecution(ios *utils.IOStreams, stderr io.Writer, rejected *event.CommandRejectedError, server string, accountFlags []string, withEnv bool, accountNote string, runnable bool) error {
 	message, actions := useFileExecutionRefusal(rejected.CommandID, server, accountFlags, withEnv, accountNote)
+	if !runnable { // an agent runs Command as written, and the flags hold a value it cannot run
+		for i, action := range actions {
+			actions[i] = utils.NextAction{Description: action.Description + ": `" + action.Command + "`"}
+		}
+	}
 	var hint strings.Builder
 	for i, action := range actions {
-		line := action.Description + ":\n  " + action.Command + "\n"
+		line := action.Description + "\n"
+		if action.Command != "" {
+			line = action.Description + ":\n  " + action.Command + "\n"
+		}
 		switch i {
 		case 0:
 			line = denialHintLine(ios, line)

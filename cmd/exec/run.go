@@ -940,17 +940,17 @@ func pendingApprovalFailure(ios *utils.IOStreams, stderr io.Writer, err error, p
 // heldJobAction replaces the advice to re-run with --wait, which would submit a held command twice.
 func heldJobAction(commandID, sessionStatus string) utils.NextAction {
 	if apiworksession.IsEndedStatus(sessionStatus) {
-		return utils.NextAction{Command: "alpacon exec logs " + commandID, Description: "Read the held command's state; it cannot run in its ended work session"}
+		return utils.ExecLogsAction(commandID, "Read the held command's state; it cannot run in its ended work session")
 	}
-	return utils.NextAction{Command: "alpacon exec logs --wait " + commandID, Description: "Wait for the held command to be decided; running the command again would submit it a second time"}
+	return utils.ExecLogsWaitAction(commandID, "Wait for the held command to be decided; running the command again would submit it a second time")
 }
 
 // approvedNotStarted reports a command read between its approval and its run: still open, but
 // nobody needs to approve it again, and a fresh --wait would read that status as a failure.
 func approvedNotStarted(ios *utils.IOStreams, commandID string) error {
 	ios.PrintPendingOutcome(
-		fmt.Sprintf("Command %s was approved and has not started yet; its run is still unresolved.", commandID),
-		utils.NextAction{Command: "alpacon exec logs " + commandID, Description: "Read the command again shortly"},
+		fmt.Sprintf("Command %s was approved and has not started yet; its run is still unresolved.", utils.SanitizeTerminalText(commandID)),
+		utils.ExecLogsAction(commandID, "Read the command again shortly"),
 	)
 	return utils.NewSilentExitError(utils.ExitCodePendingApproval)
 }
@@ -1090,10 +1090,7 @@ func commandResultFailure(ios *utils.IOStreams, stderr io.Writer, err error, inv
 // command twice. A server hint prints beside the action, since it cannot replace it.
 func commandPollFailure(ios *utils.IOStreams, stderr io.Writer, err error, failure *event.CommandPollError) error {
 	message := strings.TrimRight(utils.SanitizeTerminalText(failure.Error()), ".")
-	logs := utils.NextAction{
-		Command:     fmt.Sprintf("alpacon exec logs %s", failure.CommandID),
-		Description: "check the command before running it again",
-	}
+	logs := utils.ExecLogsAction(failure.CommandID, "check the command before running it again")
 	utils.SignalPaused(err)
 	if ios.IsJSON() {
 		ios.FprintFailureJSON(stderr, utils.Failure{ExitCode: 1, Operation: "command", Err: err, Message: message + ".", NextActions: []utils.NextAction{logs}})
@@ -1269,12 +1266,14 @@ func clientTimeoutLine(ios *utils.IOStreams) string {
 	return fmt.Sprintf("%s: [%s] %s\n", ios.Red("Error"), phase, event.DescribePhase(phase))
 }
 
-// detachResultLines renders the --detach confirmation. The job id comes from the server and both
-// lines are written raw, outside the Cli* helpers, so it is sanitized here.
+// detachResultLines renders the --detach confirmation. Both lines are written raw, so the server's
+// job id is sanitized for display, after the logs command is built from the raw one.
 func detachResultLines(jobID string) (string, string) {
-	jobID = utils.SanitizeTerminalText(jobID)
-	return fmt.Sprintf("Job submitted: %s", jobID),
-		fmt.Sprintf("Run `alpacon exec logs %s` to check the result.", jobID)
+	check := "alpacon exec logs refuses the ID the server returned, so check the result in the Alpacon web console."
+	if logs := utils.ExecLogsAction(jobID, ""); logs.Command != "" {
+		check = "Run `" + logs.Command + "` to check the result."
+	}
+	return "Job submitted: " + utils.SanitizeTerminalText(jobID), check
 }
 
 // sanitizedPhaseParts returns the phase identifier and its description sanitized for a raw stderr

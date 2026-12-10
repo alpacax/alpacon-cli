@@ -34,7 +34,9 @@ func TestExecAppliesItsOwnOutputFlagToTheInjectedStreams(t *testing.T) {
 // a detached job's confirmation and a submission refusal into those streams in either format.
 func TestExecDetachPrintsIntoTheStreamsItWasBuiltWith(t *testing.T) {
 	// Serial: it sets HOME and ALPACON_WORK_SESSION.
-	accepted := func(w http.ResponseWriter) { _, _ = w.Write([]byte(`[{"id":"cmd-file-1","shell":"file"}]`)) }
+	accepted := func(w http.ResponseWriter) {
+		_, _ = w.Write([]byte(`[{"id":"550e8400-e29b-41d4-a716-446655440000","shell":"file"}]`))
+	}
 	refused := func(w http.ResponseWriter) {
 		w.WriteHeader(http.StatusBadRequest)
 		_, _ = w.Write([]byte(`{"code": "file_exec_unsupported_agent", "source": "command"}`))
@@ -47,9 +49,9 @@ func TestExecDetachPrintsIntoTheStreamsItWasBuiltWith(t *testing.T) {
 		wantErrOut string
 		wantFailed bool
 	}{
-		{name: "table", format: utils.OutputFormatTable, respond: accepted, wantOut: "Job submitted: cmd-file-1\n",
-			wantErrOut: "Run `alpacon exec logs cmd-file-1` to check the result.\n"},
-		{name: "json", format: utils.OutputFormatJSON, respond: accepted, wantOut: "{\n  \"job_id\": \"cmd-file-1\"\n}\n"},
+		{name: "table", format: utils.OutputFormatTable, respond: accepted, wantOut: "Job submitted: 550e8400-e29b-41d4-a716-446655440000\n",
+			wantErrOut: "Run `alpacon exec logs 550e8400-e29b-41d4-a716-446655440000` to check the result.\n"},
+		{name: "json", format: utils.OutputFormatJSON, respond: accepted, wantOut: "{\n  \"job_id\": \"550e8400-e29b-41d4-a716-446655440000\"\n}\n"},
 		{name: "refused", format: utils.OutputFormatTable, respond: refused, wantFailed: true},
 	}
 	for _, tt := range tests {

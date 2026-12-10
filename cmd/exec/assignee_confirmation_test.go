@@ -34,9 +34,9 @@ func newHeldCommandServer(t *testing.T, laneField string) *httptest.Server {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/servers/servers/":
 			_, _ = w.Write([]byte(`{"count":1,"results":[{"id":"srv-1","name":"prod"}]}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/events/commands/":
-			_, _ = w.Write([]byte(`[{"id":"cmd-1"}]`))
-		case r.Method == http.MethodGet && r.URL.Path == "/api/events/commands/cmd-1/":
-			detail("cmd-1")
+			_, _ = w.Write([]byte(`[{"id":"8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f"}]`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/events/commands/8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f/":
+			detail("8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f")
 		case r.Method == http.MethodGet && r.URL.Path == "/api/events/commands/"+assigneeJobID+"/":
 			detail(assigneeJobID)
 		default:
@@ -68,7 +68,7 @@ func TestExecHeldCommandNamesWhoConfirms(t *testing.T) {
 			_, stderr, exitCode := runExecHelper(t, ts.URL, "prod", "--", "sudo", "reboot")
 			assert.Equal(t, utils.ExitCodePendingApproval, exitCode)
 			if tc.wantAssignee {
-				assert.Contains(t, stderr, assigneeBannerTitle+"\nsudo on prod needs your own confirmation. Confirm or reject it in the Alpacon web console.\n"+ts.URL+"/commands/cmd-1\n")
+				assert.Contains(t, stderr, assigneeBannerTitle+"\nsudo on prod needs your own confirmation. Confirm or reject it in the Alpacon web console.\n"+ts.URL+"/commands/8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f\n")
 				assert.Contains(t, stderr, "Confirmation required—this command is held for your own confirmation as the session's assignee, not for an approver.")
 				assert.NotContains(t, stderr, "Approval required")
 				assert.NotContains(t, stderr, approverBannerTitle)

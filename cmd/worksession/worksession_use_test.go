@@ -239,3 +239,49 @@ func TestRunUseSessionDoesNotSaveIntoAnotherLogin(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, stored)
 }
+
+func TestClusterSessionRefusal_QuotesTheServerValuesOrNamesTheStep(t *testing.T) {
+	t.Parallel()
+	const id = "550e8400-e29b-41d4-a716-446655440000"
+	tests := []struct {
+		name    string
+		id      string
+		cluster string
+		want    string
+	}{
+		{
+			name:    "bare words",
+			id:      id,
+			cluster: "prod-east",
+			want:    "work-session " + id + " targets cluster prod-east; run `alpacon kube login prod-east --work-session " + id + "` instead",
+		},
+		{
+			name:    "cluster needs quoting",
+			id:      id,
+			cluster: "a b$(x)",
+			want:    "work-session " + id + " targets cluster a b$(x); run `alpacon kube login 'a b$(x)' --work-session " + id + "` instead",
+		},
+		{
+			name:    "cluster no shell word keeps",
+			id:      id,
+			cluster: "a'b",
+			want:    "work-session " + id + " targets cluster a'b; once the session is active, run alpacon kube login for the cluster with this session's ID in --work-session",
+		},
+		{
+			name:    "id no shell word keeps",
+			id:      "a'b",
+			cluster: "prod-east",
+			want:    "work-session a'b targets cluster prod-east; once the session is active, run alpacon kube login for the cluster with this session's ID in --work-session",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := clusterSessionRefusal(tt.id, tt.cluster)
+
+			require.ErrorIs(t, err, ErrClusterSessionNotAttachable)
+			assert.Equal(t, ErrClusterSessionNotAttachable.Error()+": "+tt.want, err.Error())
+		})
+	}
+}

@@ -20,10 +20,10 @@ func newSessionRejectingServer() *httptest.Server {
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = w.Write([]byte(`{"detail":"` + sessionRejectDetail + `"}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/events/commands/":
-			_, _ = w.Write([]byte(`[{"id":"cmd-1"}]`))
-		case r.Method == http.MethodGet && r.URL.Path == "/api/events/commands/cmd-1/":
-			_, _ = w.Write([]byte(`{"id":"cmd-1","status":"completed","success":true,"result":"done\n"}`))
-		case r.Method == http.MethodGet && r.URL.Path == "/api/events/commands/cmd-1/chunks/":
+			_, _ = w.Write([]byte(`[{"id":"8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f"}]`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/events/commands/8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f/":
+			_, _ = w.Write([]byte(`{"id":"8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f","status":"completed","success":true,"result":"done\n"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/events/commands/8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f/chunks/":
 			_, _ = w.Write([]byte(`{"count":0,"results":[]}`))
 		default:
 			http.NotFound(w, r)

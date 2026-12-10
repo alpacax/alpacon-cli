@@ -90,7 +90,7 @@ func TestExecHeldWithoutScriptBodyKeepsTodaysHint(t *testing.T) {
 			defer ts.Close()
 			_, stderr, exitCode := runExecHelper(t, ts.URL, "root@prod", "--", "python3", "-c", "print(1)")
 			assert.Equal(t, utils.ExitCodePendingApproval, exitCode)
-			assert.Contains(t, stderr, "alpacon exec logs --wait cmd-1")
+			assert.Contains(t, stderr, "alpacon exec logs --wait 8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f")
 			assert.NotContains(t, stderr, "--upload --file")
 		})
 	}

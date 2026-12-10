@@ -153,8 +153,8 @@ whenever the server reported an exit status.`,
 				utils.SignalRefusal(utils.WithSignalFields(rejected, localsignal.Fields{Command: true, Argv0: localsignal.Argv0(details.Line), Server: details.Server.Name, Account: details.Username}, alpaconClient))
 				// A script-body refusal has file-execution guidance of its own.
 				if rejected.WantsFileExecution() {
-					accountFlags, accountNote := logsAccountFlags(details)
-					return reportUseFileExecution(ios, stderr, rejected, details.Server.Name, accountFlags, false, accountNote)
+					accountFlags, accountNote, runnable := logsAccountFlags(details)
+					return reportUseFileExecution(ios, stderr, rejected, details.Server.Name, accountFlags, false, accountNote, runnable)
 				}
 				rejected.CommandID = "" // the caller already named the job
 				return commandRejectionFailure(ios, stderr, rejected, rejected)
@@ -266,30 +266,36 @@ func heldCommandMessage(assignee bool, requestID, status string) string {
 	return fmt.Sprintf("Approval required—this command is awaiting human approval%s in the Alpacon web console; status %s. It runs automatically once approved.", request, status)
 }
 
-// logsAccountFlags repeats the refused run's -u, -g and --work-session flags
-// from the command detail. A detail with no username (an older server, or a
-// field the viewer cannot see) gets an -u ACCOUNT placeholder and a note to
-// fill it in: a command without -u would run as the server's default account.
-// -g gets a placeholder too unless the detail names the group, since the
-// original may have carried one.
-func logsAccountFlags(details event.EventDetails) (flags []string, note string) {
-	original := RemoteExecArgs{Username: details.Username, Groupname: details.Groupname}
-	if details.WorkSession != nil {
-		original.WorkSessionID = details.WorkSession.ID
+// logsAccountFlags repeats the refused run's -u, -g and --work-session flags from the command detail, with a
+// placeholder and a note for a value it cannot give as a word; runnable is false for a session ID it cannot give.
+func logsAccountFlags(details event.EventDetails) (flags []string, note string, runnable bool) {
+	runnable = true
+	flags = runAsFlags(RemoteExecArgs{Username: details.Username, Groupname: details.Groupname})
+	if details.WorkSession != nil && details.WorkSession.ID != "" {
+		// ShellWord, not argvQuote, which is POSIX-only.
+		quoted, ok := utils.ShellWord(details.WorkSession.ID)
+		if !ok {
+			quoted, runnable = "WORK_SESSION", false
+			note = "replace WORK_SESSION with the work session's ID, which the command detail names but no shell word can carry"
+		}
+		flags = append(flags, "--work-session "+quoted)
 	}
-	flags = runAsFlags(original)
 	if details.Username != "" {
-		return flags, ""
+		return flags, note, runnable
 	}
 	// Bare words, not <account>: a shell reads angle brackets as redirections.
 	placeholders := []string{"-u ACCOUNT"}
+	sessionNote := note
 	note = "the command detail does not name the account the command ran as, so replace ACCOUNT with that account"
 	if details.Groupname == "" {
 		placeholders = append(placeholders, "-g GROUP")
 		note += " and GROUP with its group, or drop -g if it had none"
 	}
 	note += ": without -u the command runs as the server's default account"
-	return append(placeholders, flags...), note
+	if sessionNote != "" {
+		note += "; " + sessionNote
+	}
+	return append(placeholders, flags...), note, runnable
 }
 
 // logsCommandOutcome guarantees a non-empty stderrLine ends with \n. Neither the

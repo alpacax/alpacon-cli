@@ -312,14 +312,15 @@ func workSessionNextActions(code, operation, target, activeWS string) []NextActi
 		if aiagent.FromEnvironment().Detected() {
 			accountCreate = agentCreateCmd + " --account <account>"
 		}
-		retry := "alpacon exec" + workSessionFlag(activeWS) + " -u <approved account> " + serverArg + " -- <command>"
+		session, carried := workSessionFlag(activeWS)
+		retry := NextAction{Command: "alpacon exec" + session + " -u <approved account> " + serverArg + " -- <command>", Description: "pass -u with the session's account (shown by 'alpacon work-session current')"}
 		if operation == OperationTunnel {
-			retry = "alpacon tunnel" + workSessionFlag(activeWS) + " -u <approved account> " + serverArg + " -l <LOCAL_PORT> -r <REMOTE_PORT>"
+			retry.Command = "alpacon tunnel" + session + " -u <approved account> " + serverArg + " -l <LOCAL_PORT> -r <REMOTE_PORT>"
 		}
-		return []NextAction{
-			{Command: retry, Description: "pass -u with the session's account (shown by 'alpacon work-session current')"},
-			{Command: accountCreate, Description: accountSessionCreateDescription},
+		if !carried {
+			retry = describeOnly(retry, "the work session's ID")
 		}
+		return []NextAction{retry, {Command: accountCreate, Description: accountSessionCreateDescription}}
 	case WorkSessionAgentSessionRequired:
 		// The selected session is a person's; only an agent session serves an agent.
 		return []NextAction{
@@ -346,14 +347,22 @@ func workSessionNextActions(code, operation, target, activeWS string) []NextActi
 	}
 }
 
-// workSessionFlag carries the selected session into a suggested command, so a
-// retry names the session the refused command used; an agent session cannot be
-// attached with 'work-session use' and has no other way to select one.
-func workSessionFlag(activeWS string) string {
+// workSessionFlag names the refused command's session in a suggested retry, since an agent session cannot be
+// attached with 'work-session use'; carried is false, with <ID> in the flag, when ShellWord refuses the ID.
+func workSessionFlag(activeWS string) (flag string, carried bool) {
 	if activeWS == "" {
-		return ""
+		return "", true
 	}
-	return " --work-session " + activeWS
+	if quoted, ok := ShellWord(activeWS); ok {
+		return " --work-session " + quoted, true
+	}
+	return " --work-session <ID>", false
+}
+
+// describeOnly turns a step whose command needs a server value no shell word can carry into prose that names
+// the command, so an agent running Command as written never runs a placeholder.
+func describeOnly(action NextAction, value string) NextAction {
+	return NextAction{Description: fmt.Sprintf("%s: run `%s`, filling in %s yourself, since the one the server returned cannot be passed as one shell word", action.Description, action.Command, value)}
 }
 
 // kubeWorkSessionNextActions suggests a session that targets the cluster with
@@ -361,9 +370,9 @@ func workSessionFlag(activeWS string) string {
 // agent session cannot be attached, so an agent creates its own and names it
 // with --work-session.
 func kubeWorkSessionNextActions(code, clusterName, activeWS string) []NextAction {
-	cluster := clusterName
-	if cluster == "" {
-		cluster = "<CLUSTER>"
+	cluster, clusterCarried := "<CLUSTER>", clusterName == ""
+	if quoted, ok := ShellWord(clusterName); ok {
+		cluster, clusterCarried = quoted, true
 	}
 	login := NextAction{
 		Command:     "alpacon kube login " + cluster,
@@ -371,11 +380,14 @@ func kubeWorkSessionNextActions(code, clusterName, activeWS string) []NextAction
 	}
 	agentCreate := NextAction{
 		Command:     fmt.Sprintf(`alpacon work-session create --scope kube --cluster %s --expires-in 1h --purpose "<intent>" --requester-type agent`, cluster),
-		Description: fmt.Sprintf("AI agent: create an agent session, then run 'alpacon kube login %s --work-session <ID>'", cluster),
+		Description: fmt.Sprintf("AI agent: create an agent session, then run `alpacon kube login %s --work-session <ID>`", cluster),
 	}
 	reuse := NextAction{
 		Command:     "alpacon work-session ls --status active",
-		Description: fmt.Sprintf("find an active session for this cluster; pass it with 'alpacon kube login %s --work-session <ID>'", cluster),
+		Description: fmt.Sprintf("find an active session for this cluster; pass it with `alpacon kube login %s --work-session <ID>`", cluster),
+	}
+	if !clusterCarried {
+		login, agentCreate = describeOnly(login, "the cluster's name"), describeOnly(agentCreate, "the cluster's name")
 	}
 	switch code {
 	case WorkSessionAgentSessionRequired:
@@ -388,8 +400,15 @@ func kubeWorkSessionNextActions(code, clusterName, activeWS string) []NextAction
 		// A cluster session is never the active one, so 'work-session current'
 		// cannot show it; 'kube login' waits on one still pending approval.
 		wait := NextAction{Command: fmt.Sprintf("alpacon kube login %s --work-session <ID>", cluster), Description: "pending/approved: waits until it is active; completed/revoked/cancelled: create or reuse below"}
+		session, sessionCarried := workSessionFlag(activeWS)
 		if activeWS != "" {
-			wait.Command = fmt.Sprintf("alpacon kube login %s --work-session %s", cluster, activeWS)
+			wait.Command = "alpacon kube login " + cluster + session
+		}
+		switch {
+		case !clusterCarried:
+			wait = describeOnly(wait, "the cluster's name")
+		case !sessionCarried:
+			wait = describeOnly(wait, "the work session's ID")
 		}
 		return []NextAction{wait, reuse, login, agentCreate}
 	case WorkSessionExpired:
