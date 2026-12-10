@@ -391,13 +391,17 @@ func WaitCommand(ac *client.AlpaconClient, cmdID string, known EventDetails, tim
 }
 
 func waitCommand(ac *client.AlpaconClient, pathID api.PathID, known EventDetails, timeout, tick time.Duration) (EventDetails, error) {
-	if IsRunningStatus(known.Status) { // no hold left for timeout to bound
-		return pollCommandExecution(ac, pathID, execTimeout(), tick, false, pollSeams{})
+	running := IsRunningStatus(known.Status) // no hold left for timeout to bound
+	seams := pollSeams{}
+	if !running {
+		seams.initialDeadline = time.Now().Add(timeout)
 	}
-	seams := pollSeams{initialDeadline: time.Now().Add(timeout)}
-	details, err := pollCommandExecution(ac, pathID, execTimeout(), tick, true, seams)
+	details, err := pollCommandExecution(ac, pathID, execTimeout(), tick, !running, seams)
 	if details.Status == "" {
 		details = known
+	}
+	if running {
+		return details, err
 	}
 	return refreshApprovalPoll(ac, pathID, details, err, tick, seams)
 }
