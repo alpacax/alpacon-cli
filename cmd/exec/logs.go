@@ -85,7 +85,10 @@ whenever the server reported an exit status.`,
 				})
 				details = waited
 				_, waitTimedOut = errors.AsType[*event.ClientTimeoutError](werr)
-				if werr != nil && (!waitTimedOut || event.IsRunningStatus(details.Status)) {
+				if waitTimedOut && event.IsRunningStatus(details.Status) {
+					return commandResultFailure(ios, stderr, werr, ExecInvocation) // client_timeout, as exec reports it
+				}
+				if werr != nil && !waitTimedOut {
 					if wsErr := utils.WorkSessionExitError(werr, utils.OperationCommand, "", authMethod, ""); wsErr != nil {
 						return wsErr
 					}

@@ -76,6 +76,17 @@ func TestExecLogsWaitReportsTheResultOnceTheCommandIsOver(t *testing.T) {
 	}
 }
 
+func TestExecLogsWaitReportsARunPastTheExecTimeoutAsAClientTimeout(t *testing.T) {
+	t.Setenv("ALPACON_EXEC_TIMEOUT", "300ms")
+	ts, _ := newJobServer(t, ok(runningJob))
+
+	_, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatTable, "--wait", logsWaitJobID)
+
+	assert.Equal(t, 1, exitCode)
+	assert.Contains(t, stderr, "[client_timeout]")
+	assert.NotContains(t, stderr, "could not be read", "every read succeeded; the run is still going")
+}
+
 func TestExecLogsWaitExits6WhenTheHeldJobIsRejected(t *testing.T) {
 	ts, _ := newJobServer(t, ok(heldJob), ok(`{"id":"`+logsWaitJobID+`","status":"rejected","rejection_gate":"approval"}`))
 
