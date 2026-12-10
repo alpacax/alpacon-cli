@@ -117,8 +117,7 @@ func RunUseSession(ac *client.AlpaconClient, uuid string) (*wsapi.WorkSession, e
 	// The active slot holds the session exec, websh, cp and tunnel run under,
 	// and a cluster session serves none of them.
 	if len(ws.Clusters) > 0 {
-		return nil, fmt.Errorf("%w: work-session %s targets cluster %s; run 'alpacon kube login %s --work-session %s' instead",
-			ErrClusterSessionNotAttachable, ws.ID, ws.Clusters[0].Name, ws.Clusters[0].Name, ws.ID)
+		return nil, clusterSessionRefusal(ws.ID, ws.Clusters[0].Name)
 	}
 	// The server leaves out a cluster the caller does not reach, so the name a kube login
 	// would need is not there to suggest.
@@ -137,4 +136,16 @@ func RunUseSession(ac *client.AlpaconClient, uuid string) (*wsapi.WorkSession, e
 // is set.
 func RunUnset() error {
 	return config.SetActiveWorkSession("")
+}
+
+// clusterSessionRefusal refuses a cluster session for the active slot and names its kube login,
+// built from ShellWord-quoted server values or, when ShellWord refuses one, given in words.
+func clusterSessionRefusal(id, cluster string) error {
+	step := kubeLoginFallback.Description
+	if quoted, ok := ShellWord(cluster); ok {
+		if login := KubeLoginAction(quoted, id); login.Command != "" {
+			step = "run `" + login.Command + "` instead"
+		}
+	}
+	return fmt.Errorf("%w: work-session %s targets cluster %s; %s", ErrClusterSessionNotAttachable, id, cluster, step)
 }

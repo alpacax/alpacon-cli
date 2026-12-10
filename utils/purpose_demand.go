@@ -65,17 +65,10 @@ func remainingPurposeWindow(expiresAt *time.Time) *int {
 // purposeNextActions lists the follow-ups for a consumer reading the message.
 // Answering leads; checking the outcome afterwards is the fallback for a demand
 // that has already expired by the time anyone reads this.
-func purposeNextActions(commandID string) []NextAction {
-	return []NextAction{
-		{
-			Command:     fmt.Sprintf("alpacon exec purpose %s 'WHAT THIS COMMAND IS FOR'", commandID),
-			Description: "Answer now—the demand expires shortly and there is one per command",
-		},
-		{
-			Command:     fmt.Sprintf("alpacon exec logs %s", commandID),
-			Description: "Read the outcome if the demand already expired; do not re-submit the command",
-		},
-	}
+func purposeNextActions(commandID string) (actions []NextAction, logs NextAction) {
+	logs = ExecLogsAction(commandID, "Read the outcome if the demand already expired; do not re-submit the command")
+	answer := execPurposeAction(commandID, "Answer now—the demand expires shortly and there is one per command")
+	return []NextAction{answer, logs}, logs
 }
 
 // PrintPurposeDemand reports a command the gate parked to ask its purpose: a
@@ -88,6 +81,7 @@ func PrintPurposeDemand(message, commandID string, expiresAt *time.Time) {
 
 // PrintPurposeDemand is the package-level PrintPurposeDemand on s.
 func (s *IOStreams) PrintPurposeDemand(message, commandID string, expiresAt *time.Time) {
+	actions, logs := purposeNextActions(commandID) // from the raw id, so a sanitized one never names another command
 	// Sanitized once: the id is server-supplied and every line below writes it to the terminal.
 	commandID = SanitizeTerminalText(commandID)
 	remaining := remainingPurposeWindow(expiresAt)
@@ -95,7 +89,11 @@ func (s *IOStreams) PrintPurposeDemand(message, commandID string, expiresAt *tim
 	if remaining != nil {
 		deadline = fmt.Sprintf("%s (about %d s)", expiresAt.Local().Format("15:04:05"), *remaining)
 	}
-	message += fmt.Sprintf(" If no purpose arrives by %s, the command is judged again without one: it runs, waits for a human approver (who is notified then), or is refused. Read the result with `alpacon exec logs %s`; do not resubmit.", deadline, commandID)
+	readResult := "Read the result in the Alpacon web console, since alpacon exec logs refuses the ID the server returned"
+	if logs.Command != "" {
+		readResult = "Read the result with `" + logs.Command + "`"
+	}
+	message += fmt.Sprintf(" If no purpose arrives by %s, the command is judged again without one: it runs, waits for a human approver (who is notified then), or is refused. %s; do not resubmit.", deadline, readResult)
 
 	if s.IsJSON() {
 		envelope := purposeRequiredJSON{
@@ -108,7 +106,7 @@ func (s *IOStreams) PrintPurposeDemand(message, commandID string, expiresAt *tim
 			AnswerableByCaller:    true,
 			Guidance:              purposeGuidance,
 			Context:               purposeRequiredCtx{CommandID: commandID, DeadlineSeconds: remaining},
-			NextActions:           purposeNextActions(commandID),
+			NextActions:           actions,
 		}
 		if err := PrintJSONValue(s.Out, envelope); err != nil {
 			// Fall back to a minimal, still-parseable object so a machine consumer
@@ -120,7 +118,7 @@ func (s *IOStreams) PrintPurposeDemand(message, commandID string, expiresAt *tim
 
 	s.Warning("%s", message)
 	fmt.Fprintf(s.ErrOut, "  %s\n", purposeGuidance)
-	for _, action := range purposeNextActions(commandID) {
+	for _, action := range actions {
 		fmt.Fprintf(s.ErrOut, "  %s\n", action.PlainText())
 	}
 }
@@ -143,11 +141,8 @@ func PrintPurposeAccepted(commandID string) { Stdio.PrintPurposeAccepted(command
 
 // PrintPurposeAccepted is the package-level PrintPurposeAccepted on s.
 func (s *IOStreams) PrintPurposeAccepted(commandID string) {
+	next := ExecLogsAction(commandID, "Read the outcome; the command is being judged again")
 	commandID = SanitizeTerminalText(commandID)
-	next := NextAction{
-		Command:     fmt.Sprintf("alpacon exec logs %s", commandID),
-		Description: "Read the outcome; the command is being judged again",
-	}
 	message := "Purpose recorded. The command is being judged again with it in hand."
 
 	if s.IsJSON() {
@@ -177,6 +172,7 @@ func PrintPurposeRefused(commandID string, cause error) { Stdio.PrintPurposeRefu
 
 // PrintPurposeRefused is the package-level PrintPurposeRefused on s.
 func (s *IOStreams) PrintPurposeRefused(commandID string, cause error) {
+	next := ExecLogsAction(commandID, "Read the command's state; do not re-submit it, which would create a second command")
 	commandID = SanitizeTerminalText(commandID)
 	message := fmt.Sprintf(
 		"failed to state the purpose for %s: %s. The demand may have expired, it may already have been answered, "+
@@ -193,10 +189,6 @@ func (s *IOStreams) PrintPurposeRefused(commandID string, cause error) {
 	errorCode := "" // classified from cause
 	if refused {
 		errorCode = ErrorCodePurposeRefused
-	}
-	next := NextAction{
-		Command:     fmt.Sprintf("alpacon exec logs %s", commandID),
-		Description: "Read the command's state; do not re-submit it, which would create a second command",
 	}
 	actions = append(actions, next)
 
