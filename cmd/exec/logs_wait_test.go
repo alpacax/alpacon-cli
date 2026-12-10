@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/alpacax/alpacon-cli/api/event"
 	"github.com/alpacax/alpacon-cli/utils"
@@ -371,4 +373,24 @@ func TestLogsWaitMessageNamesWhatHoldsTheCommand(t *testing.T) {
 			assert.Equal(t, tc.want, logsWaitMessage(tc.details))
 		})
 	}
+}
+
+func TestExecLogsWaitPrintsNoProgressLineForAnAgent(t *testing.T) {
+	ts, _ := newJobServer(t, ok(heldJob), ok(finishedJob))
+	t.Setenv("HOME", t.TempDir())
+	writeExecCommandTestConfig(t, os.Getenv("HOME"), ts.URL)
+	origTick := event.CommandPollTick
+	t.Cleanup(func() { event.CommandPollTick = origTick })
+	event.CommandPollTick = 10 * time.Millisecond
+	ios, stdout, stderr := utils.TestIOStreams()
+	ios.SetOutputDefaults("", true)
+	require.NoError(t, ios.ResolveOutput("", false))
+	root := NewExecCmd(testClientFactory(ts.URL), ios)
+	root.SetArgs([]string{"logs", "--wait", logsWaitJobID})
+
+	err := root.Execute()
+
+	require.NoError(t, err)
+	assert.Equal(t, "hello", strings.TrimSpace(stdout.String()))
+	assert.Empty(t, stderr.String())
 }
