@@ -111,6 +111,22 @@ func TestExecLogsWaitExits4WhenTheTimeoutEndsWithTheJobStillHeld(t *testing.T) {
 	}
 }
 
+func TestExecLogsWaitReportsAnApprovedJobThatHasNotStartedWithoutAnApprovalPrompt(t *testing.T) {
+	ts, _ := newJobServer(t, ok(heldJob), ok(transientJob))
+
+	stdout, _, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatJSON, "--wait", "--timeout", "100ms", logsWaitJobID)
+
+	assert.Equal(t, utils.ExitCodePendingApproval, exitCode)
+	var got struct {
+		Message     string             `json:"message"`
+		NextActions []utils.NextAction `json:"next_actions"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(stdout), &got), "stdout: %s", stdout)
+	assert.NotContains(t, got.Message, "Approval required")
+	require.Len(t, got.NextActions, 1)
+	assert.Equal(t, "alpacon exec logs "+logsWaitJobID, got.NextActions[0].Command)
+}
+
 func TestExecLogsWaitStopsWhenTheSessionEndsDuringTheHold(t *testing.T) {
 	ts, reads := newJobServer(t, ok(heldJob), ok(`{"id":"`+logsWaitJobID+`","status":"awaiting_approval","work_session":{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","status":"expired"}}`))
 

@@ -114,9 +114,12 @@ whenever the server reported an exit status.`,
 				return utils.NewSilentExitError(utils.ExitCodePurposeRequired)
 			}
 
-			// Exit 0 would read as a command that finished with nothing to show. A wait that ends on the
-			// transient error status after an approval leaves the command as held as before.
-			if event.IsAwaitingApprovalStatus(details.Status) || (waitTimedOut && event.IsHeldStatus(details)) {
+			if waitTimedOut && !event.IsAwaitingApprovalStatus(details.Status) && event.IsHeldStatus(details) {
+				return approvedNotStarted(ios, jobID)
+			}
+
+			// Exit 0 would read as a command that finished with nothing to show.
+			if event.IsAwaitingApprovalStatus(details.Status) {
 				assignee := details.ApprovalLane == event.ApprovalLaneAssignee
 				fields := localsignal.Fields{Command: true, Argv0: localsignal.Argv0(details.Line), Server: details.Server.Name, Account: details.Username, ConsoleURL: details.ConsoleURL, Assignee: assignee}
 				if details.WorkSession != nil {
@@ -136,11 +139,7 @@ whenever the server reported an exit status.`,
 					ApprovalLane:      details.ApprovalLane,
 				}
 				message = withSessionResumeGuidance(message, pending)
-				action := heldJobAction(jobID, pending.WorkSessionStatus)
-				if !event.IsAwaitingApprovalStatus(details.Status) { // a fresh --wait reads this error status as a failure
-					action = utils.NextAction{Command: "alpacon exec logs " + jobID, Description: "Read the command again shortly; it was approved and had not started yet"}
-				}
-				ios.PrintPendingApprovalAwaitingWithError(message, requestID, pending, action, utils.NextAction{} /* retry: a re-run would submit it again */)
+				ios.PrintPendingApprovalAwaitingWithError(message, requestID, pending, heldJobAction(jobID, pending.WorkSessionStatus), utils.NextAction{} /* retry: a re-run would submit it again */)
 				return utils.NewSilentExitError(utils.ExitCodePendingApproval)
 			}
 

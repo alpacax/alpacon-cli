@@ -2309,6 +2309,17 @@ func TestPollingFallback_TerminalPhaseEndsApprovalWait(t *testing.T) {
 	})
 }
 
+func TestStreamPollError_MarksATimeoutAfterTheApprovalAsApproved(t *testing.T) {
+	t.Parallel()
+	approval := &streamApproval{held: &PendingApprovalError{CommandID: "held-1"}, setup: EventDetails{Status: "awaiting_approval"}}
+
+	err := streamPollError(testPathID(t, "held-1"), EventDetails{Status: "error"}, &ClientTimeoutError{}, approval, func(EventDetails) error { return nil })
+
+	var pending *PendingApprovalError
+	require.ErrorAs(t, err, &pending)
+	assert.True(t, pending.Approved, "the error status after an approval is not a hold that awaits approval")
+}
+
 func TestPollingFallback_ExpiredReadKeepsKnownHold(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct {

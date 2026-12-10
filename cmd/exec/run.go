@@ -878,6 +878,9 @@ func purposeDemandFailure(ios *utils.IOStreams, err error) error {
 func pendingApprovalFailure(ios *utils.IOStreams, stderr io.Writer, err error, parsed RemoteExecArgs) error {
 	var pendingErr *event.PendingApprovalError
 	if errors.As(err, &pendingErr) {
+		if pendingErr.Approved {
+			return approvedNotStarted(ios, pendingErr.CommandID)
+		}
 		utils.SignalApprovalPending(err, commandSignalFields(err, parsed))
 		var extra []utils.NextAction
 		if action, ok := fileSuggestionAction(parsed, pendingErr.FileSuggestion); ok {
@@ -941,6 +944,16 @@ func heldJobAction(commandID, sessionStatus string) utils.NextAction {
 		command, description = "alpacon exec logs %s", "Read the held command's state; it cannot run in its ended work session"
 	}
 	return utils.NextAction{Command: fmt.Sprintf(command, commandID), Description: description}
+}
+
+// approvedNotStarted reports a command read between its approval and its run: still open, but
+// nobody needs to approve it again, and a fresh --wait would read that status as a failure.
+func approvedNotStarted(ios *utils.IOStreams, commandID string) error {
+	ios.PrintPendingOutcome(
+		fmt.Sprintf("Command %s was approved and has not started yet; its run is still unresolved.", commandID),
+		utils.NextAction{Command: "alpacon exec logs " + commandID, Description: "Read the command again shortly"},
+	)
+	return utils.NewSilentExitError(utils.ExitCodePendingApproval)
 }
 
 func mergePendingApprovalMetadata(latest, known *event.PendingApprovalError) {

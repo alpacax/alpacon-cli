@@ -1516,3 +1516,24 @@ func TestCommandResultFailureReportsRemoteStatus(t *testing.T) {
 		})
 	}
 }
+
+func TestPendingApprovalFailureReportsAnApprovedCommandWithoutAnApprovalPrompt(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	ios, stdout, _ := utils.TestIOStreams()
+	require.NoError(t, ios.SetOutputFormat(utils.OutputFormatJSON))
+	const id = "550e8400-e29b-41d4-a716-446655440000"
+
+	err := pendingApprovalFailure(ios, io.Discard, &event.PendingApprovalError{CommandID: id, Approved: true}, RemoteExecArgs{})
+
+	var exitErr *utils.ExitError
+	require.ErrorAs(t, err, &exitErr)
+	assert.Equal(t, utils.ExitCodePendingApproval, exitErr.Code)
+	var got struct {
+		Message     string             `json:"message"`
+		NextActions []utils.NextAction `json:"next_actions"`
+	}
+	require.NoError(t, json.Unmarshal(stdout.Bytes(), &got), "stdout: %s", stdout)
+	assert.NotContains(t, got.Message, "Approval required")
+	require.Len(t, got.NextActions, 1)
+	assert.Equal(t, "alpacon exec logs "+id, got.NextActions[0].Command, "a fresh --wait reads the error status as a failure")
+}

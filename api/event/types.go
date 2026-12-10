@@ -142,7 +142,9 @@ type PendingApprovalError struct {
 	// Empty on an older server.
 	ApprovalLane string
 	// WorkSessionPaused says this hold paused its work session.
-	WorkSessionPaused   bool
+	WorkSessionPaused bool
+	// Approved says the last read was the transient error status between approval and the run.
+	Approved            bool
 	commandDetailsKnown bool
 }
 

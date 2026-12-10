@@ -1007,6 +1007,7 @@ func pendingApprovalFromDetails(id api.PathID, d EventDetails) *PendingApprovalE
 		WorkSessionID: d.WorkSessionID(), ApprovalLane: d.ApprovalLane,
 		FileSuggestion: d.FileExecutionSuggestion, ScriptBodySuggestion: d.ScriptBodySuggestion,
 		WorkSessionStatus: d.WorkSessionStatus(), WorkSessionPaused: d.WorkSessionPaused,
+		Approved:            IsHeldStatus(d) && !IsAwaitingApprovalStatus(d.Status),
 		commandDetailsKnown: d.Status != "",
 	}
 }
