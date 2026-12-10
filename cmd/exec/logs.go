@@ -207,12 +207,8 @@ func heldCommandMessage(assignee bool, requestID, status string) string {
 	return fmt.Sprintf("Approval required—this command is awaiting human approval%s in the Alpacon web console; status %s. It runs automatically once approved.", request, status)
 }
 
-// logsAccountFlags repeats the refused run's -u, -g and --work-session flags
-// from the command detail. A detail with no username (an older server, or a
-// field the viewer cannot see) gets an -u ACCOUNT placeholder and a note to
-// fill it in: a command without -u would run as the server's default account.
-// -g gets a placeholder too unless the detail names the group, since the
-// original may have carried one, and so does a session ID no shell word keeps.
+// logsAccountFlags repeats the refused run's -u, -g and --work-session flags from the command detail,
+// with a placeholder and a note for an account, group or session ID the detail cannot give as a word.
 func logsAccountFlags(details event.EventDetails) (flags []string, note string) {
 	flags = runAsFlags(RemoteExecArgs{Username: details.Username, Groupname: details.Groupname})
 	if details.WorkSession != nil && details.WorkSession.ID != "" {

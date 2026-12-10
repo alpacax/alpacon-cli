@@ -195,9 +195,8 @@ func TestDetachResultLines_NameTheLogsCommandOnlyForAUUID(t *testing.T) {
 	}
 }
 
-// stubApprovalWaitSeams swaps the wait loop's seams and poll interval, restored on cleanup, and
-// returns a denial carrying the plugin line for code. Its CommandID is set, since a denial without
-// one never enters the loop.
+// stubApprovalWaitSeams swaps the wait loop's seams and poll interval until cleanup, and returns a
+// denial with a CommandID (one without never enters the loop) carrying the plugin line for code.
 func stubApprovalWaitSeams(t *testing.T, interval time.Duration, code string) *event.RemoteCommandError {
 	t.Helper()
 	origStepUp, origStream, origInterval, origGetCommand := runPresenceStepUp, streamApprovedCommand, approvalWaitPollInterval, getCommandByID
