@@ -390,6 +390,9 @@ func WaitCommand(ac *client.AlpaconClient, cmdID string, known EventDetails, tim
 	return waitCommand(ac, pathID, known, timeout, CommandPollTick)
 }
 
+// ErrNoCommandStatus is a command detail read that named no status, which says nothing about the command.
+var ErrNoCommandStatus = errors.New("the command detail carried no status")
+
 func waitCommand(ac *client.AlpaconClient, pathID api.PathID, known EventDetails, timeout, tick time.Duration) (EventDetails, error) {
 	running := IsRunningStatus(known.Status) // no hold left for timeout to bound
 	seams := pollSeams{}
@@ -398,6 +401,9 @@ func waitCommand(ac *client.AlpaconClient, pathID api.PathID, known EventDetails
 	}
 	details, err := pollCommandExecution(ac, pathID, execTimeout(), tick, !running, seams)
 	if details.Status == "" {
+		if err == nil { // a successful read with no status, not a wait that never read
+			err = ErrNoCommandStatus
+		}
 		details = known
 	}
 	if running {

@@ -110,6 +110,34 @@ func TestWaitCommandKeepsTheKnownRunWhenTheExecTimeoutEndsBeforeTheFirstRead(t *
 	})
 }
 
+// A read that names no status is not the command's outcome, so it must not pass for the status known before it.
+func TestWaitCommandFailsOnAReadWithNoStatus(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		known string
+	}{
+		{name: "running", known: "running"},
+		{name: "held", known: "awaiting_approval"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				ts := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{}`))
+				}))
+				ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+
+				details, err := waitCommand(ac, testPathID(t, "cmd-1"), EventDetails{Status: tc.known}, time.Minute, 100*time.Millisecond)
+
+				require.ErrorIs(t, err, ErrNoCommandStatus)
+				assert.Equal(t, tc.known, details.Status)
+			})
+		})
+	}
+}
+
 // A WorkSession refusal on the read after the hold times out is the answer, not a pending hold.
 func TestWaitCommandReturnsAWorkSessionRefusalFromTheFinalRead(t *testing.T) {
 	t.Parallel()
