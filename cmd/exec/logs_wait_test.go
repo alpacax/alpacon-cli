@@ -184,6 +184,10 @@ func TestExecLogsWaitNamesTheJobAfterAWorkSessionRefusal(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(lines[len(lines)-1]), &got), "stderr: %s", stderr)
 	require.NotEmpty(t, got.NextActions)
 	assert.Equal(t, "alpacon exec logs --wait "+logsWaitJobID, got.NextActions[len(got.NextActions)-1].Command)
+	for _, action := range got.NextActions {
+		assert.NotContains(t, action.Command+" "+action.Description, "--work-session", "exec logs takes no --work-session flag")
+		assert.NotContains(t, action.Command, "alpacon exec -", "a retry of the run would submit the command again")
+	}
 }
 
 func TestExecLogsWaitPointsAtAPlainReadWhenTheTimeoutEndsOnAnApprovedJob(t *testing.T) {

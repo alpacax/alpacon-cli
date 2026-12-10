@@ -78,7 +78,7 @@ whenever the server reported an exit status.`,
 			}
 			details, err := event.GetCommandByID(alpaconClient, jobID)
 			if err != nil {
-				if wsErr := utils.WorkSessionExitErrorThen(err, utils.OperationCommand, "", authMethod, "", resume); wsErr != nil {
+				if wsErr := utils.WorkSessionReadExitError(err, utils.OperationCommand, authMethod, resume); wsErr != nil {
 					return wsErr
 				}
 				if wait && utils.IsTransientRequestError(err) { // a read that may pass on retry, of a command that stays submitted
@@ -114,7 +114,7 @@ whenever the server reported an exit status.`,
 					return clientTimeoutFailure(clientTimeout, utils.ExecLogsAction(jobID, "Check the command again, or wait on it with a larger ALPACON_EXEC_TIMEOUT; it was not cancelled"))
 				}
 				if werr != nil && !waitTimedOut {
-					if wsErr := utils.WorkSessionExitErrorThen(werr, utils.OperationCommand, "", authMethod, "", resume); wsErr != nil {
+					if wsErr := utils.WorkSessionReadExitError(werr, utils.OperationCommand, authMethod, resume); wsErr != nil {
 						return wsErr
 					}
 					return commandPollFailure(ios, stderr, werr, &event.CommandPollError{CommandID: jobID, Err: werr})

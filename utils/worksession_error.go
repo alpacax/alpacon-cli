@@ -110,6 +110,20 @@ func WorkSessionExitError(err error, operation, target, authMethod, activeWS str
 // WorkSessionExitErrorThen is WorkSessionExitError with then as the last next action, the step
 // that resumes the refused work once a session is in place.
 func WorkSessionExitErrorThen(err error, operation, target, authMethod, activeWS string, then NextAction) error {
+	return workSessionExitError(err, operation, target, authMethod, activeWS, then, func(code, hint string) []NextAction {
+		return workSessionGuidance(code, operation, target, activeWS, hint)
+	})
+}
+
+// WorkSessionReadExitError is the exit-3 diagnostic for a refused read of earlier work, such as
+// 'exec logs': the read sends no session, so its Next list only restores one, then retries with then.
+func WorkSessionReadExitError(err error, operation, authMethod string, then NextAction) error {
+	return workSessionExitError(err, operation, "", authMethod, "", then, func(_, hint string) []NextAction {
+		return readWorkSessionGuidance(operation, hint)
+	})
+}
+
+func workSessionExitError(err error, operation, target, authMethod, activeWS string, then NextAction, guidance func(code, hint string) []NextAction) error {
 	if !IsWorkSessionRefusal(err) {
 		return nil
 	}
@@ -130,6 +144,7 @@ func WorkSessionExitErrorThen(err error, operation, target, authMethod, activeWS
 		print: func(w io.Writer, s *IOStreams) {
 			if s.IsJSON() {
 				envelope := buildWorkSessionErrorEnvelope(code, operation, target, authMethod, activeWS, hint)
+				envelope.NextActions = guidance(code, hint)
 				if HasRefusalOutcome(err) {
 					envelope.Server = serverErrorFields(err)
 					envelope.HTTPStatus = HTTPStatusCode(err)
@@ -144,16 +159,16 @@ func WorkSessionExitErrorThen(err error, operation, target, authMethod, activeWS
 				PrintJSONError(w, envelope)
 				return
 			}
-			_, _ = fmt.Fprintln(w, s.workSessionDiagnostic(code, operation, target, authMethod, activeWS, hint, err, then))
+			_, _ = fmt.Fprintln(w, s.workSessionDiagnostic(code, operation, target, authMethod, activeWS, err, guidance(code, hint), then))
 		},
 	}
 }
 
 func buildWorkSessionDiagnostic(code, operation, target, authMethod, activeWS, hint string) string {
-	return Stdio.workSessionDiagnostic(code, operation, target, authMethod, activeWS, hint, nil, NextAction{})
+	return Stdio.workSessionDiagnostic(code, operation, target, authMethod, activeWS, nil, workSessionGuidance(code, operation, target, activeWS, hint), NextAction{})
 }
 
-func (s *IOStreams) workSessionDiagnostic(code, operation, target, authMethod, activeWS, hint string, err error, then NextAction) string {
+func (s *IOStreams) workSessionDiagnostic(code, operation, target, authMethod, activeWS string, err error, next []NextAction, then NextAction) string {
 	reason := workSessionReasonMap[code]
 	authDisplay := authMethod
 	if authMethod == "Browser login" {
@@ -182,7 +197,7 @@ func (s *IOStreams) workSessionDiagnostic(code, operation, target, authMethod, a
 	} else {
 		s.refusalOutcomeLines(&sb, outcome, "\n")
 		fmt.Fprintln(&sb, "Next:")
-		for _, action := range workSessionGuidance(code, operation, target, activeWS, hint) {
+		for _, action := range next {
 			fmt.Fprintf(&sb, "  %s\n", action.PlainText())
 		}
 	}
@@ -266,6 +281,20 @@ func workSessionGuidance(code, operation, target, activeWS, hint string) []NextA
 		}
 	}
 	return append([]NextAction{{Description: hint}}, actions...)
+}
+
+// readWorkSessionGuidance restores an active session for a read that names none, so it never suggests
+// a session flag the read does not take, or a retry that would submit the work again.
+func readWorkSessionGuidance(operation, hint string) []NextAction {
+	actions := []NextAction{
+		{Command: "alpacon work-session ls --status active", Description: "find an active work session; this read names none on its command line, so one must be in place"},
+		{Command: fmt.Sprintf(`alpacon work-session create --scope %s --server <SERVER> --expires-in 1h --purpose "<intent>" --use`, operation), Description: "none active? create a new one (human)"},
+		{Command: fmt.Sprintf(`alpacon work-session create --scope %s --server <SERVER> --expires-in 1h --purpose "<intent>" --requester-type agent`, AgentSessionScope(operation)), Description: "none active? create a new one (AI agent)"},
+	}
+	if hint != "" {
+		return append([]NextAction{{Description: hint}}, actions...)
+	}
+	return actions
 }
 
 func targetServerList(operation, target string) []string {
