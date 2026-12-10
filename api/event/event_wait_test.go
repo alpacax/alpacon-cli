@@ -14,7 +14,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// An approval that lands as the hold times out still owes the caller the run's result.
 func TestWaitCommandFollowsAnApprovalAtTheHoldDeadlineToTheResult(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		start := time.Now()
@@ -55,7 +54,6 @@ func TestWaitCommandKeepsTheLastReadWhenTheHoldOutlastsTheTimeout(t *testing.T) 
 	})
 }
 
-// The hold's timeout must not bound the run: a run outlasting it is still waited on.
 func TestWaitCommandWaitsOnARunLongerThanTheHoldTimeout(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		start := time.Now()
