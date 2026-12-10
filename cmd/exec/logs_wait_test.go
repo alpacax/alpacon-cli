@@ -394,3 +394,38 @@ func TestExecLogsWaitPrintsNoProgressLineForAnAgent(t *testing.T) {
 	assert.Equal(t, "hello", strings.TrimSpace(stdout.String()))
 	assert.Empty(t, stderr.String())
 }
+
+func TestExecLogsWaitKeepsTheSessionFieldsALaterReadLeavesOut(t *testing.T) {
+	paused := ok(`{"id":"` + logsWaitJobID + `","status":"awaiting_approval","work_session_paused":true,"console_url":"https://example.com/console","work_session":{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","status":"paused"}}`)
+	ts, _ := newJobServer(t, paused, ok(transientJob))
+
+	stdout, _, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatJSON, "--wait", "--timeout", "100ms", logsWaitJobID)
+
+	assert.Equal(t, utils.ExitCodePendingApproval, exitCode, "stdout: %s", stdout)
+	var got struct {
+		Server      map[string]any     `json:"server"`
+		NextActions []utils.NextAction `json:"next_actions"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(stdout), &got), "stdout: %s", stdout)
+	assert.Equal(t, map[string]any{
+		"work_session_paused": true,
+		"work_session_id":     "3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47",
+		"console_url":         "https://example.com/console",
+	}, got.Server)
+	require.Len(t, got.NextActions, 2)
+	assert.Contains(t, got.NextActions[1].Description, "must use Resume on the paused work session")
+}
+
+func TestExecLogsWaitKeepsATopLevelSessionIDALaterReadLeavesOut(t *testing.T) {
+	held := ok(`{"id":"` + logsWaitJobID + `","status":"awaiting_approval","work_session_id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47"}`)
+	ts, _ := newJobServer(t, held, ok(transientJob))
+
+	stdout, _, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatJSON, "--wait", "--timeout", "100ms", logsWaitJobID)
+
+	assert.Equal(t, utils.ExitCodePendingApproval, exitCode, "stdout: %s", stdout)
+	var got struct {
+		Server map[string]any `json:"server"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(stdout), &got), "stdout: %s", stdout)
+	assert.Equal(t, map[string]any{"work_session_id": "3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47"}, got.Server)
+}

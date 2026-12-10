@@ -99,6 +99,11 @@ func (s *IOStreams) PrintPendingOutcome(message string, actions ...NextAction) {
 	s.printPending(message, "", nil, actions)
 }
 
+// PrintPendingOutcomeWithError is PrintPendingOutcome that keeps the cause's server fields.
+func (s *IOStreams) PrintPendingOutcomeWithError(message string, cause error, actions ...NextAction) {
+	s.printPending(message, "", serverErrorFields(cause), actions)
+}
+
 func (s *IOStreams) printPending(message, requestID string, fields map[string]any, actions []NextAction) {
 	if s.IsJSON() {
 		envelope := pendingApprovalJSON{

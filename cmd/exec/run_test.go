@@ -1576,6 +1576,32 @@ func TestPendingApprovalFailureNamesTheResumeStepForAnApprovedCommandInAPausedSe
 	assert.Contains(t, got.NextActions[1].Description, "must use Resume on the paused work session")
 }
 
+func TestPendingApprovalFailureKeepsTheServerFieldsForAnApprovedCommand(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	ios, stdout, _ := utils.TestIOStreams()
+	require.NoError(t, ios.SetOutputFormat(utils.OutputFormatJSON))
+	const id = "550e8400-e29b-41d4-a716-446655440000"
+	pending := &event.PendingApprovalError{
+		CommandID: id, Approved: true, WorkSessionPaused: true, WorkSessionStatus: "paused",
+		WorkSessionID: "3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47", ConsoleURL: "https://example.com/console",
+	}
+
+	err := pendingApprovalFailure(ios, io.Discard, pending, RemoteExecArgs{})
+
+	var exitErr *utils.ExitError
+	require.ErrorAs(t, err, &exitErr)
+	assert.Equal(t, utils.ExitCodePendingApproval, exitErr.Code)
+	var got struct {
+		Server map[string]any `json:"server"`
+	}
+	require.NoError(t, json.Unmarshal(stdout.Bytes(), &got), "stdout: %s", stdout)
+	assert.Equal(t, map[string]any{
+		"work_session_paused": true,
+		"work_session_id":     "3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47",
+		"console_url":         "https://example.com/console",
+	}, got.Server)
+}
+
 func TestHeldJobAction_NamesTheLogsCommandOnlyForAUUID(t *testing.T) {
 	t.Parallel()
 	const id = "550e8400-e29b-41d4-a716-446655440000"

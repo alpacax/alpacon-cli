@@ -85,6 +85,7 @@ whenever the server reported an exit status.`,
 			waitTimedOut := false
 			held := (event.IsAwaitingApprovalStatus(details.Status) || event.IsApprovedHandoff(details)) && !apiworksession.IsEndedStatus(details.WorkSessionStatus())
 			if wait && (held || event.IsRunningStatus(details.Status)) {
+				first := details
 				if !ios.AgentMode() { // an agent reads only the result, as exec's own wait spinner shows it nothing
 					ios.Info("%s", logsWaitMessage(details))
 				}
@@ -92,6 +93,7 @@ whenever the server reported an exit status.`,
 					return apiworksession.IsEndedStatus(d.WorkSessionStatus())
 				})
 				details = waited
+				keepKnownSessionFields(&details, first)
 				_, waitTimedOut = errors.AsType[*event.ClientTimeoutError](werr)
 				if clientTimeout, ok := errors.AsType[*event.ClientTimeoutError](werr); ok && event.IsRunningStatus(details.Status) {
 					return clientTimeoutFailure(clientTimeout, utils.ExecLogsAction(jobID, "Check the command again, or wait on it with a larger ALPACON_EXEC_TIMEOUT; it was not cancelled"))
@@ -129,7 +131,7 @@ whenever the server reported an exit status.`,
 			waitEndedAfterHold := held && (waitTimedOut || apiworksession.IsEndedStatus(sessionStatus))
 			if event.IsApprovedHandoff(details) || (waitEndedAfterHold && !event.IsAwaitingApprovalStatus(details.Status) && event.IsHeldStatus(details)) {
 				confirmed := event.IsApprovedHandoff(details) && !waitTimedOut && !apiworksession.IsEndedStatus(sessionStatus)
-				return approvedNotStarted(ios, jobID, sessionStatus, details.WorkSessionPaused, confirmed)
+				return approvedNotStarted(ios, jobID, pendingFromDetails(details), confirmed)
 			}
 
 			// Exit 0 would read as a command that finished with nothing to show.
@@ -145,13 +147,7 @@ whenever the server reported an exit status.`,
 					ios.Warning("failed to read approval request: %s", lookupErr)
 				}
 				message := heldCommandMessage(assignee, requestID, details.Status)
-				pending := &event.PendingApprovalError{
-					WorkSessionPaused: details.WorkSessionPaused,
-					WorkSessionID:     details.WorkSessionID(),
-					WorkSessionStatus: details.WorkSessionStatus(),
-					ConsoleURL:        details.ConsoleURL,
-					ApprovalLane:      details.ApprovalLane,
-				}
+				pending := pendingFromDetails(details)
 				message = withSessionResumeGuidance(message, pending)
 				ios.PrintPendingApprovalAwaitingWithError(message, requestID, pending, heldJobAction(jobID, pending.WorkSessionStatus), utils.NextAction{} /* retry: a re-run would submit it again */)
 				return utils.NewSilentExitError(utils.ExitCodePendingApproval)
@@ -267,6 +263,31 @@ func logsFailure(details event.EventDetails) utils.Failure {
 		Message:        "the command ended with unrecognised status " + utils.SanitizeTerminalText(details.Status),
 		Operation:      "command",
 		RemoteExitCode: details.ExitCode,
+	}
+}
+
+// keepKnownSessionFields fills the work session and console fields a later read left out from an earlier one.
+func keepKnownSessionFields(latest *event.EventDetails, known event.EventDetails) {
+	latest.WorkSessionPaused = latest.WorkSessionPaused || known.WorkSessionPaused
+	if latest.WorkSession == nil {
+		latest.WorkSession = known.WorkSession
+	}
+	if latest.FlatWorkSessionID == "" {
+		latest.FlatWorkSessionID = known.FlatWorkSessionID
+	}
+	if latest.ConsoleURL == "" {
+		latest.ConsoleURL = known.ConsoleURL
+	}
+}
+
+// pendingFromDetails carries the command's work session and console fields into a pending envelope.
+func pendingFromDetails(details event.EventDetails) *event.PendingApprovalError {
+	return &event.PendingApprovalError{
+		WorkSessionPaused: details.WorkSessionPaused,
+		WorkSessionID:     details.WorkSessionID(),
+		WorkSessionStatus: details.WorkSessionStatus(),
+		ConsoleURL:        details.ConsoleURL,
+		ApprovalLane:      details.ApprovalLane,
 	}
 }
 
