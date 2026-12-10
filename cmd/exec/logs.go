@@ -81,7 +81,13 @@ whenever the server reported an exit status.`,
 				if wsErr := utils.WorkSessionExitErrorThen(err, utils.OperationCommand, "", authMethod, "", resume); wsErr != nil {
 					return wsErr
 				}
+				if wait && utils.IsTransientRequestError(err) { // a read that may pass on retry, of a command that stays submitted
+					return commandPollFailure(ios, stderr, err, &event.CommandPollError{CommandID: jobID, Err: err})
+				}
 				return utils.NewExitError("failed to fetch command result: %s", err)
+			}
+			if wait && details.Status == "" { // a read that says nothing about the command, which stays submitted
+				return commandPollFailure(ios, stderr, event.ErrNoCommandStatus, &event.CommandPollError{CommandID: jobID, Err: event.ErrNoCommandStatus})
 			}
 			waitTimedOut := false
 			held := (event.IsAwaitingApprovalStatus(details.Status) || event.IsApprovedHandoff(details)) && !apiworksession.IsEndedStatus(details.WorkSessionStatus())

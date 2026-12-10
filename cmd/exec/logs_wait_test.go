@@ -428,6 +428,27 @@ func TestExecLogsWaitKeepsAHoldFirstSeenWhileWaitingOpen(t *testing.T) {
 	assert.Contains(t, got.Message, "was approved and has not started yet")
 }
 
+func TestExecLogsWaitNamesTheJobWhenTheFirstReadCarriesNoStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{name: "empty_object", body: `{}`},
+		{name: "success_without_status", body: `{"id":"` + logsWaitJobID + `","success":true,"result":"hello"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ts, reads := newJobServer(t, ok(tc.body))
+
+			stdout, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatTable, "--wait", logsWaitJobID)
+
+			assert.Equal(t, 1, exitCode)
+			assert.Empty(t, stdout)
+			assert.Contains(t, stderr, "command "+logsWaitJobID+" was submitted and not cancelled")
+			assert.Equal(t, int64(1), reads.Load())
+		})
+	}
+}
+
 // The approval the server confirmed is the hold evidence, so the error after it is the step before the run.
 func TestExecLogsWaitFollowsAConfirmedApprovalThroughAPlainErrorToTheResult(t *testing.T) {
 	ts, reads := newJobServer(t, ok(`{"id":"`+logsWaitJobID+`","status":"verifying"}`), ok(handoffJob), ok(transientJob), ok(finishedJob))
@@ -437,6 +458,16 @@ func TestExecLogsWaitFollowsAConfirmedApprovalThroughAPlainErrorToTheResult(t *t
 	assert.Equal(t, 0, exitCode, "stderr: %s", stderr)
 	assert.Equal(t, "hello\n", stdout)
 	assert.Equal(t, int64(4), reads.Load())
+}
+
+func TestExecLogsWaitNamesTheJobWhenTheFirstReadFailsTransiently(t *testing.T) {
+	ts, _ := newJobServer(t, jobRead{code: http.StatusServiceUnavailable, body: `{"detail":"unavailable"}`})
+
+	_, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatTable, "--wait", logsWaitJobID)
+
+	assert.Equal(t, 1, exitCode)
+	assert.Contains(t, stderr, "command "+logsWaitJobID+" was submitted and not cancelled")
+	assert.Contains(t, stderr, "alpacon exec logs "+logsWaitJobID)
 }
 
 func TestExecLogsWaitKeepsTheSessionFieldsALaterReadLeavesOut(t *testing.T) {
