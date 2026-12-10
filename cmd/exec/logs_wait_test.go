@@ -1,0 +1,219 @@
+package exec
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/alpacax/alpacon-cli/api/event"
+	"github.com/alpacax/alpacon-cli/utils"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+const logsWaitJobID = "550e8400-e29b-41d4-a716-446655440000"
+
+type jobRead struct {
+	code int
+	body string
+}
+
+const (
+	heldJob      = `{"id":"` + logsWaitJobID + `","status":"awaiting_approval"}`
+	runningJob   = `{"id":"` + logsWaitJobID + `","status":"running"}`
+	transientJob = `{"id":"` + logsWaitJobID + `","status":"error"}`
+	finishedJob  = `{"id":"` + logsWaitJobID + `","status":"completed","success":true,"exit_code":0,"result":"hello"}`
+)
+
+func newJobServer(t *testing.T, reads ...jobRead) (*httptest.Server, *atomic.Int64) {
+	t.Helper()
+	var count atomic.Int64
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/chunks/"):
+			_, _ = w.Write([]byte(`{"count":0,"results":[]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/events/commands/"+logsWaitJobID+"/":
+			read := reads[min(int(count.Add(1)), len(reads))-1]
+			if read.code != 0 {
+				w.WriteHeader(read.code)
+			}
+			_, _ = w.Write([]byte(read.body))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(ts.Close)
+	return ts, &count
+}
+
+func ok(body string) jobRead { return jobRead{body: body} }
+
+func TestExecLogsWaitReportsTheResultOnceTheCommandIsOver(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		reads       []jobRead
+		wantWaiting string
+		wantReads   int64
+	}{
+		{name: "approved_after_a_hold", reads: []jobRead{ok(heldJob), ok(heldJob), ok(finishedJob)}, wantWaiting: "Waiting for approval in the Alpacon web console...", wantReads: 3},
+		{name: "already_running", reads: []jobRead{ok(runningJob), ok(finishedJob)}, wantWaiting: "Waiting for the command to finish...", wantReads: 2},
+		{name: "running_in_an_ended_session", reads: []jobRead{ok(`{"id":"` + logsWaitJobID + `","status":"running","work_session":{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","status":"expired"}}`), ok(finishedJob)}, wantWaiting: "Waiting for the command to finish...", wantReads: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ts, reads := newJobServer(t, tc.reads...)
+
+			stdout, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatTable, "--wait", logsWaitJobID)
+
+			assert.Equal(t, 0, exitCode, "stderr: %s", stderr)
+			assert.Equal(t, "hello\n", stdout)
+			assert.Contains(t, stderr, tc.wantWaiting)
+			assert.Equal(t, tc.wantReads, reads.Load(), "the wait stops reading once the command is over")
+		})
+	}
+}
+
+func TestExecLogsWaitExits6WhenTheHeldJobIsRejected(t *testing.T) {
+	ts, _ := newJobServer(t, ok(heldJob), ok(`{"id":"`+logsWaitJobID+`","status":"rejected","rejection_gate":"approval"}`))
+
+	_, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatTable, "--wait", logsWaitJobID)
+
+	assert.Equal(t, utils.ExitCodeNotApproved, exitCode)
+	assert.Contains(t, stderr, "was rejected")
+}
+
+func TestExecLogsWaitExits4WhenTheTimeoutEndsWithTheJobStillHeld(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		then string
+	}{
+		{name: "still_awaiting_approval", then: heldJob},
+		{name: "still_in_the_transient_error", then: transientJob},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ts, reads := newJobServer(t, ok(heldJob), ok(tc.then))
+
+			stdout, _, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatJSON, "--wait", "--timeout", "100ms", logsWaitJobID)
+
+			assert.Equal(t, utils.ExitCodePendingApproval, exitCode)
+			assert.Greater(t, reads.Load(), int64(1), "the hold is read again before the wait gives up")
+			var got pendingApprovalSignal
+			require.NoError(t, json.Unmarshal([]byte(stdout), &got), "stdout: %s", stdout)
+			assert.Equal(t, utils.PendingApprovalStatus, got.Status)
+			require.NotEmpty(t, got.NextActions)
+			assert.Equal(t, "alpacon exec logs --wait "+logsWaitJobID, got.NextActions[0].Command)
+		})
+	}
+}
+
+// The command cannot run in an ended session, so waiting would only run out the timeout.
+func TestExecLogsWaitReportsAHeldJobInAnEndedSessionAtOnce(t *testing.T) {
+	ts, reads := newJobServer(t, ok(`{"id":"`+logsWaitJobID+`","status":"awaiting_approval","work_session":{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","status":"expired"}}`))
+
+	stdout, _, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatJSON, "--wait", logsWaitJobID)
+
+	assert.Equal(t, utils.ExitCodePendingApproval, exitCode)
+	assert.Equal(t, int64(1), reads.Load())
+	var got pendingApprovalSignal
+	require.NoError(t, json.Unmarshal([]byte(stdout), &got), "stdout: %s", stdout)
+	require.NotEmpty(t, got.NextActions)
+	assert.Equal(t, "alpacon exec logs "+logsWaitJobID, got.NextActions[0].Command)
+}
+
+// Without a hold seen first, an error status may be the command's own failure, not the step after approval.
+func TestExecLogsWaitReportsAnErrorStatusReadFirstWithoutWaiting(t *testing.T) {
+	ts, reads := newJobServer(t, ok(transientJob))
+
+	_, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatTable, "--wait", logsWaitJobID)
+
+	assert.Equal(t, 1, exitCode)
+	assert.NotContains(t, stderr, "Waiting for")
+	assert.Equal(t, int64(1), reads.Load())
+}
+
+// A failed read is not the command's outcome, and the command may still run.
+func TestExecLogsWaitNamesTheJobWhenAReadFailsWhileWaiting(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		failure  jobRead
+		wantExit int
+		wantText string
+	}{
+		{name: "not_found", failure: jobRead{code: http.StatusNotFound, body: `{"detail":"Not found."}`}, wantExit: 1, wantText: "command " + logsWaitJobID + " was submitted and not cancelled"},
+		{name: "work_session_refusal", failure: jobRead{code: http.StatusForbidden, body: `{"code":"work_session_required","source":"command","detail":"WorkSession required"}`}, wantExit: utils.ExitCodeWorkSessionDenied, wantText: "WorkSession"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ts, _ := newJobServer(t, ok(heldJob), tc.failure)
+
+			_, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatTable, "--wait", logsWaitJobID)
+
+			assert.Equal(t, tc.wantExit, exitCode)
+			assert.Contains(t, stderr, tc.wantText)
+		})
+	}
+}
+
+// A purpose demand is the caller's to answer, so waiting on it would only run out the timeout.
+func TestExecLogsWaitDoesNotWaitOnAPurposeDemand(t *testing.T) {
+	ts, reads := newJobServer(t, ok(`{"id":"`+logsWaitJobID+`","status":"awaiting_purpose"}`))
+
+	_, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatTable, "--wait", logsWaitJobID)
+
+	assert.Equal(t, utils.ExitCodePurposeRequired, exitCode)
+	assert.Contains(t, stderr, "alpacon exec purpose "+logsWaitJobID)
+	assert.NotContains(t, stderr, "Waiting for")
+	assert.Equal(t, int64(1), reads.Load())
+}
+
+func TestExecLogsWaitReturnsAFinishedJobWithoutPolling(t *testing.T) {
+	ts, reads := newJobServer(t, ok(finishedJob))
+
+	stdout, _, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatTable, "--wait", logsWaitJobID)
+
+	assert.Equal(t, 0, exitCode)
+	assert.Equal(t, "hello\n", stdout)
+	assert.Equal(t, int64(1), reads.Load())
+}
+
+func TestExecLogsWaitRejectsABadTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		args    []string
+		wantErr string
+	}{
+		{name: "timeout_without_wait", args: []string{"--timeout", "1m"}, wantErr: "--timeout applies only with --wait"},
+		{name: "zero_timeout", args: []string{"--wait", "--timeout", "0s"}, wantErr: "--timeout must be a positive duration"},
+		{name: "negative_timeout", args: []string{"--wait", "--timeout", "-1m"}, wantErr: "--timeout must be a positive duration"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ts, reads := newJobServer(t, ok(heldJob))
+
+			_, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatTable, append(tc.args, logsWaitJobID)...)
+
+			assert.Equal(t, utils.ExitCodeUsageError, exitCode)
+			assert.Contains(t, stderr, tc.wantErr)
+			assert.Equal(t, int64(0), reads.Load(), "a rejected command line sends nothing")
+		})
+	}
+}
+
+func TestLogsWaitMessageNamesWhatHoldsTheCommand(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		details event.EventDetails
+		want    string
+	}{
+		{name: "running", details: event.EventDetails{Status: "running"}, want: "Waiting for the command to finish..."},
+		{name: "approver", details: event.EventDetails{Status: "awaiting_approval"}, want: "Waiting for approval in the Alpacon web console..."},
+		{name: "assignee", details: event.EventDetails{Status: "awaiting_approval", ApprovalLane: event.ApprovalLaneAssignee}, want: "Waiting for your confirmation in the Alpacon web console..."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.want, logsWaitMessage(tc.details))
+		})
+	}
+}

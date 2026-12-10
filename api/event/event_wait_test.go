@@ -1,0 +1,76 @@
+package event
+
+import (
+	"encoding/json"
+	"net/http"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/alpacax/alpacon-cli/client"
+	"github.com/alpacax/alpacon-cli/pkg/testutil"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// An approval that lands as the hold times out still owes the caller the run's result.
+func TestWaitCommandFollowsAnApprovalAtTheHoldDeadlineToTheResult(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		ts := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			status := "awaiting_approval"
+			switch elapsed := time.Since(start); {
+			case elapsed >= 600*time.Millisecond:
+				status = "completed"
+			case elapsed >= 250*time.Millisecond:
+				status = "running"
+			}
+			_ = json.NewEncoder(w).Encode(EventDetails{Status: status})
+		}))
+		ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+
+		details, err := waitCommand(ac, testPathID(t, "cmd-1"), EventDetails{Status: "awaiting_approval"}, 250*time.Millisecond, 100*time.Millisecond)
+
+		require.NoError(t, err)
+		assert.Equal(t, "completed", details.Status)
+	})
+}
+
+func TestWaitCommandKeepsTheLastReadWhenTheHoldOutlastsTheTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ts := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"awaiting_approval","approval_lane":"assignee"}`))
+		}))
+		ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+
+		details, err := waitCommand(ac, testPathID(t, "cmd-1"), EventDetails{Status: "awaiting_approval"}, 250*time.Millisecond, 100*time.Millisecond)
+
+		var timeout *ClientTimeoutError
+		require.ErrorAs(t, err, &timeout)
+		assert.Equal(t, "awaiting_approval", details.Status)
+		assert.Equal(t, ApprovalLaneAssignee, details.ApprovalLane, "the wait reports what it last read, not the read it started from")
+	})
+}
+
+// The hold's timeout must not bound the run: a run outlasting it is still waited on.
+func TestWaitCommandWaitsOnARunLongerThanTheHoldTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		ts := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			status := "running"
+			if time.Since(start) >= 5*time.Second {
+				status = "completed"
+			}
+			_ = json.NewEncoder(w).Encode(EventDetails{Status: status})
+		}))
+		ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+
+		details, err := waitCommand(ac, testPathID(t, "cmd-1"), EventDetails{Status: "running"}, 250*time.Millisecond, 100*time.Millisecond)
+
+		require.NoError(t, err)
+		assert.Equal(t, "completed", details.Status)
+	})
+}

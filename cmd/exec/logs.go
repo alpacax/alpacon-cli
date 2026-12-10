@@ -1,11 +1,14 @@
 package exec
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"time"
 
 	"github.com/alpacax/alpacon-cli/api/approval"
 	"github.com/alpacax/alpacon-cli/api/event"
+	apiworksession "github.com/alpacax/alpacon-cli/api/worksession"
 	"github.com/alpacax/alpacon-cli/config"
 	"github.com/alpacax/alpacon-cli/pkg/localsignal"
 	"github.com/alpacax/alpacon-cli/utils"
@@ -13,7 +16,9 @@ import (
 )
 
 func newLogsCommand(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
-	return &cobra.Command{
+	var wait bool
+	var timeout time.Duration
+	cmd := &cobra.Command{
 		Use:   "logs JOB_ID",
 		Short: "Fetch the result of a submitted command",
 		Long: `Fetch the result of a submitted command. JOB_ID is the ID that 'alpacon exec'
@@ -23,7 +28,11 @@ purpose_required object carries it as command_id, and 'alpacon exec ls' lists
 every command's ID.
 
 If the command is still running, prints the current status and exits.
-Run the command again later to check for completion.
+Run the command again later to check for completion. With --wait it instead
+blocks while the command is held for approval, for up to --timeout, and then
+while it runs, and reports it as below once it is over: exit 6 once refused,
+and 4 when --timeout ends with the command still held. A held command whose
+work session has ended is reported at once, since it can no longer run.
 
 A finished command's output goes to stdout as raw text, under --output json
 too. Under --output json the outcomes that are not a result print a status
@@ -36,14 +45,21 @@ an object. A command that failed with a remote exit status exits with it; one
 that ends stuck, error or cancelled, or reports no exit status, exits 1.
 Either way stderr ends with an error envelope, which carries remote_exit_code
 whenever the server reported an exit status.`,
-		Example: `  alpacon exec logs 550e8400-e29b-41d4-a716-446655440000`,
-		Args:    cobra.ExactArgs(1),
+		Example: `  alpacon exec logs 550e8400-e29b-41d4-a716-446655440000
+  alpacon exec logs --wait --timeout 30m 550e8400-e29b-41d4-a716-446655440000`,
+		Args: cobra.ExactArgs(1),
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
 			jobID := args[0]
 			stdout, stderr := ios.Out, ios.ErrOut
 
 			if !utils.IsUUID(jobID) {
 				return utils.NewUsageExitError("invalid JOB_ID %q: must be a UUID (e.g. 550e8400-e29b-41d4-a716-446655440000)", jobID)
+			}
+			if cmd.Flags().Changed("timeout") && !wait {
+				return utils.NewUsageExitError("--timeout applies only with --wait")
+			}
+			if timeout <= 0 {
+				return utils.NewUsageExitError("--timeout must be a positive duration, got %s", timeout)
 			}
 
 			authMethod := config.ResolveAuthMethod()
@@ -59,6 +75,20 @@ whenever the server reported an exit status.`,
 					return wsErr
 				}
 				return utils.NewExitError("failed to fetch command result: %s", err)
+			}
+			waitTimedOut := false
+			held := event.IsAwaitingApprovalStatus(details.Status) && !apiworksession.IsEndedStatus(details.WorkSessionStatus())
+			if wait && (held || event.IsRunningStatus(details.Status)) {
+				ios.Info("%s", logsWaitMessage(details))
+				waited, werr := event.WaitCommand(alpaconClient, jobID, details, timeout)
+				details = waited
+				_, waitTimedOut = errors.AsType[*event.ClientTimeoutError](werr)
+				if werr != nil && (!waitTimedOut || event.IsRunningStatus(details.Status)) {
+					if wsErr := utils.WorkSessionExitError(werr, utils.OperationCommand, "", authMethod, ""); wsErr != nil {
+						return wsErr
+					}
+					return commandPollFailure(ios, stderr, werr, &event.CommandPollError{CommandID: jobID, Err: werr})
+				}
 			}
 			switch details.Status {
 			case "completed", "success", "failed":
@@ -82,8 +112,9 @@ whenever the server reported an exit status.`,
 				return utils.NewSilentExitError(utils.ExitCodePurposeRequired)
 			}
 
-			// Exit 0 would read as a command that finished with nothing to show.
-			if event.IsAwaitingApprovalStatus(details.Status) {
+			// Exit 0 would read as a command that finished with nothing to show. A wait that ends on the
+			// transient error status after an approval leaves the command as held as before.
+			if event.IsAwaitingApprovalStatus(details.Status) || (waitTimedOut && event.IsHeldStatus(details)) {
 				assignee := details.ApprovalLane == event.ApprovalLaneAssignee
 				fields := localsignal.Fields{Command: true, Argv0: localsignal.Argv0(details.Line), Server: details.Server.Name, Account: details.Username, ConsoleURL: details.ConsoleURL, Assignee: assignee}
 				if details.WorkSession != nil {
@@ -172,6 +203,23 @@ whenever the server reported an exit status.`,
 			})
 		}),
 	}
+	cmd.Flags().BoolVar(&wait, "wait", false, "Block while the command is held for approval or running, then report its result")
+	cmd.Flags().DurationVar(&timeout, "timeout", utils.DefaultApprovalWaitTimeout, "How long --wait waits on an approval hold before exiting 4")
+	return cmd
+}
+
+func logsWaitMessage(details event.EventDetails) string {
+	if event.IsRunningStatus(details.Status) {
+		return "Waiting for the command to finish..."
+	}
+	action := "approval"
+	if details.ApprovalLane == event.ApprovalLaneAssignee {
+		action = "your confirmation"
+	}
+	if details.WorkSessionStatus() == apiworksession.StatusPaused {
+		return fmt.Sprintf("Waiting for %s in the Alpacon web console; an authorized person must also use Resume on the paused work session...", action)
+	}
+	return fmt.Sprintf("Waiting for %s in the Alpacon web console...", action)
 }
 
 // logsFailure is the --output json report of a failed command, matching logsCommandOutcome's branches.

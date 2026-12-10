@@ -934,17 +934,13 @@ func pendingApprovalFailure(ios *utils.IOStreams, stderr io.Writer, err error, p
 	return utils.NewSilentExitError(utils.ExitCodePendingApproval)
 }
 
-// heldJobAction points at a held command, which a re-run would submit a second time unless its
-// work session has ended. Callers pass it as the wait action so the console pointer drops its --wait advice.
+// heldJobAction replaces the advice to re-run with --wait, which would submit a held command twice.
 func heldJobAction(commandID, sessionStatus string) utils.NextAction {
-	description := "Read the held command's state; running the command again would submit it a second time"
+	command, description := "alpacon exec logs --wait %s", "Wait for the held command to be decided; running the command again would submit it a second time"
 	if apiworksession.IsEndedStatus(sessionStatus) {
-		description = "Read the held command's state; it cannot run in its ended work session"
+		command, description = "alpacon exec logs %s", "Read the held command's state; it cannot run in its ended work session"
 	}
-	return utils.NextAction{
-		Command:     fmt.Sprintf("alpacon exec logs %s", commandID),
-		Description: description,
-	}
+	return utils.NextAction{Command: fmt.Sprintf(command, commandID), Description: description}
 }
 
 func mergePendingApprovalMetadata(latest, known *event.PendingApprovalError) {

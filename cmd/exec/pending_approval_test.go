@@ -1069,9 +1069,10 @@ func TestHeldCommandGuidanceNamesTheHeldJobNotARerunWithWait(t *testing.T) {
 			}
 
 			assert.Equal(t, utils.ExitCodePendingApproval, exitCode)
-			assert.NotContains(t, stdout+stderr, "--wait")
+			heldWait := "alpacon exec logs --wait " + tc.jobID
+			assert.NotContains(t, strings.ReplaceAll(stdout+stderr, heldWait, ""), "--wait", "only the wait on the held job may name --wait")
 			want := []utils.NextAction{
-				{Command: "alpacon exec logs " + tc.jobID, Description: "Read the held command's state; running the command again would submit it a second time"},
+				{Command: heldWait, Description: "Wait for the held command to be decided; running the command again would submit it a second time"},
 				{Description: "Approve it out of band in the Alpacon console (web/Slack)."},
 			}
 			if tc.json {

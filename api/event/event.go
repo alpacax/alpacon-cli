@@ -380,6 +380,25 @@ func PollCommandExecution(ac *client.AlpaconClient, cmdID api.PathID) (EventDeta
 	return pollCommandExecution(ac, cmdID, execTimeout(), CommandPollTick, false, pollSeams{})
 }
 
+// WaitCommand polls a command already read as known through its approval hold, which timeout
+// bounds, and then its run, which ALPACON_EXEC_TIMEOUT bounds; a timeout is *ClientTimeoutError.
+func WaitCommand(ac *client.AlpaconClient, cmdID string, known EventDetails, timeout time.Duration) (EventDetails, error) {
+	pathID, err := api.RequireID(cmdID, "command")
+	if err != nil {
+		return known, err
+	}
+	return waitCommand(ac, pathID, known, timeout, CommandPollTick)
+}
+
+func waitCommand(ac *client.AlpaconClient, pathID api.PathID, known EventDetails, timeout, tick time.Duration) (EventDetails, error) {
+	seams := pollSeams{initialDeadline: time.Now().Add(timeout)}
+	details, err := pollCommandExecution(ac, pathID, execTimeout(), tick, true, seams)
+	if details.Status == "" {
+		details = known
+	}
+	return refreshApprovalPoll(ac, pathID, details, err, tick, seams)
+}
+
 func execTimeout() time.Duration {
 	if v := os.Getenv("ALPACON_EXEC_TIMEOUT"); v != "" {
 		if d, err := time.ParseDuration(v); err == nil {
@@ -394,10 +413,11 @@ func execTimeout() time.Duration {
 // resuming through an approval hold—the hold itself and the transient "error"
 // status the server reports between approval and delivery to the agent.
 func isPollWaitStatus(details EventDetails, waitApproval bool) bool {
-	return IsRunningStatus(details.Status) || (waitApproval && isApprovalWaitStatus(details))
+	return IsRunningStatus(details.Status) || (waitApproval && IsHeldStatus(details))
 }
 
-func isApprovalWaitStatus(details EventDetails) bool {
+// IsHeldStatus reports an approval hold, the transient error status after an approval included.
+func IsHeldStatus(details EventDetails) bool {
 	return IsAwaitingApprovalStatus(details.Status) ||
 		(details.Status == "error" && (details.ErrorPhase == nil || *details.ErrorPhase == ""))
 }
@@ -841,7 +861,7 @@ func streamPollError(cmdID api.PathID, details EventDetails, err error, approval
 		switch {
 		case details.Status == "":
 			return approval.held
-		case isApprovalWaitStatus(details):
+		case IsHeldStatus(details):
 			return pendingApprovalFromDetails(cmdID, details)
 		case details.IsRejected():
 			return errorFromDetails(cmdID, details)

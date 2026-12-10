@@ -329,7 +329,7 @@ func TestExecHeldScriptPrintsTheFromServerSuggestion(t *testing.T) {
 	t.Run("table", func(t *testing.T) {
 		_, stderr, exitCode := runExecHelper(t, ts.URL, "root@prod", "--", "bash", "/opt/deploy.sh", "--fast")
 		assert.Equal(t, utils.ExitCodePendingApproval, exitCode)
-		assert.Contains(t, stderr, "alpacon exec logs cmd-1")
+		assert.Contains(t, stderr, "alpacon exec logs --wait cmd-1")
 		assert.Contains(t, stderr, "  "+heldScriptSuggestionLine+"  # ")
 	})
 	t.Run("json", func(t *testing.T) {
@@ -338,7 +338,7 @@ func TestExecHeldScriptPrintsTheFromServerSuggestion(t *testing.T) {
 		var got pendingApprovalSignal
 		require.NoError(t, json.Unmarshal([]byte(strings.TrimSuffix(stdout, "PASS\n")), &got), "stdout: %s", stdout)
 		require.NotEmpty(t, got.NextActions)
-		assert.Equal(t, "alpacon exec logs cmd-1", got.NextActions[0].Command)
+		assert.Equal(t, "alpacon exec logs --wait cmd-1", got.NextActions[0].Command)
 		assert.Equal(t, heldScriptSuggestionLine, got.NextActions[len(got.NextActions)-1].Command)
 	})
 }
@@ -364,6 +364,6 @@ func TestExecHeldCommandWithoutSuggestionKeepsTodaysHint(t *testing.T) {
 
 	_, stderr, exitCode := runExecHelper(t, ts.URL, "root@prod", "--", "bash", "/opt/deploy.sh", "--fast")
 	assert.Equal(t, utils.ExitCodePendingApproval, exitCode)
-	assert.Contains(t, stderr, "alpacon exec logs cmd-1")
+	assert.Contains(t, stderr, "alpacon exec logs --wait cmd-1")
 	assert.NotContains(t, stderr, "--from-server")
 }
