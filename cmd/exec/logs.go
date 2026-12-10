@@ -136,7 +136,11 @@ whenever the server reported an exit status.`,
 					ApprovalLane:      details.ApprovalLane,
 				}
 				message = withSessionResumeGuidance(message, pending)
-				ios.PrintPendingApprovalAwaitingWithError(message, requestID, pending, heldJobAction(jobID, pending.WorkSessionStatus), utils.NextAction{} /* retry: a re-run would submit it again */)
+				action := heldJobAction(jobID, pending.WorkSessionStatus)
+				if !event.IsAwaitingApprovalStatus(details.Status) { // a fresh --wait reads this error status as a failure
+					action = utils.NextAction{Command: "alpacon exec logs " + jobID, Description: "Read the command again shortly; it was approved and had not started yet"}
+				}
+				ios.PrintPendingApprovalAwaitingWithError(message, requestID, pending, action, utils.NextAction{} /* retry: a re-run would submit it again */)
 				return utils.NewSilentExitError(utils.ExitCodePendingApproval)
 			}
 

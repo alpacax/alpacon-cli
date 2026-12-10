@@ -87,11 +87,13 @@ func TestExecLogsWaitExits6WhenTheHeldJobIsRejected(t *testing.T) {
 
 func TestExecLogsWaitExits4WhenTheTimeoutEndsWithTheJobStillHeld(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		then string
+		name       string
+		then       string
+		wantAction string
 	}{
-		{name: "still_awaiting_approval", then: heldJob},
-		{name: "still_in_the_transient_error", then: transientJob},
+		{name: "still_awaiting_approval", then: heldJob, wantAction: "alpacon exec logs --wait " + logsWaitJobID},
+		// A fresh --wait would read the error status as the command's own failure.
+		{name: "still_in_the_transient_error", then: transientJob, wantAction: "alpacon exec logs " + logsWaitJobID},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ts, reads := newJobServer(t, ok(heldJob), ok(tc.then))
@@ -104,7 +106,7 @@ func TestExecLogsWaitExits4WhenTheTimeoutEndsWithTheJobStillHeld(t *testing.T) {
 			require.NoError(t, json.Unmarshal([]byte(stdout), &got), "stdout: %s", stdout)
 			assert.Equal(t, utils.PendingApprovalStatus, got.Status)
 			require.NotEmpty(t, got.NextActions)
-			assert.Equal(t, "alpacon exec logs --wait "+logsWaitJobID, got.NextActions[0].Command)
+			assert.Equal(t, tc.wantAction, got.NextActions[0].Command)
 		})
 	}
 }
