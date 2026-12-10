@@ -563,10 +563,10 @@ func TestWorkSessionNextActions_AccountNotApprovedRetriesTheTunnel(t *testing.T)
 	assert.Equal(t, "alpacon tunnel --work-session 550e8400-e29b-41d4-a716-446655440000 -u <approved account> prod-1 -l <LOCAL_PORT> -r <REMOTE_PORT>", actions[0].Command)
 }
 
-func TestWorkSessionNextActions_QuoteTheSessionIDOrKeepThePlaceholder(t *testing.T) {
+func TestWorkSessionNextActions_QuoteTheSessionIDOrDescribeTheStep(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
-		name, id, wantRetry, wantKube string
+		name, id, wantRetry, wantKube, wantNote string
 	}{
 		{
 			name:      "plain uuid",
@@ -581,10 +581,9 @@ func TestWorkSessionNextActions_QuoteTheSessionIDOrKeepThePlaceholder(t *testing
 			wantKube:  "alpacon kube login prod-east --work-session 'a b$(x)'",
 		},
 		{
-			name:      "refused",
-			id:        `a'b`,
-			wantRetry: "alpacon exec --work-session <ID> -u <approved account> web-01 -- <command>",
-			wantKube:  "alpacon kube login prod-east --work-session <ID>",
+			name:     "refused",
+			id:       `a'b`,
+			wantNote: "filling in the work session's ID yourself",
 		},
 	}
 	for _, tt := range tests {
@@ -596,11 +595,15 @@ func TestWorkSessionNextActions_QuoteTheSessionIDOrKeepThePlaceholder(t *testing
 
 			assert.Equal(t, tt.wantRetry, retry.Command)
 			assert.Equal(t, tt.wantKube, kube.Command)
+			if tt.wantNote != "" {
+				assert.Contains(t, retry.Description, "`alpacon exec --work-session <ID> -u <approved account> web-01 -- <command>`, "+tt.wantNote)
+				assert.Contains(t, kube.Description, "`alpacon kube login prod-east --work-session <ID>`, "+tt.wantNote)
+			}
 		})
 	}
 }
 
-func TestKubeWorkSessionNextActions_QuoteTheClusterOrKeepThePlaceholder(t *testing.T) {
+func TestKubeWorkSessionNextActions_QuoteTheClusterOrDescribeTheStep(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name    string
@@ -626,10 +629,7 @@ func TestKubeWorkSessionNextActions_QuoteTheClusterOrKeepThePlaceholder(t *testi
 		{
 			name:    "refused",
 			cluster: `a'b`,
-			want: []string{
-				"alpacon kube login <CLUSTER> --work-session 550e8400-e29b-41d4-a716-446655440000", "alpacon work-session ls --status active", "alpacon kube login <CLUSTER>",
-				`alpacon work-session create --scope kube --cluster <CLUSTER> --expires-in 1h --purpose "<intent>" --requester-type agent`,
-			},
+			want:    []string{"", "alpacon work-session ls --status active", "", ""},
 		},
 	}
 	for _, tt := range tests {
@@ -640,6 +640,25 @@ func TestKubeWorkSessionNextActions_QuoteTheClusterOrKeepThePlaceholder(t *testi
 
 			require.Len(t, actions, 4)
 			assert.Equal(t, tt.want, []string{actions[0].Command, actions[1].Command, actions[2].Command, actions[3].Command})
+		})
+	}
+}
+
+func TestKubeWorkSessionNextActions_DescribeEveryStepThatNeedsARefusedCluster(t *testing.T) {
+	t.Parallel()
+	codes := []string{WorkSessionNotActive, WorkSessionAgentSessionRequired, WorkSessionExpired, WorkSessionRequired}
+	for _, code := range codes {
+		t.Run(code, func(t *testing.T) {
+			t.Parallel()
+
+			actions := kubeWorkSessionNextActions(code, `a'b`, "550e8400-e29b-41d4-a716-446655440000")
+
+			for _, action := range actions {
+				assert.NotContains(t, action.Command, "<CLUSTER>")
+				if action.Command == "" {
+					assert.Contains(t, action.Description, "filling in the cluster's name yourself")
+				}
+			}
 		})
 	}
 }
