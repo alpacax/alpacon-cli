@@ -234,15 +234,6 @@ func TestFormatDetails_SudoGrant(t *testing.T) {
 	}
 }
 
-// A held sudo reads not allowed whatever the approval did after it.
-func TestFormatDetails_SudoHeldThenExpiredFromWire(t *testing.T) {
-	t.Parallel()
-	wire := `{"type":"sudo_grant","grant_type":"approval","status":"expired","entry_outcome":"held_for_approval","authorized_at":"2026-12-07T10:00:00Z"}`
-	var item wsapi.TimelineItem
-	require.NoError(t, json.Unmarshal([]byte(wire), &item))
-	assert.Equal(t, "approval: not allowed", formatDetails(&item).String())
-}
-
 func TestFormatDetails_SudoRequestLink(t *testing.T) {
 	t.Parallel()
 	const filedAt = "2026-12-10T01:00:00Z"
@@ -299,18 +290,30 @@ func TestTimelineJSONCarriesSudoFlow(t *testing.T) {
 	assert.JSONEq(t, `{"id":"","timestamp":null,"type":"sudo grant","server":"","user":"","details":"approval: not allowed","sudo":{"sudo_grant_id":"g-1","entry_kind":"filed","entry_outcome":"not_allowed","decision":"pending","refusal_reason":"work_session_terminated","requires_mfa":true}}`, string(raw))
 }
 
+// false and "" are what the server said, not absence, so JSON keeps them.
+func TestTimelineJSONKeepsFalseAndEmptySudoValues(t *testing.T) {
+	t.Parallel()
+	wire := `{"type":"sudo_grant","grant_type":"approval","status":"used","entry_outcome":"allowed","refusal_reason":"","requires_mfa":false}`
+	var item wsapi.TimelineItem
+	require.NoError(t, json.Unmarshal([]byte(wire), &item))
+
+	raw, err := json.Marshal(projectTimelineAttributes(&item, nil))
+
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"id":"","timestamp":null,"type":"sudo grant","server":"","user":"","details":"approval: allowed","sudo":{"entry_outcome":"allowed","refusal_reason":"","requires_mfa":false}}`, string(raw))
+}
+
 func TestTimelineJSONOmitsSudoFlowForOtherItems(t *testing.T) {
 	t.Parallel()
-	raw, err := json.Marshal(projectTimelineAttributes(&wsapi.TimelineItem{Type: "file_upload", Name: "a"}, nil))
+	raw, err := json.Marshal(projectTimelineAttributes(&wsapi.TimelineItem{Type: "file_upload", Name: "a", Size: 1}, nil))
 	require.NoError(t, err)
-	assert.NotContains(t, string(raw), `"sudo"`)
+	assert.JSONEq(t, `{"id":"","timestamp":null,"type":"upload","server":"","user":"","details":"↑ a (1 B)"}`, string(raw))
 }
 
 func TestFormatDetails_SudoEntryOutcome(t *testing.T) {
 	t.Parallel()
-	approvedAt := "2026-12-07T10:00:00Z"
-	sudo := func(status, outcome string, authorizedAt *string) wsapi.TimelineItem {
-		return wsapi.TimelineItem{Type: "sudo_grant", GrantType: "approval", Status: status, EntryOutcome: outcome, AuthorizedAt: authorizedAt}
+	sudo := func(status, outcome string) wsapi.TimelineItem {
+		return wsapi.TimelineItem{Type: "sudo_grant", GrantType: "approval", Status: status, EntryOutcome: outcome}
 	}
 
 	tests := []struct {
@@ -318,18 +321,19 @@ func TestFormatDetails_SudoEntryOutcome(t *testing.T) {
 		item wsapi.TimelineItem
 		want string
 	}{
-		{"no outcome from an older server", sudo("used", "", nil), "approval: used"},
-		{"allowed", sudo("used", "allowed", &approvedAt), "approval: allowed"},
-		{"not allowed", sudo("rejected", "not_allowed", nil), "approval: not allowed"},
-		{"held, then approved", sudo("used", "held_for_approval", &approvedAt), "approval: not allowed"},
-		{"held, not yet decided", sudo("pending_approval", "held_for_approval", nil), "approval: not allowed"},
-		{"held, then refused", sudo("rejected", "held_for_approval", nil), "approval: not allowed"},
-		{"waiting after the approval landed", sudo("authorized", "waiting", &approvedAt), "approval: waiting"},
-		{"waiting on a decision", sudo("pending_approval", "waiting", nil), "approval: pending_approval"},
-		{"waiting on MFA", sudo("pending_mfa", "waiting", nil), "approval: pending_mfa"},
-		{"waiting ended by expiry", sudo("expired", "waiting", nil), "approval: not allowed"},
-		{"waiting ended by refusal", sudo("rejected", "waiting", nil), "approval: not allowed"},
-		{"unknown outcome", sudo("used", "something_new", nil), "approval: used"},
+		{"no outcome from an older server", sudo("used", ""), "approval: used"},
+		{"allowed", sudo("used", "allowed"), "approval: allowed"},
+		{"not allowed", sudo("rejected", "not_allowed"), "approval: not allowed"},
+		{"held, then approved", sudo("used", "held_for_approval"), "approval: not allowed"},
+		{"held, then expired", sudo("expired", "held_for_approval"), "approval: not allowed"},
+		{"held, not yet decided", sudo("pending_approval", "held_for_approval"), "approval: not allowed"},
+		{"held, then refused", sudo("rejected", "held_for_approval"), "approval: not allowed"},
+		{"waiting after the approval landed", sudo("authorized", "waiting"), "approval: waiting"},
+		{"waiting on a decision", sudo("pending_approval", "waiting"), "approval: pending_approval"},
+		{"waiting on MFA", sudo("pending_mfa", "waiting"), "approval: pending_mfa"},
+		{"waiting ended by expiry", sudo("expired", "waiting"), "approval: not allowed"},
+		{"waiting ended by refusal", sudo("rejected", "waiting"), "approval: not allowed"},
+		{"unknown outcome", sudo("used", "something_new"), "approval: used"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

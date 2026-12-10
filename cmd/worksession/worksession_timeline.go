@@ -322,9 +322,9 @@ func formatDetails(item *wsapi.TimelineItem) utils.TruncatedText {
 	}
 }
 
-// sudoEntryState says what became of this sudo, as the web console's Live
-// activity reads it, falling back to the grant's status, which every sudo that
-// used the grant shares.
+// sudoEntryState says what became of this sudo: a sudo held for an approval,
+// and a wait a refusal or an expiry ended, read not allowed. Without an outcome
+// it falls back to the grant's status, which every sudo of the grant shares.
 func sudoEntryState(item *wsapi.TimelineItem) string {
 	switch item.EntryOutcome {
 	case "allowed":

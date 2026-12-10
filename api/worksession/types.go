@@ -280,7 +280,6 @@ type TimelineItem struct {
 	GrantType    string  `json:"grant_type"`
 	Status       string  `json:"status"`
 	EntryOutcome string  `json:"entry_outcome"`
-	AuthorizedAt *string `json:"authorized_at"`
 	Command      *string `json:"command"`
 	OneTime      bool    `json:"one_time"`
 	// The rest tell how this sudo's request went. Each is nil when the server
