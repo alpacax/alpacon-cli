@@ -32,7 +32,9 @@ Run the command again later to check for completion. With --wait it instead
 blocks while the command is held for approval, for up to --timeout, and then
 while it runs, and reports it as below once it is over: exit 6 once refused,
 and 4 when --timeout ends with the command still held. A held command whose
-work session has ended is reported at once, since it can no longer run.
+work session has ended is reported at once, since it can no longer run. A
+command the server reports as approved but not yet started is still open: it
+exits 4 without --wait, and --wait follows it to its result.
 
 A finished command's output goes to stdout as raw text, under --output json
 too. Under --output json the outcomes that are not a result print a status
@@ -81,7 +83,7 @@ whenever the server reported an exit status.`,
 				return utils.NewExitError("failed to fetch command result: %s", err)
 			}
 			waitTimedOut := false
-			held := event.IsAwaitingApprovalStatus(details.Status) && !apiworksession.IsEndedStatus(details.WorkSessionStatus())
+			held := (event.IsAwaitingApprovalStatus(details.Status) || event.IsApprovedHandoff(details)) && !apiworksession.IsEndedStatus(details.WorkSessionStatus())
 			if wait && (held || event.IsRunningStatus(details.Status)) {
 				ios.Info("%s", logsWaitMessage(details))
 				waited, werr := event.WaitCommand(alpaconClient, jobID, details, timeout, func(d event.EventDetails) bool {
@@ -121,8 +123,11 @@ whenever the server reported an exit status.`,
 				return utils.NewSilentExitError(utils.ExitCodePurposeRequired)
 			}
 
-			if waitTimedOut && !event.IsAwaitingApprovalStatus(details.Status) && event.IsHeldStatus(details) {
-				return approvedNotStarted(ios, jobID)
+			sessionStatus := details.WorkSessionStatus()
+			waitEndedAfterHold := held && (waitTimedOut || apiworksession.IsEndedStatus(sessionStatus))
+			if event.IsApprovedHandoff(details) || (waitEndedAfterHold && !event.IsAwaitingApprovalStatus(details.Status) && event.IsHeldStatus(details)) {
+				confirmed := event.IsApprovedHandoff(details) && !waitTimedOut && !apiworksession.IsEndedStatus(sessionStatus)
+				return approvedNotStarted(ios, jobID, sessionStatus, details.WorkSessionPaused, confirmed)
 			}
 
 			// Exit 0 would read as a command that finished with nothing to show.
@@ -223,6 +228,12 @@ whenever the server reported an exit status.`,
 func logsWaitMessage(details event.EventDetails) string {
 	if event.IsRunningStatus(details.Status) {
 		return "Waiting for the command to finish..."
+	}
+	if event.IsApprovedHandoff(details) {
+		if details.WorkSessionStatus() == apiworksession.StatusPaused {
+			return "Waiting for the approved command to start; an authorized person must also use Resume on the paused work session..."
+		}
+		return "Waiting for the approved command to start..."
 	}
 	action := "approval"
 	if details.ApprovalLane == event.ApprovalLaneAssignee {

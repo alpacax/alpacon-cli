@@ -191,13 +191,14 @@ A command admitted by a standing file-execution grant is marked in the result.
 
 Exit code 3 indicates a WorkSession gate denial; run with --output json to
 parse a machine-readable diagnostic on stderr.
-Exit code 4 indicates pending human approval. A held command runs after approval
-and any required WorkSession resume, and never runs in a WorkSession that has
-ended. Wait for it with 'alpacon exec logs --wait JOB_ID'; running it again
-would submit it a second time. A sudo command denied pending approval must be
-run again once approved. Pass --wait on the original invocation to wait for
-approval. A timeout while the approved command runs exits 1. With --output
-json, pending approval emits {"status":"pending_approval", ...} on stdout.
+Exit code 4 indicates pending human approval, or an approved command that has
+not started yet. A held command runs after approval and any required
+WorkSession resume, and never runs in a WorkSession that has ended. Wait for it
+with 'alpacon exec logs --wait JOB_ID'; running it again would submit it a
+second time. A sudo command denied pending approval must be run again once
+approved. Pass --wait on the original invocation to wait for approval. A
+timeout while the approved command runs exits 1. With --output json, pending
+approval emits {"status":"pending_approval", ...} on stdout.
 Exit code 7 indicates the verification gate held the command and is asking what
 it is for. Nobody has been notified and no approval request exists: answer with
 'alpacon exec purpose JOB_ID "..."' within about a minute, or pass --purpose up

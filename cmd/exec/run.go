@@ -879,7 +879,7 @@ func pendingApprovalFailure(ios *utils.IOStreams, stderr io.Writer, err error, p
 	var pendingErr *event.PendingApprovalError
 	if errors.As(err, &pendingErr) {
 		if pendingErr.Approved {
-			return approvedNotStarted(ios, pendingErr.CommandID)
+			return approvedNotStarted(ios, pendingErr.CommandID, pendingErr.WorkSessionStatus, pendingErr.WorkSessionPaused, false)
 		}
 		utils.SignalApprovalPending(err, commandSignalFields(err, parsed))
 		var extra []utils.NextAction
@@ -945,12 +945,26 @@ func heldJobAction(commandID, sessionStatus string) utils.NextAction {
 	return utils.ExecLogsWaitAction(commandID, "Wait for the held command to be decided; running the command again would submit it a second time")
 }
 
-// approvedNotStarted reports a command read between its approval and its run: still open, but
-// nobody needs to approve it again, and a fresh --wait would read that status as a failure.
-func approvedNotStarted(ios *utils.IOStreams, commandID string) error {
+// approvedNotStarted reports a command read between its approval and its run.
+func approvedNotStarted(ios *utils.IOStreams, commandID, sessionStatus string, triggeredPause, confirmed bool) error {
+	read := utils.ExecLogsAction(commandID, "Read the command again shortly")
+	if confirmed {
+		read = utils.ExecLogsWaitAction(commandID, "Wait for the approved command to run")
+	}
+	actions := []utils.NextAction{read}
+	switch {
+	case sessionStatus == apiworksession.StatusPaused:
+		actions = append(actions, utils.NextAction{Description: "An authorized person must use Resume on the paused work session in the Alpacon web console before the command can run."})
+	case sessionStatus == "" && triggeredPause:
+		actions = append(actions, utils.NextAction{Description: "If the work session is still paused, an authorized person must use Resume on it in the Alpacon web console before the command can run."})
+	case apiworksession.IsEndedStatus(sessionStatus):
+		actions = append(actions, utils.NextAction{Description: "The command cannot run in its ended work session; if it is still needed, submit it again in an active work session."})
+	case sessionStatus != "" && sessionStatus != apiworksession.StatusActive:
+		actions = append(actions, utils.NextAction{Description: "Check the command and work session in the Alpacon web console; the command cannot run unless its work session is active."})
+	}
 	ios.PrintPendingOutcome(
 		fmt.Sprintf("Command %s was approved and has not started yet; its run is still unresolved.", utils.SanitizeTerminalText(commandID)),
-		utils.ExecLogsAction(commandID, "Read the command again shortly"),
+		actions...,
 	)
 	return utils.NewSilentExitError(utils.ExitCodePendingApproval)
 }
