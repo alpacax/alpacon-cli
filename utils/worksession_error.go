@@ -357,9 +357,9 @@ func workSessionFlag(activeWS string) string {
 // agent session cannot be attached, so an agent creates its own and names it
 // with --work-session.
 func kubeWorkSessionNextActions(code, clusterName, activeWS string) []NextAction {
-	cluster := clusterName
-	if cluster == "" {
-		cluster = "<CLUSTER>"
+	cluster := "<CLUSTER>" // also when ShellWord refuses the name
+	if quoted, ok := ShellWord(clusterName); ok {
+		cluster = quoted
 	}
 	login := NextAction{
 		Command:     "alpacon kube login " + cluster,
@@ -367,11 +367,11 @@ func kubeWorkSessionNextActions(code, clusterName, activeWS string) []NextAction
 	}
 	agentCreate := NextAction{
 		Command:     fmt.Sprintf(`alpacon work-session create --scope kube --cluster %s --expires-in 1h --purpose "<intent>" --requester-type agent`, cluster),
-		Description: fmt.Sprintf("AI agent: create an agent session, then run 'alpacon kube login %s --work-session <ID>'", cluster),
+		Description: fmt.Sprintf("AI agent: create an agent session, then run `alpacon kube login %s --work-session <ID>`", cluster),
 	}
 	reuse := NextAction{
 		Command:     "alpacon work-session ls --status active",
-		Description: fmt.Sprintf("find an active session for this cluster; pass it with 'alpacon kube login %s --work-session <ID>'", cluster),
+		Description: fmt.Sprintf("find an active session for this cluster; pass it with `alpacon kube login %s --work-session <ID>`", cluster),
 	}
 	switch code {
 	case WorkSessionAgentSessionRequired:
