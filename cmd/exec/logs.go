@@ -69,9 +69,13 @@ whenever the server reported an exit status.`,
 				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
 			}
 
+			resume := utils.ExecLogsAction(jobID, "Once you have an active work session, read this command again")
+			if wait {
+				resume = utils.ExecLogsWaitAction(jobID, "Once you have an active work session, wait on this command again; it was not cancelled")
+			}
 			details, err := event.GetCommandByID(alpaconClient, jobID)
 			if err != nil {
-				if wsErr := utils.WorkSessionExitError(err, utils.OperationCommand, "", authMethod, ""); wsErr != nil {
+				if wsErr := utils.WorkSessionExitErrorThen(err, utils.OperationCommand, "", authMethod, "", resume); wsErr != nil {
 					return wsErr
 				}
 				return utils.NewExitError("failed to fetch command result: %s", err)
@@ -89,7 +93,7 @@ whenever the server reported an exit status.`,
 					return commandResultFailure(ios, stderr, werr, ExecInvocation) // client_timeout, as exec reports it
 				}
 				if werr != nil && !waitTimedOut {
-					if wsErr := utils.WorkSessionExitError(werr, utils.OperationCommand, "", authMethod, ""); wsErr != nil {
+					if wsErr := utils.WorkSessionExitErrorThen(werr, utils.OperationCommand, "", authMethod, "", resume); wsErr != nil {
 						return wsErr
 					}
 					return commandPollFailure(ios, stderr, werr, &event.CommandPollError{CommandID: jobID, Err: werr})

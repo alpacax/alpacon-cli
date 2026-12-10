@@ -104,6 +104,12 @@ func IsWorkSessionRefusal(err error) bool {
 // WorkSessionExitError returns the exit-3 gate diagnostic, or nil when err is not a WorkSession gate
 // refusal. target is what the operation names: a cluster for OperationKube, a server otherwise.
 func WorkSessionExitError(err error, operation, target, authMethod, activeWS string) error {
+	return WorkSessionExitErrorThen(err, operation, target, authMethod, activeWS, NextAction{})
+}
+
+// WorkSessionExitErrorThen is WorkSessionExitError with then as the last next action, the step
+// that resumes the refused work once a session is in place.
+func WorkSessionExitErrorThen(err error, operation, target, authMethod, activeWS string, then NextAction) error {
 	if !IsWorkSessionRefusal(err) {
 		return nil
 	}
@@ -132,19 +138,22 @@ func WorkSessionExitError(err error, operation, target, authMethod, activeWS str
 						envelope.NextActions = []NextAction{outcome.action(s.outputFlag)}
 					}
 				}
+				if !then.isZero() {
+					envelope.NextActions = append(envelope.NextActions, then)
+				}
 				PrintJSONError(w, envelope)
 				return
 			}
-			_, _ = fmt.Fprintln(w, s.workSessionDiagnostic(code, operation, target, authMethod, activeWS, hint, err))
+			_, _ = fmt.Fprintln(w, s.workSessionDiagnostic(code, operation, target, authMethod, activeWS, hint, err, then))
 		},
 	}
 }
 
 func buildWorkSessionDiagnostic(code, operation, target, authMethod, activeWS, hint string) string {
-	return Stdio.workSessionDiagnostic(code, operation, target, authMethod, activeWS, hint, nil)
+	return Stdio.workSessionDiagnostic(code, operation, target, authMethod, activeWS, hint, nil, NextAction{})
 }
 
-func (s *IOStreams) workSessionDiagnostic(code, operation, target, authMethod, activeWS, hint string, err error) string {
+func (s *IOStreams) workSessionDiagnostic(code, operation, target, authMethod, activeWS, hint string, err error, then NextAction) string {
 	reason := workSessionReasonMap[code]
 	authDisplay := authMethod
 	if authMethod == "Browser login" {
@@ -176,6 +185,9 @@ func (s *IOStreams) workSessionDiagnostic(code, operation, target, authMethod, a
 		for _, action := range workSessionGuidance(code, operation, target, activeWS, hint) {
 			fmt.Fprintf(&sb, "  %s\n", action.PlainText())
 		}
+	}
+	if !then.isZero() {
+		fmt.Fprintf(&sb, "Then:\n  %s\n", then.PlainText())
 	}
 	fmt.Fprintln(&sb)
 	if code == WorkSessionAgentSessionRequired {
