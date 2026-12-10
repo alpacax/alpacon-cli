@@ -15,6 +15,7 @@ import (
 )
 
 func TestWaitCommandFollowsAnApprovalAtTheHoldDeadlineToTheResult(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		start := time.Now()
 		ts := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -38,6 +39,7 @@ func TestWaitCommandFollowsAnApprovalAtTheHoldDeadlineToTheResult(t *testing.T) 
 }
 
 func TestWaitCommandKeepsTheLastReadWhenTheHoldOutlastsTheTimeout(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		ts := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
@@ -55,6 +57,7 @@ func TestWaitCommandKeepsTheLastReadWhenTheHoldOutlastsTheTimeout(t *testing.T) 
 }
 
 func TestWaitCommandWaitsOnARunLongerThanTheHoldTimeout(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		start := time.Now()
 		ts := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -76,6 +79,7 @@ func TestWaitCommandWaitsOnARunLongerThanTheHoldTimeout(t *testing.T) {
 
 // A command already running has no hold left, so a --timeout shorter than one poll gap must not end it.
 func TestWaitCommandIgnoresTheHoldTimeoutForACommandAlreadyRunning(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		ts := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
@@ -90,7 +94,6 @@ func TestWaitCommandIgnoresTheHoldTimeoutForACommandAlreadyRunning(t *testing.T)
 	})
 }
 
-// A run whose execution timeout ends before the first read still reports what was known, not an empty status.
 func TestWaitCommandKeepsTheKnownRunWhenTheExecTimeoutEndsBeforeTheFirstRead(t *testing.T) {
 	t.Setenv("ALPACON_EXEC_TIMEOUT", "50ms")
 	synctest.Test(t, func(t *testing.T) {
@@ -136,7 +139,6 @@ func TestWaitCommandFailsOnAReadWithNoStatus(t *testing.T) {
 	}
 }
 
-// ALPACON_EXEC_TIMEOUT bounds the run once: a command that keeps reading running must not renew it.
 func TestWaitCommandEndsARunThatOutlastsTheExecTimeout(t *testing.T) {
 	t.Setenv("ALPACON_EXEC_TIMEOUT", "1s")
 	for _, tc := range []struct {
@@ -173,7 +175,6 @@ func TestWaitCommandEndsARunThatOutlastsTheExecTimeout(t *testing.T) {
 	}
 }
 
-// A WorkSession refusal on the read after the hold times out is the answer, not a pending hold.
 func TestWaitCommandReturnsAWorkSessionRefusalFromTheFinalRead(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
