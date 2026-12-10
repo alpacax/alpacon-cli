@@ -283,6 +283,16 @@ type TimelineItem struct {
 	AuthorizedAt *string `json:"authorized_at"`
 	Command      *string `json:"command"`
 	OneTime      bool    `json:"one_time"`
+	// The rest tell how this sudo's request went. Each is nil when the server
+	// does not send it.
+	SudoGrantID  *string        `json:"sudo_grant_id"`
+	EntryKind    *string        `json:"entry_kind"`
+	Decision     *string        `json:"decision"`
+	DecidedAt    *string        `json:"decided_at"`
+	RequestEntry *SudoEntryLink `json:"request_entry"`
+	// RefusalReason is the grant's refusal code, "" when it has none.
+	RefusalReason *string `json:"refusal_reason"`
+	RequiresMFA   *bool   `json:"requires_mfa"`
 
 	// websh_session: record_chunks_total is nil both when the server sends null
 	// (it could not count) and when it sends no key (it predates the count), so
@@ -296,6 +306,26 @@ func (t TimelineItem) IsRejected() bool {
 	return event.IsRejectedStatus(t.VerificationStatus)
 }
 
+// SudoEntryLink names the sudo that filed the request a later sudo rode on.
+// EnteredAt is nil when that sudo belongs to another work session.
+type SudoEntryLink struct {
+	EntryID   *string `json:"entry_id"`
+	EntryKind string  `json:"entry_kind"`
+	EnteredAt *string `json:"entered_at"`
+}
+
+// TimelineSudo is a sudo item's flow as the server sent it, for JSON output.
+type TimelineSudo struct {
+	GrantID       *string        `json:"sudo_grant_id,omitempty"`
+	EntryKind     *string        `json:"entry_kind,omitempty"`
+	EntryOutcome  string         `json:"entry_outcome,omitempty"`
+	Decision      *string        `json:"decision,omitempty"`
+	DecidedAt     *string        `json:"decided_at,omitempty"`
+	RequestEntry  *SudoEntryLink `json:"request_entry,omitempty"`
+	RefusalReason *string        `json:"refusal_reason,omitempty"`
+	RequiresMFA   *bool          `json:"requires_mfa,omitempty"`
+}
+
 type TimelineAttributes struct {
 	ID                     string              `json:"id"        table:"-"`
 	Time                   utils.Timestamp     `json:"timestamp" table:"Time"`
@@ -305,6 +335,7 @@ type TimelineAttributes struct {
 	Details                utils.TruncatedText `json:"details"   table:"Details"`
 	event.CommandRejection `table:"-"`
 	SudoRefusalReason      types.SentString `json:"sudo_refusal_reason,omitzero" table:"-"`
+	Sudo                   *TimelineSudo    `json:"sudo,omitempty" table:"-"`
 }
 
 // RecordChunk is one entry of the per-session recording route's cursor envelope.
