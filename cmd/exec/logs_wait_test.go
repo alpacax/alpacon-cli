@@ -153,6 +153,25 @@ func TestExecLogsWaitNamesTheJobAfterAWorkSessionRefusal(t *testing.T) {
 	assert.Equal(t, "alpacon exec logs --wait "+logsWaitJobID, got.NextActions[len(got.NextActions)-1].Command)
 }
 
+func TestExecLogsWaitNamesTheJobWhenTheRunOutlastsTheExecTimeout(t *testing.T) {
+	t.Setenv("ALPACON_EXEC_TIMEOUT", "300ms")
+	ts, _ := newJobServer(t, ok(runningJob))
+
+	_, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatJSON, "--wait", logsWaitJobID)
+
+	assert.Equal(t, 1, exitCode)
+	lines := strings.Split(strings.TrimSpace(stderr), "\n")
+	var got struct {
+		ErrorCode   string             `json:"error_code"`
+		Message     string             `json:"message"`
+		NextActions []utils.NextAction `json:"next_actions"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(lines[len(lines)-1]), &got), "stderr: %s", stderr)
+	assert.Contains(t, got.Message, "[client_timeout]")
+	require.NotEmpty(t, got.NextActions)
+	assert.Equal(t, "alpacon exec logs "+logsWaitJobID, got.NextActions[len(got.NextActions)-1].Command)
+}
+
 func TestExecLogsWaitStopsWhenTheSessionEndsDuringTheHold(t *testing.T) {
 	ts, reads := newJobServer(t, ok(heldJob), ok(`{"id":"`+logsWaitJobID+`","status":"awaiting_approval","work_session":{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","status":"expired"}}`))
 

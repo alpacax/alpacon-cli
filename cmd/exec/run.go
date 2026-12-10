@@ -1052,17 +1052,7 @@ func commandResultFailure(ios *utils.IOStreams, stderr io.Writer, err error, inv
 		})
 	}
 	if clientTimeout, ok := errors.AsType[*event.ClientTimeoutError](err); ok {
-		failure := utils.Failure{
-			ExitCode:    utils.ExitCodeGeneralError,
-			ErrorCode:   utils.ErrorCodeCLI,
-			Message:     "[client_timeout] " + event.DescribePhase("client_timeout"),
-			Operation:   "command",
-			NextActions: utils.RefusalNextActions(clientTimeout),
-		}
-		return utils.NewFailureExitError(failure, func(w io.Writer, s *utils.IOStreams) {
-			_, _ = fmt.Fprint(w, clientTimeoutLine(s))
-			s.PrintRefusalHints(w, clientTimeout) // a wait that ended on a refusal (a 429 in practice) keeps its hint
-		})
+		return clientTimeoutFailure(clientTimeout)
 	}
 	if statusErr, ok := errors.AsType[*event.CommandStatusError](err); ok {
 		failure := func() utils.Failure {
@@ -1258,6 +1248,24 @@ func asPhasedError(err error) (error, bool) {
 		return clientTimeout, true
 	}
 	return nil, false
+}
+
+// clientTimeoutFailure reports a wait the CLI gave up on, with then after the refusal hints.
+func clientTimeoutFailure(clientTimeout *event.ClientTimeoutError, then ...utils.NextAction) error {
+	failure := utils.Failure{
+		ExitCode:    utils.ExitCodeGeneralError,
+		ErrorCode:   utils.ErrorCodeCLI,
+		Message:     "[client_timeout] " + event.DescribePhase("client_timeout"),
+		Operation:   "command",
+		NextActions: append(utils.RefusalNextActions(clientTimeout), then...),
+	}
+	return utils.NewFailureExitError(failure, func(w io.Writer, s *utils.IOStreams) {
+		_, _ = fmt.Fprint(w, clientTimeoutLine(s))
+		s.PrintRefusalHints(w, clientTimeout) // a wait that ended on a refusal (a 429 in practice) keeps its hint
+		for _, action := range then {
+			_, _ = fmt.Fprintf(w, "Next: %s\n", action.PlainText())
+		}
+	})
 }
 
 // clientTimeoutLine renders the stderr line for ClientTimeoutError (with newline).

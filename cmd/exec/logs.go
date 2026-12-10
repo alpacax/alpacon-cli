@@ -89,8 +89,8 @@ whenever the server reported an exit status.`,
 				})
 				details = waited
 				_, waitTimedOut = errors.AsType[*event.ClientTimeoutError](werr)
-				if waitTimedOut && event.IsRunningStatus(details.Status) {
-					return commandResultFailure(ios, stderr, werr, ExecInvocation) // client_timeout, as exec reports it
+				if clientTimeout, ok := errors.AsType[*event.ClientTimeoutError](werr); ok && event.IsRunningStatus(details.Status) {
+					return clientTimeoutFailure(clientTimeout, utils.ExecLogsAction(jobID, "Check the command again, or wait on it with a larger ALPACON_EXEC_TIMEOUT; it was not cancelled"))
 				}
 				if werr != nil && !waitTimedOut {
 					if wsErr := utils.WorkSessionExitErrorThen(werr, utils.OperationCommand, "", authMethod, "", resume); wsErr != nil {
