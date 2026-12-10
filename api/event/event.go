@@ -383,9 +383,8 @@ func PollCommandExecution(ac *client.AlpaconClient, cmdID api.PathID) (EventDeta
 	return pollCommandExecution(ac, cmdID, execTimeout(), CommandPollTick, false, pollSeams{})
 }
 
-// WaitCommand polls a command already read as known through its approval hold, which timeout
-// bounds, and then its run, which ALPACON_EXEC_TIMEOUT bounds from its start; a timeout is
-// *ClientTimeoutError. A held read for which holdEnded, if set, reports true ends the wait at once.
+// WaitCommand polls known through its hold, up to timeout, then its run, up to one ALPACON_EXEC_TIMEOUT
+// (*ClientTimeoutError); a held read for which holdEnded, if set, reports true ends the wait at once.
 func WaitCommand(ac *client.AlpaconClient, cmdID string, known EventDetails, timeout time.Duration, holdEnded func(EventDetails) bool) (EventDetails, error) {
 	pathID, err := api.RequireID(cmdID, "command")
 	if err != nil {

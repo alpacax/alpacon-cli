@@ -939,11 +939,10 @@ func pendingApprovalFailure(ios *utils.IOStreams, stderr io.Writer, err error, p
 
 // heldJobAction replaces the advice to re-run with --wait, which would submit a held command twice.
 func heldJobAction(commandID, sessionStatus string) utils.NextAction {
-	command, description := "alpacon exec logs --wait %s", "Wait for the held command to be decided; running the command again would submit it a second time"
 	if apiworksession.IsEndedStatus(sessionStatus) {
-		command, description = "alpacon exec logs %s", "Read the held command's state; it cannot run in its ended work session"
+		return utils.NextAction{Command: "alpacon exec logs " + commandID, Description: "Read the held command's state; it cannot run in its ended work session"}
 	}
-	return utils.NextAction{Command: fmt.Sprintf(command, commandID), Description: description}
+	return utils.NextAction{Command: "alpacon exec logs --wait " + commandID, Description: "Wait for the held command to be decided; running the command again would submit it a second time"}
 }
 
 // approvedNotStarted reports a command read between its approval and its run: still open, but
