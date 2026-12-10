@@ -2320,6 +2320,23 @@ func TestStreamPollError_MarksATimeoutAfterTheApprovalAsApproved(t *testing.T) {
 	assert.True(t, pending.Approved, "the error status after an approval is not a hold that awaits approval")
 }
 
+func TestPollingFallback_ExpiredReadKeepsAWorkSessionRefusal(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		ts := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, `{"code":"work_session_required","source":"command","detail":"WorkSession required"}`)
+		}))
+		ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+		held := &PendingApprovalError{CommandID: "held-1"}
+
+		err := runCommandFallbackFromID(ac, testPathID(t, "held-1"), io.Discard, 0, time.Second, &streamApproval{held: held}, errors.New("no stream"))
+
+		assert.True(t, utils.IsWorkSessionRefusal(err), "err: %v", err)
+	})
+}
+
 func TestPollingFallback_ExpiredReadKeepsKnownHold(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct {

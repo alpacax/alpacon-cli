@@ -1109,7 +1109,7 @@ func runCommandFallbackFromID(ac *client.AlpaconClient, cmdID api.PathID, out io
 	if expiredApproval && (err != nil || details.Status == "") {
 		// The immediate read was the final refresh. Fall back to the known hold
 		// if it supplied no status.
-		if details.Status == "" {
+		if details.Status == "" && !utils.IsWorkSessionRefusal(err) {
 			err = &ClientTimeoutError{hint: utils.RefusalHint(err)}
 		}
 		return streamPollError(cmdID, details, err, approval, finish)
