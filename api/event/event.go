@@ -88,6 +88,8 @@ type pollSeams struct {
 	readFirst        bool
 	firstReadGrace   time.Duration // bounded final read when the approval window is already over
 	fixedRunDeadline bool          // the first running read sets the execution deadline; later ones keep it
+	// holdEnded, when set, ends an approval wait on a held read the command can no longer leave.
+	holdEnded func(EventDetails) bool
 }
 
 func (s pollSeams) Now() time.Time {
@@ -383,21 +385,21 @@ func PollCommandExecution(ac *client.AlpaconClient, cmdID api.PathID) (EventDeta
 
 // WaitCommand polls a command already read as known through its approval hold, which timeout
 // bounds, and then its run, which ALPACON_EXEC_TIMEOUT bounds from its start; a timeout is
-// *ClientTimeoutError.
-func WaitCommand(ac *client.AlpaconClient, cmdID string, known EventDetails, timeout time.Duration) (EventDetails, error) {
+// *ClientTimeoutError. A held read for which holdEnded, if set, reports true ends the wait at once.
+func WaitCommand(ac *client.AlpaconClient, cmdID string, known EventDetails, timeout time.Duration, holdEnded func(EventDetails) bool) (EventDetails, error) {
 	pathID, err := api.RequireID(cmdID, "command")
 	if err != nil {
 		return known, err
 	}
-	return waitCommand(ac, pathID, known, timeout, CommandPollTick)
+	return waitCommand(ac, pathID, known, timeout, CommandPollTick, holdEnded)
 }
 
 // ErrNoCommandStatus is a command detail read that named no status, which says nothing about the command.
 var ErrNoCommandStatus = errors.New("the command detail carried no status")
 
-func waitCommand(ac *client.AlpaconClient, pathID api.PathID, known EventDetails, timeout, tick time.Duration) (EventDetails, error) {
+func waitCommand(ac *client.AlpaconClient, pathID api.PathID, known EventDetails, timeout, tick time.Duration, holdEnded func(EventDetails) bool) (EventDetails, error) {
 	running := IsRunningStatus(known.Status) // no hold left for timeout to bound
-	seams := pollSeams{executionStarted: running, fixedRunDeadline: true}
+	seams := pollSeams{executionStarted: running, fixedRunDeadline: true, holdEnded: holdEnded}
 	if !running {
 		seams.initialDeadline = time.Now().Add(timeout)
 	}
@@ -559,7 +561,7 @@ func pollCommandExecution(ac *client.AlpaconClient, pathID api.PathID, timeout, 
 		if !seams.executionStarted && IsRunningStatus(response.Status) && (firstRun || !seams.fixedRunDeadline) {
 			deadline = seams.Now().Add(timeout)
 		}
-		if !isPollWaitStatus(response, waitApproval) {
+		if !isPollWaitStatus(response, waitApproval) || (waitApproval && seams.holdEnded != nil && seams.holdEnded(response)) {
 			return response, nil
 		}
 		if finalRead {

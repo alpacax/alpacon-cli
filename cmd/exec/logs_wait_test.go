@@ -109,6 +109,19 @@ func TestExecLogsWaitExits4WhenTheTimeoutEndsWithTheJobStillHeld(t *testing.T) {
 	}
 }
 
+func TestExecLogsWaitStopsWhenTheSessionEndsDuringTheHold(t *testing.T) {
+	ts, reads := newJobServer(t, ok(heldJob), ok(`{"id":"`+logsWaitJobID+`","status":"awaiting_approval","work_session":{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","status":"expired"}}`))
+
+	stdout, _, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatJSON, "--wait", "--timeout", "3s", logsWaitJobID)
+
+	assert.Equal(t, utils.ExitCodePendingApproval, exitCode)
+	assert.Equal(t, int64(2), reads.Load())
+	var got pendingApprovalSignal
+	require.NoError(t, json.Unmarshal([]byte(stdout), &got), "stdout: %s", stdout)
+	require.NotEmpty(t, got.NextActions)
+	assert.Equal(t, "alpacon exec logs "+logsWaitJobID, got.NextActions[0].Command)
+}
+
 // The command cannot run in an ended session, so waiting would only run out the timeout.
 func TestExecLogsWaitReportsAHeldJobInAnEndedSessionAtOnce(t *testing.T) {
 	ts, reads := newJobServer(t, ok(`{"id":"`+logsWaitJobID+`","status":"awaiting_approval","work_session":{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","status":"expired"}}`))

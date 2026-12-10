@@ -80,7 +80,9 @@ whenever the server reported an exit status.`,
 			held := event.IsAwaitingApprovalStatus(details.Status) && !apiworksession.IsEndedStatus(details.WorkSessionStatus())
 			if wait && (held || event.IsRunningStatus(details.Status)) {
 				ios.Info("%s", logsWaitMessage(details))
-				waited, werr := event.WaitCommand(alpaconClient, jobID, details, timeout)
+				waited, werr := event.WaitCommand(alpaconClient, jobID, details, timeout, func(d event.EventDetails) bool {
+					return apiworksession.IsEndedStatus(d.WorkSessionStatus())
+				})
 				details = waited
 				_, waitTimedOut = errors.AsType[*event.ClientTimeoutError](werr)
 				if werr != nil && (!waitTimedOut || event.IsRunningStatus(details.Status)) {

@@ -31,7 +31,7 @@ func TestWaitCommandFollowsAnApprovalAtTheHoldDeadlineToTheResult(t *testing.T) 
 		}))
 		ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
-		details, err := waitCommand(ac, testPathID(t, "cmd-1"), EventDetails{Status: "awaiting_approval"}, 250*time.Millisecond, 100*time.Millisecond)
+		details, err := waitCommand(ac, testPathID(t, "cmd-1"), EventDetails{Status: "awaiting_approval"}, 250*time.Millisecond, 100*time.Millisecond, nil)
 
 		require.NoError(t, err)
 		assert.Equal(t, "completed", details.Status)
@@ -46,7 +46,7 @@ func TestWaitCommandKeepsTheLastReadWhenTheHoldOutlastsTheTimeout(t *testing.T) 
 		}))
 		ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
-		details, err := waitCommand(ac, testPathID(t, "cmd-1"), EventDetails{Status: "awaiting_approval"}, 250*time.Millisecond, 100*time.Millisecond)
+		details, err := waitCommand(ac, testPathID(t, "cmd-1"), EventDetails{Status: "awaiting_approval"}, 250*time.Millisecond, 100*time.Millisecond, nil)
 
 		var timeout *ClientTimeoutError
 		require.ErrorAs(t, err, &timeout)
@@ -69,7 +69,7 @@ func TestWaitCommandWaitsOnARunLongerThanTheHoldTimeout(t *testing.T) {
 		}))
 		ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
-		details, err := waitCommand(ac, testPathID(t, "cmd-1"), EventDetails{Status: "running"}, 250*time.Millisecond, 100*time.Millisecond)
+		details, err := waitCommand(ac, testPathID(t, "cmd-1"), EventDetails{Status: "running"}, 250*time.Millisecond, 100*time.Millisecond, nil)
 
 		require.NoError(t, err)
 		assert.Equal(t, "completed", details.Status)
@@ -85,7 +85,7 @@ func TestWaitCommandIgnoresTheHoldTimeoutForACommandAlreadyRunning(t *testing.T)
 		}))
 		ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
-		details, err := waitCommand(ac, testPathID(t, "cmd-1"), EventDetails{Status: "running"}, 50*time.Millisecond, 100*time.Millisecond)
+		details, err := waitCommand(ac, testPathID(t, "cmd-1"), EventDetails{Status: "running"}, 50*time.Millisecond, 100*time.Millisecond, nil)
 
 		require.NoError(t, err)
 		assert.Equal(t, "completed", details.Status)
@@ -102,7 +102,7 @@ func TestWaitCommandKeepsTheKnownRunWhenTheExecTimeoutEndsBeforeTheFirstRead(t *
 		}))
 		ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
-		details, err := waitCommand(ac, testPathID(t, "cmd-1"), EventDetails{Status: "running"}, time.Minute, 100*time.Millisecond)
+		details, err := waitCommand(ac, testPathID(t, "cmd-1"), EventDetails{Status: "running"}, time.Minute, 100*time.Millisecond, nil)
 
 		var timeout *ClientTimeoutError
 		require.ErrorAs(t, err, &timeout)
@@ -129,7 +129,7 @@ func TestWaitCommandFailsOnAReadWithNoStatus(t *testing.T) {
 				}))
 				ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
-				details, err := waitCommand(ac, testPathID(t, "cmd-1"), EventDetails{Status: tc.known}, time.Minute, 100*time.Millisecond)
+				details, err := waitCommand(ac, testPathID(t, "cmd-1"), EventDetails{Status: tc.known}, time.Minute, 100*time.Millisecond, nil)
 
 				require.ErrorIs(t, err, ErrNoCommandStatus)
 				assert.Equal(t, tc.known, details.Status)
@@ -164,7 +164,7 @@ func TestWaitCommandEndsARunThatOutlastsTheExecTimeout(t *testing.T) {
 				}))
 				ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
-				details, err := waitCommand(ac, testPathID(t, "cmd-1"), EventDetails{Status: tc.known}, time.Minute, 100*time.Millisecond)
+				details, err := waitCommand(ac, testPathID(t, "cmd-1"), EventDetails{Status: tc.known}, time.Minute, 100*time.Millisecond, nil)
 
 				var timeout *ClientTimeoutError
 				require.ErrorAs(t, err, &timeout)
@@ -191,7 +191,7 @@ func TestWaitCommandReturnsAWorkSessionRefusalFromTheFinalRead(t *testing.T) {
 		}))
 		ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
-		_, err := waitCommand(ac, testPathID(t, "cmd-1"), EventDetails{Status: "awaiting_approval"}, 250*time.Millisecond, 100*time.Millisecond)
+		_, err := waitCommand(ac, testPathID(t, "cmd-1"), EventDetails{Status: "awaiting_approval"}, 250*time.Millisecond, 100*time.Millisecond, nil)
 
 		require.Error(t, err)
 		assert.True(t, utils.IsWorkSessionRefusal(err), "err: %v", err)
