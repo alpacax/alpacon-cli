@@ -840,6 +840,9 @@ func refreshApprovalPoll(ac *client.AlpaconClient, cmdID api.PathID, details Eve
 	ctx, cancel := context.WithTimeout(context.Background(), approvalRefreshTimeout)
 	refreshed, readErr := getCommandByPathIDWithContext(ctx, ac, cmdID)
 	cancel()
+	if utils.IsWorkSessionRefusal(readErr) {
+		return details, readErr // the gate's answer, which the earlier reads would have returned as well
+	}
 	if readErr != nil || refreshed.Status == "" {
 		return details, err
 	}

@@ -88,20 +88,26 @@ type deniedCommand interface {
 	SubmittedCommandDenied() bool
 }
 
-// WorkSessionExitError returns the exit-3 gate diagnostic, or nil when err is not a WorkSession gate
-// refusal. target is what the operation names: a cluster for OperationKube, a server otherwise.
-func WorkSessionExitError(err error, operation, target, authMethod, activeWS string) error {
+// IsWorkSessionRefusal reports whether err is a WorkSession gate refusal, the error WorkSessionExitError turns into exit 3.
+func IsWorkSessionRefusal(err error) bool {
 	if err == nil {
-		return nil
+		return false
 	}
 	var denied deniedCommand
 	if errors.As(err, &denied) && denied.SubmittedCommandDenied() {
+		return false
+	}
+	code, _ := ParseErrorResponse(err)
+	return isWorkSessionCode(code)
+}
+
+// WorkSessionExitError returns the exit-3 gate diagnostic, or nil when err is not a WorkSession gate
+// refusal. target is what the operation names: a cluster for OperationKube, a server otherwise.
+func WorkSessionExitError(err error, operation, target, authMethod, activeWS string) error {
+	if !IsWorkSessionRefusal(err) {
 		return nil
 	}
 	code, _ := ParseErrorResponse(err)
-	if !isWorkSessionCode(code) {
-		return nil
-	}
 	fields := SignalFields(err)
 	if fields.Server == "" && operation != OperationKube {
 		fields.Server = target

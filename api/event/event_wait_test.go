@@ -9,6 +9,7 @@ import (
 
 	"github.com/alpacax/alpacon-cli/client"
 	"github.com/alpacax/alpacon-cli/pkg/testutil"
+	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -106,5 +107,28 @@ func TestWaitCommandKeepsTheKnownRunWhenTheExecTimeoutEndsBeforeTheFirstRead(t *
 		var timeout *ClientTimeoutError
 		require.ErrorAs(t, err, &timeout)
 		assert.Equal(t, "running", details.Status)
+	})
+}
+
+// A WorkSession refusal on the read after the hold times out is the answer, not a pending hold.
+func TestWaitCommandReturnsAWorkSessionRefusalFromTheFinalRead(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		ts := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if time.Since(start) >= 250*time.Millisecond {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`{"code":"work_session_required","source":"command","detail":"WorkSession required"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"status":"awaiting_approval"}`))
+		}))
+		ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+
+		_, err := waitCommand(ac, testPathID(t, "cmd-1"), EventDetails{Status: "awaiting_approval"}, 250*time.Millisecond, 100*time.Millisecond)
+
+		require.Error(t, err)
+		assert.True(t, utils.IsWorkSessionRefusal(err), "err: %v", err)
 	})
 }
