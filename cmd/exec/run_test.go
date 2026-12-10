@@ -165,14 +165,34 @@ func TestDetachResultLines(t *testing.T) {
 	assert.Equal(t, "Run `alpacon exec logs a1b2c3d4-1234-5678-abcd-000000000000` to check the result.", line2)
 }
 
-// The job id comes from the server's submit response and both lines are written raw (stdout and
-// stderr), outside the Cli* helpers.
-func TestDetachResultLinesSanitizesJobID(t *testing.T) {
+func TestDetachResultLines_NameTheLogsCommandOnlyForAUUID(t *testing.T) {
 	t.Parallel()
-	line1, line2 := detachResultLines("job-1\x1b[2K\u202e")
+	const fallback = "alpacon exec logs refuses the ID the server returned, so check the result in the Alpacon web console."
+	tests := []struct {
+		name      string
+		jobID     string
+		wantLine1 string
+		wantLine2 string
+	}{
+		{name: "not a uuid", jobID: "job-1\x1b[2K\u202e", wantLine1: "Job submitted: job-1", wantLine2: fallback},
+		{name: "shell syntax", jobID: "a b$(x)", wantLine1: "Job submitted: a b$(x)", wantLine2: fallback},
+		{
+			name:      "uuid with control text",
+			jobID:     "550e8400-e29b-41d4-a716-446655440000\x1b[2K",
+			wantLine1: "Job submitted: 550e8400-e29b-41d4-a716-446655440000",
+			wantLine2: fallback,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	assert.Equal(t, "Job submitted: job-1", line1)
-	assert.Equal(t, "Run `alpacon exec logs job-1` to check the result.", line2)
+			line1, line2 := detachResultLines(tt.jobID)
+
+			assert.Equal(t, tt.wantLine1, line1)
+			assert.Equal(t, tt.wantLine2, line2)
+		})
+	}
 }
 
 // stubApprovalWaitSeams swaps the wait loop's seams and poll interval, restored on cleanup, and
@@ -1526,7 +1546,7 @@ func TestHeldJobAction_NamesTheLogsCommandOnlyForAUUID(t *testing.T) {
 		want            utils.NextAction
 	}{
 		{name: "uuid", commandID: id, want: utils.NextAction{Command: "alpacon exec logs " + id, Description: description}},
-		{name: "shell syntax", commandID: "a b$(x)", want: utils.NextAction{Description: description + ": run 'alpacon exec logs' with the command's ID"}},
+		{name: "shell syntax", commandID: "a b$(x)", want: utils.NextAction{Description: description + ": alpacon exec logs refuses the ID the server returned, so look the command up in the Alpacon web console"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1547,7 +1567,7 @@ func TestCommandPollFailure_NamesTheLogsCommandOnlyForAUUID(t *testing.T) {
 		want            utils.NextAction
 	}{
 		{name: "uuid", commandID: id, want: utils.NextAction{Command: "alpacon exec logs " + id, Description: "check the command before running it again"}},
-		{name: "shell syntax", commandID: "a b$(x)", want: utils.NextAction{Description: "check the command before running it again: run 'alpacon exec logs' with the command's ID"}},
+		{name: "shell syntax", commandID: "a b$(x)", want: utils.NextAction{Description: "check the command before running it again: alpacon exec logs refuses the ID the server returned, so look the command up in the Alpacon web console"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

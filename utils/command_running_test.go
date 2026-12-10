@@ -40,12 +40,12 @@ func TestPrintCommandRunningStripsServerControlTextInBothFormats(t *testing.T) {
 		{
 			name:    "table",
 			format:  OutputFormatTable,
-			wantErr: "command is still running (status: running).\nRun 'alpacon exec logs' with the command's ID to check later.\n",
+			wantErr: "command is still running (status: running).\nalpacon exec logs refuses the ID the server returned, so check the command in the Alpacon web console later.\n",
 		},
 		{
 			name:    "json",
 			format:  OutputFormatJSON,
-			wantOut: `{"ok":true,"status":"running","exit_code":0,"message":"command is still running (status: running).","command_id":"job-1","context":{"command_id":"job-1","command_status":"running"},"next_actions":[{"description":"Read the result once the command finishes; do not re-submit it: run 'alpacon exec logs' with the command's ID"}]}`,
+			wantOut: `{"ok":true,"status":"running","exit_code":0,"message":"command is still running (status: running).","command_id":"job-1","context":{"command_id":"job-1","command_status":"running"},"next_actions":[{"description":"Read the result once the command finishes; do not re-submit it: alpacon exec logs refuses the ID the server returned, so look the command up in the Alpacon web console"}]}`,
 		},
 	}
 	for _, tt := range tests {
@@ -93,7 +93,7 @@ func TestPrintCommandRunningBuildsItsActionFromTheRawID(t *testing.T) {
 			require.NoError(t, err)
 			if tt.format == OutputFormatTable {
 				assert.Empty(t, out.String())
-				assert.Equal(t, "command is still running (status: running).\nRun 'alpacon exec logs' with the command's ID to check later.\n", errOut.String())
+				assert.Equal(t, "command is still running (status: running).\nalpacon exec logs refuses the ID the server returned, so check the command in the Alpacon web console later.\n", errOut.String())
 				return
 			}
 			var got struct {

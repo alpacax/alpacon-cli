@@ -51,7 +51,7 @@ func (s *IOStreams) PrintCommandRunning(commandID, status string) error {
 
 	checkLater := "Run `" + retry.Command + "` again to check later."
 	if retry.Command == "" {
-		checkLater = "Run 'alpacon exec logs' with the command's ID to check later."
+		checkLater = "alpacon exec logs refuses the ID the server returned, so check the command in the Alpacon web console later."
 	}
 	_, _ = fmt.Fprintf(s.ErrOut, "command is still running (status: %s).\n%s\n", status, checkLater)
 	return nil

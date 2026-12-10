@@ -65,11 +65,10 @@ func remainingPurposeWindow(expiresAt *time.Time) *int {
 // purposeNextActions lists the follow-ups for a consumer reading the message.
 // Answering leads; checking the outcome afterwards is the fallback for a demand
 // that has already expired by the time anyone reads this.
-func purposeNextActions(commandID string) []NextAction {
-	return []NextAction{
-		execPurposeAction(commandID, "Answer now—the demand expires shortly and there is one per command"),
-		ExecLogsAction(commandID, "Read the outcome if the demand already expired; do not re-submit the command"),
-	}
+func purposeNextActions(commandID string) (actions []NextAction, logs NextAction) {
+	logs = ExecLogsAction(commandID, "Read the outcome if the demand already expired; do not re-submit the command")
+	answer := execPurposeAction(commandID, "Answer now—the demand expires shortly and there is one per command")
+	return []NextAction{answer, logs}, logs
 }
 
 // PrintPurposeDemand reports a command the gate parked to ask its purpose: a
@@ -82,7 +81,7 @@ func PrintPurposeDemand(message, commandID string, expiresAt *time.Time) {
 
 // PrintPurposeDemand is the package-level PrintPurposeDemand on s.
 func (s *IOStreams) PrintPurposeDemand(message, commandID string, expiresAt *time.Time) {
-	actions := purposeNextActions(commandID) // from the raw id, so a sanitized one never names another command
+	actions, logs := purposeNextActions(commandID) // from the raw id, so a sanitized one never names another command
 	// Sanitized once: the id is server-supplied and every line below writes it to the terminal.
 	commandID = SanitizeTerminalText(commandID)
 	remaining := remainingPurposeWindow(expiresAt)
@@ -90,8 +89,8 @@ func (s *IOStreams) PrintPurposeDemand(message, commandID string, expiresAt *tim
 	if remaining != nil {
 		deadline = fmt.Sprintf("%s (about %d s)", expiresAt.Local().Format("15:04:05"), *remaining)
 	}
-	readResult := "Read the result with 'alpacon exec logs' and the command's ID"
-	if logs := actions[1]; logs.Command != "" {
+	readResult := "Read the result in the Alpacon web console, since alpacon exec logs refuses the ID the server returned"
+	if logs.Command != "" {
 		readResult = "Read the result with `" + logs.Command + "`"
 	}
 	message += fmt.Sprintf(" If no purpose arrives by %s, the command is judged again without one: it runs, waits for a human approver (who is notified then), or is refused. %s; do not resubmit.", deadline, readResult)

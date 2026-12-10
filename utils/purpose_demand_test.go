@@ -387,7 +387,7 @@ func TestPrintPurposeDemand_MessageNamesTheLogsCommandOnlyForAUUID(t *testing.T)
 		name, commandID, want string
 	}{
 		{name: "uuid", commandID: "550e8400-e29b-41d4-a716-446655440000", want: "Read the result with `alpacon exec logs 550e8400-e29b-41d4-a716-446655440000`; do not resubmit."},
-		{name: "shell syntax", commandID: "a b$(x)", want: "Read the result with 'alpacon exec logs' and the command's ID; do not resubmit."},
+		{name: "shell syntax", commandID: "a b$(x)", want: "Read the result in the Alpacon web console, since alpacon exec logs refuses the ID the server returned; do not resubmit."},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
