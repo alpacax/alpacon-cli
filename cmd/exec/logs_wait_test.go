@@ -210,6 +210,8 @@ func TestLogsWaitMessageNamesWhatHoldsTheCommand(t *testing.T) {
 		{name: "running", details: event.EventDetails{Status: "running"}, want: "Waiting for the command to finish..."},
 		{name: "approver", details: event.EventDetails{Status: "awaiting_approval"}, want: "Waiting for approval in the Alpacon web console..."},
 		{name: "assignee", details: event.EventDetails{Status: "awaiting_approval", ApprovalLane: event.ApprovalLaneAssignee}, want: "Waiting for your confirmation in the Alpacon web console..."},
+		{name: "paused_session", details: event.EventDetails{Status: "awaiting_approval", WorkSession: &event.CommandWorkSession{Status: "paused"}}, want: "Waiting for approval in the Alpacon web console; an authorized person must also use Resume on the paused work session..."},
+		{name: "hold_paused_its_session_with_no_session_state", details: event.EventDetails{Status: "awaiting_approval", WorkSessionPaused: true}, want: "Waiting for approval in the Alpacon web console; if the work session is still paused, an authorized person must also use Resume on it..."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

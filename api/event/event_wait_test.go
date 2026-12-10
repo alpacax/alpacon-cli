@@ -74,3 +74,19 @@ func TestWaitCommandWaitsOnARunLongerThanTheHoldTimeout(t *testing.T) {
 		assert.Equal(t, "completed", details.Status)
 	})
 }
+
+// A command already running has no hold left, so a --timeout shorter than one poll gap must not end it.
+func TestWaitCommandIgnoresTheHoldTimeoutForACommandAlreadyRunning(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ts := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"completed"}`))
+		}))
+		ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+
+		details, err := waitCommand(ac, testPathID(t, "cmd-1"), EventDetails{Status: "running"}, 50*time.Millisecond, 100*time.Millisecond)
+
+		require.NoError(t, err)
+		assert.Equal(t, "completed", details.Status)
+	})
+}

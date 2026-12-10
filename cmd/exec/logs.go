@@ -219,6 +219,9 @@ func logsWaitMessage(details event.EventDetails) string {
 	if details.WorkSessionStatus() == apiworksession.StatusPaused {
 		return fmt.Sprintf("Waiting for %s in the Alpacon web console; an authorized person must also use Resume on the paused work session...", action)
 	}
+	if details.WorkSessionStatus() == "" && details.WorkSessionPaused {
+		return fmt.Sprintf("Waiting for %s in the Alpacon web console; if the work session is still paused, an authorized person must also use Resume on it...", action)
+	}
 	return fmt.Sprintf("Waiting for %s in the Alpacon web console...", action)
 }
 
