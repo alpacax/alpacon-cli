@@ -31,10 +31,11 @@ If the command is still running, prints the current status and exits.
 Run the command again later to check for completion. With --wait it instead
 blocks while the command is held for approval, for up to --timeout, and then
 while it runs, and reports it as below once it is over: exit 6 once refused,
-and 4 when --timeout ends with the command still held. A held command whose
+and 4 when --timeout ends with the command still held or still being
+verified. A held command whose
 work session has ended is reported at once, since it can no longer run. A
 command the server reports as approved but not yet started is still open: it
-exits 4 without --wait, and --wait follows it to its result.
+exits 4 without --wait, and --wait follows it to its result for up to --timeout.
 
 A finished command's output goes to stdout as raw text, under --output json
 too. Under --output json the outcomes that are not a result print a status
@@ -95,6 +96,13 @@ whenever the server reported an exit status.`,
 				details = waited
 				keepKnownSessionFields(&details, first)
 				_, waitTimedOut = errors.AsType[*event.ClientTimeoutError](werr)
+				if waitTimedOut && details.Status == "verifying" {
+					ios.PrintPendingOutcomeWithError(
+						fmt.Sprintf("Command %s was still being verified when --timeout ended; its approval is unresolved.", utils.SanitizeTerminalText(jobID)),
+						pendingFromDetails(details), heldJobAction(jobID, details.WorkSessionStatus()),
+					)
+					return utils.NewSilentExitError(utils.ExitCodePendingApproval)
+				}
 				if clientTimeout, ok := errors.AsType[*event.ClientTimeoutError](werr); ok && event.IsRunningStatus(details.Status) {
 					return clientTimeoutFailure(clientTimeout, utils.ExecLogsAction(jobID, "Check the command again, or wait on it with a larger ALPACON_EXEC_TIMEOUT; it was not cancelled"))
 				}
@@ -219,11 +227,14 @@ whenever the server reported an exit status.`,
 		}),
 	}
 	cmd.Flags().BoolVar(&wait, "wait", false, "Block while the command is held for approval or running, then report its result")
-	cmd.Flags().DurationVar(&timeout, "timeout", utils.DefaultApprovalWaitTimeout, "How long --wait waits on an approval hold before exiting 4")
+	cmd.Flags().DurationVar(&timeout, "timeout", utils.DefaultApprovalWaitTimeout, "How long --wait waits on verification and an approval hold before exiting 4")
 	return cmd
 }
 
 func logsWaitMessage(details event.EventDetails) string {
+	if details.Status == "verifying" {
+		return "Waiting for the command to be verified..."
+	}
 	if event.IsRunningStatus(details.Status) {
 		return "Waiting for the command to finish..."
 	}

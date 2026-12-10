@@ -362,6 +362,7 @@ func TestLogsWaitMessageNamesWhatHoldsTheCommand(t *testing.T) {
 		want    string
 	}{
 		{name: "running", details: event.EventDetails{Status: "running"}, want: "Waiting for the command to finish..."},
+		{name: "verifying", details: event.EventDetails{Status: "verifying"}, want: "Waiting for the command to be verified..."},
 		{name: "approver", details: event.EventDetails{Status: "awaiting_approval"}, want: "Waiting for approval in the Alpacon web console..."},
 		{name: "assignee", details: event.EventDetails{Status: "awaiting_approval", ApprovalLane: event.ApprovalLaneAssignee}, want: "Waiting for your confirmation in the Alpacon web console..."},
 		{name: "paused_session", details: event.EventDetails{Status: "awaiting_approval", WorkSession: &event.CommandWorkSession{Status: "paused"}}, want: "Waiting for approval in the Alpacon web console; an authorized person must also use Resume on the paused work session..."},
@@ -393,6 +394,23 @@ func TestExecLogsWaitPrintsNoProgressLineForAnAgent(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "hello", strings.TrimSpace(stdout.String()))
 	assert.Empty(t, stderr.String())
+}
+
+func TestExecLogsWaitReportsATimeoutDuringVerificationAgainstTheApprovalWait(t *testing.T) {
+	t.Setenv("ALPACON_EXEC_TIMEOUT", "2s") // a run wait started by mistake ends here rather than in 30 minutes
+	ts, _ := newJobServer(t, ok(`{"id":"`+logsWaitJobID+`","status":"verifying"}`))
+
+	stdout, _, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatJSON, "--wait", "--timeout", "100ms", logsWaitJobID)
+
+	assert.Equal(t, utils.ExitCodePendingApproval, exitCode, "stdout: %s", stdout)
+	var got struct {
+		Message     string             `json:"message"`
+		NextActions []utils.NextAction `json:"next_actions"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(stdout), &got), "stdout: %s", stdout)
+	assert.Contains(t, got.Message, "still being verified when --timeout ended")
+	require.NotEmpty(t, got.NextActions)
+	assert.Equal(t, "alpacon exec logs --wait "+logsWaitJobID, got.NextActions[0].Command)
 }
 
 func TestExecLogsWaitKeepsTheSessionFieldsALaterReadLeavesOut(t *testing.T) {

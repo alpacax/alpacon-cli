@@ -318,3 +318,22 @@ func TestWaitCommandFailsOnAnApprovalDeadlineReadThatIsRefused(t *testing.T) {
 		assert.Equal(t, http.StatusNotFound, utils.HTTPStatusCode(err))
 	})
 }
+
+func TestWaitCommandKeepsTheApprovalDeadlineWhenTheFinalReadIsStillVerifying(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		ts := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(EventDetails{Status: "verifying"})
+		}))
+		ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+
+		details, err := waitCommand(ac, testPathID(t, "cmd-1"), EventDetails{Status: "verifying"}, 250*time.Millisecond, 100*time.Millisecond, nil)
+
+		var timeout *ClientTimeoutError
+		require.ErrorAs(t, err, &timeout)
+		assert.Equal(t, "verifying", details.Status)
+		assert.Less(t, time.Since(start), 2*time.Second)
+	})
+}

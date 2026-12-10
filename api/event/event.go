@@ -90,7 +90,7 @@ type pollSeams struct {
 	fixedRunDeadline bool          // the first running read sets the execution deadline; later ones keep it
 	// holdEnded, when set, ends an approval wait on a held read the command can no longer leave.
 	holdEnded          func(EventDetails) bool
-	strictDeadlineRead bool // a refused or statusless approval deadline read fails the wait, not keeps the hold
+	strictDeadlineRead bool // a refused or statusless approval deadline read fails the wait, and a verifying one keeps the deadline
 	holdUnseen         bool // until a hold is read, a phaseless error may be the command's own failure
 }
 
@@ -880,6 +880,9 @@ func refreshApprovalPoll(ac *client.AlpaconClient, cmdID api.PathID, details Eve
 	}
 	if readErr != nil || refreshed.Status == "" {
 		return details, err
+	}
+	if seams.strictDeadlineRead && refreshed.Status == "verifying" {
+		return refreshed, err // not yet decided, so the approval deadline is the one that expired
 	}
 	if !IsRunningStatus(refreshed.Status) {
 		return refreshed, err
