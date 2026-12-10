@@ -85,8 +85,9 @@ type pollSeams struct {
 	// still end the run while the result reads fail.
 	uncapped bool
 	// readFirst sends the first read at once rather than a gap later.
-	readFirst      bool
-	firstReadGrace time.Duration // bounded final read when the approval window is already over
+	readFirst        bool
+	firstReadGrace   time.Duration // bounded final read when the approval window is already over
+	fixedRunDeadline bool          // the first running read sets the execution deadline; later ones keep it
 }
 
 func (s pollSeams) Now() time.Time {
@@ -381,7 +382,8 @@ func PollCommandExecution(ac *client.AlpaconClient, cmdID api.PathID) (EventDeta
 }
 
 // WaitCommand polls a command already read as known through its approval hold, which timeout
-// bounds, and then its run, which ALPACON_EXEC_TIMEOUT bounds; a timeout is *ClientTimeoutError.
+// bounds, and then its run, which ALPACON_EXEC_TIMEOUT bounds from its start; a timeout is
+// *ClientTimeoutError.
 func WaitCommand(ac *client.AlpaconClient, cmdID string, known EventDetails, timeout time.Duration) (EventDetails, error) {
 	pathID, err := api.RequireID(cmdID, "command")
 	if err != nil {
@@ -395,7 +397,7 @@ var ErrNoCommandStatus = errors.New("the command detail carried no status")
 
 func waitCommand(ac *client.AlpaconClient, pathID api.PathID, known EventDetails, timeout, tick time.Duration) (EventDetails, error) {
 	running := IsRunningStatus(known.Status) // no hold left for timeout to bound
-	seams := pollSeams{}
+	seams := pollSeams{executionStarted: running, fixedRunDeadline: true}
 	if !running {
 		seams.initialDeadline = time.Now().Add(timeout)
 	}
@@ -437,7 +439,8 @@ func IsHeldStatus(details EventDetails) bool {
 
 // pollCommandExecution polls until the command leaves the running state. With waitApproval
 // it also polls through the approval hold, which keeps the initial deadline. Running
-// renews the execution timeout unless the final approval refresh already started it.
+// renews the execution timeout unless the final approval refresh already started it,
+// or seams.fixedRunDeadline leaves it to the first running read.
 // Each phase has its own throttle allowance. A failed GET that will
 // repeat, such as a 404 or an MFA refusal, is returned at once, and any other failure after
 // utils.MaxConsecutivePollFailures in a row unless seams.uncapped. A closed seams.cancel ends
@@ -546,13 +549,14 @@ func pollCommandExecution(ac *client.AlpaconClient, pathID api.PathID, timeout, 
 		failures, throttles = 0, 0
 		response = current
 
-		if !seenRunning && IsRunningStatus(response.Status) {
+		firstRun := !seenRunning && IsRunningStatus(response.Status)
+		if firstRun {
 			seenRunning = true
 			executionAfterApproval = waitApproval
 			waitApproval = false
 			budget = utils.NewThrottleBudget(timeout)
 		}
-		if !seams.executionStarted && IsRunningStatus(response.Status) {
+		if !seams.executionStarted && IsRunningStatus(response.Status) && (firstRun || !seams.fixedRunDeadline) {
 			deadline = seams.Now().Add(timeout)
 		}
 		if !isPollWaitStatus(response, waitApproval) {

@@ -138,6 +138,43 @@ func TestWaitCommandFailsOnAReadWithNoStatus(t *testing.T) {
 	}
 }
 
+// ALPACON_EXEC_TIMEOUT bounds the run once: a command that keeps reading running must not renew it.
+func TestWaitCommandEndsARunThatOutlastsTheExecTimeout(t *testing.T) {
+	t.Setenv("ALPACON_EXEC_TIMEOUT", "1s")
+	for _, tc := range []struct {
+		name  string
+		known string
+	}{
+		{name: "already_running", known: "running"},
+		{name: "approved_while_waiting", known: "awaiting_approval"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				ts := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					status := "running"
+					switch elapsed := time.Since(start); {
+					case elapsed >= 10*time.Second:
+						status = "completed"
+					case elapsed < 100*time.Millisecond && tc.known != "running":
+						status = tc.known
+					}
+					_ = json.NewEncoder(w).Encode(EventDetails{Status: status})
+				}))
+				ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+
+				details, err := waitCommand(ac, testPathID(t, "cmd-1"), EventDetails{Status: tc.known}, time.Minute, 100*time.Millisecond)
+
+				var timeout *ClientTimeoutError
+				require.ErrorAs(t, err, &timeout)
+				assert.Equal(t, "running", details.Status)
+				assert.Less(t, time.Since(start), 3*time.Second)
+			})
+		})
+	}
+}
+
 // A WorkSession refusal on the read after the hold times out is the answer, not a pending hold.
 func TestWaitCommandReturnsAWorkSessionRefusalFromTheFinalRead(t *testing.T) {
 	t.Parallel()
