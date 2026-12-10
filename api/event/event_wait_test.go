@@ -195,3 +195,29 @@ func TestWaitCommandReturnsAWorkSessionRefusalFromTheFinalRead(t *testing.T) {
 		assert.True(t, utils.IsWorkSessionRefusal(err), "err: %v", err)
 	})
 }
+
+func TestWaitCommandFailsOnARunWithNoStatusAfterTheApprovalDeadline(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		var lateReads int
+		ts := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case time.Since(start) < 250*time.Millisecond:
+				_, _ = w.Write([]byte(`{"status":"awaiting_approval"}`))
+			case lateReads == 0:
+				lateReads++
+				_, _ = w.Write([]byte(`{"status":"running"}`))
+			default:
+				_, _ = w.Write([]byte(`{}`))
+			}
+		}))
+		ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+
+		details, err := waitCommand(ac, testPathID(t, "cmd-1"), EventDetails{Status: "awaiting_approval"}, 250*time.Millisecond, 100*time.Millisecond, nil)
+
+		require.ErrorIs(t, err, ErrNoCommandStatus)
+		assert.Equal(t, "running", details.Status)
+	})
+}

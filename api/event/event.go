@@ -868,6 +868,9 @@ func refreshApprovalPoll(ac *client.AlpaconClient, cmdID api.PathID, details Eve
 	seams.firstReadGrace = 0
 	details, err = pollCommandExecution(ac, cmdID, execTimeout(), tick, false, seams)
 	if details.Status == "" {
+		if err == nil { // a successful read with no status, not a wait that never read
+			err = ErrNoCommandStatus
+		}
 		details = refreshed
 	}
 	return details, err
