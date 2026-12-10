@@ -114,8 +114,8 @@ whenever the server reported an exit status.`,
 				utils.SignalRefusal(utils.WithSignalFields(rejected, localsignal.Fields{Command: true, Argv0: localsignal.Argv0(details.Line), Server: details.Server.Name, Account: details.Username}, alpaconClient))
 				// A script-body refusal has file-execution guidance of its own.
 				if rejected.WantsFileExecution() {
-					accountFlags, accountNote := logsAccountFlags(details)
-					return reportUseFileExecution(ios, stderr, rejected, details.Server.Name, accountFlags, false, accountNote)
+					accountFlags, accountNote, runnable := logsAccountFlags(details)
+					return reportUseFileExecution(ios, stderr, rejected, details.Server.Name, accountFlags, false, accountNote, runnable)
 				}
 				rejected.CommandID = "" // the caller already named the job
 				return commandRejectionFailure(ios, stderr, rejected, rejected)
@@ -207,21 +207,22 @@ func heldCommandMessage(assignee bool, requestID, status string) string {
 	return fmt.Sprintf("Approval required—this command is awaiting human approval%s in the Alpacon web console; status %s. It runs automatically once approved.", request, status)
 }
 
-// logsAccountFlags repeats the refused run's -u, -g and --work-session flags from the command detail,
-// with a placeholder and a note for an account, group or session ID the detail cannot give as a word.
-func logsAccountFlags(details event.EventDetails) (flags []string, note string) {
+// logsAccountFlags repeats the refused run's -u, -g and --work-session flags from the command detail, with a
+// placeholder and a note for a value it cannot give as a word; runnable is false for a session ID it cannot give.
+func logsAccountFlags(details event.EventDetails) (flags []string, note string, runnable bool) {
+	runnable = true
 	flags = runAsFlags(RemoteExecArgs{Username: details.Username, Groupname: details.Groupname})
 	if details.WorkSession != nil && details.WorkSession.ID != "" {
 		// ShellWord, not argvQuote, which is POSIX-only.
 		quoted, ok := utils.ShellWord(details.WorkSession.ID)
 		if !ok {
-			quoted = "WORK_SESSION"
+			quoted, runnable = "WORK_SESSION", false
 			note = "replace WORK_SESSION with the work session's ID, which the command detail names but no shell word can carry"
 		}
 		flags = append(flags, "--work-session "+quoted)
 	}
 	if details.Username != "" {
-		return flags, note
+		return flags, note, runnable
 	}
 	// Bare words, not <account>: a shell reads angle brackets as redirections.
 	placeholders := []string{"-u ACCOUNT"}
@@ -235,7 +236,7 @@ func logsAccountFlags(details event.EventDetails) (flags []string, note string) 
 	if sessionNote != "" {
 		note += "; " + sessionNote
 	}
-	return append(placeholders, flags...), note
+	return append(placeholders, flags...), note, runnable
 }
 
 // logsCommandOutcome guarantees a non-empty stderrLine ends with \n. Neither the

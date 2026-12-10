@@ -378,16 +378,18 @@ func TestApprovalRejectionCauseMessages(t *testing.T) {
 func TestLogsAccountFlags(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
-		name      string
-		details   event.EventDetails
-		wantFlags []string
-		wantNote  string
+		name            string
+		details         event.EventDetails
+		wantFlags       []string
+		wantNote        string
+		wantNotRunnable bool // a session ID no shell word carries leaves no runnable command
 	}{
 		{
-			name:      "no account and a work session id no shell word keeps",
-			details:   event.EventDetails{WorkSession: &event.CommandWorkSession{ID: "a'b"}},
-			wantFlags: []string{"-u ACCOUNT", "-g GROUP", "--work-session WORK_SESSION"},
-			wantNote:  "the command detail does not name the account the command ran as, so replace ACCOUNT with that account and GROUP with its group, or drop -g if it had none: without -u the command runs as the server's default account; replace WORK_SESSION with the work session's ID, which the command detail names but no shell word can carry",
+			name:            "no account and a work session id no shell word keeps",
+			details:         event.EventDetails{WorkSession: &event.CommandWorkSession{ID: "a'b"}},
+			wantFlags:       []string{"-u ACCOUNT", "-g GROUP", "--work-session WORK_SESSION"},
+			wantNote:        "the command detail does not name the account the command ran as, so replace ACCOUNT with that account and GROUP with its group, or drop -g if it had none: without -u the command runs as the server's default account; replace WORK_SESSION with the work session's ID, which the command detail names but no shell word can carry",
+			wantNotRunnable: true,
 		},
 		{
 			name:      "username without groupname and no work session",
@@ -405,16 +407,18 @@ func TestLogsAccountFlags(t *testing.T) {
 			wantFlags: []string{"-u root", "--work-session 'a b$(x)'"},
 		},
 		{
-			name:      "a work session id no shell word keeps",
-			details:   event.EventDetails{Username: "root", WorkSession: &event.CommandWorkSession{ID: "a'b"}},
-			wantFlags: []string{"-u root", "--work-session WORK_SESSION"},
-			wantNote:  "replace WORK_SESSION with the work session's ID, which the command detail names but no shell word can carry",
+			name:            "a work session id no shell word keeps",
+			details:         event.EventDetails{Username: "root", WorkSession: &event.CommandWorkSession{ID: "a'b"}},
+			wantFlags:       []string{"-u root", "--work-session WORK_SESSION"},
+			wantNote:        "replace WORK_SESSION with the work session's ID, which the command detail names but no shell word can carry",
+			wantNotRunnable: true,
 		},
 		{
-			name:      "a work session id with control text",
-			details:   event.EventDetails{Username: "root", WorkSession: &event.CommandWorkSession{ID: "ses-1\x1b[2K"}},
-			wantFlags: []string{"-u root", "--work-session WORK_SESSION"},
-			wantNote:  "replace WORK_SESSION with the work session's ID, which the command detail names but no shell word can carry",
+			name:            "a work session id with control text",
+			details:         event.EventDetails{Username: "root", WorkSession: &event.CommandWorkSession{ID: "ses-1\x1b[2K"}},
+			wantFlags:       []string{"-u root", "--work-session WORK_SESSION"},
+			wantNote:        "replace WORK_SESSION with the work session's ID, which the command detail names but no shell word can carry",
+			wantNotRunnable: true,
 		},
 		{
 			name:      "username and groupname and no work session",
@@ -437,9 +441,10 @@ func TestLogsAccountFlags(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			flags, note := logsAccountFlags(tc.details)
+			flags, note, runnable := logsAccountFlags(tc.details)
 			assert.Equal(t, tc.wantFlags, flags)
 			assert.Equal(t, tc.wantNote, note)
+			assert.Equal(t, !tc.wantNotRunnable, runnable)
 		})
 	}
 }
@@ -478,6 +483,41 @@ func TestExecLogsUseFileExecutionRefusal(t *testing.T) {
 			"alpacon exec -u root -g wheel --work-session ses-1 --upload --file /path/to/script.sh --file-from ./script.sh prod",
 			"alpacon exec -u root -g wheel --work-session ses-1 --file /path/to/script.sh --from-server prod",
 		}, commands)
+	})
+}
+
+// TestExecLogsUseFileExecutionRefusalDescribesTheStepsForASessionIDNoShellWordCarries pins that a session ID
+// ShellWord refuses leaves no runnable command: running one as written would send WORK_SESSION as the ID.
+func TestExecLogsUseFileExecutionRefusalDescribesTheStepsForASessionIDNoShellWordCarries(t *testing.T) {
+	extra := rejectionFields("use_file_execution")
+	extra["work_session"] = map[string]any{"id": "a'b"}
+
+	t.Run("table", func(t *testing.T) {
+		ts := newRejectedCommandServerWith("root", "wheel", extra)
+		defer ts.Close()
+
+		_, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatTable, rejectedCommandID)
+
+		assert.Equal(t, utils.ExitCodeNotApproved, exitCode, "stderr: %s", stderr)
+		assert.Contains(t, stderr, "replace WORK_SESSION with the work session's ID")
+		assert.Contains(t, stderr, ": `alpacon exec -u root -g wheel --work-session WORK_SESSION --upload --file /path/to/script.sh --file-from ./script.sh prod`\n")
+		assert.NotContains(t, stderr, "\n  alpacon exec")
+	})
+
+	t.Run("json", func(t *testing.T) {
+		ts := newRejectedCommandServerWith("root", "wheel", extra)
+		defer ts.Close()
+
+		_, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatJSON, rejectedCommandID)
+
+		assert.Equal(t, utils.ExitCodeNotApproved, exitCode)
+		var envelope cliErrorEnvelope
+		require.NoError(t, json.Unmarshal([]byte(stderr), &envelope), "stderr: %s", stderr)
+		require.Len(t, envelope.NextActions, 2)
+		for _, action := range envelope.NextActions {
+			assert.Empty(t, action.Command)
+			assert.Contains(t, action.Description, "--work-session WORK_SESSION")
+		}
 	})
 }
 
