@@ -69,6 +69,20 @@ func TestRejectedCommandReportsCauseGateAndNextStep(t *testing.T) {
 			wantExit:    utils.ExitCodeGeneralError,
 		},
 		{
+			name: "syntax no command rule can allow",
+			extra: map[string]any{
+				"rejection_cause": "command_acl_denied", "rejection_gate": "command_acl", "denial_code": "command_rejected_by_parser",
+				"result": "Command uses shell syntax that a command ACL cannot allow: an unquoted `$!`, which is empty while no job runs; write `\"$!\"`.",
+			},
+			wantMessage: "was rejected: a command rule cannot allow its shell syntax (denial_code: command_rejected_by_parser, rejection_cause: command_acl_denied, rejection_gate: command_acl). Command uses shell syntax that a command ACL cannot allow: an unquoted `$!`, which is empty while no job runs; write `\"$!\"`",
+			wantCode:    "command_rejected_by_parser",
+			wantServer: map[string]any{
+				"rejection_cause": "command_acl_denied", "rejection_gate": "command_acl", "denial_code": "command_rejected_by_parser",
+				"result": "Command uses shell syntax that a command ACL cannot allow: an unquoted `$!`, which is empty while no job runs; write `\"$!\"`.",
+			},
+			wantNext: utils.NextAction{Description: "No command rule can allow this form. Rewrite it as the reason says, or run it as a script a rule allows by name."},
+		},
+		{
 			name:        "unknown cause falls back to its gate",
 			extra:       map[string]any{"rejection_cause": "brand_new_cause", "rejection_gate": "work_session"},
 			wantMessage: "was rejected: its work session refused it (rejection_cause: brand_new_cause, rejection_gate: work_session)",
@@ -255,6 +269,13 @@ func TestDeniedCommandReportsARefusalOnEveryExecSurface(t *testing.T) {
 			wantCode:   "signature_invalid",
 			wantReason: "The command did not run.",
 			wantServer: map[string]any{"rejection_cause": "signature_invalid", "rejection_gate": nil, "result": "The command did not run."},
+		},
+		{
+			name:       "syntax no command rule can allow",
+			extra:      map[string]any{"status": "denied", "denial_code": "command_rejected_by_parser", "result": "Command uses shell syntax that a command ACL cannot allow: a here-document; run it as a script a rule allows by name."},
+			wantCode:   "command_rejected_by_parser",
+			wantReason: "(denial_code: command_rejected_by_parser). Command uses shell syntax that a command ACL cannot allow: a here-document; run it as a script a rule allows by name.",
+			wantServer: map[string]any{"denial_code": "command_rejected_by_parser", "result": "Command uses shell syntax that a command ACL cannot allow: a here-document; run it as a script a rule allows by name."},
 		},
 		{
 			name:       "denial code named like a WorkSession gate code",
