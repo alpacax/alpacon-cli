@@ -110,20 +110,20 @@ func WorkSessionExitError(err error, operation, target, authMethod, activeWS str
 // WorkSessionExitErrorThen is WorkSessionExitError with then as the last next action, the step
 // that resumes the refused work once a session is in place.
 func WorkSessionExitErrorThen(err error, operation, target, authMethod, activeWS string, then NextAction) error {
-	return workSessionExitError(err, operation, target, authMethod, activeWS, then, func(code, hint string) []NextAction {
+	return workSessionExitError(err, operation, target, authMethod, activeWS, false, then, func(code, hint string) []NextAction {
 		return workSessionGuidance(code, operation, target, activeWS, hint)
 	})
 }
 
 // WorkSessionReadExitError is the exit-3 diagnostic for a refused read of earlier work, such as
-// 'exec logs': the read sends no session, so its Next list only restores one, then retries with then.
+// 'exec logs': the read sends no session, so its Next list names what can change the answer, then retries with then.
 func WorkSessionReadExitError(err error, operation, authMethod string, then NextAction) error {
-	return workSessionExitError(err, operation, "", authMethod, "", then, func(_, hint string) []NextAction {
-		return readWorkSessionGuidance(operation, hint)
+	return workSessionExitError(err, operation, "", authMethod, "", true, then, func(_, hint string) []NextAction {
+		return readWorkSessionGuidance(hint)
 	})
 }
 
-func workSessionExitError(err error, operation, target, authMethod, activeWS string, then NextAction, guidance func(code, hint string) []NextAction) error {
+func workSessionExitError(err error, operation, target, authMethod, activeWS string, read bool, then NextAction, guidance func(code, hint string) []NextAction) error {
 	if !IsWorkSessionRefusal(err) {
 		return nil
 	}
@@ -140,10 +140,10 @@ func workSessionExitError(err error, operation, target, authMethod, activeWS str
 	return &ExitError{
 		Code: ExitCodeWorkSessionDenied,
 		msg:  "%s: %s",
-		args: []any{workSessionMessage(operation), err},
+		args: []any{workSessionText(operation, code, read).message, err},
 		print: func(w io.Writer, s *IOStreams) {
 			if s.IsJSON() {
-				envelope := buildWorkSessionErrorEnvelope(code, operation, target, authMethod, activeWS, hint)
+				envelope := buildWorkSessionErrorEnvelope(code, operation, target, authMethod, activeWS, hint, read)
 				envelope.NextActions = guidance(code, hint)
 				if HasRefusalOutcome(err) {
 					envelope.Server = serverErrorFields(err)
@@ -159,24 +159,25 @@ func workSessionExitError(err error, operation, target, authMethod, activeWS str
 				PrintJSONError(w, envelope)
 				return
 			}
-			_, _ = fmt.Fprintln(w, s.workSessionDiagnostic(code, operation, target, authMethod, activeWS, err, guidance(code, hint), then))
+			_, _ = fmt.Fprintln(w, s.workSessionDiagnostic(code, operation, target, authMethod, activeWS, read, err, guidance(code, hint), then))
 		},
 	}
 }
 
 func buildWorkSessionDiagnostic(code, operation, target, authMethod, activeWS, hint string) string {
-	return Stdio.workSessionDiagnostic(code, operation, target, authMethod, activeWS, nil, workSessionGuidance(code, operation, target, activeWS, hint), NextAction{})
+	return Stdio.workSessionDiagnostic(code, operation, target, authMethod, activeWS, false, nil, workSessionGuidance(code, operation, target, activeWS, hint), NextAction{})
 }
 
-func (s *IOStreams) workSessionDiagnostic(code, operation, target, authMethod, activeWS string, err error, next []NextAction, then NextAction) string {
-	reason := workSessionReasonMap[code]
+func (s *IOStreams) workSessionDiagnostic(code, operation, target, authMethod, activeWS string, read bool, err error, next []NextAction, then NextAction) string {
+	text := workSessionText(operation, code, read)
+	reason := text.reason
 	authDisplay := authMethod
 	if authMethod == "Browser login" {
 		authDisplay = "Browser login (interactive)"
 	}
 
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "%s: %s\n", s.Red("Error"), workSessionMessage(operation))
+	fmt.Fprintf(&sb, "%s: %s\n", s.Red("Error"), text.message)
 	fmt.Fprintln(&sb)
 	fmt.Fprintf(&sb, "  %-14s: %s\n", "auth", authDisplay)
 	fmt.Fprintf(&sb, "  %-14s: %s\n", "reason", reason)
@@ -204,12 +205,26 @@ func (s *IOStreams) workSessionDiagnostic(code, operation, target, authMethod, a
 	if !then.isZero() {
 		fmt.Fprintf(&sb, "Then:\n  %s\n", then.PlainText())
 	}
+	if read { // the session notes describe a request that carries one, which this read does not
+		return strings.TrimSuffix(sb.String(), "\n")
+	}
 	fmt.Fprintln(&sb)
 	if code == WorkSessionAgentSessionRequired {
 		fmt.Fprintln(&sb, agentSessionNote(aiagent.FromEnvironment()))
 	}
 	fmt.Fprint(&sb, workSessionTokenNote(operation))
 	return sb.String()
+}
+
+// workSessionText is the headline and reason of a refusal; a read of earlier work sends no session to fix.
+func workSessionText(operation, code string, read bool) struct{ message, reason string } {
+	if read {
+		return struct{ message, reason string }{
+			"the server refused to read this command under its WorkSession gate.",
+			"this read sends no WorkSession, so the gate answered for this credential",
+		}
+	}
+	return struct{ message, reason string }{workSessionMessage(operation), workSessionReasonMap[code]}
 }
 
 func workSessionMessage(operation string) string {
@@ -240,7 +255,7 @@ func workSessionTokenNote(operation string) string {
 	return "Note: Browser login and personal API tokens require an active, approved WorkSession. Service tokens use endpoint-specific authorization."
 }
 
-func buildWorkSessionErrorEnvelope(code, operation, target, authMethod, activeWS, hint string) workSessionErrorJSON {
+func buildWorkSessionErrorEnvelope(code, operation, target, authMethod, activeWS, hint string, read bool) workSessionErrorJSON {
 	var ws *string
 	if activeWS != "" {
 		ws = &activeWS
@@ -249,8 +264,8 @@ func buildWorkSessionErrorEnvelope(code, operation, target, authMethod, activeWS
 		OK:        false,
 		ExitCode:  ExitCodeWorkSessionDenied,
 		ErrorCode: code,
-		Message:   workSessionMessage(operation),
-		Reason:    workSessionReasonMap[code],
+		Message:   workSessionText(operation, code, read).message,
+		Reason:    workSessionText(operation, code, read).reason,
 		Context: workSessionErrorCtx{
 			AuthMethod: authMethod,
 			// Kept even when empty so the JSON shape stays stable.
@@ -283,14 +298,10 @@ func workSessionGuidance(code, operation, target, activeWS, hint string) []NextA
 	return append([]NextAction{{Description: hint}}, actions...)
 }
 
-// readWorkSessionGuidance restores an active session for a read that names none, so it never suggests
-// a session flag the read does not take, or a retry that would submit the work again.
-func readWorkSessionGuidance(operation, hint string) []NextAction {
-	actions := []NextAction{
-		{Command: "alpacon work-session ls --status active", Description: "find an active work session; this read names none on its command line, so one must be in place"},
-		{Command: fmt.Sprintf(`alpacon work-session create --scope %s --server <SERVER> --expires-in 1h --purpose "<intent>" --use`, operation), Description: "none active? create a new one (human)"},
-		{Command: fmt.Sprintf(`alpacon work-session create --scope %s --server <SERVER> --expires-in 1h --purpose "<intent>" --requester-type agent`, AgentSessionScope(operation)), Description: "none active? create a new one (AI agent)"},
-	}
+// readWorkSessionGuidance answers a refused read of earlier work. The read sends no session, so creating or
+// selecting one cannot change its answer; only another credential or the web console can.
+func readWorkSessionGuidance(hint string) []NextAction {
+	actions := []NextAction{{Description: "This read sends no work session, so creating or selecting one does not change its answer; read the command with a credential the server lets read it, or check it in the Alpacon web console."}}
 	if hint != "" {
 		return append([]NextAction{{Description: hint}}, actions...)
 	}

@@ -418,6 +418,12 @@ func RemoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 	if file == nil && isLineTooLong(err) {
 		return lineTooLongFailure(ios, stderr, err, parsed)
 	}
+	if pollFailure, ok := errors.AsType[*event.CommandPollError](err); ok { // submitted: a resubmission would run it twice
+		then := utils.ExecLogsAction(pollFailure.CommandID, "Read the submitted command again with a credential the server lets read it; it was not cancelled")
+		if failure := utils.WorkSessionReadExitError(err, utils.OperationCommand, authMethod, then); failure != nil {
+			return failure
+		}
+	}
 	if failure := utils.WorkSessionExitError(err, utils.OperationCommand, parsed.Server, authMethod, selection.ID()); failure != nil {
 		return failure
 	}
