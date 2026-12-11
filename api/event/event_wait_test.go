@@ -337,3 +337,30 @@ func TestWaitCommandKeepsTheApprovalDeadlineWhenTheFinalReadIsStillVerifying(t *
 		assert.Less(t, time.Since(start), 2*time.Second)
 	})
 }
+
+func TestWaitCommandDoesNotStartASecondRunWaitAfterTheRunDeadline(t *testing.T) {
+	t.Setenv("ALPACON_EXEC_TIMEOUT", "1s")
+	synctest.Test(t, func(t *testing.T) {
+		var reads, deliveredAt, lateHandoffs atomic.Int64
+		ts := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case reads.Add(1) == 1:
+				deliveredAt.Store(time.Now().UnixNano())
+				_, _ = w.Write([]byte(`{"status":"delivered"}`))
+			case time.Since(time.Unix(0, deliveredAt.Load())) < time.Second, lateHandoffs.Add(1) == 1:
+				_, _ = w.Write([]byte(`{"status":"error","verification_status":"approved"}`)) // rolled back, through the run deadline's read
+			default: // the delivery retried after the run deadline
+				_, _ = w.Write([]byte(`{"status":"running"}`))
+			}
+		}))
+		ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+		start := time.Now()
+
+		details, err := waitCommand(ac, testPathID(t, "cmd-1"), EventDetails{Status: "awaiting_approval"}, time.Minute, 100*time.Millisecond, nil)
+
+		require.ErrorAs(t, err, new(*ClientTimeoutError))
+		assert.Equal(t, "error", details.Status)
+		assert.Less(t, time.Since(start), 2*time.Second, "one ALPACON_EXEC_TIMEOUT bounds the run")
+	})
+}
