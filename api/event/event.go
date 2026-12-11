@@ -388,16 +388,14 @@ func PollCommandExecution(ac *client.AlpaconClient, cmdID api.PathID) (EventDeta
 	return pollCommandExecution(ac, cmdID, execTimeout(), CommandPollTick, false, pollSeams{})
 }
 
-// WaitCommand polls known, read at started, through its hold until timeout after started, then its run
-// for one ALPACON_EXEC_TIMEOUT, from started when known is already running (*ClientTimeoutError); a held read in a work session sessionEnded, if set, reports ended ends the wait at once.
-// An ended session seen on any read is kept on later reads that omit the session, in onHold and in details.
-// onHold, if set, sees each held read in order; ran says a run read came after the last of them.
+// WaitCommand follows known, read at started, through its hold until started+timeout, then its run for one ALPACON_EXEC_TIMEOUT
+// from the first delivered read (started, if known shows it). A hold read in a session sessionEnded reports ended stops it.
 func WaitCommand(ac *client.AlpaconClient, cmdID string, known EventDetails, started time.Time, timeout time.Duration, sessionEnded func(status string) bool, onHold func(EventDetails)) (details EventDetails, ran bool, err error) {
 	pathID, err := api.RequireID(cmdID, "command")
 	if err != nil {
 		return known, false, err
 	}
-	var ended *CommandWorkSession // an ended session never becomes active again
+	var ended *CommandWorkSession // kept on later reads that omit the session: an ended session never becomes active again
 	keepEnded := func(d EventDetails) EventDetails {
 		switch status := d.WorkSessionStatus(); {
 		case sessionEnded == nil:
@@ -420,8 +418,8 @@ func WaitCommand(ac *client.AlpaconClient, cmdID string, known EventDetails, sta
 		switch {
 		case IsAwaitingApprovalStatus(d.Status) || IsApprovedHandoff(d) || (holdSeen && IsHeldStatus(d)) ||
 			(delivered && IsUndispatchedStatus(d.Status)): // after a delivery, an undispatched status is a rollback
-			ran, holdSeen = false, true
-			if onHold != nil {
+			ran, holdSeen = false, true // ran: a run read came after the last hold read
+			if onHold != nil {          // each hold read, in order
 				onHold(d)
 			}
 		case hasLeftApproval(d.Status):
