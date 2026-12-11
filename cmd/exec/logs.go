@@ -104,7 +104,7 @@ whenever the server reported an exit status.`,
 			}
 			waitTimedOut, pausedEarlier, bannerShown := false, false, false
 			held := (event.IsAwaitingApprovalStatus(details.Status) || event.IsApprovedHandoff(details)) && !apiworksession.IsEndedStatus(details.WorkSessionStatus())
-			if wait && (held || event.IsRunningStatus(details.Status)) {
+			if wait && (held || (event.IsRunningStatus(details.Status) && !event.IsApprovedHandoff(details))) { // an approval cannot run it in an ended session
 				known, sawHold := details, false
 				if event.IsAwaitingApprovalStatus(details.Status) {
 					emitApprovalPending(details, alpaconClient)
@@ -173,7 +173,7 @@ whenever the server reported an exit status.`,
 
 			sessionStatus := details.WorkSessionStatus()
 			waitEndedAfterHold := held && (waitTimedOut || apiworksession.IsEndedStatus(sessionStatus))
-			if event.IsApprovedHandoff(details) || (waitEndedAfterHold && !event.IsAwaitingApprovalStatus(details.Status) && event.IsHeldStatus(details)) {
+			if event.IsApprovedHandoff(details) || (waitEndedAfterHold && !event.IsAwaitingApprovalStatus(details.Status) && (event.IsHeldStatus(details) || event.IsUndispatchedStatus(details.Status))) {
 				confirmed := event.IsApprovedHandoff(details) && !waitTimedOut && !apiworksession.IsEndedStatus(sessionStatus)
 				return approvedNotStarted(ios, jobID, pendingFromDetails(details, pausedEarlier), confirmed)
 			}
@@ -272,6 +272,12 @@ whenever the server reported an exit status.`,
 }
 
 func logsWaitMessage(details event.EventDetails) string {
+	if event.IsApprovedHandoff(details) {
+		if details.WorkSessionStatus() == apiworksession.StatusPaused {
+			return "Waiting for the approved command to start; an authorized person must also use Resume on the paused work session..."
+		}
+		return "Waiting for the approved command to start..."
+	}
 	if details.Status == "verifying" {
 		return "Waiting for the command to be verified..."
 	}
@@ -280,12 +286,6 @@ func logsWaitMessage(details event.EventDetails) string {
 	}
 	if event.IsRunningStatus(details.Status) {
 		return "Waiting for the command to finish..."
-	}
-	if event.IsApprovedHandoff(details) {
-		if details.WorkSessionStatus() == apiworksession.StatusPaused {
-			return "Waiting for the approved command to start; an authorized person must also use Resume on the paused work session..."
-		}
-		return "Waiting for the approved command to start..."
 	}
 	action := "approval"
 	if details.ApprovalLane == event.ApprovalLaneAssignee {

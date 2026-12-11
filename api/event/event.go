@@ -414,16 +414,18 @@ func WaitCommand(ac *client.AlpaconClient, cmdID string, known EventDetails, sta
 		holdEnded = func(d EventDetails) bool { return sessionEnded(keepEnded(d).WorkSessionStatus()) }
 	}
 	holdSeen := IsHeldStatus(known) || hasLeftApproval(known.Status) // after a run, error is a rolled-back delivery
+	delivered := hasLeftApproval(known.Status)
 	details, err = waitCommandObserved(ac, pathID, known, started, timeout, CommandPollTick, holdEnded, func(d EventDetails) {
 		d = keepEnded(d) // runs before holdEnded on the same read
 		switch {
-		case IsAwaitingApprovalStatus(d.Status) || IsApprovedHandoff(d) || (holdSeen && IsHeldStatus(d)):
+		case IsAwaitingApprovalStatus(d.Status) || IsApprovedHandoff(d) || (holdSeen && IsHeldStatus(d)) ||
+			(delivered && IsUndispatchedStatus(d.Status)): // after a delivery, an undispatched status is a rollback
 			ran, holdSeen = false, true
 			if onHold != nil {
 				onHold(d)
 			}
 		case hasLeftApproval(d.Status):
-			ran, holdSeen = true, true
+			ran, holdSeen, delivered = true, true, true
 		}
 	})
 	return keepEnded(details), ran, err
@@ -496,10 +498,11 @@ func IsUndispatchedStatus(status string) bool {
 	return status == "verifying" || status == "queued" || status == "scheduled"
 }
 
-// IsApprovedHandoff reports the transient error status that the server marks as approved, so a
-// first read can tell it from a failure; an older server sends no verification_status.
+// IsApprovedHandoff reports an approved command not yet delivered: the transient error status or an undispatched one.
+// An older server sends no verification_status, so its error status cannot be told from a failure.
 func IsApprovedHandoff(details EventDetails) bool {
-	return details.VerificationStatus == "approved" && IsHeldStatus(details) && !IsAwaitingApprovalStatus(details.Status)
+	return details.VerificationStatus == "approved" && !IsAwaitingApprovalStatus(details.Status) &&
+		(IsHeldStatus(details) || IsUndispatchedStatus(details.Status))
 }
 
 // pollCommandExecution polls until the command leaves the running state. With waitApproval
@@ -638,9 +641,11 @@ func pollCommandExecution(ac *client.AlpaconClient, pathID api.PathID, timeout, 
 		unconfirmedError := holdUnseen && response.Status == "error" && !IsApprovedHandoff(response) &&
 			(!seams.followHandoff || !seenRunning) // after a run, the error status can only be a rolled-back delivery
 		// The error status names a command neither delivered nor scheduled, so after a run it is a rolled-back delivery.
-		retryingDelivery := seams.followHandoff && seenRunning && IsHeldStatus(response) && !IsAwaitingApprovalStatus(response.Status)
+		approvalHold := IsHeldStatus(response) || IsApprovedHandoff(response) ||
+			(seams.followHandoff && seenRunning && IsUndispatchedStatus(response.Status)) // a delivery rolled back to the queue
+		retryingDelivery := seams.followHandoff && seenRunning && approvalHold && !IsAwaitingApprovalStatus(response.Status)
 		if (!isPollWaitStatus(response, waitApproval) && !retryingDelivery) || unconfirmedError ||
-			((waitApproval || retryingDelivery) && IsHeldStatus(response) && seams.holdEnded != nil && seams.holdEnded(response)) {
+			((waitApproval || retryingDelivery) && approvalHold && seams.holdEnded != nil && seams.holdEnded(response)) {
 			return response, nil
 		}
 		if finalRead {
