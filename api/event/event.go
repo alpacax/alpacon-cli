@@ -90,7 +90,7 @@ type pollSeams struct {
 	fixedRunDeadline bool          // the first running read sets the execution deadline; later ones keep it
 	// holdEnded, when set, ends an approval wait on a held read the command can no longer leave.
 	holdEnded          func(EventDetails) bool
-	strictDeadlineRead bool               // a refused or statusless approval deadline read fails the wait, and a verifying one keeps the deadline
+	strictDeadlineRead bool               // a failed or statusless approval deadline read fails the wait, and a verifying one keeps the deadline
 	onRead             func(EventDetails) // sees every status read
 	holdUnseen         bool               // until a hold is read, a phaseless error may be the command's own failure
 	followHandoff      bool               // a run read back at the approved handoff (a delivery rolled back) keeps the run deadline
@@ -904,8 +904,8 @@ func refreshApprovalPoll(ac *client.AlpaconClient, cmdID api.PathID, details Eve
 	if utils.IsWorkSessionRefusal(readErr) {
 		return details, readErr // the gate's answer, which the earlier reads would have returned as well
 	}
-	if seams.strictDeadlineRead && readErr != nil && !utils.IsTransientRequestError(readErr) {
-		return details, readErr
+	if seams.strictDeadlineRead && readErr != nil {
+		return details, readErr // an unanswered read says nothing about whether the command is still held
 	}
 	if seams.strictDeadlineRead && readErr == nil && refreshed.Status == "" {
 		return details, ErrNoCommandStatus

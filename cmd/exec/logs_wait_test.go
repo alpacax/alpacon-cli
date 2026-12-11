@@ -772,3 +772,13 @@ func TestExecLogsWaitShowsTheApprovalBannerOnceWhenTheWaitStarts(t *testing.T) {
 		})
 	}
 }
+
+func TestExecLogsWaitNamesTheJobWhenTheDeadlineReadFailsTransiently(t *testing.T) {
+	ts, _ := newJobServer(t, ok(heldJob), jobRead{code: http.StatusServiceUnavailable, body: `{"detail":"unavailable"}`})
+
+	_, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatTable, "--wait", "--timeout", "100ms", logsWaitJobID)
+
+	assert.Equal(t, utils.ExitCodeGeneralError, exitCode, "stderr: %s", stderr)
+	assert.Contains(t, stderr, "command "+logsWaitJobID+" was submitted and not cancelled")
+	assert.Contains(t, stderr, "alpacon exec logs "+logsWaitJobID)
+}
