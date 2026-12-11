@@ -3,12 +3,13 @@ package tunnel
 import (
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 
 	"github.com/alpacax/alpacon-cli/client"
 	"github.com/alpacax/alpacon-cli/config"
+	"github.com/alpacax/alpacon-cli/pkg/testutil"
 	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -32,7 +33,7 @@ func closedPortURL(t *testing.T) string {
 func TestExecuteTunnel_MFAWaitDoesNotCreateAnotherSessionAfterAFailedDial(t *testing.T) {
 	wsURL := closedPortURL(t)
 	var creates atomic.Int32
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.URL.Path == "/api/servers/servers/":
@@ -51,17 +52,20 @@ func TestExecuteTunnel_MFAWaitDoesNotCreateAnotherSessionAfterAFailedDial(t *tes
 			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusInternalServerError)
 		}
-	}))
-	t.Cleanup(ts.Close)
+	})
 
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("ALPACON_NO_BROWSER", "1")
-	require.NoError(t, config.CreateConfig(ts.URL, "my-workspace", "api-token", "", "", "", "", 0, false))
+	require.NoError(t, config.CreateConfig(testutil.PipeServerURL, "my-workspace", "api-token", "", "", "", "", 0, false))
 
 	ac, err := client.NewAlpaconAPIClient()
 	require.NoError(t, err)
 
-	err = executeTunnel(utils.Stdio, ac, tunnelFlagValues{localPort: "0", remotePort: "5432"}, "my-server")
+	// The dial to the closed port is refused at once, so no real socket wait sits in the bubble.
+	synctest.Test(t, func(t *testing.T) {
+		ac.HTTPClient = testutil.NewPipeServer(t, handler).Client()
+		err = executeTunnel(utils.Stdio, ac, tunnelFlagValues{localPort: "0", remotePort: "5432"}, "my-server")
+	})
 
 	require.ErrorContains(t, err, "failed to connect to proxy server")
 	assert.Equal(t, int32(1), creates.Load()-1, "one accepted tunnel session")
