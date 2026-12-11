@@ -2,6 +2,7 @@ package event
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/alpacax/alpacon-cli/api/types"
 	"github.com/alpacax/alpacon-cli/utils"
@@ -77,6 +78,16 @@ var causeTexts = map[string]rejectionText{
 	RejectionCauseSignatureInvalid:    {"the agent could not verify the file's signature", utils.NextAction{Description: "The file's signature has to verify; the agent refuses one that does not."}},
 }
 
+// denialCodeRejectedByParser marks a line whose shell syntax no command rule can
+// allow; result names the form and what to write instead.
+const denialCodeRejectedByParser = "command_rejected_by_parser"
+
+// denialTexts answers a denial_code that says more than the cause it comes with.
+// It is read ahead of the cause, on a rejected or a denied command alike.
+var denialTexts = map[string]rejectionText{
+	denialCodeRejectedByParser: {"a command rule cannot allow its shell syntax", utils.NextAction{Description: "No command rule can allow this form. Rewrite it as the reason says, or run it as a script a rule allows by name."}},
+}
+
 // gateTexts answers a cause this CLI does not know yet from the gate that
 // refused the command.
 var gateTexts = map[string]rejectionText{
@@ -146,7 +157,8 @@ func (d EventDetails) Rejection() *CommandRejectedError {
 		Reported:          d.Reported(),
 		WorkSessionPaused: d.WorkSessionPaused,
 	}
-	if denied {
+	// A denied result can hold the only recorded reason; a coded one says what to write instead.
+	if _, coded := denialTexts[d.DenialCode.Value]; denied || coded {
 		e.Result = d.Result
 	}
 	if d.RejectionNote != nil {
@@ -204,7 +216,16 @@ func (e *CommandRejectedError) WantsFileExecution() bool {
 // SubmittedCommandDenied keeps a denied command out of the WorkSession gate diagnostic.
 func (e *CommandRejectedError) SubmittedCommandDenied() bool { return e.Denied }
 
+// denialText returns the text for a denial_code this CLI has words for.
+func (e *CommandRejectedError) denialText() (rejectionText, bool) {
+	t, ok := denialTexts[e.DenialCode.Value]
+	return t, ok
+}
+
 func (e *CommandRejectedError) text() rejectionText {
+	if t, ok := e.denialText(); ok {
+		return t
+	}
 	if e.Cause == "" {
 		return notRecordedText
 	}
@@ -218,14 +239,31 @@ func (e *CommandRejectedError) text() rejectionText {
 }
 
 func (e *CommandRejectedError) detailError(subject string) string {
-	if e.Cause == "" {
+	_, coded := e.denialText()
+	if e.Cause == "" && !coded {
 		return subject + " was rejected; " + notRecordedText.what
 	}
-	detail := "rejection_cause: " + utils.SanitizeTerminalText(e.Cause)
-	if e.Gate != "" {
-		detail += ", rejection_gate: " + utils.SanitizeTerminalText(e.Gate)
+	var detail []string
+	if coded {
+		detail = append(detail, "denial_code: "+utils.SanitizeTerminalText(e.DenialCode.Value))
 	}
-	return fmt.Sprintf("%s was rejected: %s (%s)", subject, e.text().what, detail)
+	if e.Cause != "" {
+		detail = append(detail, "rejection_cause: "+utils.SanitizeTerminalText(e.Cause))
+	}
+	if e.Gate != "" {
+		detail = append(detail, "rejection_gate: "+utils.SanitizeTerminalText(e.Gate))
+	}
+	message := fmt.Sprintf("%s was rejected: %s (%s)", subject, e.text().what, strings.Join(detail, ", "))
+	if reason := e.codedReason(); coded && reason != "" {
+		message += ". " + reason
+	}
+	return message
+}
+
+// codedReason is the server's result as the last sentence of a message the
+// caller ends with its own period.
+func (e *CommandRejectedError) codedReason() string {
+	return strings.TrimRight(utils.SanitizeTerminalOneLine(e.Result), ".")
 }
 
 func (e *CommandRejectedError) denialError() string {
@@ -236,13 +274,18 @@ func (e *CommandRejectedError) denialError() string {
 	} else if e.Cause != "" {
 		detail = "rejection_cause: " + utils.SanitizeTerminalText(e.Cause)
 	}
+	_, coded := e.denialText()
 	reason := utils.SanitizeTerminalOneLine(e.Result)
+	if coded {
+		// This message takes a next step, whose caller adds the closing period.
+		reason = e.codedReason()
+	}
 	if reason == "" {
 		if e.DenialCode.Value == "account_not_resolved" {
 			reason = "The execution account could not be resolved."
 		}
 	}
-	if reason == "" && e.Cause != "" {
+	if reason == "" && (e.Cause != "" || coded) {
 		reason = e.text().what
 	}
 	message := subject + " was denied; the command did not run"
@@ -255,9 +298,13 @@ func (e *CommandRejectedError) denialError() string {
 	return message
 }
 
-// NextActions returns guidance for legacy rejections. Denied commands and
-// special approval outcomes carry no generic action.
+// NextActions returns guidance for a denial code this CLI has words for, then for
+// legacy rejections. Other denied commands and special approval outcomes carry no
+// generic action.
 func (e *CommandRejectedError) NextActions() []utils.NextAction {
+	if t, ok := e.denialText(); ok {
+		return []utils.NextAction{t.next}
+	}
 	if e.Denied || e.Cause == RejectionCauseUseFileExecution || (e.Cause == "" && (e.SudoGrant || e.Expired)) {
 		return nil
 	}
