@@ -107,7 +107,11 @@ func (s *fileUploadServer) record(step string) {
 }
 
 func newFileUploadServer(s *fileUploadServer, status string) *httptest.Server {
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return httptest.NewServer(fileUploadHandler(s, status))
+}
+
+func fileUploadHandler(s *fileUploadServer, status string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/servers/servers/":
@@ -153,7 +157,7 @@ func newFileUploadServer(s *fileUploadServer, status string) *httptest.Server {
 		default:
 			http.NotFound(w, r)
 		}
-	}))
+	})
 }
 
 // TestExecFileUploadWritesThenSubmitsTheSameBytes drives the one-step form end
@@ -211,11 +215,10 @@ func TestExecFileUploadRetriesTheCreateAfterMFA(t *testing.T) {
 	require.NoError(t, os.WriteFile(script, []byte(content), 0o600))
 
 	s := fileUploadServer{createRefusals: 1}
-	ts := newFileUploadServer(&s, `{"success":true}`)
-	defer ts.Close()
 
 	t.Setenv("ALPACON_NO_BROWSER", "1")
-	_, stderr, exitCode := runExecHelper(t, ts.URL, "--detach", "--upload", "--file", "/opt/deploy.sh", "--file-from", script, "prod")
+	_, stderr, exitCode := runExecInBubble(t, fileUploadHandler(&s, `{"success":true}`),
+		"--detach", "--upload", "--file", "/opt/deploy.sh", "--file-from", script, "prod")
 	assert.Equal(t, 0, exitCode, "stderr: %s", stderr)
 
 	s.mu.Lock()

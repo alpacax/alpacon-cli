@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/alpacax/alpacon-cli/api/event"
@@ -68,12 +69,35 @@ func TestExecCommandWorkSessionGateExits3WithJSONDiagnostic(t *testing.T) {
 	assert.Equal(t, []string{"prod"}, envelope.Context.TargetServers)
 }
 
-// runInProcess runs the exec command tree against workspaceURL as cmd.Execute would and returns
-// what it wrote and the exit code it leaves with: args go to the exec command, or to the
-// subcommand sub names, and a failure is printed to stderr with utils.FprintExitError. It sets
-// HOME, the output format and the result poll tick and swaps stdout and stderr, so its callers
-// stay serial. An empty outputFormat leaves the one the command line chooses.
+// runInProcess runs runInProcessAround against workspaceURL on the real clock.
 func runInProcess(t *testing.T, workspaceURL, sub, outputFormat string, args []string) (stdout, stderr string, exitCode int) {
+	t.Helper()
+	return runInProcessAround(t, workspaceURL, testClientFactory(workspaceURL), func(run func()) { run() }, sub, outputFormat, args)
+}
+
+func runExecInBubble(t *testing.T, h http.Handler, args ...string) (stdout, stderr string, exitCode int) {
+	t.Helper()
+	var ps *testutil.PipeServer
+	newClient := func() (*client.AlpaconClient, error) {
+		ac, err := testClientFactory(ps.URL)()
+		if err != nil {
+			return nil, err
+		}
+		ac.HTTPClient = ps.Client()
+		return ac, nil
+	}
+	around := func(run func()) {
+		synctest.Test(t, func(t *testing.T) {
+			ps = testutil.NewPipeServer(t, h)
+			run()
+		})
+	}
+	return runInProcessAround(t, testutil.PipeServerURL, newClient, around, "", "", args)
+}
+
+// runInProcessAround runs the exec command tree inside around as cmd.Execute would, returning its output and exit code.
+// It sets HOME, the output format and the poll tick and swaps stdio, so callers stay serial; an empty outputFormat keeps the flag's.
+func runInProcessAround(t *testing.T, workspaceURL string, newClient clientFactory, around func(run func()), sub, outputFormat string, args []string) (stdout, stderr string, exitCode int) {
 	t.Helper()
 	home := t.TempDir()
 	writeExecCommandTestConfig(t, home, workspaceURL)
@@ -87,9 +111,9 @@ func runInProcess(t *testing.T, workspaceURL, sub, outputFormat string, args []s
 	}
 	event.CommandPollTick = 10 * time.Millisecond
 
-	root := NewExecCmd(testClientFactory(workspaceURL), utils.Stdio)
+	root := NewExecCmd(newClient, utils.Stdio)
 	var err error
-	stdout, stderr = testutil.CaptureOutput(t, func() {
+	run := func() {
 		if sub == "" {
 			err = root.RunE(root, args) // as exec runs: Cobra's subcommand lookup is cmd.Execute's to skip
 		} else {
@@ -99,7 +123,8 @@ func runInProcess(t *testing.T, workspaceURL, sub, outputFormat string, args []s
 		if exitErr, ok := errors.AsType[*utils.ExitError](err); ok {
 			utils.FprintExitError(os.Stderr, exitErr)
 		}
-	})
+	}
+	stdout, stderr = testutil.CaptureOutput(t, func() { around(run) })
 	if err == nil {
 		return stdout, stderr, 0
 	}

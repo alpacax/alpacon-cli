@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -43,13 +44,27 @@ func runKubeCommand(t *testing.T, outputFormat string, args ...string) (stdout, 
 
 func runKubeCommandWith(t *testing.T, newClient clientFactory, outputFormat string, args ...string) (stdout, stderr string, exitCode int) {
 	t.Helper()
+	return runKubeCommandAround(t, func(run func()) { run() }, newClient, outputFormat, args...)
+}
+
+func runKubeCommandInBubble(t *testing.T, newClient clientFactory, outputFormat string, args ...string) (stdout, stderr string, exitCode int) {
+	t.Helper()
+	// signal.Notify starts a process-wide goroutine on first use; start it outside the bubble.
+	warmUp := make(chan os.Signal, 1)
+	signal.Notify(warmUp, os.Interrupt)
+	signal.Stop(warmUp)
+	return runKubeCommandAround(t, func(run func()) { synctest.Test(t, func(*testing.T) { run() }) }, newClient, outputFormat, args...)
+}
+
+func runKubeCommandAround(t *testing.T, around func(run func()), newClient clientFactory, outputFormat string, args ...string) (stdout, stderr string, exitCode int) {
+	t.Helper()
 	withOutputFormat(t, outputFormat)
 	cmd := NewKubeCmd(newClient, utils.Stdio)
 	cmd.SilenceErrors, cmd.SilenceUsage = true, true // as the root is
 	utils.MarkHookErrors(cmd)
 	cmd.SetArgs(args)
 	var err error
-	stdout, stderr = testutil.CaptureOutput(t, func() { err = cmd.Execute() })
+	stdout, stderr = testutil.CaptureOutput(t, func() { around(func() { err = cmd.Execute() }) })
 	var failure strings.Builder
 	exitCode = reportExit(&failure, err)
 	return stdout, stderr + failure.String(), exitCode

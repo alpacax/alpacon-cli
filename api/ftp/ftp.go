@@ -1185,10 +1185,12 @@ func fetchRefusal(ac *client.AlpaconClient, resp *http.Response, body []byte, at
 // outcome instead of starting another wait. Transfers of another client or
 // server have their own gate.
 type mfaGate struct {
-	mu      sync.Mutex
+	lock    chan struct{} // not a sync.Mutex: synctest never counts a mutex wait as durably blocked
 	endedAt time.Time
 	endErr  error
 }
+
+func newMFAGate() *mfaGate { return &mfaGate{lock: make(chan struct{}, 1)} }
 
 type mfaGateKey struct {
 	ac       *client.AlpaconClient
@@ -1198,15 +1200,15 @@ type mfaGateKey struct {
 var mfaGates sync.Map // mfaGateKey -> *mfaGate
 
 func gateFor(ac *client.AlpaconClient, serverID string) *mfaGate {
-	gate, _ := mfaGates.LoadOrStore(mfaGateKey{ac: ac, serverID: serverID}, &mfaGate{})
+	gate, _ := mfaGates.LoadOrStore(mfaGateKey{ac: ac, serverID: serverID}, newMFAGate())
 	return gate.(*mfaGate)
 }
 
 // await runs wait unless one ended after refusedAt, in which case it returns
 // that wait's outcome. waited reports whether this call ran the wait.
 func (g *mfaGate) await(refusedAt time.Time, wait func() error) (waited bool, err error) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
+	g.lock <- struct{}{}
+	defer func() { <-g.lock }()
 	if g.endedAt.After(refusedAt) {
 		return false, g.endErr
 	}

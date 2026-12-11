@@ -81,9 +81,12 @@ func runGatePolls(t *testing.T, ac *client.AlpaconClient) []error {
 func TestPollTransfer_SiblingsShareAFailedMFAWait(t *testing.T) {
 	t.Setenv("ALPACON_NO_BROWSER", "1")
 	t.Setenv("HOME", t.TempDir())
-	stub := newGateStub(func() (int, string) { return http.StatusNotFound, `{"detail": "gone"}` })
-
-	errs := runGatePolls(t, stub.client())
+	var stub *gateStub
+	var errs []error
+	synctest.Test(t, func(t *testing.T) {
+		stub = newGateStub(func() (int, string) { return http.StatusNotFound, `{"detail": "gone"}` })
+		errs = runGatePolls(t, stub.client())
+	})
 
 	assert.Equal(t, int32(1), stub.links.Load(), "one MFA link for all polls")
 	for i, err := range errs {
@@ -107,7 +110,9 @@ func TestTransferStepThrottleKeepsItsStatusAfterASiblingMFAWait(t *testing.T) {
 	// replace this transfer's 429 if the throttle entered the shared gate.
 	ended := time.Now()
 	key := mfaGateKey{ac: ac, serverID: "srv-id"}
-	mfaGates.Store(key, &mfaGate{endedAt: ended, endErr: errors.New("MFA wait expired")})
+	gate := newMFAGate()
+	gate.endedAt, gate.endErr = ended, errors.New("MFA wait expired")
+	mfaGates.Store(key, gate)
 	t.Cleanup(func() { mfaGates.Delete(key) })
 	err := transferStepProbed(ac, key.serverID, ended.Add(-time.Second), func() error {
 		_, err := ac.SendGetRequest(statusPath)
@@ -123,9 +128,12 @@ func TestTransferStepThrottleKeepsItsStatusAfterASiblingMFAWait(t *testing.T) {
 func TestPollTransfer_SiblingsShareASuccessfulMFAWait(t *testing.T) {
 	t.Setenv("ALPACON_NO_BROWSER", "1")
 	t.Setenv("HOME", t.TempDir())
-	stub := newGateStub(func() (int, string) { return http.StatusOK, `{"success": true, "message": "done"}` })
-
-	errs := runGatePolls(t, stub.client())
+	var stub *gateStub
+	var errs []error
+	synctest.Test(t, func(t *testing.T) {
+		stub = newGateStub(func() (int, string) { return http.StatusOK, `{"success": true, "message": "done"}` })
+		errs = runGatePolls(t, stub.client())
+	})
 
 	assert.Equal(t, int32(1), stub.links.Load(), "one MFA link for all polls")
 	for i, err := range errs {
@@ -197,7 +205,12 @@ func runBulkUpload(t *testing.T, stub *bulkGateStub) error {
 	for i := range bulkFiles {
 		files = append(files, writeTempFile(t, fmt.Sprintf("f%d.txt", i)))
 	}
-	return UploadFile(stub.client(), files, "my-server:/home/alice/", "", "", false, "")
+	var err error
+	synctest.Test(t, func(*testing.T) {
+		stub.release = make(chan struct{}) // made in the bubble, or synctest never sees a wait on it as blocked
+		err = UploadFile(stub.client(), files, "my-server:/home/alice/", "", "", false, "")
+	})
+	return err
 }
 
 // A bulk command's polls queue behind the first batch, so they start after a
@@ -209,7 +222,7 @@ func TestBulkUpload_QueuedPollsShareAFailedMFAWait(t *testing.T) {
 	// The wait's probe is the first read after the link: it fails, ending the
 	// wait. The server keeps refusing every later read for MFA.
 	var afterLink atomic.Int32
-	stub := &bulkGateStub{release: make(chan struct{}), afterMFA: func() (int, string) {
+	stub := &bulkGateStub{afterMFA: func() (int, string) {
 		if afterLink.Add(1) == 1 {
 			return http.StatusNotFound, `{"detail": "gone"}`
 		}
@@ -226,7 +239,7 @@ func TestBulkUpload_QueuedPollsShareAFailedMFAWait(t *testing.T) {
 func TestBulkUpload_QueuedPollsShareASuccessfulMFAWait(t *testing.T) {
 	t.Setenv("ALPACON_NO_BROWSER", "1")
 	t.Setenv("HOME", t.TempDir())
-	stub := &bulkGateStub{release: make(chan struct{}), afterMFA: func() (int, string) { return http.StatusOK, `{"success": true, "message": "done"}` }}
+	stub := &bulkGateStub{afterMFA: func() (int, string) { return http.StatusOK, `{"success": true, "message": "done"}` }}
 
 	require.NoError(t, runBulkUpload(t, stub))
 	assert.Equal(t, int32(1), stub.links.Load(), "one MFA link for the whole command")
@@ -270,7 +283,7 @@ func TestPollTransfer_ProbeRidesThroughATransientError(t *testing.T) {
 func TestBulkUpload_MFALapsingAgainPromptsAgain(t *testing.T) {
 	t.Setenv("ALPACON_NO_BROWSER", "1")
 	t.Setenv("HOME", t.TempDir())
-	stub := &bulkGateStub{release: make(chan struct{})}
+	stub := &bulkGateStub{}
 	stub.statusOverride = func(path string) (int, string, bool) {
 		// The first batch (t-0..t-7) is served once MFA completes; the queued
 		// ones meet MFA that has lapsed again until a second link was issued.
