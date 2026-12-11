@@ -4161,3 +4161,37 @@ func TestErrorFromDetails_StatusOnlyKeepsTheReportedExitCode(t *testing.T) {
 	require.ErrorAs(t, err, &statusErr)
 	assert.Equal(t, &CommandStatusError{Status: "cancelled", Output: "partial", ReportedExitCode: new(23)}, statusErr)
 }
+
+func TestWritePolledResult_PrintsTheMaskedResultOverRawChunks(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name, result, want string
+		wantChunkReads     int32
+	}{
+		{name: "result and chunks print the result", result: "token=****\n", want: "token=****\n"},
+		{name: "no result prints the chunks", want: "token=s3cret\n", wantChunkReads: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var chunkReads atomic.Int32
+			ts := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/events/commands/cmd-1/chunks/" {
+					http.NotFound(w, r)
+					return
+				}
+				chunkReads.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(api.ListResponse[Chunk]{Count: 1, Results: []Chunk{{Seq: 0, Content: "token=s3cret\n"}}})
+			}))
+			ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+			var out bytes.Buffer
+
+			err := writePolledResult(ac, testPathID(t, "cmd-1"), &out, EventDetails{Status: "completed", Success: new(true), Result: tt.result})
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, out.String())
+			assert.Equal(t, tt.wantChunkReads, chunkReads.Load())
+		})
+	}
+}

@@ -64,32 +64,25 @@ func getCommandOutputByPathID(ac *client.AlpaconClient, pathID api.PathID) (stri
 	return b.String(), nil
 }
 
-// ResolveCommandOutput reconstructs a finished command's output from its chunks,
-// falling back to the result field the command detail carries.
+// ResolveCommandOutput returns a finished command's output: the server-masked result, or the raw chunks when it is empty.
 func ResolveCommandOutput(ac *client.AlpaconClient, cmdID, result string) (string, error) {
-	chunked, err := GetCommandOutput(ac, cmdID)
-	return pickCommandOutput(result, chunked, err)
+	return pickCommandOutput(result, func() (string, error) { return GetCommandOutput(ac, cmdID) })
 }
 
 func resolveCommandOutputByPathID(ac *client.AlpaconClient, pathID api.PathID, result string) (string, error) {
-	chunked, err := getCommandOutputByPathID(ac, pathID)
-	return pickCommandOutput(result, chunked, err)
+	return pickCommandOutput(result, func() (string, error) { return getCommandOutputByPathID(ac, pathID) })
 }
 
-// pickCommandOutput prefers the chunked output. A chunk fetch failure is fatal only when
-// result is empty and the status is not 404: a server predating the chunk endpoint answers
-// the legacy field alone, while an empty result leaves nothing to print, and reporting success
-// would describe a command that produced no output. A 404 says the server has no chunk store,
-// so its empty result is the whole output.
-func pickCommandOutput(result, chunked string, chunkErr error) (string, error) {
-	if chunkErr != nil {
-		if result != "" || utils.HTTPStatusCode(chunkErr) == http.StatusNotFound {
-			return result, nil
+func pickCommandOutput(result string, fetchChunks func() (string, error)) (string, error) {
+	if result != "" {
+		return result, nil
+	}
+	chunked, err := fetchChunks()
+	if err != nil {
+		if utils.HTTPStatusCode(err) == http.StatusNotFound { // the server keeps no chunks
+			return "", nil
 		}
-		return "", chunkErr
+		return "", err
 	}
-	if chunked != "" {
-		return chunked, nil
-	}
-	return result, nil
+	return chunked, nil
 }
