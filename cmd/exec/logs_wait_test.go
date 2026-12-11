@@ -741,6 +741,7 @@ func TestExecLogsWaitReportsAnEndedSessionWithoutTheApprovalLookup(t *testing.T)
 
 	assert.Equal(t, utils.ExitCodePendingApproval, exitCode, "stderr: %s", stderr)
 	assert.Less(t, time.Since(start), 2*time.Second, "an ended session is reported at once")
+	assert.NotContains(t, stderr, approverBannerTitle, "an approval cannot let a command run in an ended session")
 }
 
 func TestExecLogsWaitReportsADeliveryRolledBackInAnEndedSessionAsHeld(t *testing.T) {
@@ -781,4 +782,46 @@ func TestExecLogsWaitNamesTheJobWhenTheDeadlineReadFailsTransiently(t *testing.T
 	assert.Equal(t, utils.ExitCodeGeneralError, exitCode, "stderr: %s", stderr)
 	assert.Contains(t, stderr, "command "+logsWaitJobID+" was submitted and not cancelled")
 	assert.Contains(t, stderr, "alpacon exec logs "+logsWaitJobID)
+}
+
+func TestExecLogsWaitReportsARollbackAsHeldWhenAnEarlierReadNamedTheEndedSession(t *testing.T) {
+	deliveredEnded := ok(`{"id":"` + logsWaitJobID + `","status":"delivered","work_session":{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","status":"expired"}}`)
+	for _, tc := range []struct {
+		name  string
+		reads []jobRead
+	}{
+		{name: "first_read", reads: []jobRead{deliveredEnded, ok(handoffJob)}},
+		{name: "read_while_waiting", reads: []jobRead{ok(heldJob), deliveredEnded, ok(handoffJob)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("ALPACON_EXEC_TIMEOUT", "3s")
+			ts, reads := newJobServer(t, tc.reads...)
+
+			_, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatTable, "--wait", logsWaitJobID)
+
+			assert.Equal(t, utils.ExitCodePendingApproval, exitCode, "stderr: %s", stderr)
+			assert.Equal(t, int64(len(tc.reads)), reads.Load(), "the rollback in the ended session ends the wait on the read that shows it")
+			assert.Contains(t, stderr, "alpacon exec logs "+logsWaitJobID)
+		})
+	}
+}
+
+func TestExecLogsWaitCountsTheFirstReadAgainstTheRunDeadline(t *testing.T) {
+	t.Setenv("ALPACON_EXEC_TIMEOUT", "800ms")
+	var reads atomic.Int64
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if reads.Add(1) == 1 {
+			time.Sleep(600 * time.Millisecond)
+		}
+		_, _ = w.Write([]byte(runningJob))
+	}))
+	t.Cleanup(ts.Close)
+	start := time.Now()
+
+	_, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatTable, "--wait", logsWaitJobID)
+
+	assert.Equal(t, utils.ExitCodeGeneralError, exitCode, "stderr: %s", stderr)
+	assert.Contains(t, stderr, "client_timeout")
+	assert.Less(t, time.Since(start), 1200*time.Millisecond, "the run wait gets what the first read left of ALPACON_EXEC_TIMEOUT")
 }

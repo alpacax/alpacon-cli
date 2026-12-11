@@ -111,13 +111,11 @@ whenever the server reported an exit status.`,
 					bannerShown = true
 				}
 				ios.Progress("%s", logsWaitMessage(details))
-				remaining := timeout - time.Since(readStarted) // the first read spent part of --timeout
-				waited, ran, werr := event.WaitCommand(alpaconClient, jobID, details, remaining, func(d event.EventDetails) bool {
-					return apiworksession.IsEndedStatus(d.WorkSessionStatus())
-				}, func(d event.EventDetails) { // each hold read carries forward what the reads before it knew
-					pausedEarlier = keepKnownSessionFields(&d, known, pausedEarlier)
-					known, sawHold = d, true
-				})
+				waited, ran, werr := event.WaitCommand(alpaconClient, jobID, details, readStarted, timeout, // the first read counts against both deadlines
+					apiworksession.IsEndedStatus, func(d event.EventDetails) {
+						pausedEarlier = keepKnownSessionFields(&d, known, pausedEarlier) // each hold read carries forward what the reads before it knew
+						known, sawHold = d, true
+					})
 				details, held = waited, (held || sawHold) && !ran // a run read after the last hold ends it
 				pausedEarlier = keepKnownSessionFields(&details, known, pausedEarlier)
 				_, waitTimedOut = errors.AsType[*event.ClientTimeoutError](werr)
@@ -170,7 +168,7 @@ whenever the server reported an exit status.`,
 			// Exit 0 would read as a command that finished with nothing to show.
 			if event.IsAwaitingApprovalStatus(details.Status) {
 				assignee := details.ApprovalLane == event.ApprovalLaneAssignee
-				if !bannerShown {
+				if !bannerShown && !apiworksession.IsEndedStatus(sessionStatus) { // approval cannot run it in an ended session
 					emitApprovalPending(details, alpaconClient)
 				}
 				var requestID string

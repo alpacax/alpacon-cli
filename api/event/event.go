@@ -1,6 +1,7 @@
 package event
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -387,16 +388,34 @@ func PollCommandExecution(ac *client.AlpaconClient, cmdID api.PathID) (EventDeta
 	return pollCommandExecution(ac, cmdID, execTimeout(), CommandPollTick, false, pollSeams{})
 }
 
-// WaitCommand polls known through its hold, up to timeout, then its run, up to one ALPACON_EXEC_TIMEOUT
-// (*ClientTimeoutError); a held read for which holdEnded, if set, reports true ends the wait at once.
+// WaitCommand polls known, read at started, through its hold until timeout after started, then its run
+// for one ALPACON_EXEC_TIMEOUT, from started when known is already running (*ClientTimeoutError); a held read in a work session sessionEnded, if set, reports ended ends the wait at once.
+// An ended session seen on any read is kept on later reads that omit the session, in onHold and in details.
 // onHold, if set, sees each held read in order; ran says a run read came after the last of them.
-func WaitCommand(ac *client.AlpaconClient, cmdID string, known EventDetails, timeout time.Duration, holdEnded func(EventDetails) bool, onHold func(EventDetails)) (details EventDetails, ran bool, err error) {
+func WaitCommand(ac *client.AlpaconClient, cmdID string, known EventDetails, started time.Time, timeout time.Duration, sessionEnded func(status string) bool, onHold func(EventDetails)) (details EventDetails, ran bool, err error) {
 	pathID, err := api.RequireID(cmdID, "command")
 	if err != nil {
 		return known, false, err
 	}
+	var ended *CommandWorkSession // an ended session never becomes active again
+	keepEnded := func(d EventDetails) EventDetails {
+		switch status := d.WorkSessionStatus(); {
+		case sessionEnded == nil:
+		case status != "" && sessionEnded(status):
+			ended = &CommandWorkSession{ID: d.WorkSessionID(), Status: status}
+		case status == "" && ended != nil:
+			d.WorkSession = &CommandWorkSession{ID: cmp.Or(d.WorkSessionID(), ended.ID), Status: ended.Status}
+		}
+		return d
+	}
+	known = keepEnded(known)
+	var holdEnded func(EventDetails) bool
+	if sessionEnded != nil {
+		holdEnded = func(d EventDetails) bool { return sessionEnded(keepEnded(d).WorkSessionStatus()) }
+	}
 	holdSeen := IsHeldStatus(known) || hasLeftApproval(known.Status) // after a run, error is a rolled-back delivery
-	details, err = waitCommandObserved(ac, pathID, known, timeout, CommandPollTick, holdEnded, func(d EventDetails) {
+	details, err = waitCommandObserved(ac, pathID, known, started, timeout, CommandPollTick, holdEnded, func(d EventDetails) {
+		d = keepEnded(d) // runs before holdEnded on the same read
 		switch {
 		case IsAwaitingApprovalStatus(d.Status) || IsApprovedHandoff(d) || (holdSeen && IsHeldStatus(d)):
 			ran, holdSeen = false, true
@@ -407,17 +426,17 @@ func WaitCommand(ac *client.AlpaconClient, cmdID string, known EventDetails, tim
 			ran, holdSeen = true, true
 		}
 	})
-	return details, ran, err
+	return keepEnded(details), ran, err
 }
 
 // ErrNoCommandStatus is a command detail read that named no status, which says nothing about the command.
 var ErrNoCommandStatus = errors.New("the command detail carried no status")
 
 func waitCommand(ac *client.AlpaconClient, pathID api.PathID, known EventDetails, timeout, tick time.Duration, holdEnded func(EventDetails) bool) (EventDetails, error) {
-	return waitCommandObserved(ac, pathID, known, timeout, tick, holdEnded, nil)
+	return waitCommandObserved(ac, pathID, known, time.Now(), timeout, tick, holdEnded, nil)
 }
 
-func waitCommandObserved(ac *client.AlpaconClient, pathID api.PathID, known EventDetails, timeout, tick time.Duration, holdEnded func(EventDetails) bool, onRead func(EventDetails)) (EventDetails, error) {
+func waitCommandObserved(ac *client.AlpaconClient, pathID api.PathID, known EventDetails, started time.Time, timeout, tick time.Duration, holdEnded func(EventDetails) bool, onRead func(EventDetails)) (EventDetails, error) {
 	running := hasLeftApproval(known.Status)
 	observe := onRead
 	onRead = func(d EventDetails) {
@@ -427,8 +446,9 @@ func waitCommandObserved(ac *client.AlpaconClient, pathID api.PathID, known Even
 		}
 	}
 	seams := pollSeams{executionStarted: running, fixedRunDeadline: true, holdEnded: holdEnded, strictDeadlineRead: true, holdUnseen: !IsHeldStatus(known), onRead: onRead, followHandoff: true}
-	if !running {
-		seams.initialDeadline = time.Now().Add(timeout)
+	seams.initialDeadline = started.Add(timeout)
+	if running {
+		seams.initialDeadline = started.Add(execTimeout())
 	}
 	details, err := pollCommandExecution(ac, pathID, execTimeout(), tick, !running, seams)
 	if details.Status == "" {
