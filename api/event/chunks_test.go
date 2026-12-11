@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/alpacax/alpacon-cli/api"
@@ -151,26 +152,29 @@ func TestPickCommandOutput(t *testing.T) {
 	t.Parallel()
 	fetchErr := errors.New("unexpected response from server (HTTP 500)")
 	tests := []struct {
-		name    string
-		result  string
-		chunked string
-		err     error
-		want    string
-		wantErr error
+		name      string
+		result    string
+		chunked   string
+		err       error
+		want      string
+		wantErr   error
+		wantFetch bool
 	}{
-		{name: "chunks win over the legacy field", result: "legacy", chunked: "chunked", want: "chunked"},
-		{name: "no chunks falls back to the legacy field", result: "legacy", want: "legacy"},
-		{name: "a command that printed nothing stays empty", want: ""},
-		{name: "fetch failure falls back to a legacy result", result: "legacy", err: fetchErr, want: "legacy"},
-		{name: "fetch failure with nothing to fall back on", err: fetchErr, wantErr: fetchErr},
-		// A server without the endpoint carries the whole output in result, so an
-		// empty one there is a command that printed nothing, not an unread result.
-		{name: "a 404 leaves an empty legacy result standing", err: &statusErr{code: http.StatusNotFound}, want: ""},
+		{name: "the masked result wins over the raw chunks", result: "token=****", chunked: "token=s3cret", want: "token=****"},
+		{name: "no result falls back to the chunks", chunked: "chunked", want: "chunked", wantFetch: true},
+		{name: "a command that printed nothing stays empty", want: "", wantFetch: true},
+		{name: "fetch failure with nothing to fall back on", err: fetchErr, wantErr: fetchErr, wantFetch: true},
+		{name: "a 404 leaves an empty result standing", err: &statusErr{code: http.StatusNotFound}, want: "", wantFetch: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got, err := pickCommandOutput(tt.result, tt.chunked, tt.err)
+			fetched := false
+			got, err := pickCommandOutput(tt.result, func() (string, error) {
+				fetched = true
+				return tt.chunked, tt.err
+			})
+			assert.Equal(t, tt.wantFetch, fetched)
 			if tt.wantErr != nil {
 				require.ErrorIs(t, err, tt.wantErr)
 				assert.Empty(t, got)
@@ -183,20 +187,20 @@ func TestPickCommandOutput(t *testing.T) {
 }
 
 // TestResolveCommandOutputSurfacesFetchFailure pins the wiring pickCommandOutput
-// cannot: that the fetch error reaches the decision, and that result and the
-// chunks are not passed the wrong way round.
+// cannot: that result and the fetch error reach the decision.
 func TestResolveCommandOutputSurfacesFetchFailure(t *testing.T) {
 	t.Parallel()
 	const cmdID = "a1b2c3d4-1234-5678-abcd-000000000000"
 	tests := []struct {
-		name    string
-		status  int
-		result  string
-		want    string
-		wantErr bool
+		name       string
+		status     int
+		result     string
+		want       string
+		wantErr    bool
+		wantUnread bool
 	}{
 		{name: "nothing to fall back on is an error", status: http.StatusInternalServerError, wantErr: true},
-		{name: "a legacy result stands in for the chunks", status: http.StatusInternalServerError, result: "legacy", want: "legacy"},
+		{name: "a result skips the chunk read", status: http.StatusInternalServerError, result: "masked", want: "masked", wantUnread: true},
 		// The 404 tag has to survive the wrapping FetchAllPages puts around it,
 		// which is the half a pure table cannot see.
 		{name: "a server without the chunk endpoint is not a failure", status: http.StatusNotFound},
@@ -204,7 +208,9 @@ func TestResolveCommandOutputSurfacesFetchFailure(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
+			var requests atomic.Int32
 			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				requests.Add(1)
 				w.WriteHeader(tt.status)
 			}))
 			defer ts.Close()
@@ -212,6 +218,9 @@ func TestResolveCommandOutputSurfacesFetchFailure(t *testing.T) {
 			ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
 			got, err := ResolveCommandOutput(ac, cmdID, tt.result)
+			if tt.wantUnread {
+				assert.Zero(t, requests.Load())
+			}
 			if tt.wantErr {
 				require.Error(t, err)
 				assert.Empty(t, got)

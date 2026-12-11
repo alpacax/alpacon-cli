@@ -519,19 +519,17 @@ func TestWaitForWorkSessionTimeoutNamesTheSessionInsteadOfRerunningWithWait(t *t
 
 // kube login on a workspace requiring MFA for kube exec prints the step-up
 // link once, then opens and saves the session.
-// Serial: it sets HOME and env and swaps stdio. On the real clock, since the
-// captured output goes through an OS pipe, so it waits one retry interval.
+// Serial: it sets HOME and env and swaps stdio.
 func TestKubeLoginStepsUpOnceWhenTheOpenNeedsMFA(t *testing.T) {
 	t.Setenv("ALPACON_NO_BROWSER", "1")
 	srv := newSessionServer()
 	srv.mfaCreates = 1
-	ac := srv.start(t)
-	ac.WorkspaceName = "my-workspace"
+	ac := srv.startInMemory(t)
 	ac.SetAccessToken("access-token")
 	setupKubeCommandConfig(t, ac.BaseURL)
 	path := filepath.Join(t.TempDir(), "config")
 
-	_, stderr, code := runKubeCommandWith(t, func() (*client.AlpaconClient, error) { return ac, nil }, utils.OutputFormatTable,
+	_, stderr, code := runKubeCommandInBubble(t, func() (*client.AlpaconClient, error) { return ac, nil }, utils.OutputFormatTable,
 		"login", "prod-east", "--work-session", "3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47", "--kubeconfig", path)
 
 	require.Equal(t, 0, code, stderr)

@@ -9,8 +9,11 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 
+	"github.com/alpacax/alpacon-cli/client"
 	"github.com/alpacax/alpacon-cli/pkg/cmdtest"
+	"github.com/alpacax/alpacon-cli/pkg/testutil"
 	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -223,7 +226,7 @@ func TestExecSubmissionRecovery(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var posts, links atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				switch r.Method + " " + r.URL.Path {
 				case "GET /api/servers/servers/":
@@ -243,10 +246,22 @@ func TestExecSubmissionRecovery(t *testing.T) {
 					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
 					w.WriteHeader(http.StatusInternalServerError)
 				}
-			}))
-			t.Cleanup(server.Close)
-			_, stderr, code := runRefusalCommand(t, server.URL, "--output", "json", "exec", "--detach", "my-server", "id")
-			assert.Equal(t, tc.exitCode, code, stderr)
+			})
+			t.Setenv(homeEnvVar(), t.TempDir())
+			t.Setenv("ALPACON_NO_BROWSER", "1")
+			t.Setenv("ALPACON_WORK_SESSION", "")
+			require.NoError(t, writeExitHelperConfig(testutil.PipeServerURL))
+			var result invocationResult
+			synctest.Test(t, func(t *testing.T) {
+				ps := testutil.NewPipeServer(t, handler)
+				newClient := func() (*client.AlpaconClient, error) {
+					ac := &client.AlpaconClient{HTTPClient: ps.Client(), BaseURL: ps.URL, WorkspaceName: "ws"}
+					ac.SetAccessToken("access-token")
+					return ac, nil
+				}
+				result = invokeWithEnv(t, newClient, true, nil, "--output", "json", "exec", "--detach", "my-server", "id")
+			})
+			assert.Equal(t, tc.exitCode, result.code, result.stderr)
 			assert.Equal(t, tc.posts, posts.Load())
 			assert.Equal(t, tc.links, links.Load())
 		})
