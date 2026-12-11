@@ -527,3 +527,33 @@ func TestExecLogsTellsRunningFromFinishedWithNoOutput(t *testing.T) {
 		})
 	}
 }
+
+func TestExecLogsPrintsTheMaskedResultOverRawChunks(t *testing.T) {
+	t.Parallel()
+	const (
+		jobID     = "550e8400-e29b-41d4-a716-446655440000"
+		rawChunks = `{"count":1,"results":[{"seq":0,"content":"token=s3cret"}]}`
+	)
+	tests := []struct {
+		name, detail, wantStdout string
+		wantChunkReads           int
+	}{
+		{name: "result and chunks print the result", detail: `{"id":"` + jobID + `","status":"completed","success":true,"exit_code":0,"result":"token=****"}`, wantStdout: "token=****\n"},
+		{name: "no result prints the chunks", detail: `{"id":"` + jobID + `","status":"completed","success":true,"exit_code":0,"result":""}`, wantStdout: "token=s3cret\n", wantChunkReads: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			server := cmdtest.Server(t, map[string]cmdtest.Reply{
+				"GET /api/events/commands/" + jobID + "/":        {Status: http.StatusOK, Body: tt.detail},
+				"GET /api/events/commands/" + jobID + "/chunks/": {Status: http.StatusOK, Body: rawChunks},
+			})
+
+			stdout, _, code := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command { return newLogsCommand(server.Factory(), ios) }, jobID)
+
+			assert.Equal(t, 0, code)
+			assert.Equal(t, tt.wantStdout, stdout)
+			assert.Equal(t, tt.wantChunkReads, server.Hits("GET /api/events/commands/"+jobID+"/chunks/"))
+		})
+	}
+}
