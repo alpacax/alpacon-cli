@@ -388,8 +388,9 @@ func PollCommandExecution(ac *client.AlpaconClient, cmdID api.PathID) (EventDeta
 	return pollCommandExecution(ac, cmdID, execTimeout(), CommandPollTick, false, pollSeams{})
 }
 
-// WaitCommand follows known, read at started, through its hold until started+timeout, then its run for one ALPACON_EXEC_TIMEOUT
-// from the first delivered read (started, if known shows it). A hold read in a session sessionEnded reports ended stops it.
+// WaitCommand polls from known, read at started. A hold may last until started+timeout,
+// and the run gets ALPACON_EXEC_TIMEOUT from the first delivered read. A hold in an ended session stops it.
+// onHold gets each hold read in order; ran reports a delivered or running read after the last hold.
 func WaitCommand(ac *client.AlpaconClient, cmdID string, known EventDetails, started time.Time, timeout time.Duration, sessionEnded func(status string) bool, onHold func(EventDetails)) (details EventDetails, ran bool, err error) {
 	pathID, err := api.RequireID(cmdID, "command")
 	if err != nil {
@@ -418,8 +419,8 @@ func WaitCommand(ac *client.AlpaconClient, cmdID string, known EventDetails, sta
 		switch {
 		case IsAwaitingApprovalStatus(d.Status) || IsApprovedHandoff(d) || (holdSeen && IsHeldStatus(d)) ||
 			(delivered && IsUndispatchedStatus(d.Status)): // after a delivery, an undispatched status is a rollback
-			ran, holdSeen = false, true // ran: a run read came after the last hold read
-			if onHold != nil {          // each hold read, in order
+			ran, holdSeen = false, true
+			if onHold != nil {
 				onHold(d)
 			}
 		case hasLeftApproval(d.Status):
