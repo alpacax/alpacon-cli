@@ -1,11 +1,17 @@
 package exec
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"time"
 
 	"github.com/alpacax/alpacon-cli/api/approval"
 	"github.com/alpacax/alpacon-cli/api/event"
+	apiworksession "github.com/alpacax/alpacon-cli/api/worksession"
+	"github.com/alpacax/alpacon-cli/client"
 	"github.com/alpacax/alpacon-cli/config"
 	"github.com/alpacax/alpacon-cli/pkg/localsignal"
 	"github.com/alpacax/alpacon-cli/utils"
@@ -13,7 +19,9 @@ import (
 )
 
 func newLogsCommand(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
-	return &cobra.Command{
+	var wait bool
+	var timeout time.Duration
+	cmd := &cobra.Command{
 		Use:   "logs JOB_ID",
 		Short: "Fetch the result of a submitted command",
 		Long: `Fetch the result of a submitted command. JOB_ID is the ID that 'alpacon exec'
@@ -23,7 +31,14 @@ purpose_required object carries it as command_id, and 'alpacon exec ls' lists
 every command's ID.
 
 If the command is still running, prints the current status and exits.
-Run the command again later to check for completion.
+Run the command again later to check for completion. With --wait it instead
+blocks while the command waits to be dispatched, verified or approved, for up
+to --timeout, and then, once it is delivered, while it runs, and reports it as
+below once it is over: exit 6 once refused, and 4 when --timeout ends with the
+command still held, being verified, or not yet dispatched. A held command whose
+work session has ended is reported at once, since it can no longer run. A
+command the server reports as approved but not yet started is still open: it
+exits 4 without --wait, and --wait follows it to its result for up to --timeout.
 
 A finished command's output goes to stdout as raw text, under --output json
 too. Under --output json the outcomes that are not a result print a status
@@ -36,14 +51,21 @@ an object. A command that failed with a remote exit status exits with it; one
 that ends stuck, error or cancelled, or reports no exit status, exits 1.
 Either way stderr ends with an error envelope, which carries remote_exit_code
 whenever the server reported an exit status.`,
-		Example: `  alpacon exec logs 550e8400-e29b-41d4-a716-446655440000`,
-		Args:    cobra.ExactArgs(1),
+		Example: `  alpacon exec logs 550e8400-e29b-41d4-a716-446655440000
+  alpacon exec logs --wait --timeout 30m 550e8400-e29b-41d4-a716-446655440000`,
+		Args: cobra.ExactArgs(1),
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
 			jobID := args[0]
 			stdout, stderr := ios.Out, ios.ErrOut
 
 			if !utils.IsUUID(jobID) {
 				return utils.NewUsageExitError("invalid JOB_ID %q: must be a UUID (e.g. 550e8400-e29b-41d4-a716-446655440000)", jobID)
+			}
+			if cmd.Flags().Changed("timeout") && !wait {
+				return utils.NewUsageExitError("--timeout applies only with --wait")
+			}
+			if timeout <= 0 {
+				return utils.NewUsageExitError("--timeout must be a positive duration, got %s", timeout)
 			}
 
 			authMethod := config.ResolveAuthMethod()
@@ -53,12 +75,87 @@ whenever the server reported an exit status.`,
 				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
 			}
 
-			details, err := event.GetCommandByID(alpaconClient, jobID)
+			resume := utils.ExecLogsAction(jobID, "Read this command again with a credential the server lets read it")
+			if wait {
+				resume = utils.ExecLogsWaitAction(jobID, "Wait on this command again with a credential the server lets read it; it was not cancelled")
+			}
+			readStarted := time.Now()
+			readCtx, cancelRead := context.Background(), context.CancelFunc(func() {})
+			if wait { // the first read is bounded too, so a server that never answers cannot outlast --timeout
+				readCtx, cancelRead = context.WithTimeout(readCtx, timeout)
+			}
+			details, err := event.GetCommandByIDWithContext(readCtx, alpaconClient, jobID)
+			cancelRead()
+			if wait && errors.Is(err, context.DeadlineExceeded) {
+				return commandPollFailure(ios, stderr, err, &event.CommandPollError{CommandID: jobID, Err: err})
+			}
 			if err != nil {
-				if wsErr := utils.WorkSessionExitError(err, utils.OperationCommand, "", authMethod, ""); wsErr != nil {
+				if wsErr := utils.WorkSessionReadExitError(err, utils.OperationCommand, authMethod, resume); wsErr != nil {
 					return wsErr
 				}
+				// Any failed read but a 404, whose ID may be wrong, leaves a submitted command that stays submitted.
+				if wait && utils.HTTPStatusCode(err) != http.StatusNotFound {
+					return commandPollFailure(ios, stderr, err, &event.CommandPollError{CommandID: jobID, Err: err})
+				}
 				return utils.NewExitError("failed to fetch command result: %s", err)
+			}
+			if wait && details.Status == "" { // a read that says nothing about the command, which stays submitted
+				return commandPollFailure(ios, stderr, event.ErrNoCommandStatus, &event.CommandPollError{CommandID: jobID, Err: event.ErrNoCommandStatus})
+			}
+			waitTimedOut, pausedEarlier, bannerShown := false, false, false
+			held := (event.IsAwaitingApprovalStatus(details.Status) || event.IsApprovedHandoff(details)) && !apiworksession.IsEndedStatus(details.WorkSessionStatus())
+			if wait && (held || (event.IsRunningStatus(details.Status) && !event.IsApprovedHandoff(details))) { // an approval cannot run it in an ended session
+				known, sawHold := details, false
+				sawApprovedHandoff := event.IsApprovedHandoff(details)
+				if event.IsAwaitingApprovalStatus(details.Status) {
+					emitApprovalPending(details, alpaconClient)
+					bannerShown = true
+				}
+				resumeShown := held && details.WorkSessionStatus() == apiworksession.StatusPaused
+				ios.Progress("%s", logsWaitMessage(details))
+				waited, ran, werr := event.WaitCommand(alpaconClient, jobID, details, readStarted, timeout, // the first read counts against both deadlines
+					apiworksession.IsEndedStatus, func(d event.EventDetails) {
+						pausedEarlier = keepKnownSessionFields(&d, known, pausedEarlier) // each hold read carries forward what the reads before it knew
+						known, sawHold = d, true
+						approvedHandoff := event.IsApprovedHandoff(d)
+						sawApprovedHandoff = sawApprovedHandoff || approvedHandoff
+						if approvedHandoff && !resumeShown && d.WorkSessionStatus() == apiworksession.StatusPaused {
+							ios.Progress("%s", logsWaitMessage(d))
+							resumeShown = true
+						}
+						if !bannerShown && event.IsAwaitingApprovalStatus(d.Status) && !apiworksession.IsEndedStatus(d.WorkSessionStatus()) {
+							emitApprovalPending(d, alpaconClient) // the caller can act on the hold while the wait goes on
+							bannerShown = true
+							ios.Progress("%s", logsWaitMessage(d))
+						}
+					})
+				details, held = waited, (held || sawHold) && !ran // a run read after the last hold ends it
+				pausedEarlier = keepKnownSessionFields(&details, known, pausedEarlier)
+				clientTimeout, timedOut := errors.AsType[*event.ClientTimeoutError](werr)
+				waitTimedOut = timedOut
+				if waitTimedOut && !clientTimeout.DuringRun() && event.IsUndispatchedStatus(details.Status) { // a rolled-back delivery spent the run deadline
+					if sawApprovedHandoff || details.VerificationStatus == "approved" {
+						return approvedNotStarted(ios, jobID, pendingFromDetails(details, pausedEarlier), false)
+					}
+					state := "had not been verified"
+					if details.Status == "verifying" {
+						state = "was still being verified"
+					}
+					ios.PrintPendingOutcomeWithError(
+						fmt.Sprintf("Command %s %s when --timeout ended; its approval is unresolved.", utils.SanitizeTerminalText(jobID), state),
+						pendingFromDetails(details, pausedEarlier), heldJobAction(jobID, details.WorkSessionStatus()),
+					)
+					return utils.NewSilentExitError(utils.ExitCodePendingApproval)
+				}
+				if waitTimedOut && (clientTimeout.DuringRun() || event.IsRunningStatus(details.Status)) {
+					return clientTimeoutFailure(clientTimeout, utils.ExecLogsAction(jobID, "Check the command again, or wait on it with a larger ALPACON_EXEC_TIMEOUT; it was not cancelled"))
+				}
+				if werr != nil && !waitTimedOut {
+					if wsErr := utils.WorkSessionReadExitError(werr, utils.OperationCommand, authMethod, resume); wsErr != nil {
+						return wsErr
+					}
+					return commandPollFailure(ios, stderr, werr, &event.CommandPollError{CommandID: jobID, Err: werr})
+				}
 			}
 			switch details.Status {
 			case "completed", "success", "failed":
@@ -82,26 +179,31 @@ whenever the server reported an exit status.`,
 				return utils.NewSilentExitError(utils.ExitCodePurposeRequired)
 			}
 
+			sessionStatus := details.WorkSessionStatus()
+			waitEndedAfterHold := held && (waitTimedOut || apiworksession.IsEndedStatus(sessionStatus))
+			if event.IsApprovedHandoff(details) || (waitEndedAfterHold && !event.IsAwaitingApprovalStatus(details.Status) && (event.IsHeldStatus(details) || event.IsUndispatchedStatus(details.Status))) {
+				confirmed := event.IsApprovedHandoff(details) && !waitTimedOut && !apiworksession.IsEndedStatus(sessionStatus)
+				return approvedNotStarted(ios, jobID, pendingFromDetails(details, pausedEarlier), confirmed)
+			}
+
 			// Exit 0 would read as a command that finished with nothing to show.
 			if event.IsAwaitingApprovalStatus(details.Status) {
 				assignee := details.ApprovalLane == event.ApprovalLaneAssignee
-				fields := localsignal.Fields{Command: true, Argv0: localsignal.Argv0(details.Line), Server: details.Server.Name, Account: details.Username, ConsoleURL: details.ConsoleURL, Assignee: assignee}
-				if details.WorkSession != nil {
-					fields.Session = details.WorkSession.ID
+				if !bannerShown && !apiworksession.IsEndedStatus(sessionStatus) { // approval cannot run it in an ended session
+					emitApprovalPending(details, alpaconClient)
 				}
-				utils.EmitLocalSignal(localsignal.ApprovalPending, fields, alpaconClient)
-				requestID, lookupErr := approval.FindCommandApprovalRequestID(alpaconClient, jobID)
+				var requestID string
+				var lookupErr error
+				if !apiworksession.IsEndedStatus(sessionStatus) { // an ended session is reported at once
+					lookupCtx, cancelLookup := context.WithTimeout(context.Background(), approvalLookupTimeout)
+					requestID, lookupErr = approval.FindCommandApprovalRequestIDWithContext(lookupCtx, alpaconClient, jobID)
+					cancelLookup()
+				}
 				if lookupErr != nil {
 					ios.Warning("failed to read approval request: %s", lookupErr)
 				}
 				message := heldCommandMessage(assignee, requestID, details.Status)
-				pending := &event.PendingApprovalError{
-					WorkSessionPaused: details.WorkSessionPaused,
-					WorkSessionID:     details.WorkSessionID(),
-					WorkSessionStatus: details.WorkSessionStatus(),
-					ConsoleURL:        details.ConsoleURL,
-					ApprovalLane:      details.ApprovalLane,
-				}
+				pending := pendingFromDetails(details, pausedEarlier)
 				message = withSessionResumeGuidance(message, pending)
 				ios.PrintPendingApprovalAwaitingWithError(message, requestID, pending, heldJobAction(jobID, pending.WorkSessionStatus), utils.NextAction{} /* retry: a re-run would submit it again */)
 				return utils.NewSilentExitError(utils.ExitCodePendingApproval)
@@ -172,6 +274,38 @@ whenever the server reported an exit status.`,
 			})
 		}),
 	}
+	cmd.Flags().BoolVar(&wait, "wait", false, "Block while the command waits to be dispatched, verified or approved, and while it runs, then report its result")
+	cmd.Flags().DurationVar(&timeout, "timeout", utils.DefaultApprovalWaitTimeout, "How long --wait waits on dispatch, verification and an approval hold before exiting 4")
+	return cmd
+}
+
+func logsWaitMessage(details event.EventDetails) string {
+	if event.IsApprovedHandoff(details) {
+		if details.WorkSessionStatus() == apiworksession.StatusPaused {
+			return "Waiting for the approved command to start; an authorized person must also use Resume on the paused work session..."
+		}
+		return "Waiting for the approved command to start..."
+	}
+	if details.Status == "verifying" {
+		return "Waiting for the command to be verified..."
+	}
+	if event.IsUndispatchedStatus(details.Status) {
+		return "Waiting for the command to be dispatched..."
+	}
+	if event.IsRunningStatus(details.Status) {
+		return "Waiting for the command to finish..."
+	}
+	action := "approval"
+	if details.ApprovalLane == event.ApprovalLaneAssignee {
+		action = "your confirmation"
+	}
+	if details.WorkSessionStatus() == apiworksession.StatusPaused {
+		return fmt.Sprintf("Waiting for %s in the Alpacon web console; an authorized person must also use Resume on the paused work session...", action)
+	}
+	if details.WorkSessionStatus() == "" && details.WorkSessionPaused {
+		return fmt.Sprintf("Waiting for %s in the Alpacon web console; if the work session is still paused, an authorized person must also use Resume on it...", action)
+	}
+	return fmt.Sprintf("Waiting for %s in the Alpacon web console...", action)
 }
 
 // logsFailure is the --output json report of a failed command, matching logsCommandOutcome's branches.
@@ -191,6 +325,50 @@ func logsFailure(details event.EventDetails) utils.Failure {
 		Message:        "the command ended with unrecognised status " + utils.SanitizeTerminalText(details.Status),
 		Operation:      "command",
 		RemoteExitCode: details.ExitCode,
+	}
+}
+
+func emitApprovalPending(details event.EventDetails, ac *client.AlpaconClient) {
+	fields := localsignal.Fields{Command: true, Argv0: localsignal.Argv0(details.Line), Server: details.Server.Name, Account: details.Username,
+		ConsoleURL: details.ConsoleURL, Assignee: details.ApprovalLane == event.ApprovalLaneAssignee, Session: details.WorkSessionID()}
+	utils.EmitLocalSignal(localsignal.ApprovalPending, fields, ac)
+}
+
+// approvalLookupTimeout bounds the optional read of a held command's approval request.
+var approvalLookupTimeout = time.Second // a variable so a test can shorten it
+
+// keepKnownSessionFields fills the session, console and lane fields a later read left out from an earlier one.
+// It preserves a known ended status and reports whether an earlier pause may still apply.
+func keepKnownSessionFields(latest *event.EventDetails, known event.EventDetails, knownPausedEarlier bool) (pausedEarlier bool) {
+	latest.WorkSessionPaused = latest.WorkSessionPaused || known.WorkSessionPaused
+	if latest.ApprovalLane == "" {
+		latest.ApprovalLane = known.ApprovalLane
+	}
+	if latest.WorkSessionID() == "" {
+		latest.FlatWorkSessionID = known.WorkSessionID()
+	}
+	if latest.ConsoleURL == "" {
+		latest.ConsoleURL = known.ConsoleURL
+	}
+	knownStatus := known.WorkSessionStatus()
+	if latest.WorkSessionStatus() == "" && apiworksession.IsEndedStatus(knownStatus) { // an ended session never becomes active again
+		if latest.WorkSession == nil {
+			latest.WorkSession = &event.CommandWorkSession{}
+		}
+		latest.WorkSession.ID, latest.WorkSession.Status = latest.WorkSessionID(), knownStatus
+	}
+	return latest.WorkSessionStatus() == "" && (knownStatus == apiworksession.StatusPaused || (knownStatus == "" && knownPausedEarlier))
+}
+
+// pendingFromDetails carries the command's work session and console fields into a pending envelope.
+func pendingFromDetails(details event.EventDetails, pausedEarlier bool) *event.PendingApprovalError {
+	return &event.PendingApprovalError{
+		SessionPausedEarlier: pausedEarlier && details.WorkSessionStatus() == "",
+		WorkSessionPaused:    details.WorkSessionPaused,
+		WorkSessionID:        details.WorkSessionID(),
+		WorkSessionStatus:    details.WorkSessionStatus(),
+		ConsoleURL:           details.ConsoleURL,
+		ApprovalLane:         details.ApprovalLane,
 	}
 }
 

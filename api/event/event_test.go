@@ -621,6 +621,37 @@ func TestApprovalPollWithdrawsEarlierSuggestions(t *testing.T) {
 	}
 }
 
+func TestApprovalPollKeepsTheRunTimeoutWhenDeliveryRollsBackToQueued(t *testing.T) {
+	t.Setenv("ALPACON_EXEC_TIMEOUT", "1s")
+	synctest.Test(t, func(t *testing.T) {
+		var reads atomic.Int32
+		ts := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if reads.Add(1) == 1 {
+				_, _ = w.Write([]byte(`{"status":"delivered"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"status":"queued"}`))
+		}))
+		ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+		id := testPathID(t, "cmd-1")
+		seams := pollSeams{readFirst: true}
+		start := time.Now()
+
+		details, err := pollCommandExecution(ac, id, execTimeout(), time.Second, true, seams)
+		var timeout *ClientTimeoutError
+		require.ErrorAs(t, err, &timeout)
+		require.True(t, timeout.DuringRun(), "the delivered status starts the execution wait")
+		require.Equal(t, "queued", details.Status)
+		details, err = refreshApprovalPoll(ac, id, details, err, time.Second, seams)
+
+		assert.Equal(t, "queued", details.Status)
+		assert.Equal(t, int32(2), reads.Load(), "the run deadline's read is the last request")
+		assert.Equal(t, time.Second, time.Since(start))
+		require.ErrorIs(t, err, timeout)
+	})
+}
+
 func TestApprovalPollDeadlineCancelsAnInFlightRead(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		release := make(chan struct{})
@@ -2306,6 +2337,64 @@ func TestPollingFallback_TerminalPhaseEndsApprovalWait(t *testing.T) {
 		require.ErrorAs(t, err, &statusErr)
 		assert.Equal(t, "file_too_large", statusErr.ErrorPhase)
 		assert.Zero(t, time.Since(start))
+	})
+}
+
+func TestPollingFallback_KeepsWaitingWhenVerificationTurnsIntoAnApprovalHold(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		reads := []string{`{"status":"awaiting_approval"}`, `{"status":"completed","success":true,"exit_code":0,"result":"ok"}`}
+		var count atomic.Int32
+		ts := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, reads[min(int(count.Add(1)), len(reads))-1])
+		}))
+		ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+		approval := &streamApproval{held: &PendingApprovalError{CommandID: "held-1"}, setup: EventDetails{Status: "verifying"}}
+		var out strings.Builder
+
+		err := runCommandFallbackFromID(ac, testPathID(t, "held-1"), &out, time.Minute, time.Second, approval, errors.New("no stream"))
+
+		require.NoError(t, err)
+		assert.Equal(t, "ok", out.String())
+	})
+}
+
+func TestStreamPollError_KeepsAHoldThatFollowedVerification(t *testing.T) {
+	t.Parallel()
+	approval := &streamApproval{held: &PendingApprovalError{CommandID: "held-1"}, setup: EventDetails{Status: "verifying"}}
+
+	err := streamPollError(testPathID(t, "held-1"), EventDetails{Status: "awaiting_approval"}, &ClientTimeoutError{}, approval, func(EventDetails) error { return nil })
+
+	var pending *PendingApprovalError
+	require.ErrorAs(t, err, &pending)
+}
+
+func TestStreamPollError_MarksATimeoutAfterTheApprovalAsApproved(t *testing.T) {
+	t.Parallel()
+	approval := &streamApproval{held: &PendingApprovalError{CommandID: "held-1"}, setup: EventDetails{Status: "awaiting_approval"}}
+
+	err := streamPollError(testPathID(t, "held-1"), EventDetails{Status: "error"}, &ClientTimeoutError{}, approval, func(EventDetails) error { return nil })
+
+	var pending *PendingApprovalError
+	require.ErrorAs(t, err, &pending)
+	assert.True(t, pending.Approved, "the error status after an approval is not a hold that awaits approval")
+}
+
+func TestPollingFallback_ExpiredReadKeepsAWorkSessionRefusal(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		ts := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, `{"code":"work_session_required","source":"command","detail":"WorkSession required"}`)
+		}))
+		ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+		held := &PendingApprovalError{CommandID: "held-1"}
+
+		err := runCommandFallbackFromID(ac, testPathID(t, "held-1"), io.Discard, 0, time.Second, &streamApproval{held: held}, errors.New("no stream"))
+
+		assert.True(t, utils.IsWorkSessionRefusal(err), "err: %v", err)
 	})
 }
 

@@ -191,10 +191,11 @@ A command admitted by a standing file-execution grant is marked in the result.
 
 Exit code 3 indicates a WorkSession gate denial; run with --output json to
 parse a machine-readable diagnostic on stderr.
-Exit code 4 indicates pending human approval. A held command runs after approval
-and any required WorkSession resume, and never runs in a WorkSession that has
-ended. Check it with 'alpacon exec logs JOB_ID'; running it again would submit
-it a second time. A sudo command denied pending approval must be run again once
+Exit code 4 indicates pending human approval, or an approved command that has
+not started yet. A held command runs after approval and any required
+WorkSession resume, and never runs in a WorkSession that has ended. Wait for it
+with 'alpacon exec logs --wait JOB_ID'; running it again would submit it a
+second time. A sudo command denied pending approval must be run again once
 approved. Pass --wait on the original invocation to wait for approval. A
 timeout while the approved command runs exits 1. With --output json, pending
 approval emits {"status":"pending_approval", ...} on stdout.
@@ -416,6 +417,12 @@ func RemoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 	}
 	if file == nil && isLineTooLong(err) {
 		return lineTooLongFailure(ios, stderr, err, parsed)
+	}
+	if pollFailure, ok := errors.AsType[*event.CommandPollError](err); ok { // submitted: a resubmission would run it twice
+		then := utils.ExecLogsAction(pollFailure.CommandID, "Read the submitted command again with a credential the server lets read it; it was not cancelled")
+		if failure := utils.WorkSessionReadExitError(err, utils.OperationCommand, authMethod, then); failure != nil {
+			return failure
+		}
 	}
 	if failure := utils.WorkSessionExitError(err, utils.OperationCommand, parsed.Server, authMethod, selection.ID()); failure != nil {
 		return failure

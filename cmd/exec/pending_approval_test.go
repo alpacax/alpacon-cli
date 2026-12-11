@@ -154,8 +154,8 @@ func TestExecStatusAwaitingApprovalExits4WithJSONSignal(t *testing.T) {
 	assert.Equal(t, utils.ExitCodePendingApproval, got.ExitCode)
 	require.NotEmpty(t, got.NextActions)
 	assert.Equal(t, utils.NextAction{
-		Command:     "alpacon exec logs 8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f",
-		Description: "Read the held command's state; running the command again would submit it a second time",
+		Command:     "alpacon exec logs --wait 8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f",
+		Description: "Wait for the held command to be decided; running the command again would submit it a second time",
 	}, got.NextActions[0])
 }
 
@@ -1072,9 +1072,10 @@ func TestHeldCommandGuidanceNamesTheHeldJobNotARerunWithWait(t *testing.T) {
 			}
 
 			assert.Equal(t, utils.ExitCodePendingApproval, exitCode)
-			assert.NotContains(t, stdout+stderr, "--wait")
+			heldWait := "alpacon exec logs --wait " + tc.jobID
+			assert.NotContains(t, strings.ReplaceAll(stdout+stderr, heldWait, ""), "--wait", "only the wait on the held job may name --wait")
 			want := []utils.NextAction{
-				{Command: "alpacon exec logs " + tc.jobID, Description: "Read the held command's state; running the command again would submit it a second time"},
+				{Command: heldWait, Description: "Wait for the held command to be decided; running the command again would submit it a second time"},
 				{Description: "Approve it out of band in the Alpacon console (web/Slack)."},
 			}
 			if tc.json {
@@ -1086,4 +1087,34 @@ func TestHeldCommandGuidanceNamesTheHeldJobNotARerunWithWait(t *testing.T) {
 			assert.Contains(t, stderr, "  "+want[0].PlainText()+"\n  "+want[1].PlainText()+"\n")
 		})
 	}
+}
+
+func TestExecWaitNamesTheSubmittedJobWhenAReadAfterSubmissionIsRefused(t *testing.T) {
+	const jobID = "8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f"
+	var reads atomic.Int64
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/servers/servers/":
+			_, _ = w.Write([]byte(`{"count":1,"results":[{"id":"srv-1","name":"prod"}]}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/events/commands/":
+			_, _ = w.Write([]byte(`[{"id":"` + jobID + `"}]`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/events/commands/"+jobID+"/":
+			if reads.Add(1) == 1 { // the hold, then a refusal on whichever read follows it
+				_, _ = w.Write([]byte(`{"id":"` + jobID + `","status":"awaiting_approval"}`))
+				return
+			}
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"code":"work_session_required","source":"command","detail":"WorkSession required"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(ts.Close)
+
+	_, stderr, exitCode := runExecHelper(t, ts.URL, "--wait-approval", "1m", "prod", "--", "sudo", "reboot")
+
+	assert.Equal(t, utils.ExitCodeWorkSessionDenied, exitCode, "stderr: %s", stderr)
+	assert.Contains(t, stderr, "alpacon exec logs "+jobID)
+	assert.NotContains(t, stderr, "--work-session", "a run with a session would submit the command a second time")
 }

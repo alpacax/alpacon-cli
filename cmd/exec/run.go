@@ -878,6 +878,9 @@ func purposeDemandFailure(ios *utils.IOStreams, err error) error {
 func pendingApprovalFailure(ios *utils.IOStreams, stderr io.Writer, err error, parsed RemoteExecArgs) error {
 	var pendingErr *event.PendingApprovalError
 	if errors.As(err, &pendingErr) {
+		if pendingErr.Approved {
+			return approvedNotStarted(ios, pendingErr.CommandID, pendingErr, false)
+		}
 		utils.SignalApprovalPending(err, commandSignalFields(err, parsed))
 		var extra []utils.NextAction
 		if action, ok := fileSuggestionAction(parsed, pendingErr.FileSuggestion); ok {
@@ -934,14 +937,37 @@ func pendingApprovalFailure(ios *utils.IOStreams, stderr io.Writer, err error, p
 	return utils.NewSilentExitError(utils.ExitCodePendingApproval)
 }
 
-// heldJobAction points at a held command, which a re-run would submit a second time unless its
-// work session has ended. Callers pass it as the wait action so the console pointer drops its --wait advice.
+// heldJobAction replaces the advice to re-run with --wait, which would submit a held command twice.
 func heldJobAction(commandID, sessionStatus string) utils.NextAction {
-	description := "Read the held command's state; running the command again would submit it a second time"
 	if apiworksession.IsEndedStatus(sessionStatus) {
-		description = "Read the held command's state; it cannot run in its ended work session"
+		return utils.ExecLogsAction(commandID, "Read the held command's state; it cannot run in its ended work session")
 	}
-	return utils.ExecLogsAction(commandID, description)
+	return utils.ExecLogsWaitAction(commandID, "Wait for the held command to be decided; running the command again would submit it a second time")
+}
+
+// approvedNotStarted reports a command read between its approval and its run.
+func approvedNotStarted(ios *utils.IOStreams, commandID string, pending *event.PendingApprovalError, confirmed bool) error {
+	sessionStatus, triggeredPause := pending.WorkSessionStatus, pending.SessionMayBePaused()
+	read := utils.ExecLogsAction(commandID, "Read the command again shortly")
+	if confirmed {
+		read = utils.ExecLogsWaitAction(commandID, "Wait for the approved command to run")
+	}
+	actions := []utils.NextAction{read}
+	switch {
+	case sessionStatus == apiworksession.StatusPaused:
+		actions = append(actions, utils.NextAction{Description: "An authorized person must use Resume on the paused work session in the Alpacon web console before the command can run."})
+	case sessionStatus == "" && triggeredPause:
+		actions = append(actions, utils.NextAction{Description: "If the work session is still paused, an authorized person must use Resume on it in the Alpacon web console before the command can run."})
+	case apiworksession.IsEndedStatus(sessionStatus):
+		actions = append(actions, utils.NextAction{Description: "The command cannot run in its ended work session; if it is still needed, submit it again in an active work session."})
+	case sessionStatus != "" && sessionStatus != apiworksession.StatusActive:
+		actions = append(actions, utils.NextAction{Description: "Check the command and work session in the Alpacon web console; the command cannot run unless its work session is active."})
+	}
+	ios.PrintPendingOutcomeWithError(
+		fmt.Sprintf("Command %s was approved and has not started yet; its run is still unresolved.", utils.SanitizeTerminalText(commandID)),
+		pending, actions...,
+	)
+	return utils.NewSilentExitError(utils.ExitCodePendingApproval)
 }
 
 func mergePendingApprovalMetadata(latest, known *event.PendingApprovalError) {
@@ -949,8 +975,11 @@ func mergePendingApprovalMetadata(latest, known *event.PendingApprovalError) {
 	if latest.WorkSessionID == "" {
 		latest.WorkSessionID = known.WorkSessionID
 	}
-	if latest.WorkSessionStatus == "" {
-		latest.WorkSessionStatus = known.WorkSessionStatus
+	if latest.WorkSessionStatus == "" && apiworksession.IsEndedStatus(known.WorkSessionStatus) {
+		latest.WorkSessionStatus = known.WorkSessionStatus // an ended session never becomes active again
+	} else if latest.WorkSessionStatus == "" { // any other status may have changed, so it only makes a pause possible
+		latest.SessionPausedEarlier = latest.SessionPausedEarlier || known.WorkSessionStatus == apiworksession.StatusPaused ||
+			(known.WorkSessionStatus == "" && known.SessionPausedEarlier)
 	}
 	if latest.ConsoleURL == "" {
 		latest.ConsoleURL = known.ConsoleURL
@@ -969,7 +998,7 @@ func withSessionResumeGuidance(message string, pending *event.PendingApprovalErr
 	if apiworksession.IsEndedStatus(status) {
 		return fmt.Sprintf("Command held—the work session has ended (%s). This command cannot run in that session. Check the command and work session in the Alpacon web console.", status)
 	}
-	if status != "paused" && (status != "" || !pending.WorkSessionPaused) {
+	if status != "paused" && (status != "" || !pending.SessionMayBePaused()) {
 		return message
 	}
 	lead := "Approval required—this command is held for human approval in the Alpacon web console. "
@@ -1041,17 +1070,7 @@ func commandResultFailure(ios *utils.IOStreams, stderr io.Writer, err error, inv
 		})
 	}
 	if clientTimeout, ok := errors.AsType[*event.ClientTimeoutError](err); ok {
-		failure := utils.Failure{
-			ExitCode:    utils.ExitCodeGeneralError,
-			ErrorCode:   utils.ErrorCodeCLI,
-			Message:     "[client_timeout] " + event.DescribePhase("client_timeout"),
-			Operation:   "command",
-			NextActions: utils.RefusalNextActions(clientTimeout),
-		}
-		return utils.NewFailureExitError(failure, func(w io.Writer, s *utils.IOStreams) {
-			_, _ = fmt.Fprint(w, clientTimeoutLine(s))
-			s.PrintRefusalHints(w, clientTimeout) // a wait that ended on a refusal (a 429 in practice) keeps its hint
-		})
+		return clientTimeoutFailure(clientTimeout)
 	}
 	if statusErr, ok := errors.AsType[*event.CommandStatusError](err); ok {
 		failure := func() utils.Failure {
@@ -1247,6 +1266,24 @@ func asPhasedError(err error) (error, bool) {
 		return clientTimeout, true
 	}
 	return nil, false
+}
+
+// clientTimeoutFailure reports a wait the CLI gave up on, with then after the refusal hints.
+func clientTimeoutFailure(clientTimeout *event.ClientTimeoutError, then ...utils.NextAction) error {
+	failure := utils.Failure{
+		ExitCode:    utils.ExitCodeGeneralError,
+		ErrorCode:   utils.ErrorCodeCLI,
+		Message:     "[client_timeout] " + event.DescribePhase("client_timeout"),
+		Operation:   "command",
+		NextActions: append(utils.RefusalNextActions(clientTimeout), then...),
+	}
+	return utils.NewFailureExitError(failure, func(w io.Writer, s *utils.IOStreams) {
+		_, _ = fmt.Fprint(w, clientTimeoutLine(s))
+		s.PrintRefusalHints(w, clientTimeout) // a wait that ended on a refusal (a 429 in practice) keeps its hint
+		for _, action := range then {
+			_, _ = fmt.Fprintf(w, "Next: %s\n", action.PlainText())
+		}
+	})
 }
 
 // clientTimeoutLine renders the stderr line for ClientTimeoutError (with newline).

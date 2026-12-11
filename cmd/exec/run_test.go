@@ -1536,15 +1536,81 @@ func TestCommandResultFailureReportsRemoteStatus(t *testing.T) {
 	}
 }
 
+func TestPendingApprovalFailureReportsAnApprovedCommandWithoutAnApprovalPrompt(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	ios, stdout, _ := utils.TestIOStreams()
+	require.NoError(t, ios.SetOutputFormat(utils.OutputFormatJSON))
+	const id = "550e8400-e29b-41d4-a716-446655440000"
+
+	err := pendingApprovalFailure(ios, io.Discard, &event.PendingApprovalError{CommandID: id, Approved: true}, RemoteExecArgs{})
+
+	var exitErr *utils.ExitError
+	require.ErrorAs(t, err, &exitErr)
+	assert.Equal(t, utils.ExitCodePendingApproval, exitErr.Code)
+	var got struct {
+		Message     string             `json:"message"`
+		NextActions []utils.NextAction `json:"next_actions"`
+	}
+	require.NoError(t, json.Unmarshal(stdout.Bytes(), &got), "stdout: %s", stdout)
+	assert.NotContains(t, got.Message, "Approval required")
+	require.Len(t, got.NextActions, 1)
+	assert.Equal(t, "alpacon exec logs "+id, got.NextActions[0].Command, "a fresh --wait reads the error status as a failure")
+}
+
+func TestPendingApprovalFailureNamesTheResumeStepForAnApprovedCommandInAPausedSession(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	ios, stdout, _ := utils.TestIOStreams()
+	require.NoError(t, ios.SetOutputFormat(utils.OutputFormatJSON))
+	const id = "550e8400-e29b-41d4-a716-446655440000"
+
+	err := pendingApprovalFailure(ios, io.Discard, &event.PendingApprovalError{CommandID: id, Approved: true, WorkSessionStatus: "paused"}, RemoteExecArgs{})
+
+	var exitErr *utils.ExitError
+	require.ErrorAs(t, err, &exitErr)
+	assert.Equal(t, utils.ExitCodePendingApproval, exitErr.Code)
+	var got struct {
+		NextActions []utils.NextAction `json:"next_actions"`
+	}
+	require.NoError(t, json.Unmarshal(stdout.Bytes(), &got), "stdout: %s", stdout)
+	require.Len(t, got.NextActions, 2)
+	assert.Contains(t, got.NextActions[1].Description, "must use Resume on the paused work session")
+}
+
+func TestPendingApprovalFailureKeepsTheServerFieldsForAnApprovedCommand(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	ios, stdout, _ := utils.TestIOStreams()
+	require.NoError(t, ios.SetOutputFormat(utils.OutputFormatJSON))
+	const id = "550e8400-e29b-41d4-a716-446655440000"
+	pending := &event.PendingApprovalError{
+		CommandID: id, Approved: true, WorkSessionPaused: true, WorkSessionStatus: "paused",
+		WorkSessionID: "3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47", ConsoleURL: "https://example.com/console",
+	}
+
+	err := pendingApprovalFailure(ios, io.Discard, pending, RemoteExecArgs{})
+
+	var exitErr *utils.ExitError
+	require.ErrorAs(t, err, &exitErr)
+	assert.Equal(t, utils.ExitCodePendingApproval, exitErr.Code)
+	var got struct {
+		Server map[string]any `json:"server"`
+	}
+	require.NoError(t, json.Unmarshal(stdout.Bytes(), &got), "stdout: %s", stdout)
+	assert.Equal(t, map[string]any{
+		"work_session_paused": true,
+		"work_session_id":     "3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47",
+		"console_url":         "https://example.com/console",
+	}, got.Server)
+}
+
 func TestHeldJobAction_NamesTheLogsCommandOnlyForAUUID(t *testing.T) {
 	t.Parallel()
 	const id = "550e8400-e29b-41d4-a716-446655440000"
-	const description = "Read the held command's state; running the command again would submit it a second time"
+	const description = "Wait for the held command to be decided; running the command again would submit it a second time"
 	tests := []struct {
 		name, commandID string
 		want            utils.NextAction
 	}{
-		{name: "uuid", commandID: id, want: utils.NextAction{Command: "alpacon exec logs " + id, Description: description}},
+		{name: "uuid", commandID: id, want: utils.NextAction{Command: "alpacon exec logs --wait " + id, Description: description}},
 		{name: "shell syntax", commandID: "a b$(x)", want: utils.NextAction{Description: description + ": alpacon exec logs refuses the ID the server returned, so look the command up in the Alpacon web console"}},
 	}
 	for _, tt := range tests {
@@ -1587,4 +1653,26 @@ func TestCommandPollFailure_NamesTheLogsCommandOnlyForAUUID(t *testing.T) {
 			assert.Equal(t, []utils.NextAction{tt.want}, envelope.NextActions)
 		})
 	}
+}
+
+func TestMergePendingApprovalMetadataKeepsAnEarlierPauseConditional(t *testing.T) {
+	t.Parallel()
+	latest := &event.PendingApprovalError{}
+	known := &event.PendingApprovalError{WorkSessionID: "3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47", WorkSessionStatus: "paused"}
+
+	mergePendingApprovalMetadata(latest, known)
+
+	assert.Empty(t, latest.WorkSessionStatus, "the session may have resumed since the earlier read")
+	assert.True(t, latest.SessionMayBePaused())
+	assert.False(t, latest.WorkSessionPaused, "work_session_paused says the hold paused it")
+	assert.Equal(t, known.WorkSessionID, latest.WorkSessionID)
+}
+
+func TestMergePendingApprovalMetadataKeepsAnEndedSession(t *testing.T) {
+	t.Parallel()
+	latest := &event.PendingApprovalError{}
+
+	mergePendingApprovalMetadata(latest, &event.PendingApprovalError{WorkSessionStatus: "expired"})
+
+	assert.Equal(t, "expired", latest.WorkSessionStatus, "an ended session never becomes active again")
 }
