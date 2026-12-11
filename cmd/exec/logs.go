@@ -123,8 +123,9 @@ whenever the server reported an exit status.`,
 					})
 				details, held = waited, (held || sawHold) && !ran // a run read after the last hold ends it
 				pausedEarlier = keepKnownSessionFields(&details, known, pausedEarlier)
-				_, waitTimedOut = errors.AsType[*event.ClientTimeoutError](werr)
-				if waitTimedOut && event.IsUndispatchedStatus(details.Status) {
+				clientTimeout, timedOut := errors.AsType[*event.ClientTimeoutError](werr)
+				waitTimedOut = timedOut
+				if waitTimedOut && !clientTimeout.DuringRun() && event.IsUndispatchedStatus(details.Status) { // a rolled-back delivery spent the run deadline
 					if details.VerificationStatus == "approved" {
 						return approvedNotStarted(ios, jobID, pendingFromDetails(details, pausedEarlier), false)
 					}
@@ -138,7 +139,7 @@ whenever the server reported an exit status.`,
 					)
 					return utils.NewSilentExitError(utils.ExitCodePendingApproval)
 				}
-				if clientTimeout, ok := errors.AsType[*event.ClientTimeoutError](werr); ok && (clientTimeout.DuringRun() || event.IsRunningStatus(details.Status)) {
+				if waitTimedOut && (clientTimeout.DuringRun() || event.IsRunningStatus(details.Status)) {
 					return clientTimeoutFailure(clientTimeout, utils.ExecLogsAction(jobID, "Check the command again, or wait on it with a larger ALPACON_EXEC_TIMEOUT; it was not cancelled"))
 				}
 				if werr != nil && !waitTimedOut {

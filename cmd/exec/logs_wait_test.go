@@ -24,11 +24,12 @@ type jobRead struct {
 }
 
 const (
-	heldJob      = `{"id":"` + logsWaitJobID + `","status":"awaiting_approval"}`
-	runningJob   = `{"id":"` + logsWaitJobID + `","status":"running"}`
-	transientJob = `{"id":"` + logsWaitJobID + `","status":"error"}`
-	handoffJob   = `{"id":"` + logsWaitJobID + `","status":"error","verification_status":"approved"}`
-	finishedJob  = `{"id":"` + logsWaitJobID + `","status":"completed","success":true,"exit_code":0,"result":"hello"}`
+	heldJob           = `{"id":"` + logsWaitJobID + `","status":"awaiting_approval"}`
+	runningJob        = `{"id":"` + logsWaitJobID + `","status":"running"}`
+	transientJob      = `{"id":"` + logsWaitJobID + `","status":"error"}`
+	handoffJob        = `{"id":"` + logsWaitJobID + `","status":"error","verification_status":"approved"}`
+	approvedQueuedJob = `{"id":"` + logsWaitJobID + `","status":"queued","verification_status":"approved"}`
+	finishedJob       = `{"id":"` + logsWaitJobID + `","status":"completed","success":true,"exit_code":0,"result":"hello"}`
 )
 
 func newJobServer(t *testing.T, reads ...jobRead) (*httptest.Server, *atomic.Int64) {
@@ -685,13 +686,23 @@ func TestExecLogsWaitFollowsADeliveryAnOlderServerRolledBackToItsResult(t *testi
 
 func TestExecLogsWaitReportsARunDeadlineSpentOnARolledBackDeliveryAsARunTimeout(t *testing.T) {
 	t.Setenv("ALPACON_EXEC_TIMEOUT", "300ms")
-	ts, _ := newJobServer(t, ok(heldJob), ok(`{"id":"`+logsWaitJobID+`","status":"delivered"}`), ok(handoffJob))
+	for _, tc := range []struct {
+		name     string
+		rollback string
+	}{
+		{name: "handoff", rollback: handoffJob},
+		{name: "queued", rollback: approvedQueuedJob},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ts, _ := newJobServer(t, ok(heldJob), ok(`{"id":"`+logsWaitJobID+`","status":"delivered"}`), ok(tc.rollback))
 
-	_, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatTable, "--wait", logsWaitJobID)
+			_, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatTable, "--wait", logsWaitJobID)
 
-	assert.Equal(t, utils.ExitCodeGeneralError, exitCode, "stderr: %s", stderr)
-	assert.Contains(t, stderr, "client_timeout")
-	assert.Contains(t, stderr, "alpacon exec logs "+logsWaitJobID)
+			assert.Equal(t, utils.ExitCodeGeneralError, exitCode, "stderr: %s", stderr)
+			assert.Contains(t, stderr, "client_timeout")
+			assert.Contains(t, stderr, "alpacon exec logs "+logsWaitJobID)
+		})
+	}
 }
 
 func TestExecLogsWaitNamesTheJobWhenTheFirstReadIsRefused(t *testing.T) {
