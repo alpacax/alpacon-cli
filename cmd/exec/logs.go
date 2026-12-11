@@ -304,7 +304,6 @@ func logsFailure(details event.EventDetails) utils.Failure {
 	}
 }
 
-// emitApprovalPending shows the pending-approval banner for a held command.
 func emitApprovalPending(details event.EventDetails, ac *client.AlpaconClient) {
 	fields := localsignal.Fields{Command: true, Argv0: localsignal.Argv0(details.Line), Server: details.Server.Name, Account: details.Username,
 		ConsoleURL: details.ConsoleURL, Assignee: details.ApprovalLane == event.ApprovalLaneAssignee, Session: details.WorkSessionID()}
@@ -315,7 +314,7 @@ func emitApprovalPending(details event.EventDetails, ac *client.AlpaconClient) {
 var approvalLookupTimeout = time.Second // a variable so a test can shorten it
 
 // keepKnownSessionFields fills the session, console and lane fields a later read left out from an earlier one.
-// The session status is never copied, since it may have changed; it reports a pause known only from earlier.
+// It preserves a known ended status and reports whether an earlier pause may still apply.
 func keepKnownSessionFields(latest *event.EventDetails, known event.EventDetails, knownPausedEarlier bool) (pausedEarlier bool) {
 	latest.WorkSessionPaused = latest.WorkSessionPaused || known.WorkSessionPaused
 	if latest.ApprovalLane == "" {
