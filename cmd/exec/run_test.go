@@ -1654,3 +1654,25 @@ func TestCommandPollFailure_NamesTheLogsCommandOnlyForAUUID(t *testing.T) {
 		})
 	}
 }
+
+func TestMergePendingApprovalMetadataKeepsAnEarlierPauseConditional(t *testing.T) {
+	t.Parallel()
+	latest := &event.PendingApprovalError{}
+	known := &event.PendingApprovalError{WorkSessionID: "3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47", WorkSessionStatus: "paused"}
+
+	mergePendingApprovalMetadata(latest, known)
+
+	assert.Empty(t, latest.WorkSessionStatus, "the session may have resumed since the earlier read")
+	assert.True(t, latest.SessionMayBePaused())
+	assert.False(t, latest.WorkSessionPaused, "work_session_paused says the hold paused it")
+	assert.Equal(t, known.WorkSessionID, latest.WorkSessionID)
+}
+
+func TestMergePendingApprovalMetadataKeepsAnEndedSession(t *testing.T) {
+	t.Parallel()
+	latest := &event.PendingApprovalError{}
+
+	mergePendingApprovalMetadata(latest, &event.PendingApprovalError{WorkSessionStatus: "expired"})
+
+	assert.Equal(t, "expired", latest.WorkSessionStatus, "an ended session never becomes active again")
+}

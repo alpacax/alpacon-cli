@@ -947,7 +947,7 @@ func heldJobAction(commandID, sessionStatus string) utils.NextAction {
 
 // approvedNotStarted reports a command read between its approval and its run.
 func approvedNotStarted(ios *utils.IOStreams, commandID string, pending *event.PendingApprovalError, confirmed bool) error {
-	sessionStatus, triggeredPause := pending.WorkSessionStatus, pending.WorkSessionPaused
+	sessionStatus, triggeredPause := pending.WorkSessionStatus, pending.SessionMayBePaused()
 	read := utils.ExecLogsAction(commandID, "Read the command again shortly")
 	if confirmed {
 		read = utils.ExecLogsWaitAction(commandID, "Wait for the approved command to run")
@@ -975,8 +975,11 @@ func mergePendingApprovalMetadata(latest, known *event.PendingApprovalError) {
 	if latest.WorkSessionID == "" {
 		latest.WorkSessionID = known.WorkSessionID
 	}
-	if latest.WorkSessionStatus == "" {
-		latest.WorkSessionStatus = known.WorkSessionStatus
+	if latest.WorkSessionStatus == "" && apiworksession.IsEndedStatus(known.WorkSessionStatus) {
+		latest.WorkSessionStatus = known.WorkSessionStatus // an ended session never becomes active again
+	} else if latest.WorkSessionStatus == "" { // any other status may have changed, so it only makes a pause possible
+		latest.SessionPausedEarlier = latest.SessionPausedEarlier || known.WorkSessionStatus == apiworksession.StatusPaused ||
+			(known.WorkSessionStatus == "" && known.SessionPausedEarlier)
 	}
 	if latest.ConsoleURL == "" {
 		latest.ConsoleURL = known.ConsoleURL
@@ -995,7 +998,7 @@ func withSessionResumeGuidance(message string, pending *event.PendingApprovalErr
 	if apiworksession.IsEndedStatus(status) {
 		return fmt.Sprintf("Command held—the work session has ended (%s). This command cannot run in that session. Check the command and work session in the Alpacon web console.", status)
 	}
-	if status != "paused" && (status != "" || !pending.WorkSessionPaused) {
+	if status != "paused" && (status != "" || !pending.SessionMayBePaused()) {
 		return message
 	}
 	lead := "Approval required—this command is held for human approval in the Alpacon web console. "

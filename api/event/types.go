@@ -109,9 +109,13 @@ func (e *CommandStatusError) Error() string {
 // code must not turn a timeout into that refusal (a work-session gate, say).
 type ClientTimeoutError struct {
 	hint string
+	run  bool
 }
 
 func (e *ClientTimeoutError) ErrorHint() string { return e.hint }
+
+// DuringRun reports a deadline that ended the run wait, after a read showed the command delivered or running.
+func (e *ClientTimeoutError) DuringRun() bool { return e.run }
 
 // CommandPollError is returned when the poll of a submitted command ended on a
 // failed read. The command was not cancelled, so running it again may run it twice.
@@ -143,6 +147,8 @@ type PendingApprovalError struct {
 	ApprovalLane string
 	// WorkSessionPaused says this hold paused its work session.
 	WorkSessionPaused bool
+	// SessionPausedEarlier says an earlier read saw the session paused while the latest names no status.
+	SessionPausedEarlier bool
 	// Approved says the last read was the transient error status between approval and the run.
 	Approved            bool
 	commandDetailsKnown bool
@@ -494,6 +500,11 @@ func (e *PendingApprovalError) TriggeredPause() bool { return e.WorkSessionPause
 
 // CurrentWorkSessionStatus reports the latest known state, separate from the pause trigger.
 func (e *PendingApprovalError) CurrentWorkSessionStatus() string { return e.WorkSessionStatus }
+
+// SessionMayBePaused reports a pause the hold caused or an earlier read saw, for conditional Resume guidance.
+func (e *PendingApprovalError) SessionMayBePaused() bool {
+	return e.WorkSessionPaused || e.SessionPausedEarlier
+}
 
 func (e *PendingApprovalError) ErrorFields() map[string]any {
 	if e.ConsoleURL == "" && e.WorkSessionID == "" && !e.WorkSessionPaused {

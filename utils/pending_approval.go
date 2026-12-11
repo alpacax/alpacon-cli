@@ -83,14 +83,17 @@ func (s *IOStreams) PrintPendingApprovalWithError(message, requestID string, cau
 
 func (s *IOStreams) printPendingApproval(message, requestID string, cause error, wait, retry NextAction, extra ...NextAction) {
 	fields := serverErrorFields(cause)
-	sessionStatus := ""
+	sessionStatus, mayBePaused := "", fields["work_session_paused"] == true
 	for err := range errorChain(cause) {
 		if state, ok := err.(interface{ CurrentWorkSessionStatus() string }); ok {
 			sessionStatus = state.CurrentWorkSessionStatus()
+			if paused, ok := err.(interface{ SessionMayBePaused() bool }); ok {
+				mayBePaused = mayBePaused || paused.SessionMayBePaused()
+			}
 			break
 		}
 	}
-	s.printPending(message, requestID, fields, pendingApprovalNextActions(wait, retry, sessionStatus, fields["work_session_paused"] == true, extra...))
+	s.printPending(message, requestID, fields, pendingApprovalNextActions(wait, retry, sessionStatus, mayBePaused, extra...))
 }
 
 // PrintPendingOutcome is the pending envelope with the caller's actions alone, for an open outcome
