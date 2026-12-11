@@ -825,3 +825,40 @@ func TestExecLogsWaitCountsTheFirstReadAgainstTheRunDeadline(t *testing.T) {
 	assert.Contains(t, stderr, "client_timeout")
 	assert.Less(t, time.Since(start), 1200*time.Millisecond, "the run wait gets what the first read left of ALPACON_EXEC_TIMEOUT")
 }
+
+func TestExecLogsWaitNamesTheJobWhenTheRunDeadlineReadFails(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		then func(w http.ResponseWriter)
+	}{
+		{name: "transient_failure", then: func(w http.ResponseWriter) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"detail":"unavailable"}`))
+		}},
+		{name: "unanswered", then: func(w http.ResponseWriter) {
+			time.Sleep(1500 * time.Millisecond) // past the one-second bound on the deadline read
+			_, _ = w.Write([]byte(runningJob))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("ALPACON_EXEC_TIMEOUT", "300ms")
+			start := time.Now() // the CLI's deadline counts from a later instant, so it falls past the failures' start
+			var reads atomic.Int64
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if reads.Add(1) == 1 || time.Since(start) < 200*time.Millisecond { // the first read, and any before the deadline, succeed
+					_, _ = w.Write([]byte(runningJob))
+					return
+				}
+				tc.then(w)
+			}))
+			t.Cleanup(ts.Close)
+
+			_, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatTable, "--wait", logsWaitJobID)
+
+			assert.Equal(t, utils.ExitCodeGeneralError, exitCode, "stderr: %s", stderr)
+			assert.Contains(t, stderr, "command "+logsWaitJobID+" was submitted and not cancelled")
+			assert.NotContains(t, stderr, "client_timeout", "the read failed, so nothing says the run outlasted the wait")
+		})
+	}
+}
