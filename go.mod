@@ -1,6 +1,6 @@
 module github.com/alpacax/alpacon-cli
 
-go 1.26.11
+go 1.26.12
 
 require (
 	github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
@@ -17,5 +17,5 @@ require (
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/pion/transport/v5 v5.1.5 // indirect
 	github.com/puzpuzpuz/xsync/v4 v4.5.0 // indirect
-	golang.org/x/net v0.63.0 // indirect
+	golang.org/x/net v0.64.0 // indirect
 )
