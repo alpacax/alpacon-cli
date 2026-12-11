@@ -115,6 +115,11 @@ whenever the server reported an exit status.`,
 					apiworksession.IsEndedStatus, func(d event.EventDetails) {
 						pausedEarlier = keepKnownSessionFields(&d, known, pausedEarlier) // each hold read carries forward what the reads before it knew
 						known, sawHold = d, true
+						if !bannerShown && event.IsAwaitingApprovalStatus(d.Status) && !apiworksession.IsEndedStatus(d.WorkSessionStatus()) {
+							emitApprovalPending(d, alpaconClient) // the caller can act on the hold while the wait goes on
+							bannerShown = true
+							ios.Progress("%s", logsWaitMessage(d))
+						}
 					})
 				details, held = waited, (held || sawHold) && !ran // a run read after the last hold ends it
 				pausedEarlier = keepKnownSessionFields(&details, known, pausedEarlier)
