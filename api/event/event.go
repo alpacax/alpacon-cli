@@ -411,7 +411,7 @@ func WaitCommand(ac *client.AlpaconClient, cmdID string, known EventDetails, sta
 	if sessionEnded != nil {
 		holdEnded = func(d EventDetails) bool { return sessionEnded(keepEnded(d).WorkSessionStatus()) }
 	}
-	holdSeen := IsHeldStatus(known) || hasLeftApproval(known.Status) // after a run, error is a rolled-back delivery
+	holdSeen := IsHeldStatus(known) || IsApprovedHandoff(known) || hasLeftApproval(known.Status) // after a run, error is a rolled-back delivery
 	delivered := hasLeftApproval(known.Status)
 	details, err = waitCommandObserved(ac, pathID, known, started, timeout, CommandPollTick, holdEnded, func(d EventDetails) {
 		d = keepEnded(d) // runs before holdEnded on the same read
@@ -445,7 +445,7 @@ func waitCommandObserved(ac *client.AlpaconClient, pathID api.PathID, known Even
 			observe(d)
 		}
 	}
-	seams := pollSeams{executionStarted: running, fixedRunDeadline: true, holdEnded: holdEnded, strictDeadlineRead: true, holdUnseen: !IsHeldStatus(known), onRead: onRead, followHandoff: true}
+	seams := pollSeams{executionStarted: running, fixedRunDeadline: true, holdEnded: holdEnded, strictDeadlineRead: true, holdUnseen: !IsHeldStatus(known) && !IsApprovedHandoff(known), onRead: onRead, followHandoff: true}
 	seams.initialDeadline = started.Add(timeout)
 	if running {
 		seams.initialDeadline = started.Add(execTimeout())

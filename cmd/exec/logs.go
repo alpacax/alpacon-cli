@@ -106,15 +106,23 @@ whenever the server reported an exit status.`,
 			held := (event.IsAwaitingApprovalStatus(details.Status) || event.IsApprovedHandoff(details)) && !apiworksession.IsEndedStatus(details.WorkSessionStatus())
 			if wait && (held || (event.IsRunningStatus(details.Status) && !event.IsApprovedHandoff(details))) { // an approval cannot run it in an ended session
 				known, sawHold := details, false
+				sawApprovedHandoff := event.IsApprovedHandoff(details)
 				if event.IsAwaitingApprovalStatus(details.Status) {
 					emitApprovalPending(details, alpaconClient)
 					bannerShown = true
 				}
+				resumeShown := held && details.WorkSessionStatus() == apiworksession.StatusPaused
 				ios.Progress("%s", logsWaitMessage(details))
 				waited, ran, werr := event.WaitCommand(alpaconClient, jobID, details, readStarted, timeout, // the first read counts against both deadlines
 					apiworksession.IsEndedStatus, func(d event.EventDetails) {
 						pausedEarlier = keepKnownSessionFields(&d, known, pausedEarlier) // each hold read carries forward what the reads before it knew
 						known, sawHold = d, true
+						approvedHandoff := event.IsApprovedHandoff(d)
+						sawApprovedHandoff = sawApprovedHandoff || approvedHandoff
+						if approvedHandoff && !resumeShown && d.WorkSessionStatus() == apiworksession.StatusPaused {
+							ios.Progress("%s", logsWaitMessage(d))
+							resumeShown = true
+						}
 						if !bannerShown && event.IsAwaitingApprovalStatus(d.Status) && !apiworksession.IsEndedStatus(d.WorkSessionStatus()) {
 							emitApprovalPending(d, alpaconClient) // the caller can act on the hold while the wait goes on
 							bannerShown = true
@@ -126,7 +134,7 @@ whenever the server reported an exit status.`,
 				clientTimeout, timedOut := errors.AsType[*event.ClientTimeoutError](werr)
 				waitTimedOut = timedOut
 				if waitTimedOut && !clientTimeout.DuringRun() && event.IsUndispatchedStatus(details.Status) { // a rolled-back delivery spent the run deadline
-					if details.VerificationStatus == "approved" {
+					if sawApprovedHandoff || details.VerificationStatus == "approved" {
 						return approvedNotStarted(ios, jobID, pendingFromDetails(details, pausedEarlier), false)
 					}
 					state := "had not been verified"
