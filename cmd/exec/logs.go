@@ -32,10 +32,10 @@ every command's ID.
 
 If the command is still running, prints the current status and exits.
 Run the command again later to check for completion. With --wait it instead
-blocks while the command is held for approval, for up to --timeout, and then
-while it runs, and reports it as below once it is over: exit 6 once refused,
-and 4 when --timeout ends with the command still held or still being
-verified. A held command whose
+blocks while the command waits to be dispatched, verified or approved, for up
+to --timeout, and then, once it is delivered, while it runs, and reports it as
+below once it is over: exit 6 once refused, and 4 when --timeout ends with the
+command still held, being verified, or not yet dispatched. A held command whose
 work session has ended is reported at once, since it can no longer run. A
 command the server reports as approved but not yet started is still open: it
 exits 4 without --wait, and --wait follows it to its result for up to --timeout.
@@ -119,9 +119,16 @@ whenever the server reported an exit status.`,
 				details, held = waited, (held || sawHold) && !ran // a run read after the last hold ends it
 				pausedEarlier = keepKnownSessionFields(&details, known, pausedEarlier)
 				_, waitTimedOut = errors.AsType[*event.ClientTimeoutError](werr)
-				if waitTimedOut && details.Status == "verifying" {
+				if waitTimedOut && event.IsUndispatchedStatus(details.Status) {
+					if details.VerificationStatus == "approved" {
+						return approvedNotStarted(ios, jobID, pendingFromDetails(details, pausedEarlier), false)
+					}
+					state := "had not been verified"
+					if details.Status == "verifying" {
+						state = "was still being verified"
+					}
 					ios.PrintPendingOutcomeWithError(
-						fmt.Sprintf("Command %s was still being verified when --timeout ended; its approval is unresolved.", utils.SanitizeTerminalText(jobID)),
+						fmt.Sprintf("Command %s %s when --timeout ended; its approval is unresolved.", utils.SanitizeTerminalText(jobID), state),
 						pendingFromDetails(details, pausedEarlier), heldJobAction(jobID, details.WorkSessionStatus()),
 					)
 					return utils.NewSilentExitError(utils.ExitCodePendingApproval)
@@ -253,14 +260,17 @@ whenever the server reported an exit status.`,
 			})
 		}),
 	}
-	cmd.Flags().BoolVar(&wait, "wait", false, "Block while the command is held for approval or running, then report its result")
-	cmd.Flags().DurationVar(&timeout, "timeout", utils.DefaultApprovalWaitTimeout, "How long --wait waits on verification and an approval hold before exiting 4")
+	cmd.Flags().BoolVar(&wait, "wait", false, "Block while the command waits to be dispatched, verified or approved, and while it runs, then report its result")
+	cmd.Flags().DurationVar(&timeout, "timeout", utils.DefaultApprovalWaitTimeout, "How long --wait waits on dispatch, verification and an approval hold before exiting 4")
 	return cmd
 }
 
 func logsWaitMessage(details event.EventDetails) string {
 	if details.Status == "verifying" {
 		return "Waiting for the command to be verified..."
+	}
+	if event.IsUndispatchedStatus(details.Status) {
+		return "Waiting for the command to be dispatched..."
 	}
 	if event.IsRunningStatus(details.Status) {
 		return "Waiting for the command to finish..."

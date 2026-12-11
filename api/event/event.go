@@ -91,7 +91,7 @@ type pollSeams struct {
 	fixedRunDeadline bool          // the first running read sets the execution deadline; later ones keep it
 	// holdEnded, when set, ends an approval wait on a held read the command can no longer leave.
 	holdEnded          func(EventDetails) bool
-	strictDeadlineRead bool               // a failed or statusless deadline read fails the wait, and a verifying one keeps the approval deadline
+	strictDeadlineRead bool               // a failed or statusless deadline read fails the wait, and an undispatched one keeps the approval deadline
 	onRead             func(EventDetails) // sees every status read
 	holdUnseen         bool               // until a hold is read, a phaseless error may be the command's own failure
 	followHandoff      bool               // a run read back at the approved handoff (a delivery rolled back) keeps the run deadline
@@ -486,9 +486,14 @@ func IsHeldStatus(details EventDetails) bool {
 		(details.Status == "error" && (details.ErrorPhase == nil || *details.ErrorPhase == ""))
 }
 
-// hasLeftApproval reports a status past the approval hold.
+// hasLeftApproval reports a status past the approval hold: the command was delivered or is running.
 func hasLeftApproval(status string) bool {
-	return IsRunningStatus(status) && status != "verifying"
+	return IsRunningStatus(status) && !IsUndispatchedStatus(status)
+}
+
+// IsUndispatchedStatus reports a command not yet delivered to the agent, which can still be verified and held.
+func IsUndispatchedStatus(status string) bool {
+	return status == "verifying" || status == "queued" || status == "scheduled"
 }
 
 // IsApprovedHandoff reports the transient error status that the server marks as approved, so a
@@ -941,8 +946,8 @@ func refreshApprovalPoll(ac *client.AlpaconClient, cmdID api.PathID, details Eve
 	if onRead := seams.onRead; onRead != nil {
 		onRead(refreshed)
 	}
-	if seams.strictDeadlineRead && refreshed.Status == "verifying" {
-		return refreshed, err // not yet decided, so the approval deadline is the one that expired
+	if seams.strictDeadlineRead && IsUndispatchedStatus(refreshed.Status) {
+		return refreshed, err // not yet delivered, so the approval deadline is the one that expired
 	}
 	if !IsRunningStatus(refreshed.Status) {
 		return refreshed, err

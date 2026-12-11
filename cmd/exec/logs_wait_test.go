@@ -862,3 +862,46 @@ func TestExecLogsWaitNamesTheJobWhenTheRunDeadlineReadFails(t *testing.T) {
 		})
 	}
 }
+
+// The server reads a job queued or scheduled before dispatch starts its verification, so a hold can still follow.
+func TestExecLogsWaitKeepsTheApprovalWaitOpenForAJobNotYetDispatched(t *testing.T) {
+	verifying := ok(`{"id":"` + logsWaitJobID + `","status":"verifying"}`)
+	for _, status := range []string{"queued", "scheduled"} {
+		t.Run(status, func(t *testing.T) {
+			ts, reads := newJobServer(t, ok(`{"id":"`+logsWaitJobID+`","status":"`+status+`"}`), verifying, ok(heldJob), ok(heldJob), ok(finishedJob))
+
+			stdout, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatTable, "--wait", "--timeout", "10s", logsWaitJobID)
+
+			assert.Equal(t, 0, exitCode, "stderr: %s", stderr)
+			assert.Equal(t, "hello\n", stdout)
+			assert.Equal(t, int64(5), reads.Load(), "the hold after dispatch is waited on, not reported")
+		})
+	}
+}
+
+func TestExecLogsWaitReportsATimeoutBeforeDispatchAgainstTheApprovalWait(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		reads       []jobRead
+		wantMessage string
+	}{
+		{name: "queued_before_verification", reads: []jobRead{ok(`{"id":"` + logsWaitJobID + `","status":"queued","verification_status":"skipped"}`)}, wantMessage: "had not been verified when --timeout ended"},
+		{name: "queued_after_approval", reads: []jobRead{ok(heldJob), ok(`{"id":"` + logsWaitJobID + `","status":"queued","verification_status":"approved"}`)}, wantMessage: "was approved and has not started yet"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("ALPACON_EXEC_TIMEOUT", "3s") // a run wait started by mistake ends here, as a client timeout
+			ts, _ := newJobServer(t, tc.reads...)
+			start := time.Now()
+
+			stdout, _, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatJSON, "--wait", "--timeout", "200ms", logsWaitJobID)
+
+			assert.Less(t, time.Since(start), 2*time.Second, "--timeout, not ALPACON_EXEC_TIMEOUT, ends a wait before dispatch")
+			assert.Equal(t, utils.ExitCodePendingApproval, exitCode, "stdout: %s", stdout)
+			var got struct {
+				Message string `json:"message"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(stdout), &got), "stdout: %s", stdout)
+			assert.Contains(t, got.Message, tc.wantMessage)
+		})
+	}
+}
