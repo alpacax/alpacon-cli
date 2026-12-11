@@ -928,7 +928,7 @@ func streamSubscribed(ac *client.AlpaconClient, listener *CommandOutputListener,
 // refreshApprovalPoll reads the latest approval state at the deadline. If the
 // command has started, a fresh execution wait can run alongside the live stream.
 func refreshApprovalPoll(ac *client.AlpaconClient, cmdID api.PathID, details EventDetails, err error, tick time.Duration, seams pollSeams) (EventDetails, error) {
-	if _, timedOut := errors.AsType[*ClientTimeoutError](err); !timedOut || hasLeftApproval(details.Status) {
+	if timeout, timedOut := errors.AsType[*ClientTimeoutError](err); !timedOut || timeout.DuringRun() || hasLeftApproval(details.Status) {
 		return details, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), approvalRefreshTimeout)

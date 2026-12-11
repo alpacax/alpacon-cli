@@ -621,6 +621,37 @@ func TestApprovalPollWithdrawsEarlierSuggestions(t *testing.T) {
 	}
 }
 
+func TestApprovalPollKeepsTheRunTimeoutWhenDeliveryRollsBackToQueued(t *testing.T) {
+	t.Setenv("ALPACON_EXEC_TIMEOUT", "1s")
+	synctest.Test(t, func(t *testing.T) {
+		var reads atomic.Int32
+		ts := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if reads.Add(1) == 1 {
+				_, _ = w.Write([]byte(`{"status":"delivered"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"status":"queued"}`))
+		}))
+		ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+		id := testPathID(t, "cmd-1")
+		seams := pollSeams{readFirst: true}
+		start := time.Now()
+
+		details, err := pollCommandExecution(ac, id, execTimeout(), time.Second, true, seams)
+		var timeout *ClientTimeoutError
+		require.ErrorAs(t, err, &timeout)
+		require.True(t, timeout.DuringRun(), "the delivered status starts the execution wait")
+		require.Equal(t, "queued", details.Status)
+		details, err = refreshApprovalPoll(ac, id, details, err, time.Second, seams)
+
+		assert.Equal(t, "queued", details.Status)
+		assert.Equal(t, int32(2), reads.Load(), "the run deadline's read is the last request")
+		assert.Equal(t, time.Second, time.Since(start))
+		require.ErrorIs(t, err, timeout)
+	})
+}
+
 func TestApprovalPollDeadlineCancelsAnInFlightRead(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		release := make(chan struct{})
