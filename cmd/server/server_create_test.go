@@ -28,6 +28,7 @@ const (
 	guideTestKey         = "example-new-key"
 	guideTestLegacyKey   = "example-legacy-key"
 	guideTestNote        = "Replace <REGISTRATION_TOKEN> with the key you saved when the token was created."
+	guideTestEscapeNote  = "The new key needs escaping for your shell before it can replace <REGISTRATION_TOKEN>."
 )
 
 func TestServerCreateRegistrationGuide(t *testing.T) {
@@ -64,6 +65,9 @@ func TestServerCreateRegistrationGuideKeepsPlaceholderForUnsafeKey(t *testing.T)
 	}{
 		{name: "apostrophe", key: "example'key"},
 		{name: "typographic-apostrophe", key: "example’key"},
+		{name: "left-typographic-apostrophe", key: "example‘key"},
+		{name: "low-typographic-apostrophe", key: "example‚key"},
+		{name: "reversed-typographic-apostrophe", key: "example‛key"},
 		{name: "double-quote", key: `example"key`},
 		{name: "backslash", key: `example\key`},
 		{name: "space", key: "example key"},
@@ -73,9 +77,13 @@ func TestServerCreateRegistrationGuideKeepsPlaceholderForUnsafeKey(t *testing.T)
 		{name: "placeholder", key: "example" + guideTestPlaceholder},
 	}
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			checkServerCreateRegistrationGuide(t, "token-install", "json", "new-token", guideTestPlaceholder, tt.key, guideTestPlaceholder)
-		})
+		for _, method := range []string{"token-install", "ansible"} {
+			for _, format := range []string{"plain", "json"} {
+				t.Run(tt.name+"/"+method+"/"+format, func(t *testing.T) {
+					checkServerCreateRegistrationGuide(t, method, format, "new-token", guideTestPlaceholder, tt.key, guideTestPlaceholder)
+				})
+			}
+		}
 	}
 }
 
@@ -127,7 +135,20 @@ func checkServerCreateRegistrationGuide(t *testing.T, method, format, tokenFlag,
 	assert.Equal(t, 1, fake.Hits(guideRoute))
 
 	wantJSON, wantCommands := registrationGuideFixture(t, method, wantToken)
+	wantNote, otherNote := guideTestNote, guideTestEscapeNote
+	if tokenFlag == "new-token" {
+		wantNote, otherNote = otherNote, wantNote
+	}
 	if format == "json" {
+		if tokenFlag == "new-token" && responseToken == guideTestPlaceholder {
+			keyField := map[string]string{"token-install": "token_key", "ansible": "registration_token"}[method]
+			var fields map[string]any
+			require.NoError(t, json.Unmarshal([]byte(wantJSON), &fields))
+			fields[keyField] = createdKey
+			encoded, err := json.Marshal(fields)
+			require.NoError(t, err)
+			wantJSON = string(encoded)
+		}
 		assert.JSONEq(t, wantJSON, stdout)
 	} else {
 		assert.Empty(t, stdout)
@@ -141,15 +162,16 @@ func checkServerCreateRegistrationGuide(t *testing.T, method, format, tokenFlag,
 	} else {
 		assert.NotContains(t, stderr, warning)
 	}
-	assert.NotContains(t, stdout, guideTestNote)
+	assert.NotContains(t, stdout, wantNote)
 	if wantToken == guideTestPlaceholder {
-		assert.Equal(t, 1, strings.Count(stderr, guideTestNote))
+		assert.Equal(t, 1, strings.Count(stderr, wantNote))
+		assert.NotContains(t, stderr, otherNote)
 		if format == "plain" {
 			_, registerStep, found := strings.Cut(stderr, " — Register\n")
 			require.True(t, found, "registration step missing from %q", stderr)
 			_, registerStep, found = strings.Cut(registerStep, wantCommands[len(wantCommands)-1]+"\n")
 			require.True(t, found, "registration command missing from %q", stderr)
-			assert.True(t, strings.HasPrefix(strings.TrimLeft(registerStep, "\n "), guideTestNote+"\n"), "after the register command: %q", registerStep)
+			assert.True(t, strings.HasPrefix(strings.TrimLeft(registerStep, "\n "), wantNote+"\n"), "after the register command: %q", registerStep)
 		}
 	} else {
 		assert.NotContains(t, stdout, "REGISTRATION_TOKEN")
@@ -309,7 +331,7 @@ func TestDisplayAnsibleGuideFromJSON_WarnsOnEveryAlteredField(t *testing.T) {
 		t.Run(f.name, func(t *testing.T) {
 			t.Parallel()
 			ios, _, errOut := utils.TestIOStreams()
-			displayAnsibleGuideFromJSON(ios, f.build("ansible-galaxy install\x1b[2Kevil"), false)
+			displayAnsibleGuideFromJSON(ios, f.build("ansible-galaxy install\x1b[2Kevil"), "")
 			got := errOut.String()
 
 			assert.NotContains(t, got, "\x1b[2K")
@@ -335,7 +357,7 @@ func TestDisplayGuideFromJSON_WarnsOnEveryAlteredField(t *testing.T) {
 		t.Run(f.name, func(t *testing.T) {
 			t.Parallel()
 			ios, _, errOut := utils.TestIOStreams()
-			displayGuideFromJSON(ios, f.build("curl real.example.com\x1b[2Kevil"), false)
+			displayGuideFromJSON(ios, f.build("curl real.example.com\x1b[2Kevil"), "")
 			got := errOut.String()
 
 			assert.NotContains(t, got, "\x1b[2K")
@@ -350,7 +372,7 @@ func TestDisplayGuideFromJSON_StaysQuietOnACleanGuide(t *testing.T) {
 	displayGuideFromJSON(ios, server.RegistrationMethodGuideJsonResponse{
 		InstallCommands: []string{"curl -fsSL https://demo.alpacon.io/i.sh | sudo bash"},
 		RegisterCommand: "alpamon register --token abc",
-	}, false)
+	}, "")
 	got := errOut.String()
 
 	assert.NotContains(t, got, "Warning")
