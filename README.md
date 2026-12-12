@@ -705,7 +705,9 @@ Some results are passed through to stdout in their original form, including in J
 | `user create` | the generated password |
 | `completion` | the script |
 
-Some create commands still print human success messages or installation instructions. These include `token create`, `token duplicate`, `authority create`, `webhook create`, `csr create`, `group create`, `note create`, and `revoke create`. The installation guide from `server create` uses its own `--json` flag. `server token create` returns the registration token response in JSON mode.
+Some create commands still print human success messages or installation instructions. These include `token create`, `token duplicate`, `authority create`, `webhook create`, `csr create`, `group create`, `note create`, and `revoke create`. `server token create` returns the registration token response in JSON mode.
+
+The installation guide from `server create` uses its own `--json` flag. When the command creates a registration token, it fills in the guide's token placeholder if the key is safe to paste as quoted. If the guide still shows `<REGISTRATION_TOKEN>`, replace it with the key you saved when you created the token. The reminder goes to stderr, including with `--json`.
 
 In JSON mode a few outcomes print one object on stdout instead of a result or an error object:
 

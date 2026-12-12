@@ -8,12 +8,16 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/alpacax/alpacon-cli/api/server"
 	"github.com/alpacax/alpacon-cli/client"
 	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/spf13/cobra"
 )
+
+const registrationTokenPlaceholder = "<REGISTRATION_TOKEN>"
+const registrationTokenNote = "Replace <REGISTRATION_TOKEN> with the key you saved when the token was created."
 
 var (
 	validPlatforms     = []string{"debian", "rhel", "suse", "darwin", "windows"}
@@ -24,6 +28,11 @@ var (
 	validMethods         = []string{"token-install", "ansible"}
 	validMethodsList     = strings.Join(validMethods, ", ")
 )
+
+type selectedRegistrationToken struct {
+	id  string
+	key string
+}
 
 func newServerCreateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
 	var createJSON bool
@@ -88,30 +97,38 @@ func newServerCreateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Co
 			if err != nil {
 				return err
 			}
-			tokenID, err := resolveTokenID(ios, cmd, alpaconClient)
+			token, err := resolveToken(ios, cmd, alpaconClient)
 			if err != nil {
 				return err
 			}
 
 			switch method {
 			case "ansible":
-				guide, err := server.GetAnsibleRegistrationGuideJSON(alpaconClient, platform, serverName, tokenID)
+				guide, err := server.GetAnsibleRegistrationGuideJSON(alpaconClient, platform, serverName, token.id)
 				if err != nil {
 					return utils.NewExitError("Failed to retrieve the installation guide: %s.", err)
 				}
+				needsKey := fillGuideToken(token.key, &guide.RegistrationToken, createJSON,
+					&guide.CollectionInstall, &guide.RunCommandQuick, &guide.InventorySnippet,
+					&guide.PlaybookSnippet, &guide.RunCommandCustom)
 				if createJSON {
-					return writeJSONGuide(ios, guide)
+					return writeJSONGuide(ios, guide, needsKey)
 				}
-				displayAnsibleGuideFromJSON(ios, guide)
+				displayAnsibleGuideFromJSON(ios, guide, needsKey)
 			case "token-install":
-				guide, err := server.GetRegistrationGuideJSON(alpaconClient, platform, serverName, tokenID)
+				guide, err := server.GetRegistrationGuideJSON(alpaconClient, platform, serverName, token.id)
 				if err != nil {
 					return utils.NewExitError("Failed to retrieve the installation guide: %s.", err)
 				}
-				if createJSON {
-					return writeJSONGuide(ios, guide)
+				commands := []*string{&guide.RegisterCommand}
+				for i := range guide.InstallCommands {
+					commands = append(commands, &guide.InstallCommands[i])
 				}
-				displayGuideFromJSON(ios, guide)
+				needsKey := fillGuideToken(token.key, &guide.TokenKey, createJSON, commands...)
+				if createJSON {
+					return writeJSONGuide(ios, guide, needsKey)
+				}
+				displayGuideFromJSON(ios, guide, needsKey)
 			default:
 				return utils.NewExitError("Unknown registration method %q. Valid values: %s.", method, validMethodsList)
 			}
@@ -128,13 +145,43 @@ func newServerCreateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Co
 	return cmd
 }
 
-func writeJSONGuide(ios *utils.IOStreams, v any) error {
+func writeJSONGuide(ios *utils.IOStreams, v any, needsKey bool) error {
 	enc := json.NewEncoder(ios.Out)
 	enc.SetIndent("", "  ")
 	if err := enc.Encode(v); err != nil {
 		return utils.NewExitError("Failed to encode guide as JSON: %s.", err)
 	}
+	printRegistrationTokenNote(ios, needsKey)
 	return nil
+}
+
+// fillGuideToken substitutes the one-time key into the guide's existing quotes
+// and reports whether the chosen output will still show the placeholder.
+func fillGuideToken(key string, keyField *string, jsonOutput bool, commands ...*string) bool {
+	// PowerShell also treats typographic apostrophes as quote delimiters.
+	// Format characters would be stripped from the plain guide.
+	if strings.Contains(key, registrationTokenPlaceholder) || strings.ContainsFunc(key, func(r rune) bool {
+		return strings.ContainsRune(`'"\‘’‚‛`, r) || unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
+	}) {
+		key = ""
+	}
+	if key != "" && (*keyField == "" || *keyField == registrationTokenPlaceholder) {
+		*keyField = key
+	}
+	needsKey := jsonOutput && strings.Contains(*keyField, registrationTokenPlaceholder)
+	for _, command := range commands {
+		if key != "" {
+			*command = strings.ReplaceAll(*command, registrationTokenPlaceholder, key)
+		}
+		needsKey = needsKey || strings.Contains(*command, registrationTokenPlaceholder)
+	}
+	return needsKey
+}
+
+func printRegistrationTokenNote(ios *utils.IOStreams, needsKey bool) {
+	if needsKey {
+		_, _ = fmt.Fprintln(ios.ErrOut, registrationTokenNote)
+	}
 }
 
 // resolveMethod returns --method, token-install in a non-interactive shell, or the
@@ -222,19 +269,18 @@ func resolveName(ios *utils.IOStreams, cmd *cobra.Command) (string, error) {
 	return promptForServerName(ios)
 }
 
-// resolveTokenID returns the UUID of the --token token, of one created for
-// --new-token, or of the user's interactive choice.
-func resolveTokenID(ios *utils.IOStreams, cmd *cobra.Command, ac *client.AlpaconClient) (string, error) {
+// resolveToken returns the chosen token ID and the key when this command creates it.
+func resolveToken(ios *utils.IOStreams, cmd *cobra.Command, ac *client.AlpaconClient) (selectedRegistrationToken, error) {
 	if cmd.Flags().Changed("token") {
 		createTokenName, _ := cmd.Flags().GetString("token")
 		token, err := server.GetRegistrationTokenByName(ac, createTokenName)
 		if err != nil {
 			if errors.Is(err, server.ErrRegistrationTokenNotFound) {
-				return "", utils.NewExitError("Registration token %q not found.", createTokenName)
+				return selectedRegistrationToken{}, utils.NewExitError("Registration token %q not found.", createTokenName)
 			}
-			return "", utils.NewExitError("Failed to retrieve registration token %q: %s.", createTokenName, err)
+			return selectedRegistrationToken{}, utils.NewExitError("Failed to retrieve registration token %q: %s.", createTokenName, err)
 		}
-		return token.ID, nil
+		return selectedRegistrationToken{id: token.ID}, nil
 	}
 	if cmd.Flags().Changed("new-token") {
 		newTokenName, _ := cmd.Flags().GetString("new-token")
@@ -295,14 +341,14 @@ func promptForServerName(ios *utils.IOStreams) (string, error) {
 }
 
 // selectOrCreateToken lists existing registration tokens and lets the user pick one
-// or create a new one. Returns the selected or newly created token UUID.
-func selectOrCreateToken(ios *utils.IOStreams, ac *client.AlpaconClient) (string, error) {
+// or create a new one.
+func selectOrCreateToken(ios *utils.IOStreams, ac *client.AlpaconClient) (selectedRegistrationToken, error) {
 	if !utils.IsInteractiveShell() {
-		return "", utils.NewUsageExitError("Non-interactive mode requires --token or --new-token.")
+		return selectedRegistrationToken{}, utils.NewUsageExitError("Non-interactive mode requires --token or --new-token.")
 	}
 	tokens, err := server.ListRegistrationTokens(ac)
 	if err != nil {
-		return "", utils.NewExitError("Failed to retrieve registration tokens: %s.", err)
+		return selectedRegistrationToken{}, utils.NewExitError("Failed to retrieve registration tokens: %s.", err)
 	}
 
 	if len(tokens) == 0 {
@@ -315,7 +361,7 @@ func selectOrCreateToken(ios *utils.IOStreams, ac *client.AlpaconClient) (string
 	for {
 		input, err := utils.ReadRequiredInput("Token: ")
 		if err != nil {
-			return "", err
+			return selectedRegistrationToken{}, err
 		}
 
 		if input == "+" {
@@ -324,7 +370,7 @@ func selectOrCreateToken(ios *utils.IOStreams, ac *client.AlpaconClient) (string
 
 		idx, err := strconv.Atoi(input)
 		if err == nil && idx >= 1 && idx <= len(tokens) {
-			return tokens[idx-1].ID, nil
+			return selectedRegistrationToken{id: tokens[idx-1].ID}, nil
 		}
 		ios.Warning("Invalid selection. Enter a number from the list or '+' to create a new token.")
 	}
@@ -340,21 +386,21 @@ func printTokenChoices(w io.Writer, tokens []server.RegistrationTokenDetails) {
 	_, _ = fmt.Fprintln(w, "  [+] Create new token")
 }
 
-func createNewToken(ios *utils.IOStreams, ac *client.AlpaconClient) (string, error) {
+func createNewToken(ios *utils.IOStreams, ac *client.AlpaconClient) (selectedRegistrationToken, error) {
 	name, err := utils.ReadRequiredInput("Token name: ")
 	if err != nil {
-		return "", err
+		return selectedRegistrationToken{}, err
 	}
 	return createTokenAndWarn(ios, ac, name)
 }
 
-func createTokenAndWarn(ios *utils.IOStreams, ac *client.AlpaconClient, name string) (string, error) {
+func createTokenAndWarn(ios *utils.IOStreams, ac *client.AlpaconClient, name string) (selectedRegistrationToken, error) {
 	response, err := server.CreateRegistrationToken(ac, server.RegistrationTokenRequest{Name: name})
 	if err != nil {
-		return "", utils.NewExitError("Failed to create the registration token: %s.", err)
+		return selectedRegistrationToken{}, utils.NewExitError("Failed to create the registration token: %s.", err)
 	}
 	warnTokenKey(ios, "New token created. Save the key now—it will not be shown again", response.Key)
-	return response.ID, nil
+	return selectedRegistrationToken{id: response.ID, key: response.Key}, nil
 }
 
 func printGuideHeader(ios *utils.IOStreams, platformLabel, serverName, alpaconURL string) {
@@ -391,7 +437,7 @@ func printGuideCommand(ios *utils.IOStreams, w io.Writer, s string) {
 	_, _ = fmt.Fprintln(w, clean)
 }
 
-func displayGuideFromJSON(ios *utils.IOStreams, guide server.RegistrationMethodGuideJsonResponse) {
+func displayGuideFromJSON(ios *utils.IOStreams, guide server.RegistrationMethodGuideJsonResponse, needsKey bool) {
 	printGuideHeader(ios, guide.PlatformLabel, guide.ServerName, guide.AlpaconURL)
 
 	_, _ = fmt.Fprintln(ios.ErrOut, ios.Bold("Step 1 — Install Alpamon"))
@@ -404,12 +450,13 @@ func displayGuideFromJSON(ios *utils.IOStreams, guide server.RegistrationMethodG
 	_, _ = fmt.Fprintln(ios.ErrOut, ios.Bold("Step 2 — Register"))
 	_, _ = fmt.Fprintln(ios.ErrOut)
 	printGuideCommand(ios, ios.ErrOut, guide.RegisterCommand)
+	printRegistrationTokenNote(ios, needsKey)
 	_, _ = fmt.Fprintln(ios.ErrOut)
 
 	printGuideVerifyFooter(ios, 3)
 }
 
-func displayAnsibleGuideFromJSON(ios *utils.IOStreams, guide server.AnsibleGuideJsonResponse) {
+func displayAnsibleGuideFromJSON(ios *utils.IOStreams, guide server.AnsibleGuideJsonResponse, needsKey bool) {
 	printGuideHeader(ios, guide.PlatformLabel, guide.ServerName, guide.AlpaconURL)
 
 	_, _ = fmt.Fprintln(ios.ErrOut, ios.Bold("Step 1 — Install Ansible collection"))
@@ -439,6 +486,7 @@ func displayAnsibleGuideFromJSON(ios *utils.IOStreams, guide server.AnsibleGuide
 	_, _ = fmt.Fprintln(ios.ErrOut, "Then run:")
 	_, _ = fmt.Fprintln(ios.ErrOut)
 	printGuideCommand(ios, ios.ErrOut, guide.RunCommandCustom)
+	printRegistrationTokenNote(ios, needsKey)
 	_, _ = fmt.Fprintln(ios.ErrOut)
 
 	printGuideVerifyFooter(ios, 4)
