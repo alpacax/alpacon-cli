@@ -752,7 +752,7 @@ func streamSubscribed(ac *client.AlpaconClient, listener *CommandOutputListener,
 
 	// Runs on whichever terminal signal arrives first, the fin event or the poll.
 	finish := func(details EventDetails) error {
-		if IsDeniedStatus(details.Status) {
+		if details.skipRefusalOutput() {
 			listener.Stop()
 			return errorFromDetails(cmdID, details)
 		}
@@ -1078,7 +1078,7 @@ func runCommandFallbackFromID(ac *client.AlpaconClient, cmdID api.PathID, out io
 }
 
 func writePolledResult(ac *client.AlpaconClient, cmdID api.PathID, out io.Writer, details EventDetails) error {
-	if IsDeniedStatus(details.Status) {
+	if details.skipRefusalOutput() {
 		return errorFromDetails(cmdID, details)
 	}
 	output, oerr := resolveCommandOutputByPathID(ac, cmdID, details.Result)

@@ -191,6 +191,62 @@ func TestRejectedCommandFromOlderServerSaysTheCauseWasNotRecorded(t *testing.T) 
 	}
 }
 
+func TestCommandACLRefusalResult(t *testing.T) {
+	const aclHint = "The command needs a pre-approved command entry in this workspace; without one it is refused the same way."
+	const parserHint = "No command rule can allow this form. Run it as a script a rule allows by name."
+	const noRule = "This command is not in the token's pre-approved list; ask a Command ACL admin to add it."
+	const rejected = "command was rejected: the command ACL did not admit it (rejection_cause: command_acl_denied, rejection_gate: command_acl)"
+	const denied = "command was denied; the command did not run"
+	const banner = "==== ALPACON: COMMAND DENIED ====\nCommand on prod was refused by the command_acl gate and did not run.\n================================\n"
+	clean := strings.Repeat("x", 255)
+	cases := []struct {
+		name, status, code, result        string
+		wantMessage, wantHint, wantResult string
+	}{
+		{"rejected without a rule", "rejected", "command_acl_no_match", noRule, rejected + ". " + noRule, aclHint, noRule},
+		{"denied without a rule", "denied", "command_acl_no_match", noRule, denied + " (denial_code: command_acl_no_match). the command ACL did not admit it. " + noRule, aclHint, noRule},
+		{"parser rejection with an empty result", "rejected", "command_rejected_by_parser", "", "command was rejected: a command rule cannot allow its shell syntax (denial_code: command_rejected_by_parser, rejection_cause: command_acl_denied, rejection_gate: command_acl).", parserHint, ""},
+		{"rejection sanitizes and bounds the result", "rejected", "command_acl_no_match", "\x1b[31m\n" + clean + "é\a", rejected + ". " + clean + ".", aclHint, clean},
+		{"denial sanitizes and bounds the result", "denied", "command_acl_no_match", "\x1b[31m\n" + clean + "é\a", denied + " (denial_code: command_acl_no_match). the command ACL did not admit it. " + clean + ".", aclHint, clean},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			extra := map[string]any{
+				"status": tc.status, "rejection_cause": "command_acl_denied", "rejection_gate": "command_acl",
+				"result": tc.result, "work_session": nil, "denial_code": tc.code,
+			}
+			ts := newRejectedCommandServerWith("", "", extra)
+			t.Cleanup(ts.Close)
+			stdout, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatTable, rejectedCommandID)
+			assert.Equal(t, utils.ExitCodeNotApproved, exitCode)
+			assert.Empty(t, stdout)
+			wantStderr := banner + "Error: " + tc.wantMessage + "\n"
+			if tc.wantHint != "" {
+				wantStderr += "Hint: " + tc.wantHint + "\n"
+			}
+			assert.Equal(t, wantStderr, stderr)
+
+			stdout, stderr, exitCode = runExecLogsHelper(t, ts.URL, utils.OutputFormatJSON, rejectedCommandID)
+			assert.Equal(t, utils.ExitCodeNotApproved, exitCode)
+			assert.Empty(t, stdout)
+			envelope := lastEnvelope(t, stderr)
+			assert.Equal(t, utils.ExitCodeNotApproved, envelope.ExitCode)
+			assert.Equal(t, tc.wantMessage, envelope.Message)
+			if tc.wantHint != "" {
+				assert.Equal(t, []utils.NextAction{{Description: tc.wantHint}}, envelope.NextActions)
+			} else {
+				assert.Empty(t, envelope.NextActions)
+			}
+			if tc.wantResult == "" {
+				assert.NotContains(t, envelope.Server, "result")
+			} else {
+				assert.Equal(t, tc.wantResult, envelope.Server["result"])
+			}
+			assert.Equal(t, tc.code, envelope.ErrorCode)
+		})
+	}
+}
+
 func TestDeniedCommandReportsARefusalOnEveryExecSurface(t *testing.T) {
 	tests := []struct {
 		name       string

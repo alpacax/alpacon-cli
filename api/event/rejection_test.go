@@ -190,6 +190,7 @@ func TestParserRefusalNamesTheSyntaxBeforeTheCause(t *testing.T) {
 	t.Parallel()
 	const reason = "Command uses shell syntax that a command ACL cannot allow: an unquoted `$!`, which is empty while no job runs; write `\"$!\"`."
 	parser := utils.NextAction{Description: "No command rule can allow this form. Rewrite it as the reason says, or run it as a script a rule allows by name."}
+	parserWithoutReason := utils.NextAction{Description: "No command rule can allow this form. Run it as a script a rule allows by name."}
 	acl := utils.NextAction{Description: "The command needs a pre-approved command entry in this workspace; without one it is refused the same way."}
 	cases := []struct {
 		name        string
@@ -212,7 +213,7 @@ func TestParserRefusalNamesTheSyntaxBeforeTheCause(t *testing.T) {
 			detail:      `{"id":"cmd-9","status":"rejected","rejection_cause":"command_acl_denied","rejection_gate":"command_acl","denial_code":"command_rejected_by_parser"}`,
 			wantError:   "command cmd-9 was rejected: a command rule cannot allow its shell syntax (denial_code: command_rejected_by_parser, rejection_cause: command_acl_denied, rejection_gate: command_acl)",
 			wantCode:    "command_rejected_by_parser",
-			wantActions: []utils.NextAction{parser},
+			wantActions: []utils.NextAction{parserWithoutReason},
 		},
 		{
 			name:        "denied with the code takes the same step",
@@ -227,7 +228,7 @@ func TestParserRefusalNamesTheSyntaxBeforeTheCause(t *testing.T) {
 			detail:      `{"id":"cmd-9","status":"denied","denial_code":"command_rejected_by_parser"}`,
 			wantError:   "command cmd-9 was denied; the command did not run (denial_code: command_rejected_by_parser). a command rule cannot allow its shell syntax",
 			wantCode:    "command_rejected_by_parser",
-			wantActions: []utils.NextAction{parser},
+			wantActions: []utils.NextAction{parserWithoutReason},
 		},
 		{
 			name:        "rejected without the code keeps the cause text",
@@ -238,10 +239,11 @@ func TestParserRefusalNamesTheSyntaxBeforeTheCause(t *testing.T) {
 		},
 		{
 			name:        "an unknown code falls back to the cause",
-			detail:      `{"id":"cmd-9","status":"rejected","rejection_cause":"command_acl_denied","rejection_gate":"command_acl","denial_code":"future_code","result":"ignored"}`,
-			wantError:   "command cmd-9 was rejected: the command ACL did not admit it (rejection_cause: command_acl_denied, rejection_gate: command_acl)",
+			detail:      `{"id":"cmd-9","status":"rejected","rejection_cause":"command_acl_denied","rejection_gate":"command_acl","denial_code":"future_code","result":"Refusal details."}`,
+			wantError:   "command cmd-9 was rejected: the command ACL did not admit it (rejection_cause: command_acl_denied, rejection_gate: command_acl). Refusal details",
 			wantCode:    "future_code",
 			wantActions: []utils.NextAction{acl},
+			wantResult:  "Refusal details.",
 		},
 	}
 	for _, tc := range cases {

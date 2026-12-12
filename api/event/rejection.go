@@ -40,6 +40,7 @@ type CommandRejectedError struct {
 const RejectionCauseUseFileExecution = "use_file_execution"
 
 const (
+	rejectionCauseCommandACLDenied = "command_acl_denied"
 	RejectionCauseApprovalExpired  = utils.ApprovalExpired
 	RejectionCauseApprovalRejected = "approval_rejected"
 	// RejectionCauseSignatureInvalid comes with status completed, since the agent
@@ -63,7 +64,7 @@ type rejectionText struct {
 const workSessionCurrent = "alpacon work-session current"
 
 var causeTexts = map[string]rejectionText{
-	"command_acl_denied":              {"the command ACL did not admit it", utils.NextAction{Description: "The command needs a pre-approved command entry in this workspace; without one it is refused the same way."}},
+	rejectionCauseCommandACLDenied:    {"the command ACL did not admit it", utils.NextAction{Description: "The command needs a pre-approved command entry in this workspace; without one it is refused the same way."}},
 	"command_acl_unavailable":         {"the command ACL's verdict could not be obtained", utils.NextAction{Description: "The command pre-approval ledger gave no verdict; the command did not run."}},
 	"risk_denied":                     {"the risk assessor refused it", utils.NextAction{Description: "The workspace risk policy refuses this command; the same command is refused the same way."}},
 	"risk_unavailable":                {"the risk assessor was unavailable", utils.NextAction{Description: "The risk assessor gave no verdict; the command did not run."}},
@@ -116,6 +117,13 @@ func (d EventDetails) IsRejected() bool {
 		(IsCompletedStatus(d.Status) && d.RejectionCause.Value == RejectionCauseSignatureInvalid)
 }
 
+// skipRefusalOutput keeps a coded command ACL reason in the refusal diagnostic.
+// Rejected rows without a denial code retain their historical output path.
+func (d EventDetails) skipRefusalOutput() bool {
+	return IsDeniedStatus(d.Status) ||
+		(IsRejectedStatus(d.Status) && d.RejectionCause.Value == rejectionCauseCommandACLDenied && d.DenialCode.Value != "")
+}
+
 // Reported says either key was sent, which an older server never does.
 func (r CommandRejection) Reported() bool {
 	return r.RejectionCause.Sent || r.RejectionGate.Sent
@@ -157,8 +165,10 @@ func (d EventDetails) Rejection() *CommandRejectedError {
 		Reported:          d.Reported(),
 		WorkSessionPaused: d.WorkSessionPaused,
 	}
-	// A denied result can hold the only recorded reason; a coded one says what to write instead.
-	if _, coded := denialTexts[d.DenialCode.Value]; denied || coded {
+	switch {
+	case e.isCodedACLRefusal() || e.DenialCode.Value == denialCodeRejectedByParser:
+		e.Result = utils.SanitizeServerHint(d.Result)
+	case denied:
 		e.Result = d.Result
 	}
 	if d.RejectionNote != nil {
@@ -222,6 +232,10 @@ func (e *CommandRejectedError) denialText() (rejectionText, bool) {
 	return t, ok
 }
 
+func (e *CommandRejectedError) isCodedACLRefusal() bool {
+	return e.Cause == rejectionCauseCommandACLDenied && e.DenialCode.Value != ""
+}
+
 func (e *CommandRejectedError) text() rejectionText {
 	if t, ok := e.denialText(); ok {
 		return t
@@ -254,7 +268,7 @@ func (e *CommandRejectedError) detailError(subject string) string {
 		detail = append(detail, "rejection_gate: "+utils.SanitizeTerminalText(e.Gate))
 	}
 	message := fmt.Sprintf("%s was rejected: %s (%s)", subject, e.text().what, strings.Join(detail, ", "))
-	if reason := e.codedReason(); coded && reason != "" {
+	if reason := e.codedReason(); reason != "" {
 		message += ". " + reason
 	}
 	return message
@@ -263,7 +277,7 @@ func (e *CommandRejectedError) detailError(subject string) string {
 // codedReason is the server's result as the last sentence of a message the
 // caller ends with its own period.
 func (e *CommandRejectedError) codedReason() string {
-	return strings.TrimRight(utils.SanitizeTerminalOneLine(e.Result), ".")
+	return strings.TrimRight(e.Result, ".")
 }
 
 func (e *CommandRejectedError) denialError() string {
@@ -275,10 +289,17 @@ func (e *CommandRejectedError) denialError() string {
 		detail = "rejection_cause: " + utils.SanitizeTerminalText(e.Cause)
 	}
 	_, coded := e.denialText()
-	reason := utils.SanitizeTerminalOneLine(e.Result)
-	if coded {
+	var reason string
+	switch {
+	case coded:
 		// This message takes a next step, whose caller adds the closing period.
 		reason = e.codedReason()
+	case e.isCodedACLRefusal():
+		if aclReason := e.codedReason(); aclReason != "" {
+			reason = e.text().what + ". " + aclReason
+		}
+	default:
+		reason = utils.SanitizeTerminalOneLine(e.Result)
 	}
 	if reason == "" {
 		if e.DenialCode.Value == "account_not_resolved" {
@@ -298,12 +319,17 @@ func (e *CommandRejectedError) denialError() string {
 	return message
 }
 
-// NextActions returns guidance for a denial code this CLI has words for, then for
-// legacy rejections. Other denied commands and special approval outcomes carry no
-// generic action.
+// NextActions returns guidance for a known denial code, a denied command with a
+// command ACL reason, or a legacy rejection.
 func (e *CommandRejectedError) NextActions() []utils.NextAction {
 	if t, ok := e.denialText(); ok {
+		if e.DenialCode.Value == denialCodeRejectedByParser && e.codedReason() == "" {
+			t.next.Description = "No command rule can allow this form. Run it as a script a rule allows by name."
+		}
 		return []utils.NextAction{t.next}
+	}
+	if e.Denied && e.isCodedACLRefusal() && e.codedReason() != "" {
+		return []utils.NextAction{e.text().next}
 	}
 	if e.Denied || e.Cause == RejectionCauseUseFileExecution || (e.Cause == "" && (e.SudoGrant || e.Expired)) {
 		return nil
