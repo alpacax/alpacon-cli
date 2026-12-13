@@ -487,3 +487,23 @@ func TestCommandDetailUnusableReadOnlyHintKeepsLegacyRejection(t *testing.T) {
 		})
 	}
 }
+
+func TestReadOnlyAmendmentGuidanceNamesRequestedChange(t *testing.T) {
+	t.Parallel()
+	const sessionID = "550e8400-e29b-41d4-a716-446655440000"
+	const targetID = "3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47"
+	const hint = "A change is required."
+	const update = "alpacon work-session update " + sessionID
+	for _, tc := range []struct {
+		name, selector, template string
+	}{
+		{"scope", `"scope":"command"`, update + ` --scope "<all scopes>" (include command and every scope to keep)`},
+		{"target", `"target_id":"` + targetID + `"`, update + ` --server "<all server names>" (include the server with ID ` + targetID + ` and every server to keep)`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			details := rejectedDetails(t, `,"decision":"denied","reason_class":"off_purpose","hint":"`+hint+`","next_step":{"kind":"amend_purpose","session_id":"`+sessionID+`",`+tc.selector+`}`)
+			assert.Equal(t, []utils.NextAction{{Description: hint}, {Description: tc.template}}, utils.RefusalNextActions(details.Rejection()))
+		})
+	}
+}

@@ -450,7 +450,7 @@ ALPACON_OUTPUT=json alpacon work-session create --requester-type agent \
 
 On exit `0`, read `work_session_id` from the create result and pass it to `ALPACON_OUTPUT=json alpacon exec --work-session SESSION_ID my-server -- uptime`. On exit `4`, follow the pending result's `next_actions` and wait for approval before running the command.
 
-Add `--read-only` to put “This session is read-only.” at the start of the purpose. In an agent session, a command that clearly changes something can come back refused with guidance where it would have waited for approval. A command whose effect can't be read, such as a script, still follows the ordinary rules.
+Add `--read-only` to put “This session is read-only.” at the start of the purpose. On a server that supports read-only sessions, an agent's command that clearly changes something can come back refused with guidance where it would have waited for approval. A command whose effect can't be read, such as a script, still follows the ordinary rules. To preserve an opening Markdown heading, put the declaration on its own line immediately before the heading.
 
 When an agent is detected, `work-session create` opens an agent session. `--requester-type agent` opens one without naming an agent, and `--requester-type user` is refused with exit code `2` and a message naming every variable found—unset them, or run the command from your own terminal.
 

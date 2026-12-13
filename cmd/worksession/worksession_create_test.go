@@ -104,7 +104,7 @@ func TestCreateReadOnlyFlagExplainsDecision(t *testing.T) {
 	flag := newWorkSessionCreateCmd(cmdtest.NoClient, ios).Flags().Lookup("read-only")
 	require.NotNil(t, flag)
 
-	assert.Equal(t, `Declare the session read-only by adding "This session is read-only." to its purpose. In an agent session, a command that clearly changes something then comes back refused, with what to do next, where it would have waited for approval. A command whose effect can't be read, such as a script, still follows the ordinary rules.`, flag.Usage)
+	assert.Equal(t, `Declare the session read-only by adding "This session is read-only." to its purpose. In an agent session, a command that clearly changes something then comes back refused, with what to do next, where it would have waited for approval. A command whose effect can't be read, such as a script, still follows the ordinary rules. This refusal behavior requires server support for read-only sessions.`, flag.Usage)
 }
 
 func TestPollForApproval_TerminalStatusesAreDistinguishable(t *testing.T) {

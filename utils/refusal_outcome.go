@@ -201,9 +201,9 @@ func (o CommandRefusal) Amendment() string {
 	command := "alpacon work-session update " + step.SessionID
 	switch {
 	case step.Scope != "":
-		return command + ` --scope "<all scopes>" (include every scope to keep)`
+		return command + ` --scope "<all scopes>" (include ` + step.Scope + ` and every scope to keep)`
 	case step.TargetID != "":
-		return command + ` --server "<all server names>" (include every server to keep)`
+		return command + ` --server "<all server names>" (include the server with ID ` + step.TargetID + ` and every server to keep)`
 	}
 	for _, field := range step.PurposeFields {
 		command += " --" + field + ` "<new purpose>"`

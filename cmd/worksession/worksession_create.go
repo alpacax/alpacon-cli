@@ -396,7 +396,8 @@ CLUSTER' create the session itself.`,
 	cmd.Flags().BoolVar(&readOnly, "read-only", false,
 		`Declare the session read-only by adding "`+readOnlyDeclaration+`" to its purpose. `+
 			"In an agent session, a command that clearly changes something then comes back refused, with what to do next, where it would have waited for approval. "+
-			"A command whose effect can't be read, such as a script, still follows the ordinary rules.")
+			"A command whose effect can't be read, such as a script, still follows the ordinary rules. "+
+			"This refusal behavior requires server support for read-only sessions.")
 	cmd.Flags().StringSliceVar(&createScopes, "scope", nil, "Scopes to request. Valid: command, editor, sudo, tunnel, webftp, websh, and kube, kube_exec with --cluster (repeatable; comma-separated values also accepted; websh and kube_exec are refused with --requester-type agent)")
 	cmd.Flags().StringSliceVar(&createServers, "server", nil, "Target server names (repeatable; comma-separated values also accepted)")
 	cmd.Flags().StringVar(&createCluster, "cluster", "", "Target Kubernetes cluster name, instead of --server (one cluster; scopes kube and kube_exec)")
