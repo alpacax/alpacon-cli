@@ -6,14 +6,21 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strings"
 )
 
-const waitForCommand = "wait_for_command"
+const (
+	waitForCommand = "wait_for_command"
+	amendPurpose   = "amend_purpose"
+	askHuman       = "ask_human"
+
+	maxCommandRefusalHintRunes = 512
+)
 
 var (
 	refusalIdentifier = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
-	refusalCommandID  = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+	refusalUUID       = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 )
 
 // RefusalOutcome holds the validated parts of an issued reason and next step.
@@ -82,7 +89,7 @@ func ParseRefusalOutcome(fields map[string]any, status int) RefusalOutcome {
 	if kind == waitForCommand {
 		id, _ := step["command"].(string)
 		path, _ := step["status_path"].(string)
-		if refusalCommandID.MatchString(id) && path == commandStatusPath(id) {
+		if refusalUUID.MatchString(id) && path == commandStatusPath(id) {
 			outcome.commandID = id
 		}
 	}
@@ -134,4 +141,125 @@ func (s *IOStreams) refusalOutcomeLines(w io.Writer, outcome RefusalOutcome, new
 	} else if outcome.kind != "" {
 		_, _ = fmt.Fprintf(w, "%s %s%s", s.Yellow("Next step:"), outcome.kind, newline)
 	}
+}
+
+// CommandRefusalFields reads optional outcome fields without making a command
+// record unreadable when a server sends an unknown or malformed outcome.
+type CommandRefusalFields struct {
+	Decision    json.RawMessage `json:"decision,omitempty"`
+	ReasonClass json.RawMessage `json:"reason_class,omitempty"`
+	NextStep    json.RawMessage `json:"next_step,omitempty"`
+	Hint        json.RawMessage `json:"hint,omitempty"`
+}
+
+// ReadOnlyRefusal returns the validated guidance for an off-purpose denial.
+func (f CommandRefusalFields) ReadOnlyRefusal() CommandRefusal {
+	var decision, reason, hint string
+	if json.Unmarshal(f.Decision, &decision) != nil || decision != "denied" ||
+		json.Unmarshal(f.ReasonClass, &reason) != nil || reason != "off_purpose" ||
+		json.Unmarshal(f.Hint, &hint) != nil {
+		return CommandRefusal{}
+	}
+	hint = sanitizeCommandRefusalHint(hint)
+	if hint == "" {
+		return CommandRefusal{}
+	}
+
+	step, ok := parseCommandRefusalStep(f.NextStep)
+	if !ok {
+		return CommandRefusal{}
+	}
+	return CommandRefusal{ReasonClass: reason, NextStep: step, Hint: hint}
+}
+
+func sanitizeCommandRefusalHint(hint string) string {
+	clean := cleanServerHint(hint)
+	count := 0
+	for i := range clean {
+		if count == maxCommandRefusalHintRunes {
+			return strings.TrimSpace(clean[:i])
+		}
+		count++
+	}
+	return clean
+}
+
+// CommandRefusal carries an off-purpose denial's validated guidance.
+type CommandRefusal struct {
+	ReasonClass string              `json:"reason_class,omitempty"`
+	NextStep    *CommandRefusalStep `json:"next_step,omitempty"`
+	Hint        string              `json:"hint,omitempty"`
+}
+
+// Amendment returns a template with the fields the server named. Callers
+// publish it as text because the person or agent has to fill in the values.
+func (o CommandRefusal) Amendment() string {
+	if o.NextStep == nil || o.NextStep.Kind != amendPurpose {
+		return ""
+	}
+	step := o.NextStep
+	command := "alpacon work-session update " + step.SessionID
+	switch {
+	case step.Scope != "":
+		return command + ` --scope "<all scopes>" (include every scope to keep)`
+	case step.TargetID != "":
+		return command + ` --server "<all server names>" (include every server to keep)`
+	}
+	for _, field := range step.PurposeFields {
+		command += " --" + field + ` "<new purpose>"`
+	}
+	return command
+}
+
+// Guidance returns the hint and any template together for a table cell.
+func (o CommandRefusal) Guidance() string {
+	if template := o.Amendment(); template != "" {
+		return o.Hint + " " + template
+	}
+	return o.Hint
+}
+
+// CommandRefusalStep names the field to amend or shows what a person must address.
+type CommandRefusalStep struct {
+	Kind          string   `json:"kind"`
+	SessionID     string   `json:"session_id,omitempty"`
+	PurposeFields []string `json:"purpose_fields,omitempty"`
+	Scope         string   `json:"scope,omitempty"`
+	TargetID      string   `json:"target_id,omitempty"`
+}
+
+func parseCommandRefusalStep(raw json.RawMessage) (*CommandRefusalStep, bool) {
+	if len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return nil, true
+	}
+	fields, validObject := DecodeErrorObject(raw)
+	kind, hasKind := fields["kind"].(string)
+	if !validObject || !hasKind || kind == "" {
+		return nil, false
+	}
+	if kind != askHuman && kind != amendPurpose {
+		return nil, true
+	}
+	var step CommandRefusalStep
+	if json.Unmarshal(raw, &step) != nil || step.Kind != kind {
+		return nil, false
+	}
+	_, hasPurpose := fields["purpose_fields"]
+	_, hasScope := fields["scope"]
+	_, hasTarget := fields["target_id"]
+	if kind == askHuman {
+		return &step, len(fields) == 2 && hasPurpose && validAmendmentFields(step.PurposeFields)
+	}
+	if len(fields) != 3 || fields["session_id"] != step.SessionID || !refusalUUID.MatchString(step.SessionID) {
+		return nil, false
+	}
+	return &step, hasPurpose && validAmendmentFields(step.PurposeFields) ||
+		hasScope && refusalIdentifier.MatchString(step.Scope) ||
+		hasTarget && refusalUUID.MatchString(step.TargetID)
+}
+
+func validAmendmentFields(fields []string) bool {
+	return len(fields) > 0 && len(fields) <= 2 &&
+		!slices.ContainsFunc(fields, func(field string) bool { return field != "title" && field != "description" }) &&
+		(len(fields) == 1 || fields[0] != fields[1])
 }

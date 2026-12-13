@@ -32,6 +32,7 @@ type CommandRejectedError struct {
 	Note string
 	// WorkSessionPaused says this denial paused its work session.
 	WorkSessionPaused bool
+	readOnly          utils.CommandRefusal
 }
 
 // RejectionCauseUseFileExecution is the rejection_cause of a command line that
@@ -145,8 +146,9 @@ func (d EventDetails) Rejection() *CommandRejectedError {
 		Gate:              d.RejectionGate.Value,
 		Reported:          d.Reported(),
 		WorkSessionPaused: d.WorkSessionPaused,
+		readOnly:          d.ReadOnlyRejection(),
 	}
-	if denied {
+	if denied && e.readOnly.Hint == "" {
 		e.Result = d.Result
 	}
 	if d.RejectionNote != nil {
@@ -155,8 +157,20 @@ func (d EventDetails) Rejection() *CommandRejectedError {
 	return e
 }
 
+// ReadOnlyRejection returns the server guidance for a rejected command record.
+func (d EventDetails) ReadOnlyRejection() utils.CommandRefusal {
+	if !d.IsRejected() {
+		return utils.CommandRefusal{}
+	}
+	return d.ReadOnlyRefusal()
+}
+
 func (e *CommandRejectedError) Error() string {
 	switch {
+	case e.readOnly.Hint != "" && e.Denied:
+		return e.subject() + " was denied; the command did not run"
+	case e.readOnly.Hint != "":
+		return e.subject() + " was rejected"
 	case e.Denied:
 		return e.denialError()
 	case e.Cause == RejectionCauseUseFileExecution:
@@ -198,7 +212,7 @@ func (*CommandRejectedError) ErrorSource() string { return "" }
 // WantsFileExecution says the refusal is a script-body one with guidance of its own;
 // a denied command never gets it, whatever its rejection_cause.
 func (e *CommandRejectedError) WantsFileExecution() bool {
-	return !e.Denied && e.Cause == RejectionCauseUseFileExecution
+	return e.readOnly.Hint == "" && !e.Denied && e.Cause == RejectionCauseUseFileExecution
 }
 
 // SubmittedCommandDenied keeps a denied command out of the WorkSession gate diagnostic.
@@ -258,13 +272,21 @@ func (e *CommandRejectedError) denialError() string {
 // NextActions returns guidance for legacy rejections. Denied commands and
 // special approval outcomes carry no generic action.
 func (e *CommandRejectedError) NextActions() []utils.NextAction {
-	if e.Denied || e.Cause == RejectionCauseUseFileExecution || (e.Cause == "" && (e.SudoGrant || e.Expired)) {
+	if e.readOnly.Hint != "" || e.Denied || e.Cause == RejectionCauseUseFileExecution || (e.Cause == "" && (e.SudoGrant || e.Expired)) {
 		return nil
 	}
 	if note := utils.SanitizeTerminalOneLine(e.Note); e.Cause == RejectionCauseApprovalRejected && note != "" {
 		return []utils.NextAction{{Description: `The approver wrote: "` + note + `"`}}
 	}
 	return []utils.NextAction{e.text().next}
+}
+
+// ErrorCommandRefusal supplies the validated command-record guidance to the refusal printer.
+func (e *CommandRejectedError) ErrorCommandRefusal() utils.CommandRefusal { return e.readOnly }
+
+// ErrorNextAction supplies a text template only when the server permits an amendment.
+func (e *CommandRejectedError) ErrorNextAction() utils.NextAction {
+	return utils.NextAction{Description: e.readOnly.Amendment()}
 }
 
 // TriggeredPause reports that this denial paused its work session.
@@ -286,6 +308,13 @@ func (e *CommandRejectedError) ErrorFields() map[string]any {
 	if e.Reported {
 		fields["rejection_cause"] = nullIfEmpty(e.Cause)
 		fields["rejection_gate"] = nullIfEmpty(e.Gate)
+	}
+	if e.readOnly.Hint != "" {
+		fields["reason_class"] = e.readOnly.ReasonClass
+		fields["hint"] = e.readOnly.Hint
+		if e.readOnly.NextStep != nil {
+			fields["next_step"] = e.readOnly.NextStep
+		}
 	}
 	if e.Result != "" {
 		fields["result"] = e.Result

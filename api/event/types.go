@@ -201,7 +201,7 @@ type EventAttributes struct {
 	Server                string              `json:"server"`
 	Shell                 string              `json:"shell"`
 	Command               string              `json:"command"`
-	Result                utils.TruncatedText `json:"result"`
+	Result                utils.AnnotatedText `json:"result"`
 	Status                string              `json:"status" table:"-"`
 	StatusCell            string              `json:"-" table:"Status"`
 	ExitCode              *int                `json:"exit_code" table:"-"`
@@ -211,6 +211,7 @@ type EventAttributes struct {
 	ApprovedFileExecution *json.RawMessage    `json:"approved_file_execution,omitempty" table:"-"`
 	DenialCode            types.SentString    `json:"denial_code,omitzero" table:"-"`
 	CommandRejection      `table:"-"`
+	utils.CommandRefusal  `table:"-"`
 }
 
 type EventDetails struct {
@@ -257,6 +258,7 @@ type EventDetails struct {
 	ApprovalLane string `json:"approval_lane"`
 	ConsoleURL   string `json:"console_url,omitempty"`
 	CommandRejection
+	utils.CommandRefusalFields
 	// RejectionNote is what the approver wrote when rejecting the hold: null unless a
 	// person rejected it, sent only to the requester and the approvers, and absent on
 	// an older server.

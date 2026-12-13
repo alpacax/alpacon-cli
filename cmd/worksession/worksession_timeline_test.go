@@ -575,6 +575,12 @@ func TestTimelineShowsRejectionCauseAndGate(t *testing.T) {
 			wantExtra:   `,"rejection_cause":"risk_denied","rejection_gate":"risk"`,
 		},
 		{
+			name:        "read-only refusal",
+			wire:        `{"type":"command","line":"touch report.txt","verification_status":"rejected","rejection_cause":"risk_denied","rejection_gate":"risk","decision":"denied","reason_class":"off_purpose","next_step":{"kind":"ask_human","purpose_fields":["description"]},"hint":"Ask the requester."}`,
+			wantDetails: "[rejected | Ask the requester.] touch report.txt",
+			wantExtra:   `,"rejection_cause":"risk_denied","rejection_gate":"risk","reason_class":"off_purpose","next_step":{"kind":"ask_human","purpose_fields":["description"]},"hint":"Ask the requester."`,
+		},
+		{
 			name:        "signature cause has a null gate",
 			wire:        `{"type":"command","line":"./run.sh","success":false,"verification_status":"rejected","rejection_cause":"signature_invalid","rejection_gate":null}`,
 			wantDetails: "[rejected: signature_invalid] ./run.sh",

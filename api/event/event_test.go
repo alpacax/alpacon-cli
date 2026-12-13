@@ -3999,10 +3999,11 @@ func TestGetEventListShowsRejectionInStatusCell(t *testing.T) {
 		`{"id":"6","status":"denied","success":null,"denial_code":"account_not_resolved","server":{"name":"prod"}}`,
 		`{"id":"7","status":"denied","success":null,"rejection_cause":"risk_denied","server":{"name":"prod"}}`,
 		`{"id":"8","status":"denied","success":null,"server":{"name":"prod"}}`,
+		`{"id":"9","status":"rejected","success":false,"rejection_cause":"risk_denied","rejection_gate":"risk","server":{"name":"prod"},"decision":"denied","reason_class":"off_purpose","next_step":{"kind":"ask_human","purpose_fields":["title"]},"hint":"Ask the requester."}`,
 	}
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"count":8,"results":[` + strings.Join(rows, ",") + `]}`))
+		_, _ = w.Write([]byte(`{"count":9,"results":[` + strings.Join(rows, ",") + `]}`))
 	}))
 	defer ts.Close()
 	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
@@ -4010,7 +4011,7 @@ func TestGetEventListShowsRejectionInStatusCell(t *testing.T) {
 	list, err := GetEventList(ac, 10, "", "")
 
 	require.NoError(t, err)
-	require.Len(t, list, 8)
+	require.Len(t, list, 9)
 	assert.Equal(t, "rejected: risk_denied, gate risk", list[0].StatusCell)
 	assert.Equal(t, "null", list[0].Status)
 	assert.Equal(t, types.SentString{Value: "risk_denied", Sent: true}, list[0].RejectionCause)
@@ -4027,6 +4028,11 @@ func TestGetEventListShowsRejectionInStatusCell(t *testing.T) {
 	assert.Equal(t, types.SentString{Value: "account_not_resolved", Sent: true}, list[5].DenialCode)
 	assert.Equal(t, "denied: risk_denied", list[6].StatusCell)
 	assert.Equal(t, "denied: cause not recorded", list[7].StatusCell)
+	assert.Equal(t, "rejected", list[8].StatusCell)
+	assert.Equal(t, "Ask the requester.", list[8].Result.String())
+	row, err := json.Marshal(list[8])
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"id":"9","server":"prod","shell":"","command":"","result":"","status":"false","exit_code":null,"error_phase":null,"operator":"","requested_at":null,"rejection_cause":"risk_denied","rejection_gate":"risk","reason_class":"off_purpose","next_step":{"kind":"ask_human","purpose_fields":["title"]},"hint":"Ask the requester."}`, string(row))
 }
 
 func TestEventAttributesJSONKeepsStatusAndSentNulls(t *testing.T) {
@@ -4087,7 +4093,7 @@ func rejectionOf(cause, gate types.SentString) CommandRejection {
 func TestEventAttributesTableKeepsItsColumns(t *testing.T) {
 	out := testutil.CaptureStdout(t, func() {
 		assert.NoError(t, utils.PrintTable([]EventAttributes{{
-			ID: "550e8400-e29b-41d4-a716-446655440000", Server: "prod", Shell: "bash", Command: "uptime", Result: utils.Truncate("ok", 70), Status: "null", StatusCell: "rejected: risk_denied, gate risk",
+			ID: "550e8400-e29b-41d4-a716-446655440000", Server: "prod", Shell: "bash", Command: "uptime", Result: utils.Annotate("ok", "ok"), Status: "null", StatusCell: "rejected: risk_denied, gate risk",
 			Operator: "alice", RequestedAt: utils.NewTimestamp(time.Time{}, "now"),
 			CommandRejection: CommandRejection{
 				RejectionCause: types.SentString{Value: "risk_denied", Sent: true},

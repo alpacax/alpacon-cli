@@ -26,6 +26,7 @@ const (
 	ApprovalPollInterval = 10 * time.Second
 	waitMsgApproval      = "Waiting for approval..."
 	waitMsgActivation    = "Waiting for activation..."
+	readOnlyDeclaration  = "This session is read-only."
 )
 
 const (
@@ -44,6 +45,7 @@ var validScopePresets = []string{"command", "editor", "sudo", "tunnel", "webftp"
 func newWorkSessionCreateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
 	var (
 		purpose          string
+		readOnly         bool
 		createScopes     []string
 		createServers    []string
 		createCluster    string
@@ -127,6 +129,9 @@ CLUSTER' create the session itself.`,
 				if purpose, err = utils.ReadRequiredInput("Purpose: "); err != nil {
 					return err
 				}
+			}
+			if readOnly && !startsWithReadOnlyDeclaration(purpose) {
+				purpose = readOnlyDeclaration + " " + purpose
 			}
 			clusterName := strings.TrimSpace(createCluster)
 			if cmd.Flags().Changed("cluster") && clusterName == "" {
@@ -388,6 +393,10 @@ CLUSTER' create the session itself.`,
 		}),
 	}
 	cmd.Flags().StringVar(&purpose, "purpose", "", "What you're doing and why; be specific. Markdown supported. (required in non-interactive mode)")
+	cmd.Flags().BoolVar(&readOnly, "read-only", false,
+		`Declare the session read-only by adding "`+readOnlyDeclaration+`" to its purpose. `+
+			"In an agent session, a command that clearly changes something then comes back refused, with what to do next, where it would have waited for approval. "+
+			"A command whose effect can't be read, such as a script, still follows the ordinary rules.")
 	cmd.Flags().StringSliceVar(&createScopes, "scope", nil, "Scopes to request. Valid: command, editor, sudo, tunnel, webftp, websh, and kube, kube_exec with --cluster (repeatable; comma-separated values also accepted; websh and kube_exec are refused with --requester-type agent)")
 	cmd.Flags().StringSliceVar(&createServers, "server", nil, "Target server names (repeatable; comma-separated values also accepted)")
 	cmd.Flags().StringVar(&createCluster, "cluster", "", "Target Kubernetes cluster name, instead of --server (one cluster; scopes kube and kube_exec)")
@@ -403,6 +412,14 @@ CLUSTER' create the session itself.`,
 	cmd.MarkFlagsMutuallyExclusive("expires-in", "expires-at")
 	cmd.MarkFlagsMutuallyExclusive("server", "cluster")
 	return cmd
+}
+
+func startsWithReadOnlyDeclaration(purpose string) bool {
+	const length = len(readOnlyDeclaration)
+	if len(purpose) < length || !strings.EqualFold(purpose[:length], readOnlyDeclaration) {
+		return false
+	}
+	return len(purpose) == length || strings.ContainsRune(" \r\n", rune(purpose[length]))
 }
 
 // WaitExitError is a failed wait on session, as 'alpacon event wait' exits: 6 settled, 4 still open

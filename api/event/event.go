@@ -231,13 +231,21 @@ func GetEventList(ac *client.AlpaconClient, tail int, serverName string, userNam
 	for _, event := range events {
 		status := utils.BoolPointerToString(event.Success)
 		cell := status
-		if IsDeniedStatus(event.Status) {
+		result := utils.TruncateString(event.Result, 70)
+		refusal := event.ReadOnlyRejection()
+		switch {
+		case refusal.Hint != "":
+			cell, result = "rejected", refusal.Guidance()
+			if IsDeniedStatus(event.Status) {
+				cell = "denied"
+			}
+		case IsDeniedStatus(event.Status):
 			reason := event.Rejection().ErrorCode()
 			if reason == "" {
 				reason = "cause not recorded"
 			}
 			cell = "denied: " + utils.SanitizeTerminalText(reason)
-		} else if event.IsRejected() {
+		case event.IsRejected():
 			cell = event.Label()
 		}
 		eventList = append(eventList, EventAttributes{
@@ -245,7 +253,7 @@ func GetEventList(ac *client.AlpaconClient, tail int, serverName string, userNam
 			Server:                event.Server.Name,
 			Shell:                 event.Shell,
 			Command:               event.Line,
-			Result:                utils.Truncate(event.Result, 70),
+			Result:                utils.Annotate(event.Result, result),
 			Status:                status,
 			StatusCell:            cell,
 			ExitCode:              event.ExitCode,
@@ -255,6 +263,7 @@ func GetEventList(ac *client.AlpaconClient, tail int, serverName string, userNam
 			ApprovedFileExecution: event.ApprovedFileExecution,
 			DenialCode:            event.DenialCode,
 			CommandRejection:      event.CommandRejection,
+			CommandRefusal:        refusal,
 		})
 	}
 	return eventList, nil
@@ -752,7 +761,7 @@ func streamSubscribed(ac *client.AlpaconClient, listener *CommandOutputListener,
 
 	// Runs on whichever terminal signal arrives first, the fin event or the poll.
 	finish := func(details EventDetails) error {
-		if IsDeniedStatus(details.Status) {
+		if IsDeniedStatus(details.Status) || details.ReadOnlyRejection().Hint != "" {
 			listener.Stop()
 			return errorFromDetails(cmdID, details)
 		}
@@ -1078,7 +1087,7 @@ func runCommandFallbackFromID(ac *client.AlpaconClient, cmdID api.PathID, out io
 }
 
 func writePolledResult(ac *client.AlpaconClient, cmdID api.PathID, out io.Writer, details EventDetails) error {
-	if IsDeniedStatus(details.Status) {
+	if IsDeniedStatus(details.Status) || details.ReadOnlyRejection().Hint != "" {
 		return errorFromDetails(cmdID, details)
 	}
 	output, oerr := resolveCommandOutputByPathID(ac, cmdID, details.Result)

@@ -204,7 +204,7 @@ func outputTimelineJSON(ios *utils.IOStreams, rows []wsapi.TimelineAttributes, t
 }
 
 func projectTimelineAttributes(item *wsapi.TimelineItem, serverMap map[string]string) wsapi.TimelineAttributes {
-	return wsapi.TimelineAttributes{
+	row := wsapi.TimelineAttributes{
 		ID:                item.ID,
 		Time:              resolveTimestamp(item.Timestamp),
 		Type:              formatType(item.Type),
@@ -214,6 +214,17 @@ func projectTimelineAttributes(item *wsapi.TimelineItem, serverMap map[string]st
 		CommandRejection:  item.CommandRejection,
 		SudoRefusalReason: item.SudoRefusalReason,
 	}
+	if item.Type == "command" && (item.IsRejected() || item.Denied) {
+		row.CommandRefusal = item.ReadOnlyRefusal()
+		if row.Hint != "" {
+			status := "rejected"
+			if item.Denied {
+				status = "denied"
+			}
+			row.Details = truncatedAfter("["+status+" | "+row.Guidance()+"] ", utils.SanitizeTerminalText(item.Line), 60)
+		}
+	}
+	return row
 }
 
 func formatTimestamp(ts string) string {

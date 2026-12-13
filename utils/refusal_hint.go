@@ -10,9 +10,7 @@ import (
 	"unicode/utf8"
 )
 
-// MaxServerHintBytes is the most a server hint may take: the server keeps its
-// own hints within it, and the CLI cuts anything longer, since nothing between
-// the server and this process is trusted to have kept it.
+// MaxServerHintBytes bounds ordinary server hints.
 const MaxServerHintBytes = 256
 
 // hintCarrier is implemented by an error that carries the "hint" a coded
@@ -27,7 +25,7 @@ type hintCarrier interface {
 // included) are removed, surrounding space is trimmed, and the result is cut
 // to MaxServerHintBytes without splitting a character.
 func SanitizeServerHint(hint string) string {
-	clean := strings.TrimSpace(SanitizeTerminalText(strings.ToValidUTF8(hint, "")))
+	clean := cleanServerHint(hint)
 	if len(clean) <= MaxServerHintBytes {
 		return clean
 	}
@@ -36,6 +34,10 @@ func SanitizeServerHint(hint string) string {
 		cut--
 	}
 	return strings.TrimSpace(clean[:cut])
+}
+
+func cleanServerHint(hint string) string {
+	return strings.TrimSpace(SanitizeTerminalText(strings.ToValidUTF8(hint, "")))
 }
 
 // IsRefusalStatus reports whether statusCode is one the server answers a
@@ -83,11 +85,14 @@ func refusalHints(err error) []string {
 	var hints []string
 	seen := map[string]bool{}
 	for e := range errorChain(err) {
-		carrier, ok := e.(hintCarrier)
-		if !ok {
-			continue
+		var hint string
+		switch carrier := e.(type) {
+		case interface{ ErrorCommandRefusal() CommandRefusal }:
+			hint = carrier.ErrorCommandRefusal().Hint
+		case hintCarrier:
+			hint = SanitizeServerHint(carrier.ErrorHint())
 		}
-		if hint := SanitizeServerHint(carrier.ErrorHint()); hint != "" && !seen[hint] {
+		if hint != "" && !seen[hint] {
 			seen[hint] = true
 			hints = append(hints, hint)
 		}
@@ -186,7 +191,7 @@ func legacyRefusalNextActions(err error) []NextAction {
 	actions = append(actions, heldNextActions(err)...)
 	for cause := range errorChain(err) {
 		if carrier, ok := cause.(interface{ ErrorNextAction() NextAction }); ok {
-			if action := carrier.ErrorNextAction(); !slices.ContainsFunc(actions, action.equal) {
+			if action := carrier.ErrorNextAction(); !action.equal(NextAction{}) && !slices.ContainsFunc(actions, action.equal) {
 				actions = append(actions, action)
 			}
 		}

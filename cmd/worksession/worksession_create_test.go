@@ -27,6 +27,86 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestCreateReadOnlyDescription(t *testing.T) {
+	clearWorkSessionAgentEnvironment(t)
+	cases := []struct {
+		name, purpose, want string
+		flags               []string
+	}{
+		{"human with sudo", "Check status", "This session is read-only. Check status", []string{"--scope", "command", "--server", "my-server", "--sudo", "journalctl *"}},
+		{"already declared", "THIS SESSION IS READ-ONLY. Check status", "THIS SESSION IS READ-ONLY. Check status", []string{"--scope", "command", "--server", "my-server"}},
+		{"declaration alone", "This session is read-only.", "This session is read-only.", []string{"--scope", "command", "--server", "my-server"}},
+		{"declaration before a line break", "This session is read-only.\nCheck status", "This session is read-only.\nCheck status", []string{"--scope", "command", "--server", "my-server"}},
+		{"declaration joined to purpose", "This session is read-only.Inspect", "This session is read-only. This session is read-only.Inspect", []string{"--scope", "command", "--server", "my-server"}},
+		{"multiline and open delimiters", "Check status in [\n  \"service logs", "This session is read-only. Check status in [\n  \"service logs", []string{"--scope", "command", "--server", "my-server"}},
+		{"agent cluster", "Check pods", "This session is read-only. Check pods", []string{"--requester-type", "agent", "--scope", "kube", "--cluster", "my-cluster"}},
+		{"empty", "", "", []string{"--scope", "command", "--server", "my-server"}},
+		{"blank", " \n\t", "", []string{"--scope", "command", "--server", "my-server"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var posts atomic.Int64
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/api/servers/servers/":
+					_, _ = w.Write([]byte(`{"count":1,"results":[{"id":"server-1","name":"my-server"}]}`))
+				case "/api/kubernetes/clusters/":
+					_, _ = w.Write([]byte(`{"count":1,"results":[{"id":"cluster-1","name":"my-cluster"}]}`))
+				case "/api/work-sessions/sessions/":
+					posts.Add(1)
+					assert.Equal(t, http.MethodPost, r.Method)
+					var req wsapi.WorkSessionCreateRequest
+					if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&req)) {
+						http.Error(w, "invalid request", http.StatusBadRequest)
+						return
+					}
+					assert.Equal(t, tc.want, req.Description)
+					if tc.name == "human with sudo" {
+						assert.Equal(t, []string{"command", "sudo"}, req.Scopes)
+						assert.Equal(t, []wsapi.SudoPolicyInline{{Commands: []string{"journalctl *"}, SessionAuthorized: true}}, req.SudoPolicies)
+					}
+					if tc.name == "agent cluster" {
+						assert.Equal(t, "agent", req.RequesterType)
+						assert.Equal(t, []string{"cluster-1"}, req.Clusters)
+					}
+					_ = json.NewEncoder(w).Encode(wsapi.WorkSession{ID: "session-1", Status: "active", Description: req.Description})
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer ts.Close()
+			build := func(ios *utils.IOStreams) *cobra.Command {
+				ios.SetOutputDefaults("", true)
+				return newWorkSessionCreateCmd(cmdtest.ClientFactory(ts), ios)
+			}
+			args := append([]string{"--read-only", "--purpose", tc.purpose, "--expires-in", "1h"}, tc.flags...)
+			stdout, stderr, code := cmdtest.RunJSON(build, args...)
+			if tc.want == "" {
+				assert.Equal(t, utils.ExitCodeUsageError, code)
+				assert.Contains(t, stderr, "Non-interactive mode requires --purpose.")
+				assert.Zero(t, posts.Load())
+				return
+			}
+			require.Zero(t, code, stderr)
+			assert.EqualValues(t, 1, posts.Load())
+			var output workSessionMutationOutput
+			require.NoError(t, json.Unmarshal([]byte(stdout), &output))
+			require.NotNil(t, output.WorkSession)
+			assert.Equal(t, tc.want, output.WorkSession.Description)
+		})
+	}
+}
+
+func TestCreateReadOnlyFlagExplainsDecision(t *testing.T) {
+	t.Parallel()
+	ios, _, _ := utils.TestIOStreams()
+	flag := newWorkSessionCreateCmd(cmdtest.NoClient, ios).Flags().Lookup("read-only")
+	require.NotNil(t, flag)
+
+	assert.Equal(t, `Declare the session read-only by adding "This session is read-only." to its purpose. In an agent session, a command that clearly changes something then comes back refused, with what to do next, where it would have waited for approval. A command whose effect can't be read, such as a script, still follows the ordinary rules.`, flag.Usage)
+}
+
 func TestPollForApproval_TerminalStatusesAreDistinguishable(t *testing.T) {
 	t.Parallel()
 	// A rejection and a network failure must not collapse into the same exit code:

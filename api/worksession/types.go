@@ -262,6 +262,7 @@ type TimelineItem struct {
 	ElapsedTime        float64 `json:"elapsed_time"`
 	VerificationStatus string  `json:"verification_status"`
 	event.CommandRejection
+	utils.CommandRefusalFields
 	// The error code of the command's latest refused sudo, such as
 	// work_session_scope_not_allowed; null when none was refused. Sent stays
 	// false for a server that does not send the key.
@@ -304,6 +305,7 @@ type TimelineAttributes struct {
 	User                   string              `json:"user"      table:"User"`
 	Details                utils.TruncatedText `json:"details"   table:"Details"`
 	event.CommandRejection `table:"-"`
+	utils.CommandRefusal   `table:"-"`
 	SudoRefusalReason      types.SentString `json:"sudo_refusal_reason,omitzero" table:"-"`
 }
 

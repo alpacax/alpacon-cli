@@ -2,6 +2,7 @@ package event
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -413,4 +414,76 @@ func TestErrorFromDetails_NoPauseTriggerOmitsMarker(t *testing.T) {
 	var d EventDetails
 	require.NoError(t, json.Unmarshal([]byte(`{"id":"cmd-9","status":"denied","work_session_paused":false,"work_session":{"id":"ses-2"}}`), &d))
 	assert.Equal(t, map[string]any{"work_session_id": "ses-2"}, d.Rejection().ErrorFields())
+}
+func TestCommandDetailValidatesReadOnlyRefusal(t *testing.T) {
+	t.Parallel()
+	const id = "550e8400-e29b-41d4-a716-446655440000"
+	const target = "3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47"
+	const hint = "This command would change a file."
+	cases := []struct {
+		name string
+		step string
+		keep bool
+	}{
+		{"description", `{"kind":"amend_purpose","session_id":"` + id + `","purpose_fields":["description"]}`, true},
+		{"title and description", `{"kind":"amend_purpose","session_id":"` + id + `","purpose_fields":["title","description"]}`, true},
+		{"scope", `{"kind":"amend_purpose","session_id":"` + id + `","scope":"command"}`, true},
+		{"target", `{"kind":"amend_purpose","session_id":"` + id + `","target_id":"` + target + `"}`, true},
+		{"ask human", `{"kind":"ask_human","purpose_fields":["title"]}`, true},
+		{"missing kind", `{}`, false},
+		{"non-object step", `true`, false},
+		{"missing amend selector", `{"kind":"amend_purpose","session_id":"` + id + `"}`, false},
+		{"missing session", `{"kind":"amend_purpose","scope":"command"}`, false},
+		{"invalid session", `{"kind":"amend_purpose","session_id":"../other","purpose_fields":["description"]}`, false},
+		{"invalid target", `{"kind":"amend_purpose","session_id":"` + id + `","target_id":42}`, false},
+		{"invalid scope", `{"kind":"amend_purpose","session_id":"` + id + `","scope":"command,websh"}`, false},
+		{"conflicting selectors", `{"kind":"amend_purpose","session_id":"` + id + `","scope":"command","purpose_fields":["title"]}`, false},
+		{"ask human with session", `{"kind":"ask_human","session_id":"` + id + `","purpose_fields":["title"]}`, false},
+		{"missing purpose fields", `{"kind":"ask_human"}`, false},
+		{"invalid purpose field", `{"kind":"ask_human","purpose_fields":["scope"]}`, false},
+		{"invalid purpose fields type", `{"kind":"ask_human","purpose_fields":"title"}`, false},
+		{"duplicate purpose fields", `{"kind":"ask_human","purpose_fields":["title","title"]}`, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var details, old EventDetails
+			require.NoError(t, json.Unmarshal([]byte(`{"status":"denied","rejection_cause":"risk_denied","rejection_gate":"risk"}`), &old))
+			require.NoError(t, json.Unmarshal([]byte(`{"status":"denied","rejection_cause":"risk_denied","rejection_gate":"risk","decision":"denied","reason_class":"off_purpose","hint":`+strconv.Quote(hint)+`,"next_step":`+tc.step+`}`), &details))
+			reject := details.Rejection()
+			if !tc.keep {
+				assert.Equal(t, old.Rejection().Error(), reject.Error())
+				assert.Equal(t, old.Rejection().ErrorFields(), reject.ErrorFields())
+				assert.Equal(t, utils.RefusalNextActions(old.Rejection()), utils.RefusalNextActions(reject))
+				return
+			}
+			b, err := json.Marshal(reject.ErrorFields())
+			require.NoError(t, err)
+			assert.JSONEq(t, `{"rejection_cause":"risk_denied","rejection_gate":"risk","reason_class":"off_purpose","hint":`+strconv.Quote(hint)+`,"next_step":`+tc.step+`}`, string(b))
+		})
+	}
+}
+
+func TestCommandDetailUnusableReadOnlyHintKeepsLegacyRejection(t *testing.T) {
+	t.Parallel()
+	const basics = `{"status":"denied","rejection_cause":"risk_denied","rejection_gate":"risk"`
+	const outcome = `,"decision":"denied","reason_class":"off_purpose","next_step":{"kind":"ask_human","purpose_fields":["description"]}`
+	for _, tc := range []struct {
+		name, hint string
+	}{
+		{"missing", ""},
+		{"wrong type", `,"hint":["ask the requester"]`},
+		{"controls only", `,"hint":"\u001b[0m\t"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var details, old EventDetails
+			require.NoError(t, json.Unmarshal([]byte(basics+`}`), &old))
+			require.NoError(t, json.Unmarshal([]byte(basics+outcome+tc.hint+`}`), &details))
+			reject := details.Rejection()
+			assert.Equal(t, old.Rejection().Error(), reject.Error())
+			assert.Equal(t, old.Rejection().ErrorFields(), reject.ErrorFields())
+			assert.Equal(t, utils.RefusalNextActions(old.Rejection()), utils.RefusalNextActions(reject))
+		})
+	}
 }

@@ -25,6 +25,125 @@ func lastEnvelope(t *testing.T, stderr string) rejectionEnvelope {
 	return envelope
 }
 
+func TestReadOnlyRefusalOnExecSurfaces(t *testing.T) {
+	const sessionID = "550e8400-e29b-41d4-a716-446655440000"
+	const hint = "This command would change a file. Ask the person who requested this work."
+	const update = `alpacon work-session update ` + sessionID + ` --description "<new purpose>"`
+	for _, surface := range []string{"exec", "logs", "wait", "mid-wait"} {
+		for _, format := range []string{utils.OutputFormatTable, utils.OutputFormatJSON} {
+			t.Run(surface+"/"+format, func(t *testing.T) {
+				step := map[string]any{"kind": "amend_purpose", "session_id": sessionID, "purpose_fields": []any{"description"}}
+				if surface == "logs" {
+					step = map[string]any{"kind": "ask_human", "purpose_fields": []any{"description"}}
+				}
+				fields := map[string]any{
+					"status": "rejected", "decision": "denied", "reason_class": "off_purpose",
+					"hint": "\x1b[31m" + hint + "\x1b[0m", "next_step": step,
+					"rejection_cause": "risk_denied", "rejection_gate": "risk",
+					"result": "Generic rejection guidance from the command record.",
+				}
+				ts, detailReads := newRejectedCommandSequenceServer("alice", "", fields, surface == "mid-wait", "rejected")
+				defer ts.Close()
+				var stdout, stderr string
+				var code int
+				if surface == "logs" {
+					stdout, stderr, code = runExecLogsHelper(t, ts.URL, format, rejectedCommandID)
+				} else {
+					args := []string{"--output", format}
+					if surface == "wait" || surface == "mid-wait" {
+						args = append(args, "--wait-approval", "30s")
+					}
+					args = append(args, "prod", "--", "touch", "report.txt")
+					stdout, stderr, code = runExecWaitHelper(t, ts.URL, args...)
+				}
+				assert.Equal(t, utils.ExitCodeNotApproved, code, stderr)
+				assert.NotContains(t, stdout, fields["result"])
+				assert.NotContains(t, stderr, fields["result"])
+				assert.NotContains(t, stderr, "the risk assessor refused it")
+				assert.NotContains(t, stderr, "the same command is refused the same way")
+				if surface == "mid-wait" {
+					assert.Greater(t, detailReads.Load(), int64(2))
+				}
+				if format == utils.OutputFormatTable {
+					assert.Contains(t, stderr, "Hint: "+hint+"\n")
+					assert.NotContains(t, stderr, "\x1b[31m")
+					if surface == "logs" {
+						assert.NotContains(t, stderr, "alpacon work-session update")
+					} else {
+						assert.Contains(t, stderr, update)
+					}
+					return
+				}
+				env := lastEnvelope(t, stderr)
+				assert.Equal(t, "risk_denied", env.ErrorCode)
+				assert.Equal(t, "off_purpose", env.Server["reason_class"])
+				assert.Equal(t, hint, env.Server["hint"])
+				assert.Equal(t, step, env.Server["next_step"])
+				for _, action := range env.NextActions {
+					assert.Empty(t, action.Command)
+					assert.Empty(t, action.Argv)
+				}
+				if surface == "logs" {
+					assert.Equal(t, []utils.NextAction{{Description: hint}}, env.NextActions)
+				} else {
+					require.Len(t, env.NextActions, 2)
+					assert.Equal(t, hint, env.NextActions[0].Description)
+					assert.Contains(t, env.NextActions[1].Description, update)
+				}
+			})
+		}
+	}
+}
+
+func TestReadOnlyRefusalHintOnLogs(t *testing.T) {
+	const suffix = " Ask the requester before continuing."
+	fullHint := strings.Repeat("é", 512-len(suffix)) + suffix
+	knownStep := map[string]any{"kind": "ask_human", "purpose_fields": []any{"description"}}
+	cases := []struct {
+		name  string
+		hint  string
+		extra map[string]any
+	}{
+		{"512 characters", "\x1b[31m" + fullHint + "\x1b[0m", map[string]any{"next_step": knownStep}},
+		{"over limit", fullHint + "é", map[string]any{"next_step": knownStep}},
+		{"unknown step", fullHint, map[string]any{"next_step": map[string]any{"kind": "future_step"}}},
+		{"missing step", fullHint, nil},
+		{"null step", fullHint, map[string]any{"next_step": nil}},
+	}
+	for _, tc := range cases {
+		for _, format := range []string{utils.OutputFormatTable, utils.OutputFormatJSON} {
+			t.Run(tc.name+"/"+format, func(t *testing.T) {
+				fields := map[string]any{
+					"status": "rejected", "decision": "denied", "reason_class": "off_purpose",
+					"hint": tc.hint, "rejection_cause": "risk_denied", "rejection_gate": "risk",
+				}
+				maps.Copy(fields, tc.extra)
+				ts := newRejectedCommandServerWith("alice", "", fields)
+				defer ts.Close()
+
+				_, stderr, code := runExecLogsHelper(t, ts.URL, format, rejectedCommandID)
+
+				assert.Equal(t, utils.ExitCodeNotApproved, code, stderr)
+				assert.NotContains(t, stderr, "the risk assessor refused it")
+				if format == utils.OutputFormatTable {
+					assert.Contains(t, stderr, "Hint: "+fullHint+"\n")
+					assert.NotContains(t, stderr, "\x1b[31m")
+					return
+				}
+				env := lastEnvelope(t, stderr)
+				assert.Equal(t, "off_purpose", env.Server["reason_class"])
+				assert.Equal(t, fullHint, env.Server["hint"])
+				assert.Equal(t, []utils.NextAction{{Description: fullHint}}, env.NextActions)
+				if tc.name == "512 characters" || tc.name == "over limit" {
+					assert.Equal(t, knownStep, env.Server["next_step"])
+				} else {
+					assert.NotContains(t, env.Server, "next_step")
+				}
+			})
+		}
+	}
+}
+
 func TestRejectedCommandReportsCauseGateAndNextStep(t *testing.T) {
 	cases := []struct {
 		name        string
