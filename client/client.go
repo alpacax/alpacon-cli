@@ -281,9 +281,7 @@ func authStatusMessage(statusCode int, code, detail string, hasDetail bool, gate
 	if gate == serverGateTokenScope && len(missing) > 0 {
 		return fmt.Sprintf("permission denied: missing scope %s", strings.Join(missing, ", "))
 	}
-	// Keep the command ACL code even when the server omits the gate.
-	if gate != "" || code == utils.APITokenServerACLNotAllowed ||
-		code == utils.APITokenDependencyACLNotAllowed || code == utils.APITokenUpstreamCommandACLNotAllowed {
+	if gate != "" || isCommandTokenACLCode(code) {
 		return refusalMessage(statusCode, code, gate, missing)
 	}
 	if len(missing) > 0 {
@@ -293,6 +291,14 @@ func authStatusMessage(statusCode int, code, detail string, hasDetail bool, gate
 		return refusalMessage(statusCode, code, "", nil)
 	}
 	return "permission denied: you do not have the required privileges for this action"
+}
+
+func isCommandTokenACLCode(code string) bool {
+	switch code {
+	case utils.APITokenServerACLNotAllowed, utils.APITokenDependencyACLNotAllowed, utils.APITokenUpstreamCommandACLNotAllowed:
+		return true
+	}
+	return false
 }
 
 // refusalMessage is the one line for a refusal the CLI has no sentence for:

@@ -110,7 +110,8 @@ const (
 	// APITokenACLNotAllowed covers file transfers and refusals from older servers.
 	APITokenACLNotAllowed = "api_token_acl_not_allowed"
 
-	// APITokenServerACLNotAllowed and APITokenDependencyACLNotAllowed share the server reach gate.
+	// Token ACL refusals at command submission. The client names the code
+	// even when the 403 omits the gate.
 	APITokenServerACLNotAllowed          = "api_token_server_acl_not_allowed"
 	APITokenDependencyACLNotAllowed      = "api_token_dependency_acl_not_allowed"
 	APITokenUpstreamCommandACLNotAllowed = "api_token_upstream_command_acl_not_allowed"
