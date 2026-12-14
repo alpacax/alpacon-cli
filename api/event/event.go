@@ -412,7 +412,7 @@ func waitCommand(ac *client.AlpaconClient, pathID api.PathID, known EventDetails
 
 func waitCommandObserved(ac *client.AlpaconClient, pathID api.PathID, known EventDetails, started time.Time, timeout, tick time.Duration, sessionEnded func(string) bool, onHold func(EventDetails)) (details EventDetails, ran bool, err error) {
 	var ended *CommandWorkSession // kept on later reads that omit the session: an ended session never becomes active again
-	var holdSeen, approved, delivered bool
+	var holdSeen, holdOpen, approved, delivered bool
 	normalize := func(d EventDetails) (EventDetails, bool) {
 		switch status := d.WorkSessionStatus(); {
 		case sessionEnded == nil:
@@ -421,7 +421,14 @@ func waitCommandObserved(ac *client.AlpaconClient, pathID api.PathID, known Even
 		case status == "" && ended != nil:
 			d.WorkSession = &CommandWorkSession{ID: cmp.Or(d.WorkSessionID(), ended.ID), Status: ended.Status}
 		}
-		approved = approved || d.VerificationStatus == "approved" // a delivered read's approval holds through a rollback
+		leftApproval := hasLeftApproval(d.Status)
+		awaitingApproval := IsAwaitingApprovalStatus(d.Status)
+		if holdOpen && !IsHeldStatus(d) { // the read that ends a hold, past any handoff, shows how it ended
+			leftHold := leftApproval || d.Status == "queued" || d.Status == "scheduled"
+			approved = approved || (leftHold && d.VerificationStatus == "")
+			holdOpen = false
+		}
+		approved = approved || d.VerificationStatus == "approved"
 		if d.VerificationStatus == "" {
 			switch d.Status {
 			case "queued", "scheduled":
@@ -430,10 +437,11 @@ func waitCommandObserved(ac *client.AlpaconClient, pathID api.PathID, known Even
 				d.approvedHandoff = (approved || holdSeen) && IsHeldStatus(d)
 			}
 		}
-		held := IsAwaitingApprovalStatus(d.Status) || IsApprovedHandoff(d) ||
+		held := awaitingApproval || IsApprovedHandoff(d) ||
 			((holdSeen || delivered) && IsHeldStatus(d)) || (delivered && IsUndispatchedStatus(d.Status))
-		holdSeen = holdSeen || held
-		delivered = delivered || hasLeftApproval(d.Status)
+		holdSeen = holdSeen || awaitingApproval
+		holdOpen = holdOpen || awaitingApproval
+		delivered = delivered || leftApproval
 		return d, held
 	}
 	known, _ = normalize(known)

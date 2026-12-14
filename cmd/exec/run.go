@@ -947,6 +947,10 @@ func heldJobAction(commandID, sessionStatus string) utils.NextAction {
 
 // approvedNotStarted reports a command read between its approval and its run.
 func approvedNotStarted(ios *utils.IOStreams, commandID string, pending *event.PendingApprovalError, confirmed bool) error {
+	return notStarted(ios, commandID, pending, confirmed, "was approved and has not started yet")
+}
+
+func notStarted(ios *utils.IOStreams, commandID string, pending *event.PendingApprovalError, confirmed bool, state string) error {
 	sessionStatus, triggeredPause := pending.WorkSessionStatus, pending.SessionMayBePaused()
 	read := utils.ExecLogsAction(commandID, "Read the command again shortly")
 	if confirmed {
@@ -964,7 +968,7 @@ func approvedNotStarted(ios *utils.IOStreams, commandID string, pending *event.P
 		actions = append(actions, utils.NextAction{Description: "Check the command and work session in the Alpacon web console; the command cannot run unless its work session is active."})
 	}
 	ios.PrintPendingOutcomeWithError(
-		fmt.Sprintf("Command %s was approved and has not started yet; its run is still unresolved.", utils.SanitizeTerminalText(commandID)),
+		fmt.Sprintf("Command %s %s; its run is still unresolved.", utils.SanitizeTerminalText(commandID), state),
 		pending, actions...,
 	)
 	return utils.NewSilentExitError(utils.ExitCodePendingApproval)
