@@ -1,6 +1,7 @@
 package exec
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -103,19 +104,34 @@ whenever the server reported an exit status.`,
 			if wait && details.Status == "" { // a read that says nothing about the command, which stays submitted
 				return commandPollFailure(ios, stderr, event.ErrNoCommandStatus, &event.CommandPollError{CommandID: jobID, Err: event.ErrNoCommandStatus})
 			}
-			waitTimedOut, pausedEarlier, bannerShown := false, false, false
+			waitTimedOut, pausedEarlier, bannerShown, pauseSignaled := false, false, false, false
+			lastSessionStatus := details.WorkSessionStatus()         // the latest state a read named, which a marker carried forward does not override
+			signalPause := func(d event.EventDetails, marker bool) { // marker: this read itself says its hold paused the session
+				if marker && !pauseSignaled && (lastSessionStatus == apiworksession.StatusPaused || lastSessionStatus == "") {
+					utils.EmitLocalSignal(localsignal.Paused, localsignal.Fields{Session: d.WorkSessionID(), ConsoleURL: d.ConsoleURL}, alpaconClient)
+					pauseSignaled = true
+				}
+			}
 			held := (event.IsAwaitingApprovalStatus(details.Status) || event.IsApprovedHandoff(details)) && !apiworksession.IsEndedStatus(details.WorkSessionStatus())
 			if wait && (held || (event.IsRunningStatus(details.Status) && !event.IsApprovedHandoff(details))) { // an approval cannot run it in an ended session
 				known, sawHold := details, false
+				sawDelivery := event.IsRunningStatus(details.Status) && !event.IsUndispatchedStatus(details.Status)
+				awaitsResume := func(d event.EventDetails) bool { // a delivery rolled back into a paused session cannot run until Resume
+					status := d.WorkSessionStatus()
+					return sawDelivery && event.IsUndispatchedStatus(d.Status) && (status == apiworksession.StatusPaused || (status == "" && pausedEarlier))
+				}
 				if event.IsAwaitingApprovalStatus(details.Status) {
 					emitApprovalPending(details, alpaconClient)
 					bannerShown = true
+				}
+				if event.IsAwaitingApprovalStatus(details.Status) || event.IsApprovedHandoff(details) {
+					signalPause(details, details.WorkSessionPaused)
 				}
 				definiteShown, conditionalShown := false, false // each kind of Resume guidance is shown once
 				noteResume := func(d event.EventDetails) bool {
 					switch {
 					case definiteShown || logsWaitResumeGuidance(d, pausedEarlier) == "",
-						!event.IsApprovedHandoff(d) && !event.IsAwaitingApprovalStatus(d.Status): // only these lines carry it
+						!event.IsApprovedHandoff(d) && !event.IsAwaitingApprovalStatus(d.Status) && !awaitsResume(d): // only these lines carry it
 						return false
 					case d.WorkSessionStatus() == apiworksession.StatusPaused:
 						definiteShown = true
@@ -126,14 +142,15 @@ whenever the server reported an exit status.`,
 					}
 					return true
 				}
-				if held {
-					noteResume(details)
-				}
-				ios.Progress("%s", logsWaitMessage(details, false, pausedEarlier))
+				shown := held && noteResume(details)
+				ios.Progress("%s", logsWaitMessage(details, !shown, pausedEarlier))
 				waited, ran, werr := event.WaitCommand(alpaconClient, jobID, details, readStarted, timeout, // the first read counts against both deadlines
 					apiworksession.IsEndedStatus, func(d event.EventDetails, readHeld bool) {
+						lastSessionStatus = cmp.Or(d.WorkSessionStatus(), lastSessionStatus)
+						marker := d.WorkSessionPaused                                    // before earlier reads' marker is carried into d
 						pausedEarlier = keepKnownSessionFields(&d, known, pausedEarlier) // each read carries forward what the reads before it knew
 						known, sawHold = d, sawHold || readHeld
+						sawDelivery = sawDelivery || (event.IsRunningStatus(d.Status) && !event.IsUndispatchedStatus(d.Status))
 						if !readHeld { // only a hold read reports the hold
 							return
 						}
@@ -141,6 +158,9 @@ whenever the server reported an exit status.`,
 						if showBanner {
 							emitApprovalPending(d, alpaconClient) // the caller can act on the hold while the wait goes on
 							bannerShown = true
+						}
+						if event.IsAwaitingApprovalStatus(d.Status) || event.IsApprovedHandoff(d) {
+							signalPause(d, marker)
 						}
 						if showResume := noteResume(d); showBanner || showResume {
 							ios.Progress("%s", logsWaitMessage(d, !showResume, pausedEarlier))
@@ -166,7 +186,7 @@ whenever the server reported an exit status.`,
 				}
 				if waitTimedOut && (clientTimeout.DuringRun() || event.IsRunningStatus(details.Status)) {
 					then := []utils.NextAction{utils.ExecLogsAction(jobID, "Check the command again, or wait on it with a larger ALPACON_EXEC_TIMEOUT; it was not cancelled")}
-					if event.IsApprovedHandoff(details) { // a longer wait alone cannot start it in a paused session
+					if event.IsApprovedHandoff(details) || awaitsResume(details) { // a longer wait alone cannot start it in a paused session
 						then = append(then, resumeActions(pendingFromDetails(details, pausedEarlier))...)
 					}
 					return clientTimeoutFailure(clientTimeout, then...)
@@ -207,6 +227,7 @@ whenever the server reported an exit status.`,
 				if !event.IsApprovedHandoff(details) { // the poll found no approval to report
 					return notStarted(ios, jobID, pendingFromDetails(details, pausedEarlier), false, "has not started yet")
 				}
+				signalPause(details, !wait && details.WorkSessionPaused) // a wait signaled from the reads themselves
 				return approvedNotStarted(ios, jobID, pendingFromDetails(details, pausedEarlier), confirmed)
 			}
 
@@ -216,6 +237,7 @@ whenever the server reported an exit status.`,
 				if !bannerShown && !apiworksession.IsEndedStatus(sessionStatus) { // approval cannot run it in an ended session
 					emitApprovalPending(details, alpaconClient)
 				}
+				signalPause(details, !wait && details.WorkSessionPaused) // a wait signaled from the reads themselves
 				var requestID string
 				var lookupErr error
 				if !apiworksession.IsEndedStatus(sessionStatus) { // an ended session is reported at once
@@ -237,14 +259,18 @@ whenever the server reported an exit status.`,
 			// files another approval request.
 			if details.IsRejected() {
 				rejected := details.Rejection()
-				utils.SignalRefusal(utils.WithSignalFields(rejected, localsignal.Fields{Command: true, Argv0: localsignal.Argv0(details.Line), Server: details.Server.Name, Account: details.Username}, alpaconClient))
+				var refusal error = rejected
+				if pauseSignaled { // the wait announced the pause; the envelope still carries the marker
+					refusal = utils.MarkPauseSignaled(rejected)
+				}
+				utils.SignalRefusal(utils.WithSignalFields(refusal, localsignal.Fields{Command: true, Argv0: localsignal.Argv0(details.Line), Server: details.Server.Name, Account: details.Username}, alpaconClient))
 				// A script-body refusal has file-execution guidance of its own.
 				if rejected.WantsFileExecution() {
 					accountFlags, accountNote, runnable := logsAccountFlags(details)
 					return reportUseFileExecution(ios, stderr, rejected, details.Server.Name, accountFlags, false, accountNote, runnable)
 				}
 				rejected.CommandID = "" // the caller already named the job
-				return commandRejectionFailure(ios, stderr, rejected, rejected)
+				return commandRejectionFailure(ios, stderr, refusal, rejected)
 			}
 
 			// Fetch output only for statuses whose outcome prints it. A status-only failure prints a
@@ -312,10 +338,10 @@ func logsWaitMessage(details event.EventDetails, resumeShown, pausedEarlier bool
 		return "Waiting for the approved command to start" + resume + "..."
 	}
 	if details.Status == "verifying" {
-		return "Waiting for the command to be verified..."
+		return "Waiting for the command to be verified" + resume + "..."
 	}
 	if event.IsUndispatchedStatus(details.Status) {
-		return "Waiting for the command to be dispatched..."
+		return "Waiting for the command to be dispatched" + resume + "..."
 	}
 	if event.IsRunningStatus(details.Status) {
 		return "Waiting for the command to finish..."

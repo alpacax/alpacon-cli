@@ -1082,10 +1082,14 @@ func TestExecLogsWaitShowsTheApprovalBannerWhenAHoldFirstAppearsWhileWaiting(t *
 		code          int
 		wantApprover  int
 		wantAssignees int
+		wantPaused    int
 		wantProgress  string // printed only while the wait goes on, so it shows the hold was announced then
 	}{
 		{name: "approved_after_the_hold", hold: heldJob, code: 0, wantApprover: 1, wantProgress: "Waiting for approval in the Alpacon web console..."},
 		{name: "assignee_lane", hold: `{"id":"` + logsWaitJobID + `","status":"awaiting_approval","approval_lane":"assignee"}`, code: 0, wantAssignees: 1, wantProgress: "Waiting for your confirmation in the Alpacon web console..."},
+		{name: "hold_pauses_the_session", hold: `{"id":"` + logsWaitJobID + `","status":"awaiting_approval","work_session_paused":true,"work_session":{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","status":"paused"}}`, code: 0, wantApprover: 1, wantPaused: 1, wantProgress: "an authorized person must also use Resume on the paused work session"},
+		{name: "paused_without_the_trigger", hold: `{"id":"` + logsWaitJobID + `","status":"awaiting_approval","work_session":{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","status":"paused"}}`, code: 0, wantApprover: 1, wantProgress: "an authorized person must also use Resume on the paused work session"},
+		{name: "earlier_pause_with_an_active_session", hold: `{"id":"` + logsWaitJobID + `","status":"awaiting_approval","work_session_paused":true,"work_session":{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","status":"active"}}`, code: 0, wantApprover: 1, wantProgress: "Waiting for approval in the Alpacon web console..."},
 		{name: "ended_session", hold: `{"id":"` + logsWaitJobID + `","status":"awaiting_approval","work_session":{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","status":"expired"}}`, code: utils.ExitCodePendingApproval},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1096,6 +1100,7 @@ func TestExecLogsWaitShowsTheApprovalBannerWhenAHoldFirstAppearsWhileWaiting(t *
 			assert.Equal(t, tc.code, exitCode, "stderr: %s", stderr)
 			assert.Equal(t, tc.wantApprover, strings.Count(stderr, approverBannerTitle), "stderr: %s", stderr)
 			assert.Equal(t, tc.wantAssignees, strings.Count(stderr, assigneeBannerTitle), "stderr: %s", stderr)
+			assert.Equal(t, tc.wantPaused, strings.Count(stderr, "==== ALPACON: SESSION PAUSED ===="), "stderr: %s", stderr)
 			if tc.wantProgress != "" {
 				assert.Contains(t, stderr, tc.wantProgress)
 			}
@@ -1159,7 +1164,7 @@ func TestExecLogsWaitDoesNotCallARolledBackDeliveryApprovedWithoutAHold(t *testi
 	assert.NotContains(t, stdout, "was approved")
 }
 
-func TestExecLogsWaitShowsResumeOnceTheApprovedStartIsKnown(t *testing.T) {
+func TestExecLogsWaitNamesResumeOnceAcrossARolledBackDeliveryAndItsApproval(t *testing.T) {
 	pausedQueue := ok(`{"id":"` + logsWaitJobID + `","status":"queued","work_session":{"status":"paused"}}`)
 	pausedApproved := ok(strings.TrimSuffix(approvedQueuedJob, "}") + `,"work_session":{"status":"paused"}}`)
 	handler, _ := jobReadHandler(ok(`{"id":"`+logsWaitJobID+`","status":"delivered"}`), pausedQueue, pausedApproved, pausedApproved, ok(finishedJob))
@@ -1168,7 +1173,8 @@ func TestExecLogsWaitShowsResumeOnceTheApprovedStartIsKnown(t *testing.T) {
 
 	assert.Equal(t, 0, exitCode, "stderr: %s", stderr)
 	assert.Equal(t, "hello\n", stdout)
-	assert.Equal(t, 1, strings.Count(stderr, resumeProgress), "stderr: %s", stderr)
+	assert.Equal(t, 1, strings.Count(stderr, "an authorized person must also use Resume on the paused work session"), "stderr: %s", stderr)
+	assert.Contains(t, stderr, "Waiting for the command to be dispatched; an authorized person must also use Resume on the paused work session...")
 }
 
 func TestExecLogsWaitDoesNotCallAJobApprovedWhenTheLastReadSaysOtherwise(t *testing.T) {
@@ -1283,4 +1289,145 @@ func TestExecLogsWaitShowsAPauseReportedDuringVerificationWhileItWaits(t *testin
 			assert.Equal(t, tt.wantConditional, strings.Count(stderr, "if the work session is still paused"), "stderr: %s", stderr)
 		})
 	}
+}
+
+func TestExecLogsSignalsTheSessionPauseOfAHeldCommandWithoutWait(t *testing.T) {
+	ts, _ := newJobServer(t, ok(`{"id":"`+logsWaitJobID+`","status":"awaiting_approval","work_session_paused":true,"work_session":{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","status":"paused"}}`))
+
+	_, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatTable, logsWaitJobID)
+
+	assert.Equal(t, utils.ExitCodePendingApproval, exitCode, "stderr: %s", stderr)
+	assert.Equal(t, 1, strings.Count(stderr, approverBannerTitle), "stderr: %s", stderr)
+	assert.Equal(t, 1, strings.Count(stderr, "==== ALPACON: SESSION PAUSED ===="), "stderr: %s", stderr)
+}
+
+func TestExecLogsSignalsTheSessionPauseOfAnApprovedCommandAwaitingDelivery(t *testing.T) {
+	approvedPaused := ok(`{"id":"` + logsWaitJobID + `","status":"queued","verification_status":"approved","work_session_paused":true,"work_session":{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","status":"paused"}}`)
+	tests := []struct {
+		name     string
+		reads    []jobRead
+		args     []string
+		wantCode int
+	}{
+		{name: "without_wait", reads: []jobRead{approvedPaused}, args: []string{logsWaitJobID}, wantCode: utils.ExitCodePendingApproval},
+		{name: "with_wait", reads: []jobRead{approvedPaused, approvedPaused, ok(finishedJob)}, args: []string{"--wait", "--timeout", "10s", logsWaitJobID}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ts, _ := newJobServer(t, tt.reads...)
+
+			_, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatTable, tt.args...)
+
+			assert.Equal(t, tt.wantCode, exitCode, "stderr: %s", stderr)
+			assert.Equal(t, 1, strings.Count(stderr, "==== ALPACON: SESSION PAUSED ===="), "stderr: %s", stderr)
+		})
+	}
+}
+
+func TestExecLogsWaitNamesResumeForADeliveryRolledBackIntoAPausedSession(t *testing.T) {
+	t.Setenv("ALPACON_EXEC_TIMEOUT", "300ms")
+	origFormat := utils.OutputFormat
+	utils.Stdio.SetOutputDefaults("", true)
+	t.Cleanup(func() { utils.Stdio.SetOutputDefaults("", false); utils.OutputFormat = origFormat })
+	handler, _ := jobReadHandler(ok(`{"id":"`+logsWaitJobID+`","status":"delivered"}`),
+		ok(`{"id":"`+logsWaitJobID+`","status":"queued","work_session":{"status":"paused"}}`))
+
+	_, stderr, exitCode, _ := runExecCommandInBubble(t, handler, "logs", utils.OutputFormatJSON, "--wait", "--timeout", "10s", logsWaitJobID)
+
+	assert.Equal(t, utils.ExitCodeGeneralError, exitCode, "stderr: %s", stderr)
+	assert.Contains(t, stderr, "[client_timeout]")
+	assert.Contains(t, stderr, "An authorized person must use Resume on the paused work session")
+	assert.NotContains(t, stderr, "was approved")
+}
+
+func TestExecLogsWaitShowsResumeWhileADeliveryRolledBackIntoAPausedSessionWaits(t *testing.T) {
+	ts, _ := newJobServer(t, ok(`{"id":"`+logsWaitJobID+`","status":"delivered"}`),
+		ok(`{"id":"`+logsWaitJobID+`","status":"queued","work_session":{"status":"paused"}}`),
+		ok(`{"id":"`+logsWaitJobID+`","status":"queued","work_session":{"status":"paused"}}`), ok(finishedJob))
+
+	_, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatTable, "--wait", "--timeout", "10s", logsWaitJobID)
+
+	assert.Equal(t, 0, exitCode, "stderr: %s", stderr)
+	assert.Equal(t, 1, strings.Count(stderr, "an authorized person must also use Resume on the paused work session"), "stderr: %s", stderr)
+}
+
+func TestExecLogsWaitWarnsOnceAboutAnInvalidExecTimeout(t *testing.T) {
+	t.Setenv("ALPACON_EXEC_TIMEOUT", "not-a-duration")
+	ts, _ := newJobServer(t, ok(`{"id":"`+logsWaitJobID+`","status":"running"}`), ok(finishedJob))
+
+	_, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatTable, "--wait", "--timeout", "10s", logsWaitJobID)
+
+	assert.Equal(t, 0, exitCode, "stderr: %s", stderr)
+	assert.Equal(t, 1, strings.Count(stderr, "ALPACON_EXEC_TIMEOUT="), "stderr: %s", stderr)
+}
+
+func TestExecLogsWaitDoesNotSignalAPauseWhoseSessionWasLastSeenActive(t *testing.T) {
+	ts, _ := newJobServer(t,
+		ok(`{"id":"`+logsWaitJobID+`","status":"awaiting_approval","work_session_paused":true,"work_session":{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","status":"active"}}`),
+		ok(approvedQueuedJob), ok(approvedQueuedJob), ok(finishedJob))
+
+	_, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatTable, "--wait", "--timeout", "10s", logsWaitJobID)
+
+	assert.Equal(t, 0, exitCode, "stderr: %s", stderr)
+	assert.Equal(t, 1, strings.Count(stderr, approverBannerTitle), "stderr: %s", stderr)
+	assert.Equal(t, 0, strings.Count(stderr, "==== ALPACON: SESSION PAUSED ===="), "stderr: %s", stderr)
+}
+
+func TestExecLogsWaitNamesAConditionalResumeWhenARolledBackDeliveryLosesItsSessionState(t *testing.T) {
+	t.Setenv("ALPACON_EXEC_TIMEOUT", "300ms")
+	origFormat := utils.OutputFormat
+	utils.Stdio.SetOutputDefaults("", true)
+	t.Cleanup(func() { utils.Stdio.SetOutputDefaults("", false); utils.OutputFormat = origFormat })
+	handler, _ := jobReadHandler(ok(`{"id":"`+logsWaitJobID+`","status":"delivered"}`),
+		ok(`{"id":"`+logsWaitJobID+`","status":"queued","work_session":{"status":"paused"}}`),
+		ok(`{"id":"`+logsWaitJobID+`","status":"queued"}`))
+
+	_, stderr, exitCode, _ := runExecCommandInBubble(t, handler, "logs", utils.OutputFormatJSON, "--wait", "--timeout", "10s", logsWaitJobID)
+
+	assert.Equal(t, utils.ExitCodeGeneralError, exitCode, "stderr: %s", stderr)
+	assert.Contains(t, stderr, "[client_timeout]")
+	assert.Contains(t, stderr, "If the work session is still paused")
+	assert.NotContains(t, stderr, "was approved")
+}
+
+func TestExecLogsWaitWarnsOnceAboutAnInvalidExecTimeoutWhenDeliveryComesAtTheApprovalDeadline(t *testing.T) {
+	t.Setenv("ALPACON_EXEC_TIMEOUT", "not-a-duration")
+	handler, _ := jobReadHandler(ok(heldJob), ok(heldJob), ok(heldJob), ok(`{"id":"`+logsWaitJobID+`","status":"delivered"}`), ok(finishedJob))
+
+	_, stderr, exitCode, _ := runExecCommandInBubble(t, handler, "logs", utils.OutputFormatTable, "--wait", "--timeout", "25ms", logsWaitJobID)
+
+	assert.Equal(t, 0, exitCode, "stderr: %s", stderr)
+	assert.Equal(t, 1, strings.Count(stderr, "ALPACON_EXEC_TIMEOUT="), "stderr: %s", stderr)
+}
+
+func TestExecLogsWaitSignalsAPauseOnceWhenThePausingHoldIsRejected(t *testing.T) {
+	for _, format := range []string{utils.OutputFormatTable, utils.OutputFormatJSON} {
+		t.Run(format, func(t *testing.T) {
+			ts, _ := newJobServer(t,
+				ok(`{"id":"`+logsWaitJobID+`","status":"awaiting_approval","work_session_paused":true,"work_session":{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","status":"paused"}}`),
+				ok(`{"id":"`+logsWaitJobID+`","status":"rejected","rejection_cause":"approval_rejected","rejection_gate":"approval"}`))
+
+			stdout, stderr, exitCode := runExecLogsHelper(t, ts.URL, format, "--wait", "--timeout", "10s", logsWaitJobID)
+
+			assert.Equal(t, utils.ExitCodeNotApproved, exitCode, "stderr: %s", stderr)
+			if format == utils.OutputFormatJSON { // JSON carries no banners; the envelope keeps the marker
+				assert.Contains(t, stdout+stderr, `"work_session_paused":true`)
+			} else {
+				assert.Equal(t, 1, strings.Count(stderr, "==== ALPACON: SESSION PAUSED ===="), "stderr: %s", stderr)
+			}
+		})
+	}
+}
+
+func TestExecLogsWaitDoesNotSignalAPauseFromAMarkerALaterReadOnlyCarriedForward(t *testing.T) {
+	ts, _ := newJobServer(t,
+		ok(`{"id":"`+logsWaitJobID+`","status":"awaiting_approval","work_session_paused":true,"work_session":{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","status":"active"}}`),
+		ok(`{"id":"`+logsWaitJobID+`","status":"queued","verification_status":"approved","work_session":{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","status":"paused"}}`),
+		ok(finishedJob))
+
+	_, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatTable, "--wait", "--timeout", "10s", logsWaitJobID)
+
+	assert.Equal(t, 0, exitCode, "stderr: %s", stderr)
+	assert.Equal(t, 0, strings.Count(stderr, "==== ALPACON: SESSION PAUSED ===="), "stderr: %s", stderr)
+	assert.Contains(t, stderr, "an authorized person must also use Resume on the paused work session")
 }

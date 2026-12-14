@@ -93,6 +93,7 @@ type pollSeams struct {
 	holdEnded          func(EventDetails) bool
 	strictDeadlineRead bool                                    // a failed or statusless deadline read fails the wait, and an undispatched one keeps the approval deadline
 	readHold           func(EventDetails) (EventDetails, bool) // normalizes each read and reports whether it is held
+	runTimeout         time.Duration                           // the run's ALPACON_EXEC_TIMEOUT when the caller already read it
 	followHandoff      bool                                    // a run read back at the approved handoff keeps the run deadline
 }
 
@@ -464,11 +465,13 @@ func waitCommandObserved(ac *client.AlpaconClient, pathID api.PathID, known Even
 		return d, held
 	}
 	seams := pollSeams{executionStarted: delivered, fixedRunDeadline: true, holdEnded: holdEnded, strictDeadlineRead: true, readHold: readHold, followHandoff: true}
+	runTimeout := execTimeout() // read once, so an invalid value warns once
+	seams.runTimeout = runTimeout
 	seams.initialDeadline = started.Add(timeout)
 	if delivered {
-		seams.initialDeadline = started.Add(execTimeout())
+		seams.initialDeadline = started.Add(runTimeout)
 	}
-	details, err = pollCommandExecution(ac, pathID, execTimeout(), tick, !delivered, seams)
+	details, err = pollCommandExecution(ac, pathID, runTimeout, tick, !delivered, seams)
 	if details.Status == "" {
 		if err == nil { // a successful read with no status, not a wait that never read
 			err = ErrNoCommandStatus
@@ -974,7 +977,11 @@ func refreshApprovalPoll(ac *client.AlpaconClient, cmdID api.PathID, details Eve
 	seams.executionStarted = true
 	seams.readFirst = false
 	seams.firstReadGrace = 0
-	details, err = pollCommandExecution(ac, cmdID, execTimeout(), tick, false, seams)
+	runTimeout := seams.runTimeout
+	if runTimeout == 0 {
+		runTimeout = execTimeout()
+	}
+	details, err = pollCommandExecution(ac, cmdID, runTimeout, tick, false, seams)
 	if details.Status == "" {
 		if err == nil { // a successful read with no status, not a wait that never read
 			err = ErrNoCommandStatus

@@ -48,6 +48,7 @@ type signalError struct {
 	error
 	fields           localsignal.Fields
 	approvalSignaled bool
+	pauseSignaled    bool
 }
 
 func (e *signalError) Unwrap() error { return e.error }
@@ -87,6 +88,14 @@ func SignalFields(err error) localsignal.Fields {
 		}
 	}
 	return fields
+}
+
+// MarkPauseSignaled records that the caller already announced err's session pause, so signaling err skips it.
+func MarkPauseSignaled(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &signalError{error: err, fields: SignalFields(err), pauseSignaled: true}
 }
 
 func MarkApprovalSignaled(err error) error {
@@ -178,6 +187,12 @@ func SignalRefusal(err error) { signalRefusal(err, true) }
 func SignalPaused(err error) { signalRefusal(err, false) }
 
 func signalRefusal(err error, command bool) {
+	pauseAnnounced := false
+	for e := range errorChain(err) {
+		if context, ok := e.(*signalError); ok && context.pauseSignaled {
+			pauseAnnounced = true
+		}
+	}
 	seen := map[struct {
 		workspace string
 		session   string
@@ -195,6 +210,9 @@ func signalRefusal(err error, command bool) {
 		kind := localsignal.Denied
 		if isPauseCode(code) || (!command && pauseTriggered(e)) {
 			if command {
+				return
+			}
+			if pauseAnnounced {
 				return
 			}
 			kind = localsignal.Paused
