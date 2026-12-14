@@ -113,7 +113,7 @@ whenever the server reported an exit status.`,
 				definiteShown, conditionalShown := false, false // each kind of Resume guidance is shown once
 				noteResume := func(d event.EventDetails) bool {
 					switch {
-					case definiteShown || logsWaitResumeGuidance(d) == "",
+					case definiteShown || logsWaitResumeGuidance(d, pausedEarlier) == "",
 						!event.IsApprovedHandoff(d) && !event.IsAwaitingApprovalStatus(d.Status): // only these lines carry it
 						return false
 					case d.WorkSessionStatus() == apiworksession.StatusPaused:
@@ -128,7 +128,7 @@ whenever the server reported an exit status.`,
 				if held {
 					noteResume(details)
 				}
-				ios.Progress("%s", logsWaitMessage(details, false))
+				ios.Progress("%s", logsWaitMessage(details, false, pausedEarlier))
 				waited, ran, werr := event.WaitCommand(alpaconClient, jobID, details, readStarted, timeout, // the first read counts against both deadlines
 					apiworksession.IsEndedStatus, func(d event.EventDetails, readHeld bool) {
 						pausedEarlier = keepKnownSessionFields(&d, known, pausedEarlier) // each read carries forward what the reads before it knew
@@ -142,7 +142,7 @@ whenever the server reported an exit status.`,
 							bannerShown = true
 						}
 						if showResume := noteResume(d); showBanner || showResume {
-							ios.Progress("%s", logsWaitMessage(d, !showResume))
+							ios.Progress("%s", logsWaitMessage(d, !showResume, pausedEarlier))
 						}
 					})
 				details, held = waited, (held || sawHold) && !ran // a run read after the last hold ends it
@@ -302,10 +302,10 @@ whenever the server reported an exit status.`,
 	return cmd
 }
 
-func logsWaitMessage(details event.EventDetails, resumeShown bool) string {
+func logsWaitMessage(details event.EventDetails, resumeShown, pausedEarlier bool) string {
 	resume := ""
 	if !resumeShown {
-		resume = logsWaitResumeGuidance(details)
+		resume = logsWaitResumeGuidance(details, pausedEarlier)
 	}
 	if event.IsApprovedHandoff(details) {
 		return "Waiting for the approved command to start" + resume + "..."
@@ -326,12 +326,12 @@ func logsWaitMessage(details event.EventDetails, resumeShown bool) string {
 	return fmt.Sprintf("Waiting for %s in the Alpacon web console%s...", action, resume)
 }
 
-func logsWaitResumeGuidance(details event.EventDetails) string {
+func logsWaitResumeGuidance(details event.EventDetails, pausedEarlier bool) string {
 	switch details.WorkSessionStatus() {
 	case apiworksession.StatusPaused:
 		return "; an authorized person must also use Resume on the paused work session"
 	case "":
-		if details.WorkSessionPaused {
+		if details.WorkSessionPaused || pausedEarlier { // an earlier read's pause, when this one names no session
 			return "; if the work session is still paused, an authorized person must also use Resume on it"
 		}
 	}

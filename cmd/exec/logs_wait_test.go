@@ -487,7 +487,7 @@ func TestLogsWaitMessageNamesWhatHoldsTheCommand(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, tc.want, logsWaitMessage(tc.details, false))
+			assert.Equal(t, tc.want, logsWaitMessage(tc.details, false, false))
 		})
 	}
 }
@@ -1258,6 +1258,29 @@ func TestExecLogsWaitKeepsAPauseReportedOnlyDuringVerification(t *testing.T) {
 			} else {
 				assert.NotContains(t, stdout, "Resume")
 			}
+		})
+	}
+}
+
+func TestExecLogsWaitShowsAPauseReportedDuringVerificationWhileItWaits(t *testing.T) {
+	tests := []struct {
+		name            string
+		approvalRead    string
+		wantConditional int
+	}{
+		{name: "hold_omits_the_session", approvalRead: heldJob, wantConditional: 1},
+		{name: "hold_reports_an_active_session", approvalRead: `{"id":"` + logsWaitJobID + `","status":"awaiting_approval","work_session":{"status":"active"}}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			handler, _ := jobReadHandler(ok(`{"id":"`+logsWaitJobID+`","status":"queued"}`),
+				ok(`{"id":"`+logsWaitJobID+`","status":"verifying","work_session":{"status":"paused"}}`),
+				ok(tt.approvalRead), ok(heldJob), ok(finishedJob))
+
+			_, stderr, exitCode, _ := runExecCommandInBubble(t, handler, "logs", utils.OutputFormatTable, "--wait", "--timeout", "10s", logsWaitJobID)
+
+			assert.Equal(t, 0, exitCode, "stderr: %s", stderr)
+			assert.Equal(t, tt.wantConditional, strings.Count(stderr, "if the work session is still paused"), "stderr: %s", stderr)
 		})
 	}
 }
