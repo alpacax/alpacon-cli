@@ -1407,3 +1407,38 @@ func TestWorkSessionCreateWaitNamesTheCreatedSessionWhenItsStatusCannotBeRead(t 
 		})
 	}
 }
+
+func TestWorkSessionCreatePendingEnvelopeNamesTheCreatedSession(t *testing.T) {
+	cases := []struct {
+		name        string
+		extra       []string
+		wantMessage string
+	}{
+		{name: "without_wait", wantMessage: "Approval required—work session ses-x is pending."},
+		{name: "use_on_a_pending_session", extra: []string{"--use"}, wantMessage: "--use requires the session to be active"},
+		{name: "wait_timed_out", extra: []string{"--wait-approval", "1ms"}, wantMessage: "The outcome is still open."},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ts := newCreateServerAnswering(t, "pending", "pending")
+
+			stdout, stderr, exitCode := runWorkSessionHelperWithEnv(t, agentHelperEnv(), utils.OutputFormatJSON, ts.URL,
+				createArgs(tc.extra...)...)
+
+			require.Equal(t, utils.ExitCodePendingApproval, exitCode, "stdout: %s\nstderr: %s", stdout, stderr)
+			var envelope struct {
+				Status  string `json:"status"`
+				Message string `json:"message"`
+				Context struct {
+					RequestID     string `json:"request_id"`
+					WorkSessionID string `json:"work_session_id"`
+				} `json:"context"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(stdout), &envelope), "stdout: %s", stdout)
+			assert.Equal(t, utils.PendingApprovalStatus, envelope.Status)
+			assert.Contains(t, envelope.Message, tc.wantMessage)
+			assert.Equal(t, "apr-1", envelope.Context.RequestID)
+			assert.Equal(t, "ses-x", envelope.Context.WorkSessionID)
+		})
+	}
+}
