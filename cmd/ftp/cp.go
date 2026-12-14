@@ -41,7 +41,7 @@ Use --work-session to attach this transfer to a specific work-session. This
 overrides the workspace's active work-session set via 'alpacon work-session use'.
 
 With --output json, stdout carries each transfer's file_id and status, and a
-download's download_url. A transfer still pending when cp stops waiting exits 0
+download's download_url. A transfer still pending when cp stops waiting exits 1
 with its status left as pending and the command that reads it again.
 
 Exit code 3 indicates a WorkSession gate denial; run with --output json to
@@ -172,9 +172,7 @@ This is client guidance; personal-token enforcement depends on the server versio
 			if err := reportCopy(ios, direction, results, nil); err != nil {
 				return err
 			}
-			if !hasPending(results) {
-				ios.Success("%s %s to %s", verb, wrappedSrc, dest)
-			}
+			ios.Success("%s %s to %s", verb, wrappedSrc, dest)
 			return nil
 		}),
 	}

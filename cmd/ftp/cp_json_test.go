@@ -3,6 +3,7 @@ package ftp
 import (
 	"archive/zip"
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -136,6 +137,7 @@ func TestCpJSONReportsATimedOutTransferAsPendingWithAStatusCheck(t *testing.T) {
 		routes map[string]func() (int, string)
 		args   func(home string) []string
 		want   func(home string) string
+		next   string
 	}{
 		{
 			name: "upload status never settles",
@@ -147,12 +149,13 @@ func TestCpJSONReportsATimedOutTransferAsPendingWithAStatusCheck(t *testing.T) {
 			},
 			args: func(home string) []string { return []string{filepath.Join(home, "a.sh"), "my-server:/tmp/"} },
 			want: func(home string) string {
-				return fmt.Sprintf(`{"ok": true, "direction": "upload", "results": [
+				return fmt.Sprintf(`{"ok": false, "direction": "upload", "results": [
 					{"source": %q, "destination": "my-server:/tmp/a.sh", "file_id": %q, "status": "pending"}
 				], "next_actions": [{"command": %q, "description": %q}]}`,
 					filepath.Join(home, "a.sh"), uploadID, uploadStatus,
 					"The upload of "+filepath.Join(home, "a.sh")+" had not finished when cp stopped waiting; read its status instead of copying again")
 			},
+			next: uploadStatus,
 		},
 		{
 			name: "download status never settles",
@@ -165,12 +168,13 @@ func TestCpJSONReportsATimedOutTransferAsPendingWithAStatusCheck(t *testing.T) {
 			},
 			args: func(home string) []string { return []string{"my-server:/var/log/app.log", home} },
 			want: func(home string) string {
-				return fmt.Sprintf(`{"ok": true, "direction": "download", "results": [
+				return fmt.Sprintf(`{"ok": false, "direction": "download", "results": [
 					{"source": "my-server:/var/log/app.log", "destination": %q, "file_id": %q, "status": "pending", "download_url": %q}
 				], "next_actions": [{"command": %q, "description": %q}]}`,
 					filepath.Join(home, "app.log"), downloadID, downloadURL, downloadStatus,
 					"The download of my-server:/var/log/app.log had not finished when cp stopped waiting; read its status instead of copying again")
 			},
+			next: downloadStatus,
 		},
 	}
 	for _, tt := range tests {
@@ -184,14 +188,22 @@ func TestCpJSONReportsATimedOutTransferAsPendingWithAStatusCheck(t *testing.T) {
 				stdout, stderr, code = runCpJSON(newClient, tt.args(home)...)
 			})
 
-			assert.Equal(t, 0, code, stderr)
+			assert.Equal(t, utils.ExitCodeGeneralError, code)
 			assert.JSONEq(t, tt.want(home), stdout)
+			var envelope struct {
+				Message     string             `json:"message"`
+				NextActions []utils.NextAction `json:"next_actions"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(stderr), &envelope), stderr)
+			assert.Contains(t, envelope.Message, "had not finished when cp stopped waiting")
+			require.Len(t, envelope.NextActions, 1)
+			assert.Equal(t, tt.next, envelope.NextActions[0].Command)
 		})
 	}
 }
 
 // Serial: cpJSONScene sets HOME.
-func TestCpTableWarnsOfAPendingTransferInsteadOfReportingSuccess(t *testing.T) {
+func TestCpTableFailsAPendingTransferAndNamesItsStatusCheck(t *testing.T) {
 	newClient, home := cpJSONScene(t, map[string]func() (int, string){
 		"GET /api/servers/servers/":                        reply(http.StatusOK, serverListBody),
 		"POST /api/webftp/uploads/":                        reply(http.StatusCreated, `{"id": "`+uploadID+`"}`),
@@ -206,8 +218,9 @@ func TestCpTableWarnsOfAPendingTransferInsteadOfReportingSuccess(t *testing.T) {
 		stdout, stderr, code = cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command { return NewCpCmd(newClient, ios) }, source, "my-server:/tmp/")
 	})
 
-	assert.Equal(t, 0, code, stderr)
+	assert.Equal(t, utils.ExitCodeGeneralError, code)
 	assert.Empty(t, stdout)
+	assert.Contains(t, stderr, "Error: the upload had not finished when cp stopped waiting; it may still complete.")
 	assert.Contains(t, stderr, "alpacon api /api/webftp/uploads/"+uploadID+"/status/")
 	assert.NotContains(t, stderr, "Uploaded")
 }
@@ -250,7 +263,7 @@ func TestCpJSONMarksTheUntriggeredFilesWhenOneStorageUploadFails(t *testing.T) {
 }
 
 // Serial: cpJSONScene sets HOME.
-func TestCpJSONReportsAPendingFileBesideACompletedOneWithoutFailing(t *testing.T) {
+func TestCpJSONFailsWhenOneFileIsPendingBesideACompletedOne(t *testing.T) {
 	newClient, home := cpJSONScene(t, map[string]func() (int, string){
 		"GET /api/servers/servers/":                              reply(http.StatusOK, serverListBody),
 		"POST /api/webftp/uploads/bulk/":                         reply(http.StatusCreated, `[{"id": "`+uploadID+`", "name": "a.sh"}, {"id": "`+secondUploadID+`", "name": "b.sh"}]`),
@@ -266,8 +279,8 @@ func TestCpJSONReportsAPendingFileBesideACompletedOneWithoutFailing(t *testing.T
 		stdout, stderr, code = runCpJSON(newClient, first, second, "my-server:/tmp/")
 	})
 
-	assert.Equal(t, 0, code, stderr)
-	assert.JSONEq(t, fmt.Sprintf(`{"ok": true, "direction": "upload", "results": [
+	assert.Equal(t, utils.ExitCodeGeneralError, code, stderr)
+	assert.JSONEq(t, fmt.Sprintf(`{"ok": false, "direction": "upload", "results": [
 		{"source": %q, "destination": "my-server:/tmp/a.sh", "file_id": %q, "status": "completed"},
 		{"source": %q, "destination": "my-server:/tmp/b.sh", "file_id": %q, "status": "pending"}
 	], "next_actions": [{"command": %q, "description": %q}]}`, first, uploadID, second, secondUploadID,
@@ -291,8 +304,8 @@ func TestCpJSONGivesEverySourceOfABulkDownloadItsSharedTransfer(t *testing.T) {
 		stdout, stderr, code = runCpJSON(newClient, "my-server:/var/log/a.log", "my-server:/var/log/b.log", home)
 	})
 
-	assert.Equal(t, 0, code, stderr)
-	assert.JSONEq(t, fmt.Sprintf(`{"ok": true, "direction": "download", "results": [
+	assert.Equal(t, utils.ExitCodeGeneralError, code, stderr)
+	assert.JSONEq(t, fmt.Sprintf(`{"ok": false, "direction": "download", "results": [
 		{"source": "my-server:/var/log/a.log", "destination": %q, "file_id": %q, "status": "pending", "download_url": %q},
 		{"source": "my-server:/var/log/b.log", "destination": %q, "file_id": %q, "status": "pending", "download_url": %q}
 	], "next_actions": [{"command": %q, "description": %q}]}`, home, downloadID, downloadURL, home, downloadID, downloadURL,
