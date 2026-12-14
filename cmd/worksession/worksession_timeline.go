@@ -236,6 +236,8 @@ func timelineSudo(item *wsapi.TimelineItem) *wsapi.TimelineSudo {
 	if sudo == (wsapi.TimelineSudo{}) {
 		return nil
 	}
+	// Every grant has a status, so an older server's row stays without a flow.
+	sudo.GrantStatus = item.Status
 	return &sudo
 }
 
@@ -402,6 +404,9 @@ func approvalEnding(item *wsapi.TimelineItem) string {
 		return "kept for the next run"
 	case item.Status == "rejected" && reason != "" && !approvedRefusals[reason]:
 		return "then blocked (" + utils.SanitizeTerminalText(reason) + ")"
+	case item.Status == "expired" && item.Decision != nil && *item.Decision == "approved":
+		// The response does not say why; only that the approval can no longer be used.
+		return "expired after approval"
 	}
 	return ""
 }

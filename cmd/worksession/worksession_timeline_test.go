@@ -294,6 +294,21 @@ func TestFormatDetails_SudoRequestLink(t *testing.T) {
 			want: "approval: not allowed, request approved at " + formatTimestamp(decidedAt) + ", then blocked (newcode)",
 		},
 		{
+			name: "a held filing whose approval still stands",
+			wire: `{"type":"sudo_grant","grant_type":"approval","status":"authorized","entry_outcome":"held_for_approval","entry_kind":"filed","decision":"approved","decided_at":"` + decidedAt + `","request_entry":null}`,
+			want: "approval: not allowed, request approved at " + formatTimestamp(decidedAt),
+		},
+		{
+			name: "a held filing whose approval expired unused",
+			wire: `{"type":"sudo_grant","grant_type":"approval","status":"expired","entry_outcome":"held_for_approval","entry_kind":"filed","decision":"approved","decided_at":"` + decidedAt + `","request_entry":null}`,
+			want: "approval: not allowed, request approved at " + formatTimestamp(decidedAt) + ", expired after approval",
+		},
+		{
+			name: "a request that expired undecided is not an expired approval",
+			wire: `{"type":"sudo_grant","grant_type":"approval","status":"expired","entry_outcome":"held_for_approval","entry_kind":"filed","decision":"expired","decided_at":"` + decidedAt + `","request_entry":null}`,
+			want: "approval: not allowed, request expired at " + formatTimestamp(decidedAt),
+		},
+		{
 			name: "a session end leaves an undecided request unsaid",
 			wire: `{"type":"sudo_grant","grant_type":"approval","status":"rejected","entry_outcome":"held_for_approval","entry_kind":"filed","decision":"pending","refusal_reason":"work_session_terminated","request_entry":null}`,
 			want: "approval: not allowed",
@@ -319,9 +334,7 @@ func TestFormatDetails_SudoRequestLink(t *testing.T) {
 	}
 }
 
-// Two terminals waited on one grant in turn and both had closed when the
-// approval came: each attempt keeps its own outcome, and the kept approval is
-// told once, as the request's.
+// TestFormatDetails_TwoWaitersOnOneGrant covers approval after both terminals closed.
 func TestFormatDetails_TwoWaitersOnOneGrant(t *testing.T) {
 	t.Parallel()
 	const filedAt = "2026-12-10T01:05:00Z"
@@ -350,7 +363,7 @@ func TestTimelineJSONCarriesSudoFlow(t *testing.T) {
 	raw, err := json.Marshal(projectTimelineAttributes(&item, nil))
 
 	require.NoError(t, err)
-	assert.JSONEq(t, `{"id":"","timestamp":null,"type":"sudo grant","server":"","user":"","details":"approval: not allowed (work_session_terminated)","sudo":{"sudo_grant_id":"g-1","entry_kind":"filed","entry_outcome":"not_allowed","decision":"pending","refusal_reason":"work_session_terminated","requires_mfa":true}}`, string(raw))
+	assert.JSONEq(t, `{"id":"","timestamp":null,"type":"sudo grant","server":"","user":"","details":"approval: not allowed (work_session_terminated)","sudo":{"sudo_grant_id":"g-1","entry_kind":"filed","entry_outcome":"not_allowed","decision":"pending","refusal_reason":"work_session_terminated","requires_mfa":true,"grant_status":"rejected"}}`, string(raw))
 }
 
 func TestTimelineJSONKeepsFalseAndEmptySudoValues(t *testing.T) {
@@ -362,7 +375,7 @@ func TestTimelineJSONKeepsFalseAndEmptySudoValues(t *testing.T) {
 	raw, err := json.Marshal(projectTimelineAttributes(&item, nil))
 
 	require.NoError(t, err)
-	assert.JSONEq(t, `{"id":"","timestamp":null,"type":"sudo grant","server":"","user":"","details":"approval: allowed","sudo":{"entry_outcome":"allowed","refusal_reason":"","requires_mfa":false}}`, string(raw))
+	assert.JSONEq(t, `{"id":"","timestamp":null,"type":"sudo grant","server":"","user":"","details":"approval: allowed","sudo":{"entry_outcome":"allowed","refusal_reason":"","requires_mfa":false,"grant_status":"used"}}`, string(raw))
 }
 
 func TestTimelineJSONOmitsSudoFlowForOtherItems(t *testing.T) {

@@ -323,6 +323,8 @@ type TimelineSudo struct {
 	RequestEntry  *SudoEntryLink `json:"request_entry,omitempty"`
 	RefusalReason *string        `json:"refusal_reason,omitempty"`
 	RequiresMFA   *bool          `json:"requires_mfa,omitempty"`
+	// GrantStatus is the grant's status, shared by every sudo on it.
+	GrantStatus string `json:"grant_status,omitempty"`
 }
 
 type TimelineAttributes struct {
