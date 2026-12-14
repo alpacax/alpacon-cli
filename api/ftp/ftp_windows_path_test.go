@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -16,6 +17,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+var unsupportedTransferPath = regexp.MustCompile(`\\|^[A-Za-z]:|^/[A-Za-z]:[^/]`)
 
 func uploadCaptureServer(t *testing.T, platform string, got *UploadRequest, creates *atomic.Int32) *client.AlpaconClient {
 	t.Helper()
@@ -30,6 +33,11 @@ func uploadCaptureServer(t *testing.T, platform string, got *UploadRequest, crea
 		case r.Method == http.MethodPost && r.URL.Path == "/api/webftp/uploads/":
 			creates.Add(1)
 			_ = json.NewDecoder(r.Body).Decode(got)
+			if platform == "windows" && unsupportedTransferPath.MatchString(got.Path) {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"code":"webftp_invalid_path"}`))
+				return
+			}
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(UploadResponse{ID: "upload-1", Name: got.Name, UploadURL: "http://" + r.Host + "/s3/file"})
 		case r.Method == http.MethodPut && r.URL.Path == "/s3/file":
@@ -63,22 +71,24 @@ func TestUploadLocalFileAsSplitsTheRemotePathByTheServerRules(t *testing.T) {
 		wantName   string
 		wantPath   string
 	}{
-		{name: "windows drive backslash path", platform: "windows", remotePath: `C:\Users\alice\report.txt`, wantName: "report.txt", wantPath: "C:\\Users\\alice/"},
-		{name: "windows drive forward slash path", platform: "windows", remotePath: "C:/Users/alice/report.txt", wantName: "report.txt", wantPath: "C:/Users/alice/"},
-		{name: "windows drive root file", platform: "windows", remotePath: `C:\report.txt`, wantName: "report.txt", wantPath: "C:/"},
+		{name: "windows drive backslash path", platform: "windows", remotePath: `C:\Users\alice\report.txt`, wantName: "report.txt", wantPath: "/C:/Users/alice/"},
+		{name: "windows drive forward slash path", platform: "windows", remotePath: "C:/Users/alice/report.txt", wantName: "report.txt", wantPath: "/C:/Users/alice/"},
+		{name: "windows drive root file", platform: "windows", remotePath: `C:\report.txt`, wantName: "report.txt", wantPath: "/C:/"},
 		{name: "windows rooted path without a drive", platform: "windows", remotePath: "/opt/run.sh", wantName: "run.sh", wantPath: "/opt/"},
 		{name: "windows root file without a drive", platform: "windows", remotePath: `\report.txt`, wantName: "report.txt", wantPath: "/"},
 		{name: "windows relative path", platform: "windows", remotePath: `Documents\report.txt`, wantName: "report.txt", wantPath: "Documents/"},
 		{name: "windows current directory", platform: "windows", remotePath: `.\report.txt`, wantName: "report.txt", wantPath: ""},
 		{name: "windows bare name", platform: "windows", remotePath: "report.txt", wantName: "report.txt", wantPath: ""},
 		{name: "windows home path", platform: "windows", remotePath: `~\Documents\report.txt`, wantName: "report.txt", wantPath: "~/Documents/"},
-		{name: "windows unc path", platform: "windows", remotePath: `\\fileserver\share\docs\report.txt`, wantName: "report.txt", wantPath: `\\fileserver\share\docs` + "/"},
+		{name: "windows unc path", platform: "windows", remotePath: `\\fileserver\share\docs\report.txt`, wantName: "report.txt", wantPath: "//fileserver/share/docs/"},
 		{name: "linux path", platform: "debian", remotePath: "/etc/app.conf", wantName: "app.conf", wantPath: "/etc/"},
 		{name: "linux current directory", platform: "debian", remotePath: "./app.conf", wantName: "app.conf", wantPath: ""},
 		{name: "windows parent of the home", platform: "windows", remotePath: `~\..\report.txt`, wantName: "report.txt", wantPath: "~/../"},
 		{name: "windows drive path in wire form", platform: "windows", remotePath: "/C:/Users/report.txt", wantName: "report.txt", wantPath: "/C:/Users/"},
 		{name: "linux parent of the home", platform: "debian", remotePath: "~/../app.conf", wantName: "app.conf", wantPath: "~/../"},
 		{name: "linux directory that cancels out", platform: "debian", remotePath: "etc/../app.conf", wantName: "app.conf", wantPath: "etc/../"},
+		{name: "linux directory holding a current element", platform: "debian", remotePath: "/srv/./scripts/report.sh", wantName: "report.sh", wantPath: "/srv/scripts/"},
+		{name: "windows directory holding a current element", platform: "windows", remotePath: `C:\srv\.\scripts\report.ps1`, wantName: "report.ps1", wantPath: "/C:/srv/scripts/"},
 		{name: "linux sibling of the home", platform: "debian", remotePath: "~/../shared/app.conf", wantName: "app.conf", wantPath: "~/../shared/"},
 	}
 	for _, tt := range tests {
@@ -141,12 +151,12 @@ func TestUploadFileSendsOneFileIntoADirectoryEndingWithASeparator(t *testing.T) 
 		dest     string
 		wantPath string
 	}{
-		{name: "windows trailing backslash", platform: "windows", dest: `win-server:C:\Users\alice\`, wantPath: `C:\Users\alice` + "/"},
+		{name: "windows trailing backslash", platform: "windows", dest: `win-server:C:\Users\alice\`, wantPath: "/C:/Users/alice/"},
 		{name: "windows root without a drive", platform: "windows", dest: `win-server:\`, wantPath: "/"},
 		{name: "windows home directory", platform: "windows", dest: `win-server:~\Documents\`, wantPath: "~/Documents/"},
-		{name: "windows trailing slash", platform: "windows", dest: "win-server:C:/Users/alice/", wantPath: "C:/Users/alice/"},
+		{name: "windows trailing slash", platform: "windows", dest: "win-server:C:/Users/alice/", wantPath: "/C:/Users/alice/"},
 		{name: "windows home file", platform: "windows", dest: `win-server:~\report.txt`, wantPath: "~/report.txt"},
-		{name: "windows unc trailing backslash", platform: "windows", dest: `win-server:\\fileserver\share\docs\`, wantPath: `\\fileserver\share\docs` + "/"},
+		{name: "windows unc trailing backslash", platform: "windows", dest: `win-server:\\fileserver\share\docs\`, wantPath: "//fileserver/share/docs/"},
 		{name: "linux trailing slash", platform: "debian", dest: "win-server:/tmp/", wantPath: "/tmp/"},
 		{name: "linux name ending with a backslash", platform: "debian", dest: `win-server:/tmp/report\`, wantPath: `/tmp/report\`},
 	}
@@ -174,10 +184,10 @@ func TestUploadFileSendsSeveralFilesIntoADirectoryEndingWithASeparator(t *testin
 		dest     string
 		wantPath string
 	}{
-		{name: "windows trailing backslash", platform: "windows", dest: `win-server:C:\Users\alice\`, wantPath: `C:\Users\alice` + "/"},
+		{name: "windows trailing backslash", platform: "windows", dest: `win-server:C:\Users\alice\`, wantPath: "/C:/Users/alice/"},
 		{name: "windows root without a drive", platform: "windows", dest: `win-server:\`, wantPath: "/"},
 		{name: "windows home directory", platform: "windows", dest: `win-server:~\Documents\`, wantPath: "~/Documents/"},
-		{name: "windows no trailing separator", platform: "windows", dest: `win-server:C:\Users\alice`, wantPath: `C:\Users\alice` + "/"},
+		{name: "windows no trailing separator", platform: "windows", dest: `win-server:C:\Users\alice`, wantPath: "/C:/Users/alice/"},
 		{name: "linux trailing slash", platform: "debian", dest: "win-server:/tmp/", wantPath: "/tmp/"},
 		{name: "linux name ending with a backslash", platform: "debian", dest: `win-server:/tmp/report\`, wantPath: `/tmp/report\` + "/"},
 	}
@@ -203,7 +213,7 @@ func TestUploadFolderSendsADirectoryEndingWithTheServersSeparator(t *testing.T) 
 		dest     string
 		wantPath string
 	}{
-		{name: "windows trailing backslash", platform: "windows", dest: `win-server:C:\Users\alice\`, wantPath: `C:\Users\alice` + "/"},
+		{name: "windows trailing backslash", platform: "windows", dest: `win-server:C:\Users\alice\`, wantPath: "/C:/Users/alice/"},
 		{name: "windows root without a drive", platform: "windows", dest: `win-server:\`, wantPath: "/"},
 		{name: "windows home directory", platform: "windows", dest: `win-server:~\Documents\`, wantPath: "~/Documents/"},
 		{name: "linux name ending with a backslash", platform: "debian", dest: `win-server:/tmp/report\`, wantPath: `/tmp/report\` + "/"},
@@ -244,4 +254,58 @@ func bulkCaptureServer(t *testing.T, platform string, got *BulkUploadRequest) *c
 	}))
 	t.Cleanup(ts.Close)
 	return &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+}
+
+func downloadCaptureServer(t *testing.T, got *[]string) *client.AlpaconClient {
+	t.Helper()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.Contains(r.URL.Path, "/api/servers/servers"):
+			_ = json.NewEncoder(w).Encode(api.ListResponse[server.ServerDetails]{
+				Count:   1,
+				Results: []server.ServerDetails{{ID: "srv-123", Name: "win-server", Platform: "windows"}},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/webftp/downloads/":
+			var body DownloadRequest
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			*got = []string{body.Path}
+			w.WriteHeader(http.StatusBadRequest)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/webftp/downloads/bulk/":
+			var body BulkDownloadRequest
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			*got = body.Path
+			w.WriteHeader(http.StatusBadRequest)
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}))
+	t.Cleanup(ts.Close)
+	return &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+}
+
+func TestDownloadFileSendsWindowsPathsInTheTransferSpelling(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		sources []string
+		want    []string
+	}{
+		{name: "one drive path", sources: []string{`win-server:C:\Users\alice\report.txt`}, want: []string{"/C:/Users/alice/report.txt"}},
+		{name: "one home path", sources: []string{`win-server:~\report.txt`}, want: []string{"~/report.txt"}},
+		{name: "several drive paths", sources: []string{`win-server:C:\a.txt`, `win-server:D:\logs\b.txt`}, want: []string{"/C:/a.txt", "/D:/logs/b.txt"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var got []string
+			ac := downloadCaptureServer(t, &got)
+
+			err := DownloadFile(ac, tt.sources, t.TempDir(), "alice", "", false, "")
+
+			require.Error(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
 }

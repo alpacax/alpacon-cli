@@ -34,7 +34,17 @@ func RemoteFileName(remotePath string, windows bool) (string, error) {
 
 func WindowsPathFromRoot(remotePath string) bool {
 	vol, rest := splitWindowsVolume(trimWireDriveSlash(remotePath))
-	return len(vol) > 2 || len(vol) == 2 && strings.HasPrefix(rest, "/")
+	return len(vol) == 2 && strings.HasPrefix(rest, "/")
+}
+
+// WindowsWirePath spells a Windows remote path the way the transfer API accepts it: forward
+// slashes only, and a drive path behind a leading slash (C:\Users becomes /C:/Users).
+func WindowsWirePath(remotePath string) string {
+	p := strings.ReplaceAll(remotePath, `\`, "/")
+	if len(p) >= 2 && isASCIILetter(p[0]) && p[1] == ':' {
+		return "/" + p
+	}
+	return p
 }
 
 func trimWireDriveSlash(remotePath string) string {

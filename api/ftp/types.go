@@ -117,5 +117,9 @@ type remoteFile struct {
 }
 
 func newRemoteFile(remotePath string, srv server.ServerRef) remoteFile {
-	return remoteFile{path: remotePath, name: utils.RemotePathBase(remotePath, srv.Windows())}
+	path := remotePath
+	if srv.Windows() {
+		path = utils.WindowsWirePath(remotePath)
+	}
+	return remoteFile{path: path, name: utils.RemotePathBase(remotePath, srv.Windows())}
 }

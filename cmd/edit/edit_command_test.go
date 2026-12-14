@@ -146,6 +146,11 @@ func windowsEditServer(t *testing.T, download, upload *map[string]any, lookupRef
 			_, _ = w.Write([]byte(`{"count": 1, "results": [{"id": "` + commandID + `", "name": "win-server", "platform": "windows"}]}`))
 		case route == "POST /api/webftp/downloads/":
 			_ = json.NewDecoder(r.Body).Decode(download)
+			if p, _ := (*download)["path"].(string); strings.Contains(p, `\`) || !strings.HasPrefix(p, "/") {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"code":"webftp_invalid_path"}`))
+				return
+			}
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte(`{"id": "` + downloadID + `", "command": "` + commandID + `", "download_url": "http://` + r.Host + `/files/report.txt"}`))
 		case route == "GET /api/events/commands/"+commandID+"/":
@@ -155,6 +160,11 @@ func windowsEditServer(t *testing.T, download, upload *map[string]any, lookupRef
 			_, _ = w.Write([]byte("original\n"))
 		case route == "POST /api/webftp/uploads/":
 			_ = json.NewDecoder(r.Body).Decode(upload)
+			if p, _ := (*upload)["path"].(string); strings.Contains(p, `\`) || !strings.HasPrefix(p, "/") {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"code":"webftp_invalid_path"}`))
+				return
+			}
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte(`{"id": "` + downloadID + `", "name": "report.txt", "upload_url": "http://` + r.Host + `/s3/report.txt"}`))
 		case route == "PUT /s3/report.txt":
@@ -194,9 +204,9 @@ func TestEditWritesAWindowsBackslashPathBackToTheSameFile(t *testing.T) {
 
 	require.Equal(t, 0, code, stderr)
 	assert.Equal(t, "report.txt", filepath.Base(editedName))
-	assert.Equal(t, `C:\Users\alice\report.txt`, download["path"])
+	assert.Equal(t, "/C:/Users/alice/report.txt", download["path"])
 	assert.Equal(t, "report.txt", upload["name"])
-	assert.Equal(t, `C:\Users\alice`+"/", upload["path"])
+	assert.Equal(t, "/C:/Users/alice/", upload["path"])
 }
 
 func TestEditLooksTheServerUpAgainAfterMFA(t *testing.T) {
@@ -218,7 +228,7 @@ func TestEditLooksTheServerUpAgainAfterMFA(t *testing.T) {
 	}, `alice@win-server:C:\Users\alice\report.txt`, "--editor", "true")
 
 	require.Equal(t, 0, code, stderr)
-	assert.Equal(t, `C:\Users\alice\report.txt`, download["path"])
+	assert.Equal(t, "/C:/Users/alice/report.txt", download["path"])
 }
 
 func TestEditRefusesAWindowsPathThatDoesNotStartAtADrivesRoot(t *testing.T) {

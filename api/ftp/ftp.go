@@ -8,8 +8,10 @@ import (
 	"io"
 	"net/http"
 	"os"
+	pathpkg "path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -396,10 +398,7 @@ func UploadFile(ac *client.AlpaconClient, src []string, dest, username, groupnam
 
 	if len(src) == 1 {
 		if srv.Windows() {
-			remotePath = windowsHomePath(remotePath)
-			if strings.HasSuffix(remotePath, `\`) {
-				remotePath = remoteDirPath(remotePath, true)
-			}
+			remotePath = utils.WindowsWirePath(remotePath)
 		}
 		f, err := os.Open(src[0])
 		if err != nil {
@@ -524,7 +523,6 @@ func UploadContentAs(ac *client.AlpaconClient, serverName, remotePath string, co
 	return uploadToExactPath(ac, srv.ID, remoteName, remoteDir, bytes.NewReader(content), int64(len(content)), username, groupname, workSessionID, allowOverwrite)
 }
 
-// uploadToExactPath uploads body as remoteName in remoteDir on serverID.
 func uploadToExactPath(ac *client.AlpaconClient, serverID, remoteName, remoteDir string, body io.Reader, size int64, username, groupname, workSessionID string, allowOverwrite bool) error {
 	request := &UploadRequest{
 		Name:           remoteName,
@@ -546,14 +544,16 @@ func splitRemoteFilePath(remotePath string, windows bool) (name, dir string, err
 		return "", "", err
 	}
 	prefix := strings.TrimSuffix(remotePath, name)
-	segments := prefix
 	if windows {
-		segments = strings.ReplaceAll(prefix, `\`, "/")
+		prefix = utils.WindowsWirePath(prefix)
 	}
-	if namesCurrentDir(segments) {
+	if namesCurrentDir(prefix) {
 		return name, "", nil
 	}
-	return name, remoteDirPath(prefix, windows), nil
+	if !strings.HasPrefix(prefix, "//") && !slices.Contains(strings.Split(prefix, "/"), "..") { // cleaning would drop a UNC root or what ".." climbs out of
+		prefix = pathpkg.Clean(prefix)
+	}
+	return name, remoteDirPath(prefix, false), nil
 }
 
 func namesCurrentDir(prefix string) bool {
@@ -570,22 +570,12 @@ func namesCurrentDir(prefix string) bool {
 
 func remoteDirPath(remotePath string, windows bool) string {
 	if windows {
-		remotePath = windowsHomePath(remotePath)
-	}
-	if windows && strings.HasSuffix(remotePath, `\`) {
-		return strings.TrimSuffix(remotePath, `\`) + "/"
+		remotePath = utils.WindowsWirePath(remotePath)
 	}
 	if strings.HasSuffix(remotePath, "/") {
 		return remotePath
 	}
 	return remotePath + "/"
-}
-
-func windowsHomePath(remotePath string) string {
-	if strings.HasPrefix(remotePath, `~\`) {
-		return "~/" + remotePath[2:]
-	}
-	return remotePath
 }
 
 func createFolderZipTempFile(folderPath string) (*os.File, int64, error) {
@@ -1094,6 +1084,11 @@ func DownloadFile(ac *client.AlpaconClient, sources []string, dest, username, gr
 	}
 
 	if len(remotePaths) > 1 {
+		if srv.Windows() {
+			for i, p := range remotePaths {
+				remotePaths[i] = utils.WindowsWirePath(p)
+			}
+		}
 		return downloadBulk(ac, remotePaths, dest, srv.ID, username, groupname, workSessionID)
 	}
 

@@ -71,7 +71,7 @@ func TestWindowsPathFromRoot(t *testing.T) {
 	}{
 		{name: "drive backslash root", remotePath: `C:\Users\alice\report.txt`, want: true},
 		{name: "drive forward slash root", remotePath: "C:/Users/alice/report.txt", want: true},
-		{name: "unc share", remotePath: `\\fileserver\share\report.txt`, want: true},
+		{name: "unc share", remotePath: `\\fileserver\share\report.txt`, want: false},
 		{name: "wire form drive", remotePath: "/C:/Users/alice/report.txt", want: true},
 		{name: "wire form drive relative", remotePath: "/C:report.txt"},
 		{name: "drive relative", remotePath: "C:report.txt"},
@@ -85,6 +85,33 @@ func TestWindowsPathFromRoot(t *testing.T) {
 			t.Parallel()
 
 			got := WindowsPathFromRoot(tt.remotePath)
+
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestWindowsWirePath(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name       string
+		remotePath string
+		want       string
+	}{
+		{name: "drive backslash path", remotePath: `C:\Users\alice\report.txt`, want: "/C:/Users/alice/report.txt"},
+		{name: "drive forward slash path", remotePath: "C:/Users/alice/", want: "/C:/Users/alice/"},
+		{name: "bare drive", remotePath: "C:", want: "/C:"},
+		{name: "wire form unchanged", remotePath: "/C:/Users/alice/", want: "/C:/Users/alice/"},
+		{name: "home path", remotePath: `~\Documents\`, want: "~/Documents/"},
+		{name: "rooted path without a drive", remotePath: `\opt\run.ps1`, want: "/opt/run.ps1"},
+		{name: "unc path", remotePath: `\\fileserver\share\docs`, want: "//fileserver/share/docs"},
+		{name: "empty path", remotePath: "", want: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got := WindowsWirePath(tt.remotePath)
 
 			assert.Equal(t, tt.want, got)
 		})
