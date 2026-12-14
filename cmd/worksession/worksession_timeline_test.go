@@ -309,14 +309,14 @@ func TestFormatDetails_SudoRequestLink(t *testing.T) {
 			want: "approval: not allowed, request expired at " + formatTimestamp(decidedAt),
 		},
 		{
-			name: "a session end leaves an undecided request unsaid",
+			name: "a session end names its code, not an undecided request",
 			wire: `{"type":"sudo_grant","grant_type":"approval","status":"rejected","entry_outcome":"held_for_approval","entry_kind":"filed","decision":"pending","refusal_reason":"work_session_terminated","request_entry":null}`,
-			want: "approval: not allowed",
+			want: "approval: not allowed (work_session_terminated)",
 		},
 		{
-			name: "a rejected request says so, with its code on the attempt",
+			name: "a rejected request says so, with its code",
 			wire: `{"type":"sudo_grant","grant_type":"approval","status":"rejected","entry_outcome":"not_allowed","entry_kind":"filed","decision":"rejected","decided_at":"` + decidedAt + `","refusal_reason":"sudo_approval_rejected","request_entry":null}`,
-			want: "approval: not allowed (sudo_approval_rejected), request rejected at " + formatTimestamp(decidedAt),
+			want: "approval: not allowed, request rejected at " + formatTimestamp(decidedAt) + " (sudo_approval_rejected)",
 		},
 		{
 			name: "the sudo that filed the request names none",
@@ -345,6 +345,27 @@ func TestFormatDetails_TwoWaitersOnOneGrant(t *testing.T) {
 	}
 	want := []string{
 		"approval: not allowed, request approved at " + formatTimestamp(decidedAt) + ", kept for the next run",
+		"approval: not allowed, took over the request of " + formatTimestamp(filedAt),
+	}
+	for i, wire := range rows {
+		var item wsapi.TimelineItem
+		require.NoError(t, json.Unmarshal([]byte(wire), &item))
+		assert.Equal(t, want[i], formatDetails(&item).String())
+	}
+}
+
+// TestFormatDetails_TwoWaitersOnARejectedGrant covers a rejection after the
+// first terminal had stopped waiting and a second took over.
+func TestFormatDetails_TwoWaitersOnARejectedGrant(t *testing.T) {
+	t.Parallel()
+	const filedAt = "2026-12-10T01:05:00Z"
+	const decidedAt = "2026-12-10T01:20:00Z"
+	rows := []string{
+		`{"type":"sudo_grant","grant_type":"approval","sudo_grant_id":"g-1","status":"rejected","entry_outcome":"not_allowed","entry_kind":"filed","decision":"rejected","decided_at":"` + decidedAt + `","refusal_reason":"sudo_approval_rejected","request_entry":null}`,
+		`{"type":"sudo_grant","grant_type":"approval","sudo_grant_id":"g-1","status":"rejected","entry_outcome":"not_allowed","entry_kind":"adopted","decision":null,"refusal_reason":"sudo_approval_rejected","request_entry":{"entry_id":"e-1","entry_kind":"filed","entered_at":"` + filedAt + `"}}`,
+	}
+	want := []string{
+		"approval: not allowed, request rejected at " + formatTimestamp(decidedAt) + " (sudo_approval_rejected)",
 		"approval: not allowed, took over the request of " + formatTimestamp(filedAt),
 	}
 	for i, wire := range rows {
@@ -423,6 +444,12 @@ func TestFormatDetails_SudoRefusalReason(t *testing.T) {
 		return wsapi.TimelineItem{Type: "sudo_grant", GrantType: "approval", Status: status, EntryOutcome: outcome, RefusalReason: reason}
 	}
 	reason := func(s string) *string { return &s }
+	repeat := func(item wsapi.TimelineItem) wsapi.TimelineItem {
+		kind := "repeated"
+		item.EntryKind = &kind
+		item.RequestEntry = &wsapi.SudoEntryLink{EntryKind: "filed"}
+		return item
+	}
 
 	tests := []struct {
 		name string
@@ -433,13 +460,15 @@ func TestFormatDetails_SudoRefusalReason(t *testing.T) {
 		{"refused with no code", sudo("expired", "not_allowed", reason("")), "approval: not allowed"},
 		{"an older server", sudo("rejected", "not_allowed", nil), "approval: not allowed"},
 		{"allowed rows name no code", sudo("used", "allowed", reason("sudo_approval_rejected")), "approval: allowed"},
-		{"a kept approval is not this attempt's outcome", sudo("authorized", "not_allowed", reason("sudo_session_missing")), "approval: not allowed"},
+		{"a filing's kept approval is the request's", sudo("authorized", "not_allowed", reason("sudo_session_missing")), "approval: not allowed, kept for the next run"},
 		{"an older server's row reads the kept approval", sudo("authorized", "", reason("sudo_session_missing")), "approval: kept for the next run"},
-		{"held before another terminal's close kept the approval", sudo("authorized", "held_for_approval", reason("sudo_session_missing")), "approval: not allowed"},
-		{"held before a check refused the approval", sudo("rejected", "held_for_approval", reason("sudo_target_other_person")), "approval: not allowed"},
+		{"a repeat held before another terminal's close kept the approval", repeat(sudo("authorized", "held_for_approval", reason("sudo_session_missing"))), "approval: not allowed, repeated the request from another work session"},
+		{"a repeat held before a check refused the approval", repeat(sudo("rejected", "held_for_approval", reason("sudo_target_other_person"))), "approval: not allowed, repeated the request from another work session"},
+		{"a repeat held for the approval it waits on", repeat(sudo("pending_approval", "held_for_approval", reason("sudo_approval_required"))), "approval: not allowed, repeated the request from another work session"},
 		{"held for the approval it needed", sudo("pending_approval", "held_for_approval", reason("sudo_approval_required")), "approval: not allowed (sudo_approval_required)"},
 		{"ran before the approval was kept", sudo("authorized", "allowed", reason("sudo_session_missing")), "approval: allowed"},
-		{"a check after the approval is not this attempt's code", sudo("rejected", "not_allowed", reason("sudo_session_missing")), "approval: not allowed"},
+		{"a code from a later server, cleaned", sudo("expired", "not_allowed", reason("new\x1b[31mcode")), "approval: not allowed (newcode)"},
+		{"a check after the approval is told as the request's", sudo("rejected", "not_allowed", reason("sudo_session_missing")), "approval: not allowed, then blocked (sudo_session_missing)"},
 		{"a session end is every waiting attempt's", sudo("rejected", "not_allowed", reason("work_session_terminated")), "approval: not allowed (work_session_terminated)"},
 	}
 	for _, tc := range tests {

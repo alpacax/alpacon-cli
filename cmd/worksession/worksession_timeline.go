@@ -311,15 +311,15 @@ func formatDetails(item *wsapi.TimelineItem) utils.TruncatedText {
 
 	case "sudo_grant":
 		state := sudoEntryState(item)
-		if reason := refusalReason(item); state == "not allowed" && reason != "" &&
-			grantRefusalIsThisSudos(item) && approvalEnding(item) == "" {
-			state += " (" + utils.SanitizeTerminalText(reason) + ")"
-		}
 		detail := fmt.Sprintf("%s: %s", item.GrantType, state)
-		if link := sudoRequestLink(item); link != "" {
-			detail += ", " + link
-		} else if decision := sudoRequestDecision(item); decision != "" {
-			detail += ", " + decision
+		if item.RequestEntry != nil {
+			// A later sudo names its request; what became of it is told once,
+			// on the row of the sudo that filed it.
+			if link := sudoRequestLink(item); link != "" {
+				detail += ", " + link
+			}
+		} else if state == "not allowed" {
+			detail += sudoRequestOutcome(item)
 		}
 		if item.Command != nil && *item.Command != "" {
 			return truncatedAfter(detail+" — ", utils.SanitizeTerminalText(*item.Command), 40)
@@ -368,18 +368,6 @@ func refusalReason(item *wsapi.TimelineItem) string {
 	return *item.RefusalReason
 }
 
-// heldForApproval says the sudo was refused while its request waited.
-func heldForApproval(item *wsapi.TimelineItem) bool {
-	return item.EntryOutcome == "held_for_approval"
-}
-
-// grantRefusalIsThisSudos says whether the grant's refusal code is why this
-// sudo was refused. A held sudo was refused for needing the approval; what
-// ended the grant later is not its own.
-func grantRefusalIsThisSudos(item *wsapi.TimelineItem) bool {
-	return !heldForApproval(item) || refusalReason(item) == "sudo_approval_required"
-}
-
 // approvedRefusals are the grant refusals that come before or instead of an
 // approval, so every sudo waiting on the grant shares them.
 var approvedRefusals = map[string]bool{
@@ -411,11 +399,29 @@ func approvalEnding(item *wsapi.TimelineItem) string {
 	return ""
 }
 
-// sudoRequestDecision says where the request stands on the row of the sudo
-// that filed it, when that sudo did not run: its decision, when it was made,
-// and what became of an approval after.
-func sudoRequestDecision(item *wsapi.TimelineItem) string {
-	if sudoEntryState(item) != "not allowed" || item.Decision == nil || *item.Decision == "" {
+// sudoRequestOutcome tells, on the row of a sudo that filed the request and
+// did not run, what became of the request: its decision and when, then what
+// became of an approval after, or else the server's refusal code. Several
+// sudos can wait on one request in turn, and the response does not say whose
+// wait the code ended, so it is told here once.
+func sudoRequestOutcome(item *wsapi.TimelineItem) string {
+	text := ""
+	if decision := requestDecision(item); decision != "" {
+		text += ", " + decision
+	}
+	if ending := approvalEnding(item); ending != "" {
+		return text + ", " + ending
+	}
+	if reason := refusalReason(item); reason != "" {
+		text += " (" + utils.SanitizeTerminalText(reason) + ")"
+	}
+	return text
+}
+
+// requestDecision is the request's decision and when it was made; "" when the
+// server sent none.
+func requestDecision(item *wsapi.TimelineItem) string {
+	if item.Decision == nil || *item.Decision == "" {
 		return ""
 	}
 	// A session end settles a request nobody decided, as the web console reads it.
@@ -425,9 +431,6 @@ func sudoRequestDecision(item *wsapi.TimelineItem) string {
 	text := "request " + utils.SanitizeTerminalText(*item.Decision)
 	if item.DecidedAt != nil && *item.DecidedAt != "" {
 		text += " at " + formatTimestamp(*item.DecidedAt)
-	}
-	if ending := approvalEnding(item); ending != "" {
-		text += ", " + ending
 	}
 	return text
 }
