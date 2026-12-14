@@ -33,6 +33,7 @@ type CommandRejectedError struct {
 	Note string
 	// WorkSessionPaused says this denial paused its work session.
 	WorkSessionPaused bool
+	resultTruncated   bool
 }
 
 // RejectionCauseUseFileExecution is the rejection_cause of a command line that
@@ -167,7 +168,7 @@ func (d EventDetails) Rejection() *CommandRejectedError {
 	}
 	switch {
 	case e.isCodedACLRefusal() || e.DenialCode.Value == denialCodeRejectedByParser:
-		e.Result = utils.SanitizeServerHint(d.Result)
+		e.Result, e.resultTruncated = utils.SanitizeServerHintWithTruncation(d.Result)
 	case denied:
 		e.Result = d.Result
 	}
@@ -323,7 +324,7 @@ func (e *CommandRejectedError) denialError() string {
 // command ACL reason, or a legacy rejection.
 func (e *CommandRejectedError) NextActions() []utils.NextAction {
 	if t, ok := e.denialText(); ok {
-		if e.DenialCode.Value == denialCodeRejectedByParser && e.codedReason() == "" {
+		if e.DenialCode.Value == denialCodeRejectedByParser && (e.codedReason() == "" || e.resultTruncated) {
 			t.next.Description = "No command rule can allow this form. Run it as a script a rule allows by name."
 		}
 		return []utils.NextAction{t.next}
