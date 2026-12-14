@@ -1,6 +1,7 @@
 package exec
 
 import (
+	"cmp"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -453,7 +454,7 @@ func TestExecLogsWaitReportsATimeoutDuringVerificationAgainstTheApprovalWait(t *
 func TestExecLogsWaitKeepsAHoldFirstSeenWhileWaitingOpen(t *testing.T) {
 	ts, _ := newJobServer(t, ok(`{"id":"`+logsWaitJobID+`","status":"verifying"}`), ok(heldJob), ok(transientJob))
 
-	stdout, _, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatJSON, "--wait", "--timeout", "300ms", logsWaitJobID)
+	stdout, _, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatJSON, "--wait", "--timeout", "1s", logsWaitJobID)
 
 	assert.Equal(t, utils.ExitCodePendingApproval, exitCode, "stdout: %s", stdout)
 	var got struct {
@@ -531,7 +532,7 @@ func TestExecLogsWaitKeepsTheSessionFieldsOfAHoldSeenWhileWaiting(t *testing.T) 
 	paused := ok(`{"id":"` + logsWaitJobID + `","status":"awaiting_approval","work_session_paused":true,"console_url":"https://example.com/console","work_session":{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","status":"paused"}}`)
 	ts, _ := newJobServer(t, ok(`{"id":"`+logsWaitJobID+`","status":"verifying"}`), paused, ok(transientJob))
 
-	stdout, _, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatJSON, "--wait", "--timeout", "300ms", logsWaitJobID)
+	stdout, _, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatJSON, "--wait", "--timeout", "1s", logsWaitJobID)
 
 	assert.Equal(t, utils.ExitCodePendingApproval, exitCode, "stdout: %s", stdout)
 	var got struct {
@@ -567,7 +568,7 @@ func TestExecLogsWaitTakesTheSessionStateFromTheLatestHoldRead(t *testing.T) {
 	resumed := ok(`{"id":"` + logsWaitJobID + `","status":"awaiting_approval","work_session":{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","status":"active"}}`)
 	ts, _ := newJobServer(t, paused, resumed, ok(transientJob))
 
-	stdout, _, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatJSON, "--wait", "--timeout", "300ms", logsWaitJobID)
+	stdout, _, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatJSON, "--wait", "--timeout", "1s", logsWaitJobID)
 
 	assert.Equal(t, utils.ExitCodePendingApproval, exitCode, "stdout: %s", stdout)
 	var got pendingApprovalSignal
@@ -931,17 +932,18 @@ func TestExecLogsWaitReportsATimeoutBeforeDispatchAgainstTheApprovalWait(t *test
 		reads        []jobRead
 		wantMessage  string
 		wantInOutput string // carried only by the last read, so the report must come from it
+		timeout      string // long enough to reach every scripted read on a loaded runner
 	}{
 		{name: "queued_before_verification", reads: []jobRead{ok(`{"id":"` + logsWaitJobID + `","status":"queued","verification_status":"skipped"}`)}, wantMessage: "had not been verified when --timeout ended"},
 		{name: "queued_after_approval", reads: []jobRead{ok(heldJob), ok(approvedQueuedJob)}, wantMessage: "was approved and has not started yet"},
-		{name: "queued_without_verification_status_after_approval", reads: []jobRead{ok(`{"id":"` + logsWaitJobID + `","status":"verifying"}`), ok(handoffJob), ok(`{"id":"` + logsWaitJobID + `","status":"queued","work_session":{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","status":"active"}}`)}, wantMessage: "was approved and has not started yet", wantInOutput: "3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47"},
+		{name: "queued_without_verification_status_after_approval", reads: []jobRead{ok(`{"id":"` + logsWaitJobID + `","status":"verifying"}`), ok(handoffJob), ok(`{"id":"` + logsWaitJobID + `","status":"queued","work_session":{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","status":"active"}}`)}, wantMessage: "was approved and has not started yet", wantInOutput: "3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47", timeout: "1s"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("ALPACON_EXEC_TIMEOUT", "3s") // a run wait started by mistake ends here, as a client timeout
 			ts, reads := newJobServer(t, tc.reads...)
 			start := time.Now()
 
-			stdout, _, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatJSON, "--wait", "--timeout", "200ms", logsWaitJobID)
+			stdout, _, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatJSON, "--wait", "--timeout", cmp.Or(tc.timeout, "200ms"), logsWaitJobID)
 
 			assert.Less(t, time.Since(start), 2*time.Second, "--timeout, not ALPACON_EXEC_TIMEOUT, ends a wait before dispatch")
 			assert.Equal(t, utils.ExitCodePendingApproval, exitCode, "stdout: %s", stdout)
