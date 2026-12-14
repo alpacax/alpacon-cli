@@ -179,6 +179,20 @@ func TestHeldPlanStepEndsWithinTheWindow(t *testing.T) {
 	})
 }
 
+// Between an approval and its delivery to the agent the server reports a phase-less error, which a
+// previous step seen on hold has not finished with.
+func TestHeldPlanStepWaitsThroughTheDeliveryAfterApproval(t *testing.T) {
+	const delivering = `{"id":"` + previousStep + `","status":"error","error_phase":null,"success":null,"exit_code":null}`
+	const succeeded = `{"id":"` + previousStep + `","status":"completed","success":true,"exit_code":0}`
+	s := &heldStepServer{conflict: heldStepAnswer, reads: []heldStepReply{{body: previousStepApproval}, {body: delivering}, {body: succeeded}}}
+	stdout, stderr, code, _ := runHeldStepInBubble(t, s, "--output", "json", "--detach", "my-server", "id")
+	assert.Equal(t, utils.ExitCodePlanStepWaiting, code, stderr)
+	assert.JSONEq(t, heldStepJSON("The previous plan step finished (status: completed, exit code 0). Send this command again if it is still the next step.",
+		`{"id":"`+previousStep+`","status":"completed","finished":true,"success":true,"exit_code":0}`), stdout)
+	assert.Equal(t, int32(1), s.submits.Load())
+	assert.Equal(t, int32(3), s.gets.Load())
+}
+
 // The streaming path, which submits through the event stream, waits the same way.
 func TestHeldPlanStepOnTheStreamingPath(t *testing.T) {
 	s := &heldStepServer{conflict: heldStepAnswer, reads: []heldStepReply{{body: previousStepFailed}}}

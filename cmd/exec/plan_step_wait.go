@@ -58,14 +58,13 @@ func heldPlanStepFailure(ios *utils.IOStreams, ac *client.AlpaconClient, stdout,
 		_, _ = fmt.Fprintf(stderr, "Held: the previous plan step (command %s) has not finished, so this command was not submitted. Waiting up to %ds for it...\n",
 			held.CommandID, int(planStepWaitTimeout/time.Second))
 	}
-	details, readErr := waitForPreviousStep(ac, held.CommandID)
+	details, finished, readErr := waitForPreviousStep(ac, held.CommandID)
 	if readErr != nil {
 		ios.Warning("could not read the previous plan step's command: %s", readErr)
 		return nil
 	}
 
 	status := utils.SanitizeTerminalText(details.Status)
-	finished := previousStepFinished(details.Status)
 	var message string
 	if finished {
 		exitCode := ""
@@ -103,25 +102,32 @@ func heldPlanStepFailure(ios *utils.IOStreams, ac *client.AlpaconClient, stdout,
 	return utils.NewSilentExitError(utils.ExitCodePlanStepWaiting)
 }
 
-// previousStepFinished reports whether status is one the previous plan step's command ends in.
-// A command still queued or running has not finished, and neither has one held for approval or
-// for its purpose; an empty status says nothing either way.
-func previousStepFinished(status string) bool {
-	return status != "" && !event.IsRunningStatus(status) &&
-		!event.IsAwaitingApprovalStatus(status) && !event.IsAwaitingPurposeStatus(status)
+// previousStepFinished reports whether details shows the previous plan step's command ended. A
+// command still queued or running has not finished, and neither has one held for approval or for
+// its purpose; an empty status says nothing either way. Once a read has seen the approval hold
+// (sawHold), a phase-less error is the server's state between the approval and the delivery to
+// the agent, not an end.
+func previousStepFinished(details event.EventDetails, sawHold bool) bool {
+	status := details.Status
+	if status == "" || event.IsRunningStatus(status) || event.IsAwaitingApprovalStatus(status) || event.IsAwaitingPurposeStatus(status) {
+		return false
+	}
+	delivering := status == "error" && (details.ErrorPhase == nil || *details.ErrorPhase == "")
+	return !sawHold || !delivering
 }
 
 // waitForPreviousStep reads commandID until it finishes or planStepWaitTimeout ends, and returns
-// its last read. The first read goes out at once, since the command may have finished by the
-// time the held answer arrived. A failed read is retried within the window, a 429 after its
-// Retry-After, up to utils.MaxConsecutivePollFailures in a row; a refused read ends the wait. An
-// error means no read succeeded, or one failed for good, so there is no state to report.
-func waitForPreviousStep(ac *client.AlpaconClient, commandID string) (event.EventDetails, error) {
+// its last read and whether that read shows it finished. The first read goes out at once, since
+// the command may have finished by the time the held answer arrived. A failed read is retried
+// within the window, a 429 after its Retry-After, up to utils.MaxConsecutivePollFailures in a
+// row; a refused read ends the wait. An error means no read succeeded, or one failed for good, so
+// there is no state to report.
+func waitForPreviousStep(ac *client.AlpaconClient, commandID string) (event.EventDetails, bool, error) {
 	started := time.Now()
 	deadline := started.Add(planStepWaitTimeout)
 	var last event.EventDetails
 	var lastErr error
-	read := false
+	read, sawHold := false, false
 	failures, throttles := 0, 0
 	for {
 		ctx, cancel := context.WithDeadline(context.Background(), deadline)
@@ -132,14 +138,15 @@ func waitForPreviousStep(ac *client.AlpaconClient, commandID string) (event.Even
 		case err == nil:
 			last, read = details, true
 			failures, throttles = 0, 0
-			if previousStepFinished(details.Status) {
-				return details, nil
+			if previousStepFinished(details, sawHold) {
+				return details, true, nil
 			}
+			sawHold = sawHold || event.IsAwaitingApprovalStatus(details.Status)
 			gap = utils.NextPollTick(planStepPollTick, time.Since(started))
 		case read && time.Until(deadline) <= 0:
 			// The window ended during this read; the read before it is the state to report.
 		case !isPollFailure(err):
-			return last, err
+			return last, false, err
 		case utils.HTTPStatusCode(err) == http.StatusTooManyRequests:
 			// A 429 says the server is answering, so it does not count toward the failure cap; the
 			// window bounds it.
@@ -150,7 +157,7 @@ func waitForPreviousStep(ac *client.AlpaconClient, commandID string) (event.Even
 			lastErr = err
 			failures++
 			if failures >= utils.MaxConsecutivePollFailures {
-				return last, err
+				return last, false, err
 			}
 			gap = utils.NextPollBackoff(planStepPollTick, failures-1, utils.RetryAfter(err))
 		}
@@ -161,7 +168,7 @@ func waitForPreviousStep(ac *client.AlpaconClient, commandID string) (event.Even
 		time.Sleep(gap)
 	}
 	if !read {
-		return last, lastErr
+		return last, false, lastErr
 	}
-	return last, nil
+	return last, false, nil
 }

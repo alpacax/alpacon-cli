@@ -259,6 +259,17 @@ func TestHeldConflictDropsAnInvalidDecision(t *testing.T) {
 	assertRefusalFields(t, err, `{`+strings.TrimPrefix(issuedWait, ",")+`}`)
 }
 
+// decision is an envelope field on every refusal status, never a field error.
+func TestDecisionOnAForbiddenRefusal(t *testing.T) {
+	t.Parallel()
+	const body = `{"code":"permission_denied","gate":"role","missing":"role"` + issuedWait + `}`
+	plain := sendRefusal(t, http.StatusForbidden, body)
+	err := sendRefusal(t, http.StatusForbidden, strings.Replace(body, `"gate"`, `"decision":"refused","gate"`, 1))
+	require.EqualError(t, err, plain.Error())
+	assert.Equal(t, utils.RefusalNextActions(plain), utils.RefusalNextActions(err))
+	assertRefusalFields(t, err, `{"decision":"refused","gate":"role","missing":"role"`+issuedWait+`}`)
+}
+
 // A 409 without reason_class is not a refusal envelope: its fields stay request
 // fields and the CLI reads no hint, next path or step from it.
 func TestConflictWithoutReasonClassKeepsItsHandling(t *testing.T) {

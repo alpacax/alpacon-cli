@@ -612,7 +612,11 @@ func (ac *AlpaconClient) roundTripWithStatus(req *http.Request, workspace bool) 
 	warnWorkSessionRequiredSoon(resp.Header)
 
 	respBody, err := readJSONResponse(resp)
-	fields, _ := utils.DecodeErrorObject(respBody)
+	// Only a 409 needs its body to tell whether it is a refusal; every other status answers alone.
+	var fields map[string]any
+	if resp.StatusCode == http.StatusConflict {
+		fields, _ = utils.DecodeErrorObject(respBody)
+	}
 	workspaceRefusal := workspace && utils.IsRefusalResponse(resp.StatusCode, fields) && ac.IsWorkspaceResponse(resp)
 	if err != nil && (!workspaceRefusal || !hasIssuedRefusalBody(respBody, resp.StatusCode)) {
 		return nil, resp.StatusCode, ac.withRefusalNextFor(err, workspaceRefusal)
