@@ -7,8 +7,9 @@ import (
 	"strings"
 )
 
-// RemoteFileName returns a remote file path's last element by the server's rules, refusing a
-// path that names no single file. A Windows server also splits on a backslash after its volume.
+// RemoteFileName returns a remote file path's last element by the server's rules, refusing a path
+// that names no single file or, on a Windows server, is relative to a drive. A Windows server also
+// splits on a backslash after its volume.
 func RemoteFileName(remotePath string, windows bool) (string, error) {
 	vol, rest := "", remotePath
 	if windows {

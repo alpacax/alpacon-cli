@@ -525,8 +525,7 @@ func UploadContentAs(ac *client.AlpaconClient, serverName, remotePath string, co
 	return uploadToExactPath(ac, srv.ID, remoteName, remoteDir, bytes.NewReader(content), int64(len(content)), username, groupname, workSessionID, allowOverwrite)
 }
 
-// uploadToExactPath uploads body as remoteName in remoteDir. The caller's server lookup and the
-// upload create are tagged as the submission, so an MFA retry resends them and nothing after the create.
+// uploadToExactPath uploads body as remoteName in remoteDir on serverID.
 func uploadToExactPath(ac *client.AlpaconClient, serverID, remoteName, remoteDir string, body io.Reader, size int64, username, groupname, workSessionID string, allowOverwrite bool) error {
 	request := &UploadRequest{
 		Name:           remoteName,
