@@ -926,7 +926,7 @@ func pendingApprovalFailure(ios *utils.IOStreams, stderr io.Writer, err error, p
 	}
 	ios.PrintPendingApproval(
 		"Approval required—a human must approve this sudo command in the Alpacon web console. "+
-			"Re-run after approval, or use --wait (or --wait-approval DURATION for a longer wait) to block until it is approved.",
+			"Re-run after approval. Next time, pass --wait (or --wait-approval DURATION for a longer wait) on the first run to block until it is approved.",
 		requestID,
 		reRunHint(parsed),
 		utils.RefusalNextActions(err)...,
