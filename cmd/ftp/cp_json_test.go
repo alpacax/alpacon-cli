@@ -319,3 +319,61 @@ func emptyZip(t *testing.T) string {
 	require.NoError(t, zip.NewWriter(&buf).Close())
 	return buf.String()
 }
+
+// Serial: cpJSONScene sets HOME.
+func TestCpJSONReportsAnUnreadStatusAsPendingAndFails(t *testing.T) {
+	newClient, home := cpJSONScene(t, map[string]func() (int, string){
+		"GET /api/servers/servers/":                        reply(http.StatusOK, serverListBody),
+		"POST /api/webftp/uploads/":                        reply(http.StatusCreated, `{"id": "`+uploadID+`"}`),
+		"GET /api/webftp/uploads/" + uploadID + "/upload/": reply(http.StatusOK, `{}`),
+		"GET /api/webftp/uploads/" + uploadID + "/status/": reply(http.StatusNotFound, `{"detail": "gone"}`),
+	})
+	source := writeSource(t, home, "a.sh")
+
+	stdout, stderr, code := runCpJSON(newClient, source, "my-server:/tmp/")
+
+	assert.Equal(t, utils.ExitCodeGeneralError, code)
+	assert.JSONEq(t, fmt.Sprintf(`{"ok": false, "direction": "upload", "results": [
+		{"source": %q, "destination": "my-server:/tmp/a.sh", "file_id": %q, "status": "pending"}
+	], "next_actions": [{"command": %q, "description": %q}]}`, source, uploadID,
+		"alpacon api /api/webftp/uploads/"+uploadID+"/status/",
+		"The upload of "+source+" had not finished when cp stopped waiting; read its status instead of copying again"), stdout)
+	assert.Contains(t, stderr, "failed to check transfer status")
+}
+
+// Serial: cpJSONScene sets HOME.
+func TestCpJSONGivesAFailedTransferAMessageWhenTheServerSendsNone(t *testing.T) {
+	newClient, home := cpJSONScene(t, map[string]func() (int, string){
+		"GET /api/servers/servers/":                        reply(http.StatusOK, serverListBody),
+		"POST /api/webftp/uploads/":                        reply(http.StatusCreated, `{"id": "`+uploadID+`"}`),
+		"GET /api/webftp/uploads/" + uploadID + "/upload/": reply(http.StatusOK, `{}`),
+		"GET /api/webftp/uploads/" + uploadID + "/status/": reply(http.StatusOK, `{"success": false, "message": null}`),
+	})
+	source := writeSource(t, home, "a.sh")
+
+	stdout, stderr, code := runCpJSON(newClient, source, "my-server:/tmp/")
+
+	assert.Equal(t, utils.ExitCodeGeneralError, code)
+	assert.JSONEq(t, fmt.Sprintf(`{"ok": false, "direction": "upload", "results": [
+		{"source": %q, "destination": "my-server:/tmp/a.sh", "file_id": %q, "status": "failed", "message": "the server reported the transfer failed without a reason"}
+	]}`, source, uploadID), stdout)
+	assert.Contains(t, stderr, "the server reported the transfer failed without a reason")
+}
+
+// Serial: cpJSONScene sets HOME.
+func TestCpJSONReportsADownloadWhoseCommandIDIsUnusable(t *testing.T) {
+	newClient, home := cpJSONScene(t, map[string]func() (int, string){
+		"GET /api/servers/servers/": reply(http.StatusOK, serverListBody),
+		"POST /api/webftp/downloads/": reply(http.StatusCreated,
+			`{"id": "`+downloadID+`", "command": "../x", "download_url": "`+downloadURL+`"}`),
+	})
+
+	stdout, stderr, code := runCpJSON(newClient, "my-server:/var/log/app.log", home)
+
+	assert.Equal(t, utils.ExitCodeGeneralError, code)
+	assert.JSONEq(t, fmt.Sprintf(`{"ok": false, "direction": "download", "results": [
+		{"source": "my-server:/var/log/app.log", "destination": %q, "file_id": %q, "status": "failed",
+		 "message": "the server returned an unusable command ID", "download_url": %q}
+	]}`, filepath.Join(home, "app.log"), downloadID, downloadURL), stdout)
+	assert.Contains(t, stderr, "unusable command ID")
+}

@@ -126,6 +126,9 @@ func pollTransferStatus(ac *client.AlpaconClient, kind transferKind, id api.Path
 				return false, "", fmt.Errorf("failed to parse transfer status response: %w", err)
 			}
 			if statusResp.Success != nil {
+				if !*statusResp.Success && statusResp.Message == "" {
+					return false, "the server reported the transfer failed without a reason", nil
+				}
 				return *statusResp.Success, statusResp.Message, nil
 			}
 			delay = utils.NextPollTick(tick, time.Since(start))
@@ -146,6 +149,12 @@ type transferPendingError struct{ error }
 
 func (e *transferPendingError) Unwrap() error { return e.error }
 
+// statusUnreadError is a status wait that ended on a read that failed, so the transfer may
+// have settled either way; unlike a timeout, its error still ends the command.
+type statusUnreadError struct{ error }
+
+func (e *statusUnreadError) Unwrap() error { return e.error }
+
 // isTransferPending reports whether err only says the final status wait ended before the
 // transfer settled. A download whose command timed out has fetched nothing, so it is a failure.
 func isTransferPending(err error) bool {
@@ -155,9 +164,10 @@ func isTransferPending(err error) bool {
 
 func settledResult(kind transferKind, fileID string, err error) TransferResult {
 	result := TransferResult{FileID: fileID, Status: TransferCompleted, kind: kind}
+	_, unread := errors.AsType[*statusUnreadError](err)
 	switch {
 	case err == nil:
-	case isTransferPending(err):
+	case isTransferPending(err) || unread:
 		result.Status = TransferPending
 	default:
 		result.Status, result.Message = TransferFailed, err.Error()
@@ -435,7 +445,7 @@ func completeBulkUpload(ac *client.AlpaconClient, serverID string, respBody []by
 	var failures []error
 	for i, err := range pollErrs {
 		results[i] = settledResult(uploadTransfer, responses[i].ID, err)
-		if results[i].Status == TransferFailed {
+		if unlessPending(err) != nil {
 			failures = append(failures, err)
 		}
 	}
@@ -797,20 +807,21 @@ func UploadFolder(ac *client.AlpaconClient, src []string, dest, username, groupn
 }
 
 // uploadResults names each result by its local source and the remote path it was sent to,
-// dropping a result whose transfer the server never named.
+// dropping a result whose transfer the server never named. When the server's slots do not
+// pair with the sources, a result keeps no source and names the destination as given.
 func uploadResults(results []TransferResult, src []string, serverName, remotePath string, names []string) []TransferResult {
-	if len(results) != len(src) {
-		return nil // the server's slots do not pair with the sources
-	}
+	paired := len(results) == len(src)
 	var named []TransferResult
 	for i, result := range results {
 		if result.FileID == "" {
 			continue
 		}
-		result.Source = src[i]
 		result.Destination = serverName + ":" + remotePath
-		if strings.HasSuffix(remotePath, "/") {
-			result.Destination += names[i]
+		if paired {
+			result.Source = src[i]
+			if strings.HasSuffix(remotePath, "/") {
+				result.Destination += names[i]
+			}
 		}
 		named = append(named, result)
 	}
@@ -999,20 +1010,6 @@ func createSingleDownload(ac *client.AlpaconClient, src remoteFile, serverID, us
 	return postBody, nil
 }
 
-// downloadIDs checks the transfer and command IDs a download create returned,
-// before any of them reaches a path.
-func downloadIDs(transferID, commandID string) (api.PathID, api.PathID, error) {
-	transferPathID, err := api.RequireResponseID(transferID, "download")
-	if err != nil {
-		return api.PathID{}, api.PathID{}, err
-	}
-	commandPathID, err := api.RequireResponseID(commandID, "command")
-	if err != nil {
-		return api.PathID{}, api.PathID{}, err
-	}
-	return transferPathID, commandPathID, nil
-}
-
 // completeSingleDownload waits for the download the server started, fetches
 // the file to dest and confirms the transfer.
 func completeSingleDownload(ac *client.AlpaconClient, serverID string, postBody []byte, src remoteFile, dest string, recursive bool) (DownloadedFile, TransferResult, error) {
@@ -1038,7 +1035,7 @@ func completeSingleDownloadWith(ac *client.AlpaconClient, serverID string, postB
 	if err := json.Unmarshal(postBody, &downloadResponse); err != nil {
 		return 0, TransferResult{}, err
 	}
-	transferID, commandID, err := downloadIDs(downloadResponse.ID, downloadResponse.Command)
+	transferID, err := api.RequireResponseID(downloadResponse.ID, "download")
 	if err != nil {
 		return 0, TransferResult{}, err
 	}
@@ -1046,6 +1043,10 @@ func completeSingleDownloadWith(ac *client.AlpaconClient, serverID string, postB
 		result = settledResult(downloadTransfer, transferID.String(), err)
 		result.DownloadURL = downloadResponse.DownloadURL
 	}()
+	commandID, err := api.RequireResponseID(downloadResponse.Command, "command")
+	if err != nil {
+		return 0, TransferResult{}, err
+	}
 
 	var status event.EventDetails
 	if err := transferStep(ac, serverID, func() (err error) {
@@ -1109,7 +1110,7 @@ func completeBulkDownload(ac *client.AlpaconClient, serverID string, respBody []
 	if err := json.Unmarshal(respBody, &response); err != nil {
 		return TransferResult{}, err
 	}
-	transferID, commandID, err := downloadIDs(response.ID, response.Command)
+	transferID, err := api.RequireResponseID(response.ID, "download")
 	if err != nil {
 		return TransferResult{}, err
 	}
@@ -1117,6 +1118,10 @@ func completeBulkDownload(ac *client.AlpaconClient, serverID string, respBody []
 		result = settledResult(downloadTransfer, transferID.String(), err)
 		result.DownloadURL = response.DownloadURL
 	}()
+	commandID, err := api.RequireResponseID(response.Command, "command")
+	if err != nil {
+		return TransferResult{}, err
+	}
 
 	var status event.EventDetails
 	if err := transferStep(ac, serverID, func() (err error) {
@@ -1525,6 +1530,9 @@ func pollTransfer(ac *client.AlpaconClient, serverID string, kind transferKind, 
 		})
 	if err != nil && refused {
 		err = fmt.Errorf("%w (the %s may already have completed on the server; check before running it again)", err, kind.name)
+	}
+	if err != nil && !isTransferPending(err) {
+		err = &statusUnreadError{err}
 	}
 	return success, message, err
 }

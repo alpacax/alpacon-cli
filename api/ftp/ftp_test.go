@@ -2291,3 +2291,25 @@ func TestSettledResultReportsAStatusWaitTimeoutAsPending(t *testing.T) {
 	assert.Equal(t, TransferPending, result.Status)
 	assert.Empty(t, result.Message)
 }
+
+func TestSettledResultReportsAnUnreadStatusAsPending(t *testing.T) {
+	t.Parallel()
+
+	result := settledResult(uploadTransfer, "t-1", fmt.Errorf("upload transfer status check failed: %w", &statusUnreadError{errors.New("failed to check transfer status: 404")}))
+
+	assert.Equal(t, TransferPending, result.Status)
+	assert.Empty(t, result.Message)
+}
+
+func TestUploadResultsKeepsSlotsThatDoNotPairWithTheSources(t *testing.T) {
+	t.Parallel()
+	results := []TransferResult{{FileID: "t-1", Status: TransferFailed}, {FileID: "t-2", Status: TransferFailed}, {FileID: "t-3", Status: TransferFailed}}
+
+	named := uploadResults(results, []string{"/a.sh", "/b.sh"}, "my-server", "/tmp/", []string{"a.sh", "b.sh"})
+
+	assert.Equal(t, []TransferResult{
+		{Destination: "my-server:/tmp/", FileID: "t-1", Status: TransferFailed},
+		{Destination: "my-server:/tmp/", FileID: "t-2", Status: TransferFailed},
+		{Destination: "my-server:/tmp/", FileID: "t-3", Status: TransferFailed},
+	}, named)
+}

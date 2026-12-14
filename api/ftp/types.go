@@ -129,7 +129,7 @@ func newRemoteFile(remotePath string, srv server.ServerRef) remoteFile {
 const (
 	TransferCompleted = "completed"
 	TransferFailed    = "failed"
-	TransferPending   = "pending" // the wait ended before the server settled the transfer
+	TransferPending   = "pending" // the wait ended before the transfer settled, or on a status it could not read
 )
 
 // TransferResult is how one transfer the server created stood when the CLI stopped watching it.
