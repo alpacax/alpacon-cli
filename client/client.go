@@ -326,17 +326,6 @@ func refusalMessage(statusCode int, code, gate string, missing []string) string 
 // 401-only; a 403 carrying any of them falls through to the generic
 // permission-denied floor.
 func authStatusCodeMessage(statusCode int, code string) (string, bool) {
-	if statusCode == http.StatusForbidden {
-		switch code {
-		case utils.APITokenServerACLNotAllowed:
-			return "this token cannot reach a target server—ask an administrator to check access to each target", true
-		case utils.APITokenDependencyACLNotAllowed:
-			return "this token cannot reach a prerequisite command's server—ask an administrator to check the commands in run_after", true
-		case utils.APITokenUpstreamCommandACLNotAllowed:
-			return "this command is not pre-approved—ask an administrator to check the command, account and group against the token's rules", true
-		}
-	}
-
 	switch code {
 	case utils.AuthMFARequired:
 		return "multi-factor authentication required—complete MFA to continue", true

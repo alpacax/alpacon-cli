@@ -18,19 +18,19 @@ func TestCommandTokenACLRefusals(t *testing.T) {
 		message string
 	}{
 		{
-			code:    "api_token_server_acl_not_allowed",
+			code:    utils.APITokenServerACLNotAllowed,
 			fields:  `"gate":"server_reach"`,
-			message: "this token cannot reach a target server—ask an administrator to check access to each target",
+			message: "permission denied by the server_reach gate (HTTP 403, code: api_token_server_acl_not_allowed)",
 		},
 		{
-			code:    "api_token_dependency_acl_not_allowed",
+			code:    utils.APITokenDependencyACLNotAllowed,
 			fields:  `"gate":"server_reach"`,
-			message: "this token cannot reach a prerequisite command's server—ask an administrator to check the commands in run_after",
+			message: "permission denied by the server_reach gate (HTTP 403, code: api_token_dependency_acl_not_allowed)",
 		},
 		{
-			code:    "api_token_upstream_command_acl_not_allowed",
+			code:    utils.APITokenUpstreamCommandACLNotAllowed,
 			fields:  `"gate":"command_acl","missing":"command_preapproval"`,
-			message: "this command is not pre-approved—ask an administrator to check the command, account and group against the token's rules",
+			message: "permission denied by the command_acl gate (HTTP 403, code: api_token_upstream_command_acl_not_allowed): missing command_preapproval",
 		},
 	} {
 		t.Run(tt.code, func(t *testing.T) {
@@ -52,8 +52,7 @@ func TestCommandTokenACLRefusals(t *testing.T) {
 
 			hinted := fmt.Sprintf(`{"code":%q,%s,"hint":"Check the token rules."}`, tt.code, tt.fields)
 			err = checkAuthStatus(http.StatusForbidden, []byte(hinted))
-			require.Error(t, err)
-			assert.NotContains(t, err.Error(), tt.message)
+			require.EqualError(t, err, tt.message)
 			assert.Equal(t, []utils.NextAction{{Description: "Check the token rules."}}, utils.RefusalNextActions(err))
 			assert.EqualError(t, checkAuthStatus(http.StatusUnauthorized, []byte(body)), "request denied by server")
 		})
