@@ -80,14 +80,13 @@ var causeTexts = map[string]rejectionText{
 	RejectionCauseSignatureInvalid:    {"the agent could not verify the file's signature", utils.NextAction{Description: "The file's signature has to verify; the agent refuses one that does not."}},
 }
 
-// denialCodeRejectedByParser marks a line whose shell syntax no command rule can
-// allow; result names the form and what to write instead.
+// denialCodeRejectedByParser marks a command the Command ACL could not parse.
 const denialCodeRejectedByParser = "command_rejected_by_parser"
 
 // denialTexts answers a denial_code that says more than the cause it comes with.
 // It is read ahead of the cause, on a rejected or a denied command alike.
 var denialTexts = map[string]rejectionText{
-	denialCodeRejectedByParser: {"a command rule cannot allow its shell syntax", utils.NextAction{Description: "No command rule can allow this form. Rewrite it as the reason says, or run it as a script a rule allows by name."}},
+	denialCodeRejectedByParser: {"the command ACL couldn't read this command's shell syntax", utils.NextAction{Description: "Rewrite the command as the reason suggests, or run it as a script a rule allows by name."}},
 }
 
 // gateTexts answers a cause this CLI does not know yet from the gate that
@@ -325,7 +324,7 @@ func (e *CommandRejectedError) denialError() string {
 func (e *CommandRejectedError) NextActions() []utils.NextAction {
 	if t, ok := e.denialText(); ok {
 		if e.DenialCode.Value == denialCodeRejectedByParser && (e.codedReason() == "" || e.resultTruncated) {
-			t.next.Description = "No command rule can allow this form. Run it as a script a rule allows by name."
+			t.next.Description = "Run the command as a script a rule allows by name."
 		}
 		return []utils.NextAction{t.next}
 	}

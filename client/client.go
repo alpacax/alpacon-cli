@@ -1631,6 +1631,8 @@ func codeSentence(code string) (sentence string, known bool) {
 		return "that account belongs to another person on at least one target server, and no session may run as it—name your own account or a shared one with --account", true
 	case utils.WorkSessionAgentSessionRequired:
 		return "this CLI runs under an AI agent, and the work session is a user session—create an agent session with 'alpacon work-session create' and pass its ID with --work-session", true
+	case "acl_command_unsupported_syntax":
+		return "This pattern can't be saved because of its shell syntax.", true
 	case utils.CommandACLMoved:
 		return "command ACLs are now managed on the command pre-approval ledger, which this CLI cannot change yet—a Command ACL admin issues or revokes the entry under Pre-approved commands on the service token's page in the web console; a personal API token has no command list on the ledger", true
 	}

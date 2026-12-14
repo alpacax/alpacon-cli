@@ -188,9 +188,9 @@ func TestRejectionFallbacks(t *testing.T) {
 
 func TestParserRefusalNamesTheSyntaxBeforeTheCause(t *testing.T) {
 	t.Parallel()
-	const reason = "Command uses shell syntax that a command ACL cannot allow: an unquoted `$!`, which is empty while no job runs; write `\"$!\"`."
-	parser := utils.NextAction{Description: "No command rule can allow this form. Rewrite it as the reason says, or run it as a script a rule allows by name."}
-	parserWithoutReason := utils.NextAction{Description: "No command rule can allow this form. Run it as a script a rule allows by name."}
+	const reason = "The command ACL could not read the unquoted `$!`. Write `\"$!\"`."
+	parser := utils.NextAction{Description: "Rewrite the command as the reason suggests, or run it as a script a rule allows by name."}
+	parserWithoutReason := utils.NextAction{Description: "Run the command as a script a rule allows by name."}
 	acl := utils.NextAction{Description: "The command needs a pre-approved command entry in this workspace; without one it is refused the same way."}
 	cases := []struct {
 		name        string
@@ -203,7 +203,7 @@ func TestParserRefusalNamesTheSyntaxBeforeTheCause(t *testing.T) {
 		{
 			name:        "rejected with the code prints the text and the reason",
 			detail:      `{"id":"cmd-9","status":"rejected","rejection_cause":"command_acl_denied","rejection_gate":"command_acl","denial_code":"command_rejected_by_parser","result":"` + jsonText(t, reason) + `"}`,
-			wantError:   "command cmd-9 was rejected: a command rule cannot allow its shell syntax (denial_code: command_rejected_by_parser, rejection_cause: command_acl_denied, rejection_gate: command_acl). Command uses shell syntax that a command ACL cannot allow: an unquoted `$!`, which is empty while no job runs; write `\"$!\"`",
+			wantError:   "command cmd-9 was rejected: the command ACL couldn't read this command's shell syntax (denial_code: command_rejected_by_parser, rejection_cause: command_acl_denied, rejection_gate: command_acl). The command ACL could not read the unquoted `$!`. Write `\"$!\"`",
 			wantCode:    "command_rejected_by_parser",
 			wantActions: []utils.NextAction{parser},
 			wantResult:  reason,
@@ -211,14 +211,14 @@ func TestParserRefusalNamesTheSyntaxBeforeTheCause(t *testing.T) {
 		{
 			name:        "rejected with the code and no result",
 			detail:      `{"id":"cmd-9","status":"rejected","rejection_cause":"command_acl_denied","rejection_gate":"command_acl","denial_code":"command_rejected_by_parser"}`,
-			wantError:   "command cmd-9 was rejected: a command rule cannot allow its shell syntax (denial_code: command_rejected_by_parser, rejection_cause: command_acl_denied, rejection_gate: command_acl)",
+			wantError:   "command cmd-9 was rejected: the command ACL couldn't read this command's shell syntax (denial_code: command_rejected_by_parser, rejection_cause: command_acl_denied, rejection_gate: command_acl)",
 			wantCode:    "command_rejected_by_parser",
 			wantActions: []utils.NextAction{parserWithoutReason},
 		},
 		{
 			name:        "denied with the code takes the same step",
 			detail:      `{"id":"cmd-9","status":"denied","denial_code":"command_rejected_by_parser","result":"` + jsonText(t, reason) + `"}`,
-			wantError:   "command cmd-9 was denied; the command did not run (denial_code: command_rejected_by_parser). Command uses shell syntax that a command ACL cannot allow: an unquoted `$!`, which is empty while no job runs; write `\"$!\"`",
+			wantError:   "command cmd-9 was denied; the command did not run (denial_code: command_rejected_by_parser). The command ACL could not read the unquoted `$!`. Write `\"$!\"`",
 			wantCode:    "command_rejected_by_parser",
 			wantActions: []utils.NextAction{parser},
 			wantResult:  reason,
@@ -226,7 +226,7 @@ func TestParserRefusalNamesTheSyntaxBeforeTheCause(t *testing.T) {
 		{
 			name:        "denied with the code and no result names the syntax",
 			detail:      `{"id":"cmd-9","status":"denied","denial_code":"command_rejected_by_parser"}`,
-			wantError:   "command cmd-9 was denied; the command did not run (denial_code: command_rejected_by_parser). a command rule cannot allow its shell syntax",
+			wantError:   "command cmd-9 was denied; the command did not run (denial_code: command_rejected_by_parser). the command ACL couldn't read this command's shell syntax",
 			wantCode:    "command_rejected_by_parser",
 			wantActions: []utils.NextAction{parserWithoutReason},
 		},
