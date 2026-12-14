@@ -46,11 +46,10 @@ type streamSession interface {
 	CloseChan() <-chan struct{}
 }
 
-// Runtime owns tunnel lifecycle resources (listener, smux session, websocket).
+// Runtime owns the tunnel's listener and smux session; the session owns the WebSocket.
 type Runtime struct {
 	session    streamSession
 	listener   net.Listener
-	wsConn     io.Closer
 	serverName string
 	remotePort string
 	verbose    bool
@@ -135,7 +134,6 @@ func Start(opts StartOptions) (*Runtime, error) {
 	runtime := &Runtime{
 		session:    session,
 		listener:   listener,
-		wsConn:     wsConn,
 		serverName: opts.ServerName,
 		remotePort: opts.RemotePort,
 		verbose:    opts.Verbose,
@@ -224,13 +222,9 @@ func (r *Runtime) shutdown(cause error) {
 			}
 		}
 		if r.session != nil {
-			if err := r.session.Close(); err != nil && r.verbose {
+			// smux returns io.ErrClosedPipe once the session closed itself, as its keepalive timeout does.
+			if err := r.session.Close(); err != nil && r.verbose && !errors.Is(err, io.ErrClosedPipe) {
 				utils.CliWarning("Failed to close session: %s", err)
-			}
-		}
-		if r.wsConn != nil {
-			if err := r.wsConn.Close(); err != nil && r.verbose {
-				utils.CliWarning("Failed to close WebSocket connection: %s", err)
 			}
 		}
 
