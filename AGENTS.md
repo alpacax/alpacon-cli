@@ -61,6 +61,8 @@ go vet ./...
 
 ## Architecture
 
+Command ACL fallbacks distinguish target servers, prerequisite servers and command pre-approval on a 403 without a hint. Keep the shared code for older servers and file transfers.
+
 ### Project structure
 
 ```
