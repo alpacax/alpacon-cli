@@ -447,7 +447,7 @@ ALPACON_OUTPUT=json alpacon work-session create --requester-type agent \
   --purpose "Check application health" --scope command --server my-server --expires-in 1h
 ```
 
-On exit `0`, read `work_session_id` from the create result and pass it to `ALPACON_OUTPUT=json alpacon exec --work-session SESSION_ID my-server -- uptime`. On exit `4`, follow the pending result's `next_actions` and wait for approval before running the command.
+On exit `0`, read `work_session_id` from the create result and pass it to `ALPACON_OUTPUT=json alpacon exec --work-session SESSION_ID my-server -- uptime`. On exit `4`, the session already exists: read its ID from `context.work_session_id` of the pending result, follow its `next_actions`, and wait for approval before running the command.
 
 When an agent is detected, `work-session create` opens an agent session. `--requester-type agent` opens one without naming an agent, and `--requester-type user` is refused with exit code `2` and a message naming every variable found—unset them, or run the command from your own terminal.
 
