@@ -425,7 +425,7 @@ func WaitExitError(ios *utils.IOStreams, operation string, session *wsapi.WorkSe
 
 // pendingExitError prints the pending approval and returns exit 4.
 func pendingExitError(ios *utils.IOStreams, session *wsapi.WorkSession, wait, next utils.NextAction, message string, extra ...utils.NextAction) error {
-	ios.PrintPendingApprovalAwaiting(message, session.ApprovalRequestID, wait, next, extra...)
+	ios.PrintPendingApprovalAwaiting(message, session.ApprovalRequestID, session.ID, wait, next, extra...)
 	return utils.NewSilentExitError(utils.ExitCodePendingApproval)
 }
 
