@@ -136,6 +136,7 @@ func TestRemotePathBase(t *testing.T) {
 		{name: "windows drive mixed separators", remotePath: `C:/Users\alice/report.txt`, windows: true, want: "report.txt"},
 		{name: "windows drive trailing backslash", remotePath: `C:\Users\alice\logs\`, windows: true, want: "logs"},
 		{name: "windows drive relative path", remotePath: "C:report.txt", windows: true, want: "report.txt"},
+		{name: "windows relative path", remotePath: `Documents\report.txt`, windows: true, want: "report.txt"},
 		{name: "windows drive root", remotePath: `C:\`, windows: true, want: "/"},
 		{name: "windows rooted path without a drive", remotePath: `\Users\alice\report.txt`, windows: true, want: "report.txt"},
 		{name: "windows unc path", remotePath: `\\fileserver\share\docs\report.txt`, windows: true, want: "report.txt"},

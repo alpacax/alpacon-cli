@@ -550,7 +550,7 @@ func splitRemoteFilePath(remotePath string, windows bool) (name, dir string, err
 	if namesCurrentDir(prefix) {
 		return name, "", nil
 	}
-	if !strings.HasPrefix(prefix, "//") && !slices.Contains(strings.Split(prefix, "/"), "..") { // cleaning would drop a UNC root or what ".." climbs out of
+	if (!windows || !strings.HasPrefix(prefix, "//")) && !slices.Contains(strings.Split(prefix, "/"), "..") { // cleaning would drop a UNC root or what ".." climbs out of
 		prefix = pathpkg.Clean(prefix)
 	}
 	return name, remoteDirPath(prefix, false), nil

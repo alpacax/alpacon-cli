@@ -18,7 +18,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-var unsupportedTransferPath = regexp.MustCompile(`\\|^[A-Za-z]:|^/[A-Za-z]:[^/]`)
+var (
+	unsupportedTransferPath = regexp.MustCompile(`\\|^[A-Za-z]:|^/[A-Za-z]:[^/]`)
+	refusedTransferPath     = regexp.MustCompile(`^//|(^|/)\.\.(/|$)`)
+)
 
 func uploadCaptureServer(t *testing.T, platform string, got *UploadRequest, creates *atomic.Int32) *client.AlpaconClient {
 	t.Helper()
@@ -33,7 +36,7 @@ func uploadCaptureServer(t *testing.T, platform string, got *UploadRequest, crea
 		case r.Method == http.MethodPost && r.URL.Path == "/api/webftp/uploads/":
 			creates.Add(1)
 			_ = json.NewDecoder(r.Body).Decode(got)
-			if platform == "windows" && unsupportedTransferPath.MatchString(got.Path) {
+			if refusedTransferPath.MatchString(got.Path) || platform == "windows" && unsupportedTransferPath.MatchString(got.Path) {
 				w.WriteHeader(http.StatusBadRequest)
 				_, _ = w.Write([]byte(`{"code":"webftp_invalid_path"}`))
 				return
@@ -70,6 +73,7 @@ func TestUploadLocalFileAsSplitsTheRemotePathByTheServerRules(t *testing.T) {
 		remotePath string
 		wantName   string
 		wantPath   string
+		refused    bool
 	}{
 		{name: "windows drive backslash path", platform: "windows", remotePath: `C:\Users\alice\report.txt`, wantName: "report.txt", wantPath: "/C:/Users/alice/"},
 		{name: "windows drive forward slash path", platform: "windows", remotePath: "C:/Users/alice/report.txt", wantName: "report.txt", wantPath: "/C:/Users/alice/"},
@@ -80,16 +84,17 @@ func TestUploadLocalFileAsSplitsTheRemotePathByTheServerRules(t *testing.T) {
 		{name: "windows current directory", platform: "windows", remotePath: `.\report.txt`, wantName: "report.txt", wantPath: ""},
 		{name: "windows bare name", platform: "windows", remotePath: "report.txt", wantName: "report.txt", wantPath: ""},
 		{name: "windows home path", platform: "windows", remotePath: `~\Documents\report.txt`, wantName: "report.txt", wantPath: "~/Documents/"},
-		{name: "windows unc path", platform: "windows", remotePath: `\\fileserver\share\docs\report.txt`, wantName: "report.txt", wantPath: "//fileserver/share/docs/"},
+		{name: "windows unc path", platform: "windows", remotePath: `\\fileserver\share\docs\report.txt`, wantName: "report.txt", wantPath: "//fileserver/share/docs/", refused: true},
 		{name: "linux path", platform: "debian", remotePath: "/etc/app.conf", wantName: "app.conf", wantPath: "/etc/"},
 		{name: "linux current directory", platform: "debian", remotePath: "./app.conf", wantName: "app.conf", wantPath: ""},
-		{name: "windows parent of the home", platform: "windows", remotePath: `~\..\report.txt`, wantName: "report.txt", wantPath: "~/../"},
+		{name: "windows parent of the home", platform: "windows", remotePath: `~\..\report.txt`, wantName: "report.txt", wantPath: "~/../", refused: true},
 		{name: "windows drive path in wire form", platform: "windows", remotePath: "/C:/Users/report.txt", wantName: "report.txt", wantPath: "/C:/Users/"},
-		{name: "linux parent of the home", platform: "debian", remotePath: "~/../app.conf", wantName: "app.conf", wantPath: "~/../"},
-		{name: "linux directory that cancels out", platform: "debian", remotePath: "etc/../app.conf", wantName: "app.conf", wantPath: "etc/../"},
+		{name: "linux parent of the home", platform: "debian", remotePath: "~/../app.conf", wantName: "app.conf", wantPath: "~/../", refused: true},
+		{name: "linux directory that cancels out", platform: "debian", remotePath: "etc/../app.conf", wantName: "app.conf", wantPath: "etc/../", refused: true},
 		{name: "linux directory holding a current element", platform: "debian", remotePath: "/srv/./scripts/report.sh", wantName: "report.sh", wantPath: "/srv/scripts/"},
+		{name: "linux directory behind a doubled leading slash", platform: "debian", remotePath: "//srv/scripts/report.sh", wantName: "report.sh", wantPath: "/srv/scripts/"},
 		{name: "windows directory holding a current element", platform: "windows", remotePath: `C:\srv\.\scripts\report.ps1`, wantName: "report.ps1", wantPath: "/C:/srv/scripts/"},
-		{name: "linux sibling of the home", platform: "debian", remotePath: "~/../shared/app.conf", wantName: "app.conf", wantPath: "~/../shared/"},
+		{name: "linux sibling of the home", platform: "debian", remotePath: "~/../shared/app.conf", wantName: "app.conf", wantPath: "~/../shared/", refused: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -100,7 +105,11 @@ func TestUploadLocalFileAsSplitsTheRemotePathByTheServerRules(t *testing.T) {
 
 			err := UploadLocalFileAs(ac, writeLocalFile(t, ".alpacon-edit-random"), "win-server", tt.remotePath, "alice", "", "")
 
-			require.NoError(t, err)
+			if tt.refused {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
 			assert.Equal(t, tt.wantName, got.Name)
 			assert.Equal(t, tt.wantPath, got.Path)
 		})
@@ -150,13 +159,14 @@ func TestUploadFileSendsOneFileIntoADirectoryEndingWithASeparator(t *testing.T) 
 		platform string
 		dest     string
 		wantPath string
+		refused  bool
 	}{
 		{name: "windows trailing backslash", platform: "windows", dest: `win-server:C:\Users\alice\`, wantPath: "/C:/Users/alice/"},
 		{name: "windows root without a drive", platform: "windows", dest: `win-server:\`, wantPath: "/"},
 		{name: "windows home directory", platform: "windows", dest: `win-server:~\Documents\`, wantPath: "~/Documents/"},
 		{name: "windows trailing slash", platform: "windows", dest: "win-server:C:/Users/alice/", wantPath: "/C:/Users/alice/"},
 		{name: "windows home file", platform: "windows", dest: `win-server:~\report.txt`, wantPath: "~/report.txt"},
-		{name: "windows unc trailing backslash", platform: "windows", dest: `win-server:\\fileserver\share\docs\`, wantPath: "//fileserver/share/docs/"},
+		{name: "windows unc trailing backslash", platform: "windows", dest: `win-server:\\fileserver\share\docs\`, wantPath: "//fileserver/share/docs/", refused: true},
 		{name: "linux trailing slash", platform: "debian", dest: "win-server:/tmp/", wantPath: "/tmp/"},
 		{name: "linux name ending with a backslash", platform: "debian", dest: `win-server:/tmp/report\`, wantPath: `/tmp/report\`},
 	}
@@ -169,7 +179,11 @@ func TestUploadFileSendsOneFileIntoADirectoryEndingWithASeparator(t *testing.T) 
 
 			err := UploadFile(ac, []string{writeLocalFile(t, "report.txt")}, tt.dest, "alice", "", false, "")
 
-			require.NoError(t, err)
+			if tt.refused {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
 			assert.Equal(t, "report.txt", got.Name)
 			assert.Equal(t, tt.wantPath, got.Path)
 		})
@@ -294,7 +308,7 @@ func TestDownloadFileSendsWindowsPathsInTheTransferSpelling(t *testing.T) {
 	}{
 		{name: "one drive path", sources: []string{`win-server:C:\Users\alice\report.txt`}, want: []string{"/C:/Users/alice/report.txt"}},
 		{name: "one home path", sources: []string{`win-server:~\report.txt`}, want: []string{"~/report.txt"}},
-		{name: "several drive paths", sources: []string{`win-server:C:\a.txt`, `win-server:D:\logs\b.txt`}, want: []string{"/C:/a.txt", "/D:/logs/b.txt"}},
+		{name: "several paths in one directory", sources: []string{`win-server:C:\logs\a.txt`, `win-server:C:\logs\b.txt`}, want: []string{"/C:/logs/a.txt", "/C:/logs/b.txt"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

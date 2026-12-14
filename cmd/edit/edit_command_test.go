@@ -82,6 +82,7 @@ func TestEditFails(t *testing.T) {
 		want     string
 	}{
 		{name: "target without a path", target: "my-server", noLogin: true, wantCode: utils.ExitCodeUsageError, want: "SERVER:PATH"},
+		{name: "path naming no file", target: "my-server:/tmp/", wantCode: utils.ExitCodeUsageError, want: "file name"},
 		{name: "no login", target: "my-server:/etc/app.conf", noLogin: true, wantCode: utils.ExitCodeGeneralError, want: "Connection to Alpacon API failed: not logged in"},
 		{name: "server refuses the download", target: "my-server:/etc/app.conf", wantCode: utils.ExitCodeGeneralError, want: "Failed to edit 'my-server:/etc/app.conf'"},
 	}
