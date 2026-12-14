@@ -62,6 +62,8 @@ func TestExecLogsWaitReportsTheResultOnceTheCommandIsOver(t *testing.T) {
 	pausedQueued := ok(strings.TrimSuffix(approvedQueuedJob, "}") + `,"work_session":{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","status":"paused"}}`)
 	activeHold := ok(strings.TrimSuffix(heldJob, "}") + `,"work_session":{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","status":"active"}}`)
 	legacyPausedHandoff := ok(strings.TrimSuffix(transientJob, "}") + `,"work_session":{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","status":"paused"}}`)
+	approvedDelivery := ok(`{"id":"` + logsWaitJobID + `","status":"delivered","verification_status":"approved","work_session":{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","status":"active"}}`)
+	legacyPausedRollback := ok(`{"id":"` + logsWaitJobID + `","status":"queued","work_session":{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","status":"paused"}}`)
 	for _, tc := range []struct {
 		name        string
 		reads       []jobRead
@@ -75,6 +77,7 @@ func TestExecLogsWaitReportsTheResultOnceTheCommandIsOver(t *testing.T) {
 		{name: "approved_and_queued_in_a_paused_session", reads: []jobRead{pausedQueued, pausedQueued, ok(finishedJob)}, wantWaiting: resumeProgress, wantReads: 3, wantResume: 1},
 		{name: "paused_approval_first_seen_while_waiting", reads: []jobRead{ok(`{"id":"` + logsWaitJobID + `","status":"verifying"}`), pausedQueued, pausedQueued, ok(finishedJob)}, wantWaiting: "Waiting for the command to be verified...", wantReads: 4, wantResume: 1},
 		{name: "paused_legacy_handoff_after_a_hold", reads: []jobRead{activeHold, legacyPausedHandoff, legacyPausedHandoff, ok(finishedJob)}, wantWaiting: "Waiting for approval in the Alpacon web console...", wantReads: 4, wantResume: 1},
+		{name: "approved_delivery_rolls_back_to_a_paused_queue", reads: []jobRead{approvedDelivery, legacyPausedRollback, legacyPausedRollback, ok(finishedJob)}, wantWaiting: "Waiting for the command to finish...", wantReads: 4, wantResume: 1},
 		{name: "already_running", reads: []jobRead{ok(runningJob), ok(finishedJob)}, wantWaiting: "Waiting for the command to finish...", wantReads: 2},
 		{name: "running_in_an_ended_session", reads: []jobRead{ok(`{"id":"` + logsWaitJobID + `","status":"running","work_session":{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","status":"expired"}}`), ok(finishedJob)}, wantWaiting: "Waiting for the command to finish...", wantReads: 2},
 	} {
@@ -924,17 +927,18 @@ func TestExecLogsWaitKeepsTheApprovalWaitOpenForAJobNotYetDispatched(t *testing.
 
 func TestExecLogsWaitReportsATimeoutBeforeDispatchAgainstTheApprovalWait(t *testing.T) {
 	for _, tc := range []struct {
-		name        string
-		reads       []jobRead
-		wantMessage string
+		name         string
+		reads        []jobRead
+		wantMessage  string
+		wantInOutput string // carried only by the last read, so the report must come from it
 	}{
 		{name: "queued_before_verification", reads: []jobRead{ok(`{"id":"` + logsWaitJobID + `","status":"queued","verification_status":"skipped"}`)}, wantMessage: "had not been verified when --timeout ended"},
 		{name: "queued_after_approval", reads: []jobRead{ok(heldJob), ok(approvedQueuedJob)}, wantMessage: "was approved and has not started yet"},
-		{name: "queued_without_verification_status_after_approval", reads: []jobRead{ok(`{"id":"` + logsWaitJobID + `","status":"verifying"}`), ok(handoffJob), ok(`{"id":"` + logsWaitJobID + `","status":"queued"}`)}, wantMessage: "was approved and has not started yet"},
+		{name: "queued_without_verification_status_after_approval", reads: []jobRead{ok(`{"id":"` + logsWaitJobID + `","status":"verifying"}`), ok(handoffJob), ok(`{"id":"` + logsWaitJobID + `","status":"queued","work_session":{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","status":"active"}}`)}, wantMessage: "was approved and has not started yet", wantInOutput: "3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("ALPACON_EXEC_TIMEOUT", "3s") // a run wait started by mistake ends here, as a client timeout
-			ts, _ := newJobServer(t, tc.reads...)
+			ts, reads := newJobServer(t, tc.reads...)
 			start := time.Now()
 
 			stdout, _, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatJSON, "--wait", "--timeout", "200ms", logsWaitJobID)
@@ -947,6 +951,8 @@ func TestExecLogsWaitReportsATimeoutBeforeDispatchAgainstTheApprovalWait(t *test
 			require.NoError(t, json.Unmarshal([]byte(stdout), &got), "stdout: %s", stdout)
 			assert.Contains(t, got.Message, tc.wantMessage)
 			assert.NotContains(t, stdout, `"verification_status"`)
+			assert.GreaterOrEqual(t, reads.Load(), int64(len(tc.reads)), "the report comes from the last scripted read")
+			assert.Contains(t, stdout, tc.wantInOutput)
 		})
 	}
 }
@@ -1015,4 +1021,19 @@ func TestExecLogsWaitShowsTheApprovalBannerWhenAHoldFirstAppearsWhileWaiting(t *
 			}
 		})
 	}
+}
+
+func TestExecLogsWaitKeepsTheRunDeadlineWhenAnApprovedDeliveryRollsBackToAPausedQueue(t *testing.T) {
+	t.Setenv("ALPACON_EXEC_TIMEOUT", "300ms")
+	ts, _ := newJobServer(t,
+		ok(`{"id":"`+logsWaitJobID+`","status":"delivered","verification_status":"approved","work_session":{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","status":"active"}}`),
+		ok(`{"id":"`+logsWaitJobID+`","status":"queued","work_session":{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","status":"paused"}}`))
+	start := time.Now()
+
+	_, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatTable, "--wait", "--timeout", "10s", logsWaitJobID)
+
+	assert.Equal(t, utils.ExitCodeGeneralError, exitCode, "stderr: %s", stderr)
+	assert.Contains(t, stderr, "[client_timeout]")
+	assert.Equal(t, 1, strings.Count(stderr, "an authorized person must also use Resume on the paused work session"), "stderr: %s", stderr)
+	assert.Less(t, time.Since(start), 3*time.Second, "the rollback keeps ALPACON_EXEC_TIMEOUT, not --timeout")
 }

@@ -421,10 +421,8 @@ func waitCommandObserved(ac *client.AlpaconClient, pathID api.PathID, known Even
 		case status == "" && ended != nil:
 			d.WorkSession = &CommandWorkSession{ID: cmp.Or(d.WorkSessionID(), ended.ID), Status: ended.Status}
 		}
-		switch {
-		case IsApprovedHandoff(d):
-			approved = true
-		case d.VerificationStatus == "":
+		approved = approved || d.VerificationStatus == "approved" // a delivered read's approval holds through a rollback
+		if d.VerificationStatus == "" {
 			switch d.Status {
 			case "queued", "scheduled":
 				d.approvedHandoff = approved
