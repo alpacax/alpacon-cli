@@ -10,6 +10,23 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestCommandTokenACLCodes(t *testing.T) {
+	t.Parallel()
+	for _, code := range []string{
+		utils.APITokenServerACLNotAllowed,
+		utils.APITokenDependencyACLNotAllowed,
+		utils.APITokenUpstreamCommandACLNotAllowed,
+	} {
+		t.Run(code, func(t *testing.T) {
+			t.Parallel()
+			err := sendRefusal(t, http.StatusForbidden, fmt.Sprintf(`{"code":%q}`, code))
+			require.EqualError(t, err, "permission denied (HTTP 403, code: "+code+")")
+			assert.Equal(t, code, utils.StructuredErrorCode(err))
+			assert.Empty(t, utils.RefusalNextActions(err))
+		})
+	}
+}
+
 func TestCommandTokenACLRefusals(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct {

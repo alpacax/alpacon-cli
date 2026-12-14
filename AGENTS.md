@@ -61,7 +61,7 @@ go vet ./...
 
 ## Architecture
 
-Command ACL refusals use the server hint and the standard gate, code and missing fields. Keep the shared code for older servers and file transfers.
+Command ACL refusals use the server hint and the standard gate, code and missing fields. Show the command ACL code even on a 403 that omits the gate. Keep the shared code for older servers and file transfers.
 
 ### Project structure
 

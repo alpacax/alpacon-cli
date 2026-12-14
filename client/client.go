@@ -278,12 +278,12 @@ func authStatusMessage(statusCode int, code, detail string, hasDetail bool, gate
 		// TestSendRequest_403CodeWithoutDetailKeepsCodeSource pins.
 		return "request denied by server"
 	}
-	// A coded 403 with no detail: the token-scope gate names its missing scopes,
-	// any other named gate gets refusalMessage's line, a gateless "missing" is named as is.
 	if gate == serverGateTokenScope && len(missing) > 0 {
 		return fmt.Sprintf("permission denied: missing scope %s", strings.Join(missing, ", "))
 	}
-	if gate != "" {
+	// Keep the command ACL code even when the server omits the gate.
+	if gate != "" || code == utils.APITokenServerACLNotAllowed ||
+		code == utils.APITokenDependencyACLNotAllowed || code == utils.APITokenUpstreamCommandACLNotAllowed {
 		return refusalMessage(statusCode, code, gate, missing)
 	}
 	if len(missing) > 0 {
