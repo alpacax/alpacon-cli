@@ -184,7 +184,7 @@ func uploadFile(ios *utils.IOStreams, stderr io.Writer, ac *client.AlpaconClient
 		return nil
 	}
 	if exitErr, ok := errors.AsType[*utils.ExitError](err); ok {
-		return exitErr
+		return exitErr.KeepCompletedSteps(err)
 	}
 	signalArgs := parsed
 	signalArgs.WorkSessionID = selection.ID()
@@ -212,7 +212,7 @@ func downloadFile(ios *utils.IOStreams, stderr io.Writer, ac *client.AlpaconClie
 	content, msg, err := fetchServerScript(ac, parsed, label, selection)
 	if err != nil {
 		if exitErr, ok := errors.AsType[*utils.ExitError](err); ok {
-			return event.FileExecution{}, exitErr
+			return event.FileExecution{}, exitErr.KeepCompletedSteps(err)
 		}
 		signalArgs := parsed
 		signalArgs.WorkSessionID = selection.ID()

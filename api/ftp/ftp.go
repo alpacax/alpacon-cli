@@ -241,7 +241,7 @@ func executeSingleUploadFrom(ac *client.AlpaconClient, request *UploadRequest, o
 // completeSingleUpload sends the file to the slot the server created, starts
 // the transfer and waits for it. Each request after the create is its own retry
 // unit (transferStep): an MFA refusal of one is retried alone.
-func completeSingleUpload(ac *client.AlpaconClient, serverID string, respBody []byte, open uploadSource) error {
+func completeSingleUpload(ac *client.AlpaconClient, serverID string, respBody []byte, open uploadSource) (err error) {
 	var response UploadResponse
 	if err := json.Unmarshal(respBody, &response); err != nil {
 		return err
@@ -250,6 +250,7 @@ func completeSingleUpload(ac *client.AlpaconClient, serverID string, respBody []
 	if err != nil {
 		return err
 	}
+	defer func() { err = utils.WithCompletedSteps(err, transferStepDone(uploadTransfer, pathID)) }()
 
 	file, size, cleanup, err := open()
 	if err != nil {
@@ -302,19 +303,29 @@ func executeBulkUploadFrom(ac *client.AlpaconClient, request *BulkUploadRequest,
 // completeBulkUpload sends each file to the slot the server created for it,
 // starts the transfers and waits for them. Each request after the create is its
 // own retry unit (transferStep).
-func completeBulkUpload(ac *client.AlpaconClient, serverID string, respBody []byte, open bulkUploadSource) error {
+func completeBulkUpload(ac *client.AlpaconClient, serverID string, respBody []byte, open bulkUploadSource) (err error) {
 	var responses []UploadResponse
 	if err := json.Unmarshal(respBody, &responses); err != nil {
 		return err
 	}
+	var done []utils.CompletedStep
+	defer func() { err = utils.WithCompletedSteps(err, done...) }()
 	pathIDs := make([]api.PathID, len(responses))
+	var badID error
 	for i := range responses {
 		pathID, err := api.RequireResponseID(responses[i].ID, "upload")
 		if err != nil {
-			return err
+			if badID == nil {
+				badID = err
+			}
+			continue // every usable ID still names an upload the server made
 		}
 		pathIDs[i] = pathID
 		responses[i].ID = pathID.String()
+		done = append(done, transferStepDone(uploadTransfer, pathID))
+	}
+	if badID != nil {
+		return badID
 	}
 
 	files, sizes, cleanup, err := open()
@@ -902,8 +913,8 @@ func createSingleDownload(ac *client.AlpaconClient, src remoteFile, serverID, us
 	return postBody, nil
 }
 
-// downloadIDs checks the transfer and command IDs a download create returned,
-// before any of them reaches a path.
+// downloadIDs checks the transfer and command IDs a download create returned, before any reaches
+// a path; a bad command ID still names the usable download as created.
 func downloadIDs(transferID, commandID string) (api.PathID, api.PathID, error) {
 	transferPathID, err := api.RequireResponseID(transferID, "download")
 	if err != nil {
@@ -911,7 +922,7 @@ func downloadIDs(transferID, commandID string) (api.PathID, api.PathID, error) {
 	}
 	commandPathID, err := api.RequireResponseID(commandID, "command")
 	if err != nil {
-		return api.PathID{}, api.PathID{}, err
+		return api.PathID{}, api.PathID{}, utils.WithCompletedSteps(err, transferStepDone(downloadTransfer, transferPathID))
 	}
 	return transferPathID, commandPathID, nil
 }
@@ -935,7 +946,7 @@ func completeSingleDownload(ac *client.AlpaconClient, serverID string, postBody 
 // completeSingleDownloadWith waits for the download the server started, hands
 // its URL to fetch and confirms the transfer, returning the bytes fetch read.
 // Each request after the create is its own retry unit (transferStep).
-func completeSingleDownloadWith(ac *client.AlpaconClient, serverID string, postBody []byte, fetch func(url string) (int64, error)) (int64, error) {
+func completeSingleDownloadWith(ac *client.AlpaconClient, serverID string, postBody []byte, fetch func(url string) (int64, error)) (_ int64, err error) {
 	var downloadResponse DownloadResponse
 	if err := json.Unmarshal(postBody, &downloadResponse); err != nil {
 		return 0, err
@@ -944,6 +955,7 @@ func completeSingleDownloadWith(ac *client.AlpaconClient, serverID string, postB
 	if err != nil {
 		return 0, err
 	}
+	defer func() { err = utils.WithCompletedSteps(err, transferStepDone(downloadTransfer, transferID)) }()
 
 	var status event.EventDetails
 	if err := transferStep(ac, serverID, func() (err error) {
@@ -1001,7 +1013,7 @@ func downloadBulk(ac *client.AlpaconClient, remotePaths []string, dest, serverID
 // completeBulkDownload waits for the archive the server builds, fetches and
 // extracts it, and confirms the transfer. Each request after the create is its
 // own retry unit (transferStep).
-func completeBulkDownload(ac *client.AlpaconClient, serverID string, respBody []byte, remotePaths []string, dest string) error {
+func completeBulkDownload(ac *client.AlpaconClient, serverID string, respBody []byte, remotePaths []string, dest string) (err error) {
 	var response BulkDownloadResponse
 	if err := json.Unmarshal(respBody, &response); err != nil {
 		return err
@@ -1010,6 +1022,7 @@ func completeBulkDownload(ac *client.AlpaconClient, serverID string, respBody []
 	if err != nil {
 		return err
 	}
+	defer func() { err = utils.WithCompletedSteps(err, transferStepDone(downloadTransfer, transferID)) }()
 
 	var status event.EventDetails
 	if err := transferStep(ac, serverID, func() (err error) {
@@ -1289,6 +1302,11 @@ func (g *mfaGate) await(refusedAt time.Time, wait func() error) (waited bool, er
 	return true, err
 }
 
+// transferStepDone names a transfer the server created, which a failure after the create leaves behind.
+func transferStepDone(kind transferKind, id api.PathID) utils.CompletedStep {
+	return utils.CompletedStep{Step: kind.name, ID: id.String()}
+}
+
 // transferStep sends one request of a transfer the server already created, as
 // its own retry unit. If MFA freshness lapsed and the server refuses it for
 // MFA, the user is prompted and only that request is sent again once MFA
@@ -1336,6 +1354,7 @@ func transferStepProbed(ac *client.AlpaconClient, serverID string, refusedAt tim
 		waited, werr := gateFor(ac, serverID).await(refusedAt, func() error {
 			return utils.HandleCommonErrors(utils.MarkSubmission(err), "", utils.ErrorHandlerCallbacks{
 				OnMFARequired: func(string) error { return mfa.HandleMFAErrorForServerID(ac, serverID) },
+				MFALink:       mfa.ServerIDLinkForAgent(ac, serverID),
 				RetryOperation: func() error {
 					return utils.MarkSubmission(retry())
 				},

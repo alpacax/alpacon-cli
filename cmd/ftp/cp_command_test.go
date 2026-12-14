@@ -50,6 +50,28 @@ func TestCpUploadsTheFile(t *testing.T) {
 	assert.Equal(t, 1, ts.Hits(uploadTriggerRoute))
 }
 
+// Serial: it sets HOME.
+func TestCpUploadRewordedAfterTheCreateStillNamesTheUpload(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("ALPACON_WORK_SESSION", "")
+	source := filepath.Join(home, "app.conf")
+	require.NoError(t, os.WriteFile(source, []byte("listen 80"), 0o600))
+	ts := cmdtest.Server(t, map[string]cmdtest.Reply{
+		"GET /api/servers/servers/":                        {Status: http.StatusOK, Body: `{"count": 1, "results": [{"id": "3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47", "name": "my-server"}]}`},
+		uploadCreateRoute:                                  {Status: http.StatusCreated, Body: `{"id": "` + uploadID + `"}`},
+		uploadTriggerRoute:                                 {Status: http.StatusOK, Body: `{}`},
+		"GET /api/webftp/uploads/" + uploadID + "/status/": {Status: http.StatusForbidden, Body: `{"detail": "permission denied"}`},
+	})
+
+	_, stderr, code := cmdtest.RunJSON(func(ios *utils.IOStreams) *cobra.Command { return NewCpCmd(ts.Factory(), ios) }, source, "my-server:/etc/app/")
+
+	assert.Equal(t, utils.ExitCodeGeneralError, code, stderr)
+	assert.Contains(t, stderr, "Permission denied uploading")
+	assert.Contains(t, stderr, `"completed":[{"step":"upload","id":"`+uploadID+`"}]`)
+}
+
 // Serial: cpScene sets HOME.
 func TestCpFails(t *testing.T) {
 	tests := []struct {

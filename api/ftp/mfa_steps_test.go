@@ -9,6 +9,7 @@ import (
 
 	"github.com/alpacax/alpacon-cli/client"
 	"github.com/alpacax/alpacon-cli/pkg/testutil"
+	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -23,6 +24,7 @@ type stepStub struct {
 
 	creates, refusedHits, otherHits atomic.Int32
 	blob                            string
+	mfaFresh                        bool // the link request answers with no link and completion reads true
 }
 
 func (s *stepStub) client() *client.AlpaconClient {
@@ -37,6 +39,10 @@ func (s *stepStub) client() *client.AlpaconClient {
 				}
 			}
 			switch {
+			case r.URL.Path == "/api/auth0/mfa/" && s.mfaFresh:
+				return http.StatusOK, `{}`
+			case r.URL.Path == "/api/auth0/mfa/completion/":
+				return http.StatusOK, `{"completed": true}`
 			case r.URL.Path == "/api/auth0/mfa/":
 				return http.StatusOK, `{"mfa_url": "https://example.com/mfa"}`
 			case r.URL.Path == "/api/servers/servers/":
@@ -167,4 +173,82 @@ func TestTransfer_StatusPollRefusedForGoodSaysTheTransferMayHaveCompleted(t *tes
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "may already have completed")
 	assert.Equal(t, int32(1), stub.creates.Load())
+}
+
+// An agent refused for MFA after the create gets the link at once and learns which
+// transfer the server already created, so a re-run does not create it blind.
+func TestTransfer_AgentMFARefusalAfterTheCreateNamesTheCreatedTransfer(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	original := utils.Stdio
+	t.Cleanup(func() { utils.Stdio = original })
+	utils.Stdio, _, _ = utils.TestIOStreams()
+	utils.Stdio.SetOutputDefaults("", true)
+
+	tests := []struct {
+		name string
+		stub *stepStub
+		run  func(t *testing.T, ac *client.AlpaconClient) error
+		want []utils.CompletedStep
+	}{
+		{
+			name: "upload trigger",
+			stub: &stepStub{refuseMethod: http.MethodGet, refusePath: "/api/webftp/uploads/t-1/upload/", refusals: -1},
+			run: func(t *testing.T, ac *client.AlpaconClient) error {
+				t.Helper()
+				return UploadLocalFileAs(ac, writeTempFile(t, "a.txt"), "my-server", "/home/alice/a.txt", "", "", "")
+			},
+			want: []utils.CompletedStep{{Step: "upload", ID: "t-1"}},
+		},
+		{
+			name: "bulk upload trigger",
+			stub: &stepStub{refuseMethod: http.MethodPost, refusePath: uploadBulkTriggerURL, refusals: -1},
+			run: func(t *testing.T, ac *client.AlpaconClient) error {
+				t.Helper()
+				return UploadFile(ac, []string{writeTempFile(t, "a.txt"), writeTempFile(t, "b.txt")}, "my-server:/home/alice/", "", "", false, "")
+			},
+			want: []utils.CompletedStep{{Step: "upload", ID: "t-1"}, {Step: "upload", ID: "t-2"}},
+		},
+		{
+			name: "download fetch",
+			stub: &stepStub{refuseMethod: http.MethodGet, refusePath: "/blob", refusals: -1, blob: "content"},
+			run: func(t *testing.T, ac *client.AlpaconClient) error {
+				t.Helper()
+				_, err := DownloadFileToPath(ac, "my-server", "/home/alice/a.txt", filepath.Join(t.TempDir(), "a.txt"), "", "", "")
+				return err
+			},
+			want: []utils.CompletedStep{{Step: "download", ID: "t-1"}},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ac := tc.stub.client()
+
+			err := tc.run(t, ac)
+
+			require.Error(t, err)
+			assert.Equal(t, utils.AuthMFARequired, utils.StructuredErrorCode(err))
+			assert.Equal(t, tc.want, utils.CompletedSteps(err))
+			assert.Contains(t, utils.RefusalNextActions(err), utils.NextAction{URL: "https://example.com/mfa", Description: "Ask a person to complete MFA at this link"})
+			assert.Equal(t, int32(1), tc.stub.creates.Load(), "the transfer must be created once")
+			assert.Equal(t, int32(1), tc.stub.refusedHits.Load(), "an agent must not wait and retry")
+		})
+	}
+}
+
+// MFA a person finished between the refusal and the link request needs no re-run: the
+// refused request alone goes out again and the transfer completes.
+func TestTransfer_AgentWithFreshMFAResendsOnlyTheRefusedRequest(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	original := utils.Stdio
+	t.Cleanup(func() { utils.Stdio = original })
+	utils.Stdio, _, _ = utils.TestIOStreams()
+	utils.Stdio.SetOutputDefaults("", true)
+	stub := &stepStub{refuseMethod: http.MethodGet, refusePath: "/api/webftp/uploads/t-1/upload/", refusals: 1, mfaFresh: true}
+	ac := stub.client()
+
+	err := UploadLocalFileAs(ac, writeTempFile(t, "a.txt"), "my-server", "/home/alice/a.txt", "", "", "")
+
+	require.NoError(t, err)
+	assert.Equal(t, int32(1), stub.creates.Load(), "the transfer must be created once")
+	assert.Equal(t, int32(2), stub.refusedHits.Load(), "once refused, once resent")
 }

@@ -1945,6 +1945,41 @@ func TestCompleteBulkUpload_RefusesAnUploadIDThatIsNotOneSegment(t *testing.T) {
 	assert.False(t, opened, "the files must not be read for an upload that is refused")
 }
 
+func TestCompleteBulkUpload_BadUploadIDStillNamesTheUsableOnes(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		body string
+	}{
+		{name: "bad id after a usable one", body: `[{"id":"id-1"},{"id":"../x"}]`},
+		{name: "bad id before a usable one", body: `[{"id":"../x"},{"id":"id-1"}]`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ts := testutil.NewNoRequestServer(t)
+			ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+			open := func() ([]io.Reader, []int64, func(), error) {
+				return nil, nil, func() {}, nil
+			}
+
+			err := completeBulkUpload(ac, "server-1", []byte(tt.body), open)
+
+			require.ErrorIs(t, err, api.ErrUnusableID)
+			assert.Equal(t, []utils.CompletedStep{{Step: "upload", ID: "id-1"}}, utils.CompletedSteps(err))
+		})
+	}
+}
+
+func TestDownloadIDs_BadCommandIDStillNamesTheDownload(t *testing.T) {
+	t.Parallel()
+
+	_, _, err := downloadIDs("id-1", "../x")
+
+	require.ErrorIs(t, err, api.ErrUnusableID)
+	assert.Equal(t, []utils.CompletedStep{{Step: "download", ID: "id-1"}}, utils.CompletedSteps(err))
+}
+
 func TestCompleteBulkUpload_TriggersAndPollsTheTrimmedUploadIDs(t *testing.T) {
 	t.Parallel()
 	var triggerReq BulkUploadTriggerRequest

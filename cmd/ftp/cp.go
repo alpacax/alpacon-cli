@@ -315,7 +315,7 @@ func (p copyPlan) validate() error {
 
 // uploadObject returns the destination server name so the caller can report
 // errors against it without parsing dest a second time.
-func uploadObject(client *client.AlpaconClient, src []string, dest, username, groupname string, recursive, allowOverwrite bool, workSessionID string) (string, error) {
+func uploadObject(client *client.AlpaconClient, src []string, dest, username, groupname string, recursive, allowOverwrite bool, workSessionID string) (serverName string, err error) {
 	serverName, remotePath, err := utils.SplitPath(dest)
 	if err != nil {
 		return "", err
@@ -326,11 +326,14 @@ func uploadObject(client *client.AlpaconClient, src []string, dest, username, gr
 	} else {
 		err = ftp.UploadFile(client, src, dest, username, groupname, allowOverwrite, workSessionID)
 	}
+	transferErr := err
+	defer func() { err = keepTransferSteps(err, transferErr) }()
 	if err != nil {
 		if exitErr, ok := errors.AsType[*utils.ExitError](err); ok {
 			return serverName, exitErr // the MFA failure's text is not an upload failure to classify
 		}
-		if utils.HasRefusalOutcome(err) || utils.IsUsageError(err) { // a local refusal names its own fix
+		if utils.HasRefusalOutcome(err) || utils.IsUsageError(err) || // a local refusal names its own fix
+			utils.StructuredErrorCode(err) == utils.AuthMFARequired || carriesRefusalStep(err) {
 			return serverName, err
 		}
 		errStr := err.Error()
@@ -370,7 +373,7 @@ func remoteDirHint(ac *client.AlpaconClient, serverName, remotePath string) stri
 
 // downloadObject returns the source server name so the caller can report errors
 // against it without parsing sources a second time.
-func downloadObject(client *client.AlpaconClient, sources []string, dest, username, groupname string, recursive bool, workSessionID string) (string, error) {
+func downloadObject(client *client.AlpaconClient, sources []string, dest, username, groupname string, recursive bool, workSessionID string) (serverName string, err error) {
 	serverName, remotePath, err := utils.SplitPath(sources[0])
 	if err != nil {
 		return "", err
@@ -378,6 +381,8 @@ func downloadObject(client *client.AlpaconClient, sources []string, dest, userna
 	srcDisplay := strings.Join(sources, ", ")
 
 	err = ftp.DownloadFile(client, sources, dest, username, groupname, recursive, workSessionID)
+	transferErr := err
+	defer func() { err = keepTransferSteps(err, transferErr) }()
 	var rejected *event.CommandRejectedError
 	if errors.As(err, &rejected) {
 		return serverName, err // its reason is server text the checklists below would misread
@@ -386,7 +391,8 @@ func downloadObject(client *client.AlpaconClient, sources []string, dest, userna
 		if exitErr, ok := errors.AsType[*utils.ExitError](err); ok {
 			return serverName, exitErr // the MFA failure's text is not a download failure to classify
 		}
-		if utils.HasRefusalOutcome(err) || utils.IsUsageError(err) { // a local refusal names its own fix
+		if utils.HasRefusalOutcome(err) || utils.IsUsageError(err) || // a local refusal names its own fix
+			utils.StructuredErrorCode(err) == utils.AuthMFARequired || carriesRefusalStep(err) {
 			return serverName, err
 		}
 		errStr := err.Error()
@@ -449,6 +455,25 @@ func transferAccountCheck(username, groupname, entry string) string {
 		return fmt.Sprintf("Your account can read the %s, or name one that can with -u and -g", entry)
 	}
 	return fmt.Sprintf("The account the transfer ran as (%s) exists on the server and can read the %s", strings.Join(account, ", "), entry)
+}
+
+// keepTransferSteps keeps the transfers transferErr names as created on the ExitError that
+// reports it in other words, so the envelope still lists them.
+func keepTransferSteps(failure, transferErr error) error {
+	if exitErr, ok := failure.(*utils.ExitError); ok {
+		return exitErr.KeepCompletedSteps(transferErr)
+	}
+	return failure
+}
+
+// carriesRefusalStep reports whether any failure in err, a bulk transfer's included, carries its own
+// next step, such as an MFA link, which a reworded message would drop.
+func carriesRefusalStep(err error) bool {
+	_, ok := errors.AsType[interface {
+		error
+		ErrorNextAction() utils.NextAction
+	}](err)
+	return ok
 }
 
 // wantsPermissionAdvice reports whether err is a permission error the run-as-root advice fits:

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -551,6 +552,42 @@ func TestDetectedAgentGetsMFARecoveryInTheEnvelope(t *testing.T) {
 			assert.Contains(t, stderr, tt.wantNext)
 			assert.Equal(t, 1, strings.Count(stderr, "\n"))
 			assert.Equal(t, tt.wantPosts, server.Hits("POST /api/events/commands/"))
+		})
+	}
+}
+
+func TestDetectedAgentRefusedForMFAAfterTheUploadNamesTheUpload(t *testing.T) {
+	const uploadID = "3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47"
+	tests := []struct {
+		name    string
+		refusal string
+	}{
+		{name: "plain refusal", refusal: `{"code":"auth_mfa_required","source":"webftp"}`},
+		// cp must not take an MFA refusal whose detail mentions permission for a filesystem error.
+		{name: "refusal detail mentions permission", refusal: `{"code":"auth_mfa_required","detail":"permission denied until MFA"}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := cmdtest.Server(t, map[string]cmdtest.Reply{
+				"GET /api/servers/servers/":                        {Status: http.StatusOK, Body: `{"results":[{"id":"550e8400-e29b-41d4-a716-446655440000","name":"my-server"}]}`},
+				"POST /api/webftp/uploads/":                        {Status: http.StatusCreated, Body: `{"id":"` + uploadID + `"}`},
+				"GET /api/webftp/uploads/" + uploadID + "/upload/": {Status: http.StatusForbidden, Body: tt.refusal},
+				"GET /api/auth0/mfa/":                              {Status: http.StatusOK, Body: `{"mfa_url":"https://auth.example.com/mfa?ticket=t1"}`},
+			})
+			source := filepath.Join(t.TempDir(), "a.txt")
+			require.NoError(t, os.WriteFile(source, []byte("hello"), 0o600))
+
+			stdout, stderr, code := runHelperProcess(t, "TestOutputDefaultFixtureProcess", "output-fixture",
+				[]string{"cp", source, "my-server:/home/alice/a.txt"}, "AI_AGENT=codex",
+				"ALPACON_OUTPUT_FIXTURE="+server.URL, homeEnvVar()+"="+t.TempDir(), "ALPACON_WORK_SESSION=")
+
+			assert.Equal(t, 1, code)
+			assert.Empty(t, stdout)
+			assert.Contains(t, stderr, `"error_code":"auth_mfa_required"`)
+			assert.Contains(t, stderr, `"completed":[{"step":"upload","id":"`+uploadID+`"}]`)
+			assert.Contains(t, stderr, `{"url":"https://auth.example.com/mfa?ticket=t1","description":"Ask a person to complete MFA at this link"}`)
+			assert.NotContains(t, stderr, "Upload as root")
+			assert.Equal(t, 1, server.Hits("POST /api/webftp/uploads/"))
 		})
 	}
 }

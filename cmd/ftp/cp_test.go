@@ -477,6 +477,54 @@ func TestWantsPermissionAdvice(t *testing.T) {
 	}
 }
 
+type stepCarrier struct{}
+
+func (stepCarrier) Error() string { return "MFA required" }
+func (stepCarrier) ErrorNextAction() utils.NextAction {
+	return utils.NextAction{URL: "https://auth.example.com/mfa", Description: utils.MFALinkDescription}
+}
+
+// A bulk transfer joins its files' failures: one file's MFA link must not be reworded away by
+// the advice another file's failure fits.
+func TestCarriesRefusalStep(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "a step beside a missing file", err: errors.Join(errors.New("a.txt: no such file or directory"), stepCarrier{}), want: true},
+		{name: "a step beside a permission error", err: errors.Join(errors.New("a.txt: permission denied"), fmt.Errorf("b.txt: %w", stepCarrier{})), want: true},
+		{name: "no step", err: errors.Join(errors.New("a.txt: no such file or directory"), errors.New("b.txt: permission denied"))},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, carriesRefusalStep(tt.err))
+		})
+	}
+}
+
+func TestDownloadObject_RewordedFailureStillNamesTheDownload(t *testing.T) {
+	t.Parallel()
+	ac, _ := downloadClientAnswering(t, "/api/webftp/downloads/t-1/status/", http.StatusForbidden, `{"detail": "permission denied"}`)
+	dest := t.TempDir()
+
+	var err error
+	synctest.Test(t, func(t *testing.T) {
+		_, err = downloadObject(ac, []string{"my-server:/tmp/a.txt"}, dest, "", "", false, "")
+	})
+
+	var exitErr *utils.ExitError
+	require.ErrorAs(t, err, &exitErr)
+	ios, _, _ := utils.TestIOStreams()
+	require.NoError(t, ios.SetOutputFormat(utils.OutputFormatJSON))
+	var output bytes.Buffer
+	ios.FprintExitError(&output, exitErr)
+	assert.Contains(t, output.String(), "Permission denied downloading '/tmp/a.txt' from server 'my-server'")
+	assert.Contains(t, output.String(), `"completed":[{"step":"download","id":"t-1"}]`)
+}
+
 // downloadClient serves a single-file download from my-server whose command
 // detail is detail and whose final fetch is answered with blobStatus and blobBody.
 func downloadClient(detail string, blobStatus int, blobBody string) *client.AlpaconClient {
@@ -691,6 +739,9 @@ func TestDownloadObject_FetchNotFoundKeepsItsStatusInTheJSONEnvelope(t *testing.
 	assert.Equal(t, "http_404", envelope["error_code"])
 	assert.InDelta(t, http.StatusNotFound, envelope["http_status"], 0)
 	assert.Contains(t, envelope["message"], "'/tmp/no-such-file.txt' was not found on server 'my-server'")
+	context, ok := envelope["context"].(map[string]any)
+	require.True(t, ok, "output: %s", output.String())
+	assert.Equal(t, []any{map[string]any{"step": "download", "id": "t-1"}}, context["completed"], "the reworded failure still names the download the server made")
 }
 
 func TestDownloadObject_NotFoundFromAnotherRequestIsNotReportedAsAMissingFile(t *testing.T) {
