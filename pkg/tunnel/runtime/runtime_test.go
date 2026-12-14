@@ -150,6 +150,60 @@ func TestShutdownRunsOnce(t *testing.T) {
 	}
 }
 
+func startAgainstFakeProxy(t *testing.T) (*Runtime, <-chan struct{}) {
+	t.Helper()
+	const serverID = "a1b2c3d4-1234-5678-abcd-000000000000"
+	var wsURL string
+	upgrader := websocket.Upgrader{}
+	proxyClosed := make(chan struct{})
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/servers/servers/":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"count": 1, "results": [{"id": "` + serverID + `", "name": "my-db"}]}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/websh/tunnels/":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id": "tun-1", "websocket_url": "` + wsURL + `"}`))
+		case r.URL.Path == "/ws/tunnel/channel-token/":
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer close(proxyClosed)
+			defer func() { _ = conn.Close() }()
+			for {
+				if _, _, err := conn.NextReader(); err != nil {
+					return
+				}
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(ts.Close)
+	wsURL = "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws/tunnel/channel-token/"
+	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+	rt, err := Start(StartOptions{Client: ac, ServerName: "my-db", RemotePort: "5432", Verbose: true})
+	require.NoError(t, err)
+	t.Cleanup(func() { rt.Close(nil) })
+	return rt, proxyClosed
+}
+
+func TestVerboseCloseOfAnOpenTunnelClosesTheWebSocketWithoutWarning(t *testing.T) {
+	rt, proxyClosed := startAgainstFakeProxy(t)
+
+	_, stderr := testutil.CaptureOutput(t, func() {
+		rt.Close(nil)
+	})
+
+	assert.Empty(t, stderr)
+	select {
+	case <-proxyClosed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the proxy never saw the WebSocket close")
+	}
+}
+
 func TestAcceptConnectionsRetriesOnTemporaryError(t *testing.T) {
 	t.Parallel()
 	var attempts atomic.Int32
