@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"regexp"
 	"strings"
 )
@@ -132,6 +133,28 @@ func HasRefusalOutcome(err error) bool {
 
 // HasExecutableRefusalStep reports whether the refusal supplies a supported, complete action.
 func HasExecutableRefusalStep(err error) bool { return refusalOutcome(err).executable() }
+
+// HeldStep is what a held answer names: its decision and reason, and the command to wait for.
+type HeldStep struct {
+	Decision    string
+	ReasonClass string
+	CommandID   string
+}
+
+// HeldStepWait returns the step a 409 refusal names when it carries a validated wait_for_command
+// step: the held answer to a command sent while the previous step of its execution plan had not
+// finished. It reports false for any other error, a wait step on another status included, which
+// keeps its own handling.
+func HeldStepWait(err error) (HeldStep, bool) {
+	if HTTPStatusCode(err) != http.StatusConflict {
+		return HeldStep{}, false
+	}
+	outcome := refusalOutcome(err)
+	if !outcome.executable() {
+		return HeldStep{}, false
+	}
+	return HeldStep{Decision: outcome.decision, ReasonClass: outcome.reasonClass, CommandID: outcome.commandID}, true
+}
 
 func (s *IOStreams) refusalOutcomeLines(w io.Writer, outcome RefusalOutcome, newline string) {
 	if outcome.reasonClass != "" {

@@ -204,6 +204,16 @@ it is for. Nobody has been notified and no approval request exists: answer with
 front and skip the demand. --wait does not apply—the answer is yours to give,
 not somebody else's to grant. --output json emits {"status":"purpose_required",
 ...} on stdout, carrying the command id and what makes a purpose useful.
+Exit code 10 indicates the server held the command, unsubmitted, because it is
+a step of the work session's execution plan and the previous step's command has
+not finished. exec reads that command for up to 60 seconds and reports its
+state, then exits 10 whether it finished (its status and exit code are shown)
+or is still running when the 60 seconds end. The held command is never sent
+again: send it once more when it is still the next step. With --output json,
+{"status":"plan_step_waiting", ...} on stdout carries that command's state under
+previous_command (id, status, finished, success, exit_code). If the command
+cannot be read, the hold is reported as an error with exit code 1 and the
+'alpacon exec logs' command that reads it.
 The server rejects a command whose command line carries a credential—a
 -p/--password flag, a KEY=VALUE secret such as PGPASSWORD=..., or a
 user:pass@host connection string—before it runs, with exit code 1. Pass the
@@ -365,6 +375,9 @@ func RemoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 			if exitErr, ok := errors.AsType[*utils.ExitError](err); ok {
 				return exitErr
 			}
+			if failure := heldPlanStepFailure(ios, alpaconClient, stdout, stderr, err); failure != nil {
+				return failure
+			}
 			signalArgs := parsed
 			signalArgs.WorkSessionID = selection.ID()
 			err = utils.WithSignalFields(err, commandSignalFields(err, signalArgs), alpaconClient)
@@ -413,6 +426,10 @@ func RemoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 	}
 	if exitErr, ok := errors.AsType[*utils.ExitError](err); ok {
 		return exitErr
+	}
+	// Nothing ran, so under --output json the report takes stdout in place of the empty buffer.
+	if failure := heldPlanStepFailure(ios, alpaconClient, stdout, stderr, err); failure != nil {
+		return failure
 	}
 	if file == nil && isLineTooLong(err) {
 		return lineTooLongFailure(ios, stderr, err, parsed)
