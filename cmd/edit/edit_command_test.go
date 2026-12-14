@@ -132,19 +132,27 @@ func TestEditFailsForAServerThatIsNotRegistered(t *testing.T) {
 	assert.Zero(t, transfers.Load())
 }
 
-func windowsEditServer(t *testing.T, download, upload *map[string]any, lookupRefusals *atomic.Int32) *httptest.Server {
+type editServerCounts struct {
+	lookupRefusals atomic.Int32
+	mfaLinks       atomic.Int32
+	downloads      atomic.Int32
+}
+
+func windowsEditServer(t *testing.T, download, upload *map[string]any, counts *editServerCounts) *httptest.Server {
 	t.Helper()
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch route := r.Method + " " + r.URL.Path; {
-		case route == "GET /api/servers/servers/" && lookupRefusals.Add(-1) >= 0:
+		case route == "GET /api/servers/servers/" && counts.lookupRefusals.Add(-1) >= 0:
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = w.Write([]byte(`{"code":"auth_mfa_required","source":"servers"}`))
 		case route == "GET /api/auth0/mfa/":
+			counts.mfaLinks.Add(1)
 			_, _ = w.Write([]byte(`{"mfa_url":"https://example.com/mfa"}`))
 		case route == "GET /api/servers/servers/":
 			_, _ = w.Write([]byte(`{"count": 1, "results": [{"id": "` + commandID + `", "name": "win-server", "platform": "windows"}]}`))
 		case route == "POST /api/webftp/downloads/":
+			counts.downloads.Add(1)
 			_ = json.NewDecoder(r.Body).Decode(download)
 			if p, _ := (*download)["path"].(string); strings.Contains(p, `\`) || !strings.HasPrefix(p, "/") {
 				w.WriteHeader(http.StatusBadRequest)
@@ -189,7 +197,7 @@ func TestEditWritesAWindowsBackslashPathBackToTheSameFile(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("ALPACON_WORK_SESSION", "")
 	var download, upload map[string]any
-	ts := windowsEditServer(t, &download, &upload, new(atomic.Int32))
+	ts := windowsEditServer(t, &download, &upload, new(editServerCounts))
 	var editedName string
 	originalEditor := localEditorRunner
 	localEditorRunner = func(_, filePath string) error {
@@ -216,9 +224,9 @@ func TestEditLooksTheServerUpAgainAfterMFA(t *testing.T) {
 	t.Setenv("ALPACON_WORK_SESSION", "")
 	t.Setenv("ALPACON_NO_BROWSER", "1")
 	var download, upload map[string]any
-	var refusals atomic.Int32
-	refusals.Store(1)
-	ts := windowsEditServer(t, &download, &upload, &refusals)
+	var counts editServerCounts
+	counts.lookupRefusals.Store(1)
+	ts := windowsEditServer(t, &download, &upload, &counts)
 	newClient := func() (*client.AlpaconClient, error) {
 		return &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL, UserAgent: "alpacon-test", WorkspaceName: "my-workspace"}, nil
 	}
@@ -228,6 +236,8 @@ func TestEditLooksTheServerUpAgainAfterMFA(t *testing.T) {
 	}, `alice@win-server:C:\Users\alice\report.txt`, "--editor", "true")
 
 	require.Equal(t, 0, code, stderr)
+	assert.Equal(t, int32(1), counts.mfaLinks.Load())
+	assert.Equal(t, int32(1), counts.downloads.Load())
 	assert.Equal(t, "/C:/Users/alice/report.txt", download["path"])
 }
 
@@ -237,7 +247,7 @@ func TestEditRefusesAWindowsPathThatDoesNotStartAtADrivesRoot(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("ALPACON_WORK_SESSION", "")
 	var download, upload map[string]any
-	ts := windowsEditServer(t, &download, &upload, new(atomic.Int32))
+	ts := windowsEditServer(t, &download, &upload, new(editServerCounts))
 
 	_, stderr, code := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command {
 		return NewEditCmd(cmdtest.ClientFactory(ts), ios)
