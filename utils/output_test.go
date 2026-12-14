@@ -447,6 +447,11 @@ func TestNextActionPlainTextSanitizesTerminalText(t *testing.T) {
 			want:   "after approval",
 		},
 		{
+			name:   "url takes the place of a missing command",
+			action: NextAction{URL: "https://auth.example.com/mfa\x1b[2K", Description: description},
+			want:   "https://auth.example.com/mfa  # after approval",
+		},
+		{
 			name:   "command sanitizes to empty leaves no dangling separator",
 			action: NextAction{Command: "\x1b[2K\u202e", Description: description},
 			want:   "after approval",

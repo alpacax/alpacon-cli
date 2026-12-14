@@ -56,7 +56,8 @@ type workSessionErrorCtx struct {
 	CurrentWorksession *string  `json:"current_worksession"`
 	// TargetClusters is set only for kube, whose target is a cluster; kube
 	// keeps TargetServers an empty array so the field's type stays stable.
-	TargetClusters []string `json:"target_clusters,omitempty"`
+	TargetClusters []string        `json:"target_clusters,omitempty"`
+	Completed      []CompletedStep `json:"completed,omitempty"` // what the refused operation already created
 }
 
 var workSessionReasonMap = map[string]string{
@@ -145,6 +146,7 @@ func workSessionExitError(err error, operation, target, authMethod, activeWS str
 			if s.IsJSON() {
 				envelope := buildWorkSessionErrorEnvelope(code, operation, target, authMethod, activeWS, hint, read)
 				envelope.NextActions = guidance(code, hint)
+				envelope.Context.Completed = CompletedSteps(err)
 				if HasRefusalOutcome(err) {
 					envelope.Server = serverErrorFields(err)
 					envelope.HTTPStatus = HTTPStatusCode(err)

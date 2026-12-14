@@ -327,6 +327,93 @@ func TestHandleCommonErrors_AgentMFAKeepsOrSuppliesGuidance(t *testing.T) {
 	}
 }
 
+func TestHandleCommonErrors_AgentMFAHandsOnTheLink(t *testing.T) {
+	original := Stdio
+	t.Cleanup(func() { Stdio = original })
+	Stdio, _, _ = TestIOStreams()
+	Stdio.SetOutputDefaults("", true)
+
+	const link = "https://auth.example.com/mfa?ticket=t1"
+	localHint := []NextAction{{Description: "Ask a person to run the command with --output table and complete MFA in a browser."}}
+	tests := []struct {
+		name        string
+		link        string
+		fetchErr    error
+		retry       func() error
+		wantNext    []NextAction
+		wantNil     bool
+		wantRetries int
+	}{
+		{name: "returned link", link: link, retry: func() error { return nil }, wantNext: []NextAction{{URL: link, Description: MFALinkDescription}}},
+		{name: "failed link fetch", fetchErr: errors.New("link unavailable"), retry: func() error { return nil }, wantNext: localHint},
+		{name: "fresh MFA resends the request once", retry: func() error { return nil }, wantNil: true, wantRetries: 1},
+		{name: "fresh MFA refused again keeps the local hint", retry: func() error { return MarkSubmission(typedMFARefusal()) }, wantNext: localHint, wantRetries: 1},
+		{name: "fresh MFA with nothing to resend keeps the local hint", wantNext: localHint},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var fetchedFor []string
+			retries := 0
+			callbacks := ErrorHandlerCallbacks{
+				OnMFARequired: func(string) error { t.Error("agent unexpectedly prompted for MFA"); return nil },
+				MFALink: func(serverName string) (string, error) {
+					fetchedFor = append(fetchedFor, serverName)
+					return tt.link, tt.fetchErr
+				},
+			}
+			if tt.retry != nil {
+				callbacks.RetryOperation = func() error { retries++; return tt.retry() }
+			}
+
+			result := HandleCommonErrors(MarkSubmission(typedMFARefusal()), "server1", callbacks)
+
+			if tt.wantNil {
+				require.NoError(t, result)
+			} else {
+				assert.Equal(t, AuthMFARequired, StructuredErrorCode(result))
+				assert.False(t, IsSubmissionError(result), "the handler returned a submission tag")
+			}
+			assert.Equal(t, tt.wantNext, RefusalNextActions(result))
+			assert.Equal(t, []string{"server1"}, fetchedFor)
+			assert.Equal(t, tt.wantRetries, retries)
+		})
+	}
+}
+
+func TestHandleCommonErrors_AgentMFAResendSettlesAUsernameRefusal(t *testing.T) {
+	original := Stdio
+	t.Cleanup(func() { Stdio = original })
+	Stdio, _, _ = TestIOStreams()
+	Stdio.SetOutputDefaults("", true)
+	answers := []error{MarkSubmission(codedTestError{code: UsernameRequired}), nil}
+	sent, prompts := 0, 0
+	callbacks := ErrorHandlerCallbacks{
+		MFALink:            func(string) (string, error) { return "", nil },
+		OnUsernameRequired: func() error { prompts++; return nil },
+		RetryOperation:     func() error { sent++; return answers[sent-1] },
+	}
+
+	result := HandleCommonErrors(MarkSubmission(typedMFARefusal()), "server1", callbacks)
+
+	require.NoError(t, result)
+	assert.Equal(t, 1, prompts, "the resend's username refusal goes through the username callback")
+	assert.Equal(t, 2, sent)
+}
+
+func TestHandleCommonErrors_AgentMFAWithAServerHintFetchesNoLink(t *testing.T) {
+	original := Stdio
+	t.Cleanup(func() { Stdio = original })
+	Stdio, _, _ = TestIOStreams()
+	Stdio.SetOutputDefaults("", true)
+	const serverHint = "Complete MFA on the workspace."
+
+	result := HandleCommonErrors(MarkSubmission(&hintedError{code: AuthMFARequired, hint: serverHint}), "server1", ErrorHandlerCallbacks{
+		MFALink: func(string) (string, error) { t.Error("a server hint needs no link"); return "", nil },
+	})
+
+	assert.Equal(t, []NextAction{{Description: serverHint}}, RefusalNextActions(result))
+}
+
 // The error HandleCommonErrors returns carries no tag, so an enclosing retry
 // loop cannot take it for a refused request.
 func TestHandleCommonErrors_ReturnsNoTag(t *testing.T) {

@@ -105,26 +105,26 @@ type JSONErrorEnvelope[T any] struct {
 	NextActions    []NextAction   `json:"next_actions,omitempty"`
 }
 
-// NextAction is one actionable follow-up: Command is a runnable command with no inline comment,
-// for machine consumers, and Description the human hint. Either may be empty, as a guidance-only
-// pointer carries no command.
+// NextAction is one follow-up: Command a runnable command with no inline comment, URL a page a
+// person opens, Description the human hint; any may be empty.
 type NextAction struct {
 	Command     string   `json:"command,omitempty"`
+	URL         string   `json:"url,omitempty"`
 	Description string   `json:"description,omitempty"`
 	Argv        []string `json:"argv,omitempty"`
 }
 
 func (a NextAction) equal(b NextAction) bool {
-	return a.Command == b.Command && a.Description == b.Description && slices.Equal(a.Argv, b.Argv)
+	return a.Command == b.Command && a.URL == b.URL && a.Description == b.Description && slices.Equal(a.Argv, b.Argv)
 }
 
-// PlainText renders the action as a human-facing line: "command  # description",
-// or just the command or description when the other is empty. Sanitized here
-// because its callers write to the terminal outside the Cli* helpers and call
-// sites interpolate server-returned ids into Command; the JSON envelope marshals
-// the fields themselves and escapes via escapeJSONControls instead.
+// PlainText renders "command  # description", a URL standing in for a missing command, sanitized
+// since server-returned ids and links reach the terminal outside the Cli* helpers.
 func (a NextAction) PlainText() string {
 	command := SanitizeTerminalText(a.Command)
+	if command == "" {
+		command = SanitizeTerminalText(a.URL)
+	}
 	description := SanitizeTerminalText(a.Description)
 	switch {
 	case command != "" && description != "":

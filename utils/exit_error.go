@@ -20,6 +20,7 @@ type ExitError struct {
 	errorCode string       // the json error_code when the failure names one instead of classifying it
 	sessionID string       // a work session the failure left behind, named in the json context
 	next      []NextAction // follow-ups printed after the refusal's own next actions
+	completed []CompletedStep
 	cause     error
 	msg       string
 	args      []any
@@ -45,6 +46,18 @@ func (e *ExitError) Unwrap() []error {
 		}
 	}
 	return causes
+}
+
+// KeepCompletedSteps returns e naming the steps err records as taken effect, for a caller that
+// returns the ExitError it found inside err rather than err itself.
+func (e *ExitError) KeepCompletedSteps(err error) *ExitError {
+	steps := CompletedSteps(err)
+	if len(steps) == 0 {
+		return e
+	}
+	kept := *e
+	kept.completed = steps
+	return &kept
 }
 
 // NewExitError is the failure CliErrorWithExit reports: exit 1 with the issue footer, or 2 when an
@@ -183,6 +196,7 @@ func (s *IOStreams) FprintExitError(w io.Writer, e *ExitError) {
 		case e.envelope:
 			failure = Failure{ExitCode: e.Code, Operation: e.operation, WorkSessionID: e.sessionID, Err: e.cause, Message: failure.Message, NextActions: RefusalNextActions(refusalGuidance(e.cause, e.args)), FollowUps: e.next}
 		}
+		failure.Completed = e.completed
 		s.FprintFailureJSON(w, failure)
 		return
 	}
