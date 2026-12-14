@@ -447,7 +447,6 @@ func TestEditTempPathRejectsInvalidRemoteBasename(t *testing.T) {
 		{name: "windows trailing backslash", target: editTarget{Server: "win-server", RemotePath: `C:\Users\alice\`, Windows: true}, wantErr: "file name"},
 		{name: "windows rooted path without a drive", target: editTarget{Server: "win-server", RemotePath: `\report.txt`, Windows: true}, wantErr: "drive's root"},
 		{name: "windows relative path", target: editTarget{Server: "win-server", RemotePath: `Documents\report.txt`, Windows: true}, wantErr: "drive's root"},
-		{name: "windows home path", target: editTarget{Server: "win-server", RemotePath: `~\Documents\report.txt`, Windows: true}, wantErr: "drive's root"},
 		{name: "windows unc path", target: editTarget{Server: "win-server", RemotePath: `\\fileserver\share\docs\report.txt`, Windows: true}, wantErr: "drive's root"},
 	}
 	for _, tt := range tests {
@@ -470,6 +469,8 @@ func TestEditTempPathNamesTheFileAfterTheWindowsPathsLastElement(t *testing.T) {
 		{name: "drive backslash path", remotePath: `C:\Users\alice\report.txt`},
 		{name: "drive forward slash path", remotePath: "C:/Users/alice/report.txt"},
 		{name: "wire form drive path", remotePath: "/C:/Users/alice/report.txt"},
+		{name: "home backslash path", remotePath: `~\Documents\report.txt`},
+		{name: "home forward slash path", remotePath: "~/Documents/report.txt"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

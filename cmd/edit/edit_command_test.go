@@ -82,7 +82,7 @@ func TestEditFails(t *testing.T) {
 		want     string
 	}{
 		{name: "target without a path", target: "my-server", noLogin: true, wantCode: utils.ExitCodeUsageError, want: "SERVER:PATH"},
-		{name: "path naming no file", target: "my-server:/tmp/", wantCode: utils.ExitCodeUsageError, want: "file name"},
+		{name: "path naming no file", target: "my-server:/tmp/", wantCode: utils.ExitCodeGeneralError, want: "file name"},
 		{name: "no login", target: "my-server:/etc/app.conf", noLogin: true, wantCode: utils.ExitCodeGeneralError, want: "Connection to Alpacon API failed: not logged in"},
 		{name: "server refuses the download", target: "my-server:/etc/app.conf", wantCode: utils.ExitCodeGeneralError, want: "Failed to edit 'my-server:/etc/app.conf'"},
 	}
@@ -155,7 +155,7 @@ func windowsEditServer(t *testing.T, download, upload *map[string]any, counts *e
 		case route == "POST /api/webftp/downloads/":
 			counts.downloads.Add(1)
 			_ = json.NewDecoder(r.Body).Decode(download)
-			if p, _ := (*download)["path"].(string); strings.Contains(p, `\`) || !strings.HasPrefix(p, "/") {
+			if p, _ := (*download)["path"].(string); strings.Contains(p, `\`) || !strings.HasPrefix(p, "/") && !strings.HasPrefix(p, "~/") {
 				w.WriteHeader(http.StatusBadRequest)
 				_, _ = w.Write([]byte(`{"code":"webftp_invalid_path"}`))
 				return
@@ -169,7 +169,7 @@ func windowsEditServer(t *testing.T, download, upload *map[string]any, counts *e
 			_, _ = w.Write([]byte("original\n"))
 		case route == "POST /api/webftp/uploads/":
 			_ = json.NewDecoder(r.Body).Decode(upload)
-			if p, _ := (*upload)["path"].(string); strings.Contains(p, `\`) || !strings.HasPrefix(p, "/") {
+			if p, _ := (*upload)["path"].(string); strings.Contains(p, `\`) || !strings.HasPrefix(p, "/") && !strings.HasPrefix(p, "~/") {
 				w.WriteHeader(http.StatusBadRequest)
 				_, _ = w.Write([]byte(`{"code":"webftp_invalid_path"}`))
 				return
@@ -193,29 +193,42 @@ func windowsEditServer(t *testing.T, download, upload *map[string]any, counts *e
 
 // Serial: it sets HOME and replaces the editor runner, a package-level seam.
 func TestEditWritesAWindowsBackslashPathBackToTheSameFile(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-	t.Setenv("ALPACON_WORK_SESSION", "")
-	var download, upload map[string]any
-	ts := windowsEditServer(t, &download, &upload, new(editServerCounts))
-	var editedName string
-	originalEditor := localEditorRunner
-	localEditorRunner = func(_, filePath string) error {
-		editedName = filePath
-		return os.WriteFile(filePath, []byte("edited\n"), 0600)
+	tests := []struct {
+		name         string
+		target       string
+		wantDownload string
+		wantUpload   string
+	}{
+		{name: "drive path", target: `alice@win-server:C:\Users\alice\report.txt`, wantDownload: "/C:/Users/alice/report.txt", wantUpload: "/C:/Users/alice/"},
+		{name: "home path", target: `alice@win-server:~\Documents\report.txt`, wantDownload: "~/Documents/report.txt", wantUpload: "~/Documents/"},
 	}
-	t.Cleanup(func() { localEditorRunner = originalEditor })
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("USERPROFILE", home)
+			t.Setenv("ALPACON_WORK_SESSION", "")
+			var download, upload map[string]any
+			ts := windowsEditServer(t, &download, &upload, new(editServerCounts))
+			var editedName string
+			originalEditor := localEditorRunner
+			localEditorRunner = func(_, filePath string) error {
+				editedName = filePath
+				return os.WriteFile(filePath, []byte("edited\n"), 0600)
+			}
+			t.Cleanup(func() { localEditorRunner = originalEditor })
 
-	_, stderr, code := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command {
-		return NewEditCmd(cmdtest.ClientFactory(ts), ios)
-	}, `alice@win-server:C:\Users\alice\report.txt`, "--editor", "true")
+			_, stderr, code := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command {
+				return NewEditCmd(cmdtest.ClientFactory(ts), ios)
+			}, tt.target, "--editor", "true")
 
-	require.Equal(t, 0, code, stderr)
-	assert.Equal(t, "report.txt", filepath.Base(editedName))
-	assert.Equal(t, "/C:/Users/alice/report.txt", download["path"])
-	assert.Equal(t, "report.txt", upload["name"])
-	assert.Equal(t, "/C:/Users/alice/", upload["path"])
+			require.Equal(t, 0, code, stderr)
+			assert.Equal(t, "report.txt", filepath.Base(editedName))
+			assert.Equal(t, tt.wantDownload, download["path"])
+			assert.Equal(t, "report.txt", upload["name"])
+			assert.Equal(t, tt.wantUpload, upload["path"])
+		})
+	}
 }
 
 func TestEditLooksTheServerUpAgainAfterMFA(t *testing.T) {

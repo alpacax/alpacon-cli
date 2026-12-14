@@ -430,13 +430,17 @@ func normalizeEditDeps(deps editDeps) editDeps {
 	return deps
 }
 
+func windowsHomePath(remotePath string) bool { // the server expands a leading ~ to the account's home before Alpamon sees it
+	return strings.HasPrefix(remotePath, `~\`) || strings.HasPrefix(remotePath, "~/")
+}
+
 func editTempPath(root string, target editTarget) (string, error) {
 	base, err := utils.RemoteFileName(target.RemotePath, target.Windows)
 	if err != nil {
 		return "", err
 	}
-	if target.Windows && !utils.WindowsPathFromRoot(target.RemotePath) {
-		return "", utils.MarkUsageError(fmt.Errorf("remote path on a Windows server must start at a drive's root, such as C:\\: %s", target.RemotePath))
+	if target.Windows && !utils.WindowsPathFromRoot(target.RemotePath) && !windowsHomePath(target.RemotePath) {
+		return "", utils.MarkUsageError(fmt.Errorf("remote path on a Windows server must start at a drive's root, such as C:\\, or at the home directory (~\\): %s", target.RemotePath))
 	}
 	if root == "" {
 		root = defaultEditRoot()

@@ -24,12 +24,26 @@ func RemoteFileName(remotePath string, windows bool) (string, error) {
 		filepath.IsAbs(name) ||
 		filepath.VolumeName(name) != "" ||
 		filepath.Base(name) != name {
-		return "", MarkUsageError(fmt.Errorf("remote path must include a file name: %s", remotePath))
+		return "", fmt.Errorf("remote path must include a file name: %s", remotePath)
 	}
 	if len(vol) == 2 && !strings.HasPrefix(rest, "/") {
-		return "", MarkUsageError(fmt.Errorf("remote path must start at the drive's root (%s\\): %s", vol, remotePath))
+		return "", driveRelativeError(vol, remotePath)
 	}
 	return name, nil
+}
+
+// RefuseWindowsDriveRelative refuses a Windows remote path that names a drive without its root
+// separator, such as C: or C:docs, as a usage error.
+func RefuseWindowsDriveRelative(remotePath string) error {
+	vol, rest := splitWindowsVolume(trimWireDriveSlash(remotePath))
+	if len(vol) == 2 && !strings.HasPrefix(rest, "/") {
+		return driveRelativeError(vol, remotePath)
+	}
+	return nil
+}
+
+func driveRelativeError(vol, remotePath string) error {
+	return MarkUsageError(fmt.Errorf("remote path must start at the drive's root (%s\\): %s", vol, remotePath))
 }
 
 func WindowsPathFromRoot(remotePath string) bool {

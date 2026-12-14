@@ -14,6 +14,7 @@ import (
 	"github.com/alpacax/alpacon-cli/api"
 	"github.com/alpacax/alpacon-cli/api/server"
 	"github.com/alpacax/alpacon-cli/client"
+	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -215,6 +216,44 @@ func TestUploadFileSendsSeveralFilesIntoADirectoryEndingWithASeparator(t *testin
 
 			require.Error(t, err)
 			assert.Equal(t, tt.wantPath, got.Path)
+		})
+	}
+}
+
+func TestUploadRefusesAWindowsDriveWithoutItsRoot(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		dest   string
+		files  []string
+		folder bool
+	}{
+		{name: "one file into a bare drive", dest: "win-server:C:", files: []string{"report.txt"}},
+		{name: "one file into a drive relative directory", dest: "win-server:C:docs", files: []string{"report.txt"}},
+		{name: "several files into a bare drive in wire form", dest: "win-server:/C:", files: []string{"a.txt", "b.txt"}},
+		{name: "folder into a bare drive", dest: "win-server:D:", folder: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var got UploadRequest
+			var creates atomic.Int32
+			ac := uploadCaptureServer(t, "windows", &got, &creates)
+			var local []string
+			for _, name := range tt.files {
+				local = append(local, writeLocalFile(t, name))
+			}
+
+			var err error
+			if tt.folder {
+				err = UploadFolder(ac, []string{t.TempDir()}, tt.dest, "alice", "", false, "")
+			} else {
+				err = UploadFile(ac, local, tt.dest, "alice", "", false, "")
+			}
+
+			require.ErrorContains(t, err, "drive's root")
+			assert.True(t, utils.IsUsageError(err), "error must exit 2: %v", err)
+			assert.Zero(t, creates.Load())
 		})
 	}
 }

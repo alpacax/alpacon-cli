@@ -394,6 +394,11 @@ func UploadFile(ac *client.AlpaconClient, src []string, dest, username, groupnam
 	if err != nil {
 		return utils.MarkSubmission(err)
 	}
+	if srv.Windows() {
+		if err := utils.RefuseWindowsDriveRelative(remotePath); err != nil {
+			return err
+		}
+	}
 	serverID := srv.ID
 
 	if len(src) == 1 {
@@ -611,6 +616,11 @@ func UploadFolder(ac *client.AlpaconClient, src []string, dest, username, groupn
 	srv, err := server.GetServerByName(ac, serverName)
 	if err != nil {
 		return utils.MarkSubmission(err)
+	}
+	if srv.Windows() {
+		if err := utils.RefuseWindowsDriveRelative(remotePath); err != nil {
+			return err
+		}
 	}
 	serverID := srv.ID
 	remotePath = remoteDirPath(remotePath, srv.Windows())

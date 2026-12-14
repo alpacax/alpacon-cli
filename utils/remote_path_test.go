@@ -53,7 +53,7 @@ func TestRemoteFileName(t *testing.T) {
 
 			if tt.wantErr != "" {
 				require.ErrorContains(t, err, tt.wantErr)
-				assert.True(t, IsUsageError(err), "a refused remote path is a usage error: %v", err)
+				assert.Equal(t, tt.wantErr != "file name", IsUsageError(err), "only a drive-relative refusal is a usage error: %v", err)
 				return
 			}
 			require.NoError(t, err)
