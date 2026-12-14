@@ -381,6 +381,7 @@ func TestFormatDetails_SudoRefusalReason(t *testing.T) {
 		{"kept for a re-run", sudo("authorized", "not_allowed", reason("sudo_session_missing")), "approval: kept for the next run"},
 		{"held before another terminal's close kept the approval", sudo("authorized", "held_for_approval", reason("sudo_session_missing")), "approval: not allowed"},
 		{"held before a check refused the approval", sudo("rejected", "held_for_approval", reason("sudo_target_other_person")), "approval: not allowed"},
+		{"held for the approval it needed", sudo("pending_approval", "held_for_approval", reason("sudo_approval_required")), "approval: not allowed (sudo_approval_required)"},
 		{"ran before the approval was kept", sudo("authorized", "allowed", reason("sudo_session_missing")), "approval: allowed"},
 		{"a terminal gone after the grant settled", sudo("rejected", "not_allowed", reason("sudo_session_missing")), "approval: not allowed (sudo_session_missing)"},
 		{"a code from a later server, cleaned", sudo("rejected", "not_allowed", reason("new\x1b[31mcode")), "approval: not allowed (newcode)"},

@@ -309,8 +309,7 @@ func formatDetails(item *wsapi.TimelineItem) utils.TruncatedText {
 
 	case "sudo_grant":
 		state := sudoEntryState(item)
-		// The code the server gave for the refusal, as a command row names its sudo's.
-		if reason := refusalReason(item); state == "not allowed" && reason != "" && !heldForApproval(item) {
+		if reason := refusalReason(item); state == "not allowed" && reason != "" && grantRefusalIsThisSudos(item) {
 			state += " (" + utils.SanitizeTerminalText(reason) + ")"
 		}
 		detail := fmt.Sprintf("%s: %s", item.GrantType, state)
@@ -369,12 +368,16 @@ func refusalReason(item *wsapi.TimelineItem) string {
 	return *item.RefusalReason
 }
 
-// sudoRequestLink names the request a later sudo rode on; "" for the sudo
-// that filed it and for an older server.
-// heldForApproval says the sudo was refused while its request waited, so the
-// grant's later refusal or kept approval is not its own.
+// heldForApproval says the sudo was refused while its request waited.
 func heldForApproval(item *wsapi.TimelineItem) bool {
 	return item.EntryOutcome == "held_for_approval"
+}
+
+// grantRefusalIsThisSudos says whether the grant's refusal code is why this
+// sudo was refused. A held sudo was refused for needing the approval; what
+// ended the grant later is not its own.
+func grantRefusalIsThisSudos(item *wsapi.TimelineItem) bool {
+	return !heldForApproval(item) || refusalReason(item) == "sudo_approval_required"
 }
 
 // sudoRequestDecision says where the request a held sudo filed stands: the
@@ -390,6 +393,8 @@ func sudoRequestDecision(item *wsapi.TimelineItem) string {
 	return text
 }
 
+// sudoRequestLink names the request a later sudo rode on; "" for the sudo
+// that filed it and for an older server.
 func sudoRequestLink(item *wsapi.TimelineItem) string {
 	if item.RequestEntry == nil || item.EntryKind == nil {
 		return ""
