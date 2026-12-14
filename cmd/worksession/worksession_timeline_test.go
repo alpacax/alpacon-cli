@@ -279,9 +279,29 @@ func TestFormatDetails_SudoRequestLink(t *testing.T) {
 			want: "approval: not allowed",
 		},
 		{
-			name: "a filing that was not held names no request",
-			wire: `{"type":"sudo_grant","grant_type":"approval","status":"used","entry_outcome":"not_allowed","entry_kind":"filed","decision":"approved","decided_at":"` + decidedAt + `","request_entry":null}`,
+			name: "a filing that ran names no request",
+			wire: `{"type":"sudo_grant","grant_type":"approval","status":"used","entry_outcome":"allowed","entry_kind":"filed","decision":"approved","decided_at":"` + decidedAt + `","request_entry":null}`,
+			want: "approval: allowed",
+		},
+		{
+			name: "a filing whose wait ended says the approval was kept",
+			wire: `{"type":"sudo_grant","grant_type":"approval","status":"authorized","entry_outcome":"not_allowed","entry_kind":"filed","decision":"approved","decided_at":"` + decidedAt + `","refusal_reason":"sudo_session_missing","request_entry":null}`,
+			want: "approval: not allowed, request approved at " + formatTimestamp(decidedAt) + ", kept for the next run",
+		},
+		{
+			name: "a filing says a check blocked the approval, its code cleaned",
+			wire: `{"type":"sudo_grant","grant_type":"approval","status":"rejected","entry_outcome":"held_for_approval","entry_kind":"filed","decision":"approved","decided_at":"` + decidedAt + `","refusal_reason":"new\u001b[31mcode","request_entry":null}`,
+			want: "approval: not allowed, request approved at " + formatTimestamp(decidedAt) + ", then blocked (newcode)",
+		},
+		{
+			name: "a session end leaves an undecided request unsaid",
+			wire: `{"type":"sudo_grant","grant_type":"approval","status":"rejected","entry_outcome":"held_for_approval","entry_kind":"filed","decision":"pending","refusal_reason":"work_session_terminated","request_entry":null}`,
 			want: "approval: not allowed",
+		},
+		{
+			name: "a rejected request says so, with its code on the attempt",
+			wire: `{"type":"sudo_grant","grant_type":"approval","status":"rejected","entry_outcome":"not_allowed","entry_kind":"filed","decision":"rejected","decided_at":"` + decidedAt + `","refusal_reason":"sudo_approval_rejected","request_entry":null}`,
+			want: "approval: not allowed (sudo_approval_rejected), request rejected at " + formatTimestamp(decidedAt),
 		},
 		{
 			name: "the sudo that filed the request names none",
@@ -296,6 +316,28 @@ func TestFormatDetails_SudoRequestLink(t *testing.T) {
 			require.NoError(t, json.Unmarshal([]byte(tc.wire), &item))
 			assert.Equal(t, tc.want, formatDetails(&item).String())
 		})
+	}
+}
+
+// Two terminals waited on one grant in turn and both had closed when the
+// approval came: each attempt keeps its own outcome, and the kept approval is
+// told once, as the request's.
+func TestFormatDetails_TwoWaitersOnOneGrant(t *testing.T) {
+	t.Parallel()
+	const filedAt = "2026-12-10T01:05:00Z"
+	const decidedAt = "2026-12-10T01:20:00Z"
+	rows := []string{
+		`{"type":"sudo_grant","grant_type":"approval","sudo_grant_id":"g-1","status":"authorized","entry_outcome":"not_allowed","entry_kind":"filed","decision":"approved","decided_at":"` + decidedAt + `","refusal_reason":"sudo_session_missing","request_entry":null}`,
+		`{"type":"sudo_grant","grant_type":"approval","sudo_grant_id":"g-1","status":"authorized","entry_outcome":"not_allowed","entry_kind":"adopted","decision":null,"refusal_reason":"sudo_session_missing","request_entry":{"entry_id":"e-1","entry_kind":"filed","entered_at":"` + filedAt + `"}}`,
+	}
+	want := []string{
+		"approval: not allowed, request approved at " + formatTimestamp(decidedAt) + ", kept for the next run",
+		"approval: not allowed, took over the request of " + formatTimestamp(filedAt),
+	}
+	for i, wire := range rows {
+		var item wsapi.TimelineItem
+		require.NoError(t, json.Unmarshal([]byte(wire), &item))
+		assert.Equal(t, want[i], formatDetails(&item).String())
 	}
 }
 
@@ -378,13 +420,14 @@ func TestFormatDetails_SudoRefusalReason(t *testing.T) {
 		{"refused with no code", sudo("expired", "not_allowed", reason("")), "approval: not allowed"},
 		{"an older server", sudo("rejected", "not_allowed", nil), "approval: not allowed"},
 		{"allowed rows name no code", sudo("used", "allowed", reason("sudo_approval_rejected")), "approval: allowed"},
-		{"kept for a re-run", sudo("authorized", "not_allowed", reason("sudo_session_missing")), "approval: kept for the next run"},
+		{"a kept approval is not this attempt's outcome", sudo("authorized", "not_allowed", reason("sudo_session_missing")), "approval: not allowed"},
+		{"an older server's row reads the kept approval", sudo("authorized", "", reason("sudo_session_missing")), "approval: kept for the next run"},
 		{"held before another terminal's close kept the approval", sudo("authorized", "held_for_approval", reason("sudo_session_missing")), "approval: not allowed"},
 		{"held before a check refused the approval", sudo("rejected", "held_for_approval", reason("sudo_target_other_person")), "approval: not allowed"},
 		{"held for the approval it needed", sudo("pending_approval", "held_for_approval", reason("sudo_approval_required")), "approval: not allowed (sudo_approval_required)"},
 		{"ran before the approval was kept", sudo("authorized", "allowed", reason("sudo_session_missing")), "approval: allowed"},
-		{"a terminal gone after the grant settled", sudo("rejected", "not_allowed", reason("sudo_session_missing")), "approval: not allowed (sudo_session_missing)"},
-		{"a code from a later server, cleaned", sudo("rejected", "not_allowed", reason("new\x1b[31mcode")), "approval: not allowed (newcode)"},
+		{"a check after the approval is not this attempt's code", sudo("rejected", "not_allowed", reason("sudo_session_missing")), "approval: not allowed"},
+		{"a session end is every waiting attempt's", sudo("rejected", "not_allowed", reason("work_session_terminated")), "approval: not allowed (work_session_terminated)"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
