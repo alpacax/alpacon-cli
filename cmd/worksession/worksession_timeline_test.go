@@ -269,19 +269,29 @@ func TestFormatDetails_SudoRequestLink(t *testing.T) {
 			want: "approval: not allowed, request pending",
 		},
 		{
-			name: "a held filing says when its request was approved",
-			wire: `{"type":"sudo_grant","grant_type":"approval","status":"authorized","entry_outcome":"held_for_approval","entry_kind":"filed","decision":"approved","decided_at":"` + decidedAt + `","request_entry":null}`,
-			want: "approval: not allowed, request approved at " + formatTimestamp(decidedAt),
-		},
-		{
 			name: "a held filing from an older server says only its outcome",
 			wire: `{"type":"sudo_grant","grant_type":"approval","status":"authorized","entry_outcome":"held_for_approval"}`,
 			want: "approval: not allowed",
 		},
 		{
-			name: "a filing that ran names no request",
+			name: "a filing that ran says when it was approved",
 			wire: `{"type":"sudo_grant","grant_type":"approval","status":"used","entry_outcome":"allowed","entry_kind":"filed","decision":"approved","decided_at":"` + decidedAt + `","request_entry":null}`,
-			want: "approval: allowed",
+			want: "approval: allowed, request approved at " + formatTimestamp(decidedAt),
+		},
+		{
+			name: "a filing that ran keeps a later expiry off its row",
+			wire: `{"type":"sudo_grant","grant_type":"approval","status":"expired","entry_outcome":"allowed","entry_kind":"filed","decision":"approved","decided_at":"` + decidedAt + `","refusal_reason":"approval_expired","request_entry":null}`,
+			want: "approval: allowed, request approved at " + formatTimestamp(decidedAt),
+		},
+		{
+			name: "a retry still on its MFA step has not used the approval",
+			wire: `{"type":"sudo_grant","grant_type":"approval","status":"pending_mfa","entry_outcome":"waiting","entry_kind":"redeemed","request_entry":{"entry_id":"e-1","entry_kind":"filed","entered_at":"` + filedAt + `"}}`,
+			want: "approval: pending_mfa, retried with the approval of " + formatTimestamp(filedAt),
+		},
+		{
+			name: "a retry whose MFA timed out has not used the approval",
+			wire: `{"type":"sudo_grant","grant_type":"approval","status":"authorized","entry_outcome":"not_allowed","entry_kind":"redeemed","request_entry":{"entry_id":"e-1","entry_kind":"filed","entered_at":"` + filedAt + `"}}`,
+			want: "approval: not allowed, retried with the approval of " + formatTimestamp(filedAt),
 		},
 		{
 			name: "a filing whose wait ended says the approval was kept",

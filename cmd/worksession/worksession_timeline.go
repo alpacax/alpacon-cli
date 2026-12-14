@@ -320,6 +320,9 @@ func formatDetails(item *wsapi.TimelineItem) utils.TruncatedText {
 			}
 		} else if state == "not allowed" {
 			detail += sudoRequestOutcome(item)
+		} else if decision := requestDecision(item); state == "allowed" && decision != "" {
+			// A filing that ran says when it was decided; what the grant met after is not its own.
+			detail += ", " + decision
 		}
 		if item.Command != nil && *item.Command != "" {
 			return truncatedAfter(detail+" — ", utils.SanitizeTerminalText(*item.Command), 40)
@@ -368,8 +371,8 @@ func refusalReason(item *wsapi.TimelineItem) string {
 	return *item.RefusalReason
 }
 
-// approvedRefusals are the grant refusals that come before or instead of an
-// approval, so every sudo waiting on the grant shares them.
+// approvedRefusals lists codes that do not establish that a check
+// blocked the request after approval.
 var approvedRefusals = map[string]bool{
 	"sudo_approval_required":  true,
 	"sudo_approval_rejected":  true,
@@ -446,7 +449,11 @@ func sudoRequestLink(item *wsapi.TimelineItem) string {
 	case "adopted":
 		verb = "took over the request"
 	case "redeemed":
+		// Only a run spends the approval; a retry still waiting on MFA or refused leaves it usable.
 		verb = "used the approval"
+		if item.EntryOutcome != "allowed" {
+			verb = "retried with the approval"
+		}
 	case "repeated":
 		verb = "repeated the request"
 	default:
