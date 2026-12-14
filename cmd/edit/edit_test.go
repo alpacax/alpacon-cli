@@ -12,6 +12,7 @@ import (
 	"time"
 
 	ftpapi "github.com/alpacax/alpacon-cli/api/ftp"
+	"github.com/alpacax/alpacon-cli/api/server"
 	"github.com/alpacax/alpacon-cli/api/types"
 	wsapi "github.com/alpacax/alpacon-cli/api/worksession"
 	"github.com/alpacax/alpacon-cli/client"
@@ -263,6 +264,7 @@ func setupEditOfferWithStatus(t *testing.T, create *wsapi.WorkSessionCreateReque
 		}),
 	}
 	originalSelect := selectWorkSession
+	originalLookup := lookupEditServer
 	originalDownload := downloadEditFile
 	originalUpload := uploadEditFile
 	originalEditor := localEditorRunner
@@ -271,8 +273,12 @@ func setupEditOfferWithStatus(t *testing.T, create *wsapi.WorkSessionCreateReque
 		assert.Equal(t, "edit", need.Command)
 		return worksession.OfferedForTest(gotIOS, gotAC, "old-session", need), nil
 	}
+	lookupEditServer = func(*client.AlpaconClient, string) (server.ServerRef, error) {
+		return server.ServerRef{ID: "server-1", Platform: "debian"}, nil
+	}
 	t.Cleanup(func() {
 		selectWorkSession = originalSelect
+		lookupEditServer = originalLookup
 		downloadEditFile = originalDownload
 		uploadEditFile = originalUpload
 		localEditorRunner = originalEditor
@@ -429,11 +435,50 @@ func TestEditTempPathUniquePerInvocation(t *testing.T) {
 
 func TestEditTempPathRejectsInvalidRemoteBasename(t *testing.T) {
 	t.Parallel()
-	for _, remotePath := range []string{"/tmp/..", "/tmp/app.conf/", `/tmp/..\saved`} {
-		t.Run(remotePath, func(t *testing.T) {
-			_, err := editTempPath(t.TempDir(), editTarget{Server: "prod", RemotePath: remotePath})
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), "file name")
+	tests := []struct {
+		name    string
+		target  editTarget
+		wantErr string
+	}{
+		{name: "linux parent element", target: editTarget{Server: "prod", RemotePath: "/tmp/.."}, wantErr: "file name"},
+		{name: "linux trailing slash", target: editTarget{Server: "prod", RemotePath: "/tmp/app.conf/"}, wantErr: "file name"},
+		{name: "linux name holding a backslash", target: editTarget{Server: "prod", RemotePath: `/tmp/..\saved`}, wantErr: "file name"},
+		{name: "windows parent element", target: editTarget{Server: "win-server", RemotePath: `C:\Users\..`, Windows: true}, wantErr: "file name"},
+		{name: "windows trailing backslash", target: editTarget{Server: "win-server", RemotePath: `C:\Users\alice\`, Windows: true}, wantErr: "file name"},
+		{name: "windows rooted path without a drive", target: editTarget{Server: "win-server", RemotePath: `\report.txt`, Windows: true}, wantErr: "drive's root"},
+		{name: "windows relative path", target: editTarget{Server: "win-server", RemotePath: `Documents\report.txt`, Windows: true}, wantErr: "drive's root"},
+		{name: "windows home path", target: editTarget{Server: "win-server", RemotePath: `~\Documents\report.txt`, Windows: true}, wantErr: "drive's root"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			_, err := editTempPath(t.TempDir(), tt.target)
+
+			require.ErrorContains(t, err, tt.wantErr)
+		})
+	}
+}
+
+func TestEditTempPathNamesTheFileAfterTheWindowsPathsLastElement(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name       string
+		remotePath string
+	}{
+		{name: "drive backslash path", remotePath: `C:\Users\alice\report.txt`},
+		{name: "drive forward slash path", remotePath: "C:/Users/alice/report.txt"},
+		{name: "unc path", remotePath: `\\fileserver\share\docs\report.txt`},
+		{name: "wire form drive path", remotePath: "/C:/Users/alice/report.txt"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := editTempPath(t.TempDir(), editTarget{Server: "win-server", RemotePath: tt.remotePath, Windows: true})
+
+			require.NoError(t, err)
+			assert.Equal(t, "report.txt", filepath.Base(got))
 		})
 	}
 }

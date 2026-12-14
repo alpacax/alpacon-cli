@@ -7,20 +7,36 @@ import (
 	"strings"
 )
 
-// RemoteFileName returns the final path component for a remote file path.
-func RemoteFileName(remotePath string) (string, error) {
-	name := pathpkg.Base(remotePath)
-	if remotePath == "" ||
-		strings.HasSuffix(remotePath, "/") ||
+// RemoteFileName returns a remote file path's last element by the server's rules, refusing a
+// path that names no single file. A Windows server also splits on a backslash after its volume.
+func RemoteFileName(remotePath string, windows bool) (string, error) {
+	vol, rest := "", remotePath
+	if windows {
+		vol, rest = splitWindowsVolume(remotePath)
+	}
+	name := pathpkg.Base(rest)
+	if rest == "" ||
+		strings.HasSuffix(rest, "/") ||
 		name == "." ||
 		name == ".." ||
 		strings.Contains(name, `\`) ||
 		filepath.IsAbs(name) ||
 		filepath.VolumeName(name) != "" ||
 		filepath.Base(name) != name {
-		return "", fmt.Errorf("remote path must include a file name: %s", remotePath)
+		return "", MarkUsageError(fmt.Errorf("remote path must include a file name: %s", remotePath))
+	}
+	if len(vol) == 2 && !strings.HasPrefix(rest, "/") {
+		return "", MarkUsageError(fmt.Errorf("remote path must start at the drive's root (%s\\): %s", vol, remotePath))
 	}
 	return name, nil
+}
+
+func WindowsPathFromRoot(remotePath string) bool {
+	if len(remotePath) >= 3 && remotePath[0] == '/' && isASCIILetter(remotePath[1]) && remotePath[2] == ':' {
+		remotePath = remotePath[1:]
+	}
+	vol, rest := splitWindowsVolume(remotePath)
+	return len(vol) > 2 || len(vol) == 2 && strings.HasPrefix(rest, "/")
 }
 
 // RemotePathBase returns a remote path's last element by the server's rules: a Windows server

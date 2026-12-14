@@ -13,26 +13,77 @@ func TestRemoteFileName(t *testing.T) {
 	tests := []struct {
 		name       string
 		remotePath string
+		windows    bool
 		want       string
-		wantErr    bool
+		wantErr    string
 	}{
 		{name: "absolute file", remotePath: "/etc/app.conf", want: "app.conf"},
 		{name: "relative file", remotePath: "logs/app.log", want: "app.log"},
-		{name: "empty path", remotePath: "", wantErr: true},
-		{name: "current directory basename", remotePath: "/tmp/.", wantErr: true},
-		{name: "parent directory basename", remotePath: "/tmp/..", wantErr: true},
-		{name: "trailing slash", remotePath: "/tmp/app.conf/", wantErr: true},
-		{name: "backslash basename", remotePath: `/tmp/..\saved`, wantErr: true},
+		{name: "empty path", remotePath: "", wantErr: "file name"},
+		{name: "current directory basename", remotePath: "/tmp/.", wantErr: "file name"},
+		{name: "parent directory basename", remotePath: "/tmp/..", wantErr: "file name"},
+		{name: "trailing slash", remotePath: "/tmp/app.conf/", wantErr: "file name"},
+		{name: "backslash basename", remotePath: `/tmp/..\saved`, wantErr: "file name"},
+		{name: "linux name holding a windows path", remotePath: `C:\Users\alice\report.txt`, wantErr: "file name"},
+		{name: "windows drive backslash path", remotePath: `C:\Users\alice\report.txt`, windows: true, want: "report.txt"},
+		{name: "windows drive forward slash path", remotePath: "C:/Users/alice/report.txt", windows: true, want: "report.txt"},
+		{name: "windows unc path", remotePath: `\\fileserver\share\docs\report.txt`, windows: true, want: "report.txt"},
+		{name: "windows empty path", remotePath: "", windows: true, wantErr: "file name"},
+		{name: "windows current directory basename", remotePath: `C:\Users\.`, windows: true, wantErr: "file name"},
+		{name: "windows parent directory basename", remotePath: `C:\Users\..`, windows: true, wantErr: "file name"},
+		{name: "windows bare parent directory", remotePath: "..", windows: true, wantErr: "file name"},
+		{name: "windows trailing backslash", remotePath: `C:\Users\alice\`, windows: true, wantErr: "file name"},
+		{name: "windows drive root", remotePath: `C:\`, windows: true, wantErr: "file name"},
+		{name: "windows bare drive", remotePath: "C:", windows: true, wantErr: "file name"},
+		{name: "windows unc share root", remotePath: `\\fileserver\share`, windows: true, wantErr: "file name"},
+		{name: "windows drive relative path", remotePath: "C:report.txt", windows: true, wantErr: "drive's root"},
+		{name: "windows relative path", remotePath: `Documents\report.txt`, windows: true, want: "report.txt"},
+		{name: "windows bare name", remotePath: "report.txt", windows: true, want: "report.txt"},
+		{name: "windows rooted path without a drive", remotePath: `\opt\run.sh`, windows: true, want: "run.sh"},
+		{name: "windows home path", remotePath: `~\Documents\report.txt`, windows: true, want: "report.txt"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := RemoteFileName(tt.remotePath)
-			if tt.wantErr {
-				require.ErrorContains(t, err, "file name")
+			t.Parallel()
+
+			got, err := RemoteFileName(tt.remotePath, tt.windows)
+
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				assert.True(t, IsUsageError(err), "a refused remote path is a usage error: %v", err)
 				return
 			}
 			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestWindowsPathFromRoot(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name       string
+		remotePath string
+		want       bool
+	}{
+		{name: "drive backslash root", remotePath: `C:\Users\alice\report.txt`, want: true},
+		{name: "drive forward slash root", remotePath: "C:/Users/alice/report.txt", want: true},
+		{name: "unc share", remotePath: `\\fileserver\share\report.txt`, want: true},
+		{name: "wire form drive", remotePath: "/C:/Users/alice/report.txt", want: true},
+		{name: "wire form drive relative", remotePath: "/C:report.txt"},
+		{name: "drive relative", remotePath: "C:report.txt"},
+		{name: "rooted without a drive", remotePath: `\report.txt`},
+		{name: "relative", remotePath: `Documents\report.txt`},
+		{name: "home", remotePath: `~\report.txt`},
+		{name: "empty", remotePath: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got := WindowsPathFromRoot(tt.remotePath)
+
 			assert.Equal(t, tt.want, got)
 		})
 	}
@@ -58,7 +109,6 @@ func TestRemotePathBase(t *testing.T) {
 		{name: "windows drive relative path", remotePath: "C:report.txt", windows: true, want: "report.txt"},
 		{name: "windows drive root", remotePath: `C:\`, windows: true, want: "/"},
 		{name: "windows rooted path without a drive", remotePath: `\Users\alice\report.txt`, windows: true, want: "report.txt"},
-		{name: "windows relative path", remotePath: `Documents\report.txt`, windows: true, want: "report.txt"},
 		{name: "windows unc path", remotePath: `\\fileserver\share\docs\report.txt`, windows: true, want: "report.txt"},
 		{name: "windows unc share root", remotePath: `\\fileserver\share`, windows: true, want: "."},
 		{name: "windows unc forward slash after share", remotePath: `\\fileserver\share/docs/report.txt`, windows: true, want: "report.txt"},

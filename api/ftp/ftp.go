@@ -486,8 +486,13 @@ func UploadFile(ac *client.AlpaconClient, src []string, dest, username, groupnam
 // UploadLocalFileAs uploads one local file to the exact remote file path, whatever the local
 // file is named.
 func UploadLocalFileAs(ac *client.AlpaconClient, localPath, serverName, remotePath, username, groupname, workSessionID string) error {
+	srv, err := server.GetServerByName(ac, serverName)
+	if err != nil {
+		return utils.MarkSubmission(err)
+	}
 	// A bad remote path is the caller's to fix whatever the local file holds.
-	if _, _, err := splitRemoteFilePath(remotePath); err != nil {
+	remoteName, remoteDir, err := splitRemoteFilePath(remotePath, srv.Windows())
+	if err != nil {
 		return err
 	}
 	f, err := os.Open(localPath)
@@ -500,7 +505,7 @@ func UploadLocalFileAs(ac *client.AlpaconClient, localPath, serverName, remotePa
 	if err != nil {
 		return err
 	}
-	return uploadToExactPath(ac, serverName, remotePath, readOnly{f}, stat.Size(), username, groupname, workSessionID, true)
+	return uploadToExactPath(ac, srv.ID, remoteName, remoteDir, readOnly{f}, stat.Size(), username, groupname, workSessionID, true)
 }
 
 // UploadContentAs writes content to the exact remote file path as username and
@@ -508,24 +513,21 @@ func UploadLocalFileAs(ac *client.AlpaconClient, localPath, serverName, remotePa
 // so a caller that hashes or submits the same bytes knows they are what landed
 // on the server. Without allowOverwrite the agent refuses an existing file.
 func UploadContentAs(ac *client.AlpaconClient, serverName, remotePath string, content []byte, username, groupname, workSessionID string, allowOverwrite bool) error {
-	// A bytes.Reader lets net/http replay the body on a redirect.
-	return uploadToExactPath(ac, serverName, remotePath, bytes.NewReader(content), int64(len(content)), username, groupname, workSessionID, allowOverwrite)
-}
-
-// uploadToExactPath uploads body to the exact remote file path. The server
-// lookup and the upload create are tagged as the submission, so an MFA retry
-// resends them and nothing after the create.
-func uploadToExactPath(ac *client.AlpaconClient, serverName, remotePath string, body io.Reader, size int64, username, groupname, workSessionID string, allowOverwrite bool) error {
-	remoteName, remoteDir, err := splitRemoteFilePath(remotePath)
-	if err != nil {
-		return err
-	}
-
-	serverID, err := server.GetServerIDByName(ac, serverName)
+	srv, err := server.GetServerByName(ac, serverName)
 	if err != nil {
 		return utils.MarkSubmission(err)
 	}
+	remoteName, remoteDir, err := splitRemoteFilePath(remotePath, srv.Windows())
+	if err != nil {
+		return err
+	}
+	// A bytes.Reader lets net/http replay the body on a redirect.
+	return uploadToExactPath(ac, srv.ID, remoteName, remoteDir, bytes.NewReader(content), int64(len(content)), username, groupname, workSessionID, allowOverwrite)
+}
 
+// uploadToExactPath uploads body as remoteName in remoteDir. The caller's server lookup and the
+// upload create are tagged as the submission, so an MFA retry resends them and nothing after the create.
+func uploadToExactPath(ac *client.AlpaconClient, serverID, remoteName, remoteDir string, body io.Reader, size int64, username, groupname, workSessionID string, allowOverwrite bool) error {
 	request := &UploadRequest{
 		Name:           remoteName,
 		Path:           remoteDir,
@@ -540,18 +542,21 @@ func uploadToExactPath(ac *client.AlpaconClient, serverName, remotePath string, 
 
 // splitRemoteFilePath splits an exact remote file path into the name and the directory an
 // upload request carries: empty for a bare name, otherwise ending in a slash.
-func splitRemoteFilePath(remotePath string) (name, dir string, err error) {
-	name, err = utils.RemoteFileName(remotePath)
+func splitRemoteFilePath(remotePath string, windows bool) (name, dir string, err error) {
+	name, err = utils.RemoteFileName(remotePath, windows)
 	if err != nil {
 		return "", "", err
 	}
-	dir = pathpkg.Dir(remotePath)
-	if dir == "." {
-		dir = ""
-	} else if !strings.HasSuffix(dir, "/") {
-		dir += "/"
+	if windows {
+		if utils.RemotePathDir(remotePath, true) == "." {
+			return name, "", nil
+		}
+		return name, remoteDirPath(strings.TrimSuffix(remotePath, name), true), nil
 	}
-	return name, dir, nil
+	if dir = pathpkg.Dir(remotePath); dir == "." {
+		return name, "", nil
+	}
+	return name, remoteDirPath(dir, false), nil
 }
 
 func remoteDirPath(remotePath string, windows bool) string {

@@ -1,8 +1,12 @@
 package edit
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -10,6 +14,7 @@ import (
 	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 const (
@@ -98,4 +103,110 @@ func TestEditFails(t *testing.T) {
 			assert.Zero(t, uploads.Load())
 		})
 	}
+}
+
+func TestEditFailsForAServerThatIsNotRegistered(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("ALPACON_WORK_SESSION", "")
+	var transfers atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet && r.URL.Path == "/api/servers/servers/" {
+			_, _ = w.Write([]byte(`{"count": 0, "results": []}`))
+			return
+		}
+		transfers.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(ts.Close)
+
+	_, stderr, code := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command {
+		return NewEditCmd(cmdtest.ClientFactory(ts), ios)
+	}, "no-such-server:/etc/app.conf", "--editor", "true")
+
+	assert.Equal(t, utils.ExitCodeGeneralError, code, stderr)
+	assert.Contains(t, stderr, "Failed to edit 'no-such-server:/etc/app.conf'")
+	assert.Zero(t, transfers.Load())
+}
+
+func windowsEditServer(t *testing.T, download, upload *map[string]any) *httptest.Server {
+	t.Helper()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch route := r.Method + " " + r.URL.Path; {
+		case route == "GET /api/servers/servers/":
+			_, _ = w.Write([]byte(`{"count": 1, "results": [{"id": "` + commandID + `", "name": "win-server", "platform": "windows"}]}`))
+		case route == "POST /api/webftp/downloads/":
+			_ = json.NewDecoder(r.Body).Decode(download)
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"id": "` + downloadID + `", "command": "` + commandID + `", "download_url": "http://` + r.Host + `/files/report.txt"}`))
+		case route == "GET /api/events/commands/"+commandID+"/":
+			_, _ = w.Write([]byte(`{"id": "` + commandID + `", "status": "success", "success": true}`))
+		case route == "GET /files/report.txt":
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write([]byte("original\n"))
+		case route == "POST /api/webftp/uploads/":
+			_ = json.NewDecoder(r.Body).Decode(upload)
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"id": "` + downloadID + `", "name": "report.txt", "upload_url": "http://` + r.Host + `/s3/report.txt"}`))
+		case route == "PUT /s3/report.txt":
+			w.WriteHeader(http.StatusOK)
+		case strings.HasSuffix(r.URL.Path, "/status/"):
+			_, _ = w.Write([]byte(`{"success": true, "message": "done"}`))
+		case route == "GET /api/webftp/uploads/"+downloadID+"/upload/":
+			w.WriteHeader(http.StatusOK)
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}))
+	t.Cleanup(ts.Close)
+	return ts
+}
+
+// Serial: it sets HOME and replaces the editor runner, a package-level seam.
+func TestEditWritesAWindowsBackslashPathBackToTheSameFile(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("ALPACON_WORK_SESSION", "")
+	var download, upload map[string]any
+	ts := windowsEditServer(t, &download, &upload)
+	var editedName string
+	originalEditor := localEditorRunner
+	localEditorRunner = func(_, filePath string) error {
+		editedName = filePath
+		return os.WriteFile(filePath, []byte("edited\n"), 0600)
+	}
+	t.Cleanup(func() { localEditorRunner = originalEditor })
+
+	_, stderr, code := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command {
+		return NewEditCmd(cmdtest.ClientFactory(ts), ios)
+	}, `alice@win-server:C:\Users\alice\report.txt`, "--editor", "true")
+
+	require.Equal(t, 0, code, stderr)
+	assert.Equal(t, "report.txt", filepath.Base(editedName))
+	assert.Equal(t, `C:\Users\alice\report.txt`, download["path"])
+	assert.Equal(t, "report.txt", upload["name"])
+	assert.Equal(t, `C:\Users\alice`+"/", upload["path"])
+}
+
+func TestEditRefusesAWindowsPathThatDoesNotStartAtADrivesRoot(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("ALPACON_WORK_SESSION", "")
+	var download, upload map[string]any
+	ts := windowsEditServer(t, &download, &upload)
+
+	_, stderr, code := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command {
+		return NewEditCmd(cmdtest.ClientFactory(ts), ios)
+	}, `alice@win-server:Documents\report.txt`, "--editor", "true")
+
+	assert.Equal(t, utils.ExitCodeUsageError, code, stderr)
+	assert.Contains(t, stderr, "drive's root")
+	assert.Nil(t, download)
+	assert.Nil(t, upload)
 }

@@ -54,6 +54,79 @@ func writeLocalFile(t *testing.T, name string) string {
 	return localFile
 }
 
+func TestUploadLocalFileAsSplitsTheRemotePathByTheServerRules(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name       string
+		platform   string
+		remotePath string
+		wantName   string
+		wantPath   string
+	}{
+		{name: "windows drive backslash path", platform: "windows", remotePath: `C:\Users\alice\report.txt`, wantName: "report.txt", wantPath: "C:\\Users\\alice/"},
+		{name: "windows drive forward slash path", platform: "windows", remotePath: "C:/Users/alice/report.txt", wantName: "report.txt", wantPath: "C:/Users/alice/"},
+		{name: "windows drive root file", platform: "windows", remotePath: `C:\report.txt`, wantName: "report.txt", wantPath: "C:/"},
+		{name: "windows rooted path without a drive", platform: "windows", remotePath: "/opt/run.sh", wantName: "run.sh", wantPath: "/opt/"},
+		{name: "windows root file without a drive", platform: "windows", remotePath: `\report.txt`, wantName: "report.txt", wantPath: "/"},
+		{name: "windows relative path", platform: "windows", remotePath: `Documents\report.txt`, wantName: "report.txt", wantPath: "Documents/"},
+		{name: "windows current directory", platform: "windows", remotePath: `.\report.txt`, wantName: "report.txt", wantPath: ""},
+		{name: "windows bare name", platform: "windows", remotePath: "report.txt", wantName: "report.txt", wantPath: ""},
+		{name: "windows home path", platform: "windows", remotePath: `~\Documents\report.txt`, wantName: "report.txt", wantPath: "~/Documents/"},
+		{name: "windows unc path", platform: "windows", remotePath: `\\fileserver\share\docs\report.txt`, wantName: "report.txt", wantPath: `\\fileserver\share\docs` + "/"},
+		{name: "linux path", platform: "debian", remotePath: "/etc/app.conf", wantName: "app.conf", wantPath: "/etc/"},
+		{name: "linux current directory", platform: "debian", remotePath: "./app.conf", wantName: "app.conf", wantPath: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var got UploadRequest
+			var creates atomic.Int32
+			ac := uploadCaptureServer(t, tt.platform, &got, &creates)
+
+			err := UploadLocalFileAs(ac, writeLocalFile(t, ".alpacon-edit-random"), "win-server", tt.remotePath, "alice", "", "")
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantName, got.Name)
+			assert.Equal(t, tt.wantPath, got.Path)
+		})
+	}
+}
+
+func TestUploadLocalFileAsRefusesARemotePathThatNamesNoFile(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name       string
+		platform   string
+		remotePath string
+		wantErr    string
+	}{
+		{name: "linux empty path", platform: "debian", remotePath: "", wantErr: "file name"},
+		{name: "linux parent element", platform: "debian", remotePath: "/tmp/..", wantErr: "file name"},
+		{name: "linux trailing slash", platform: "debian", remotePath: "/tmp/app.conf/", wantErr: "file name"},
+		{name: "linux name holding a backslash", platform: "debian", remotePath: `/tmp/..\saved`, wantErr: "file name"},
+		{name: "windows empty path", platform: "windows", remotePath: "", wantErr: "file name"},
+		{name: "windows parent element", platform: "windows", remotePath: `C:\Users\..`, wantErr: "file name"},
+		{name: "windows current element", platform: "windows", remotePath: `C:\Users\.`, wantErr: "file name"},
+		{name: "windows trailing backslash", platform: "windows", remotePath: `C:\Users\alice\`, wantErr: "file name"},
+		{name: "windows drive root", platform: "windows", remotePath: `C:\`, wantErr: "file name"},
+		{name: "windows unc share root", platform: "windows", remotePath: `\\fileserver\share`, wantErr: "file name"},
+		{name: "windows drive relative path", platform: "windows", remotePath: "C:report.txt", wantErr: "drive"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var got UploadRequest
+			var creates atomic.Int32
+			ac := uploadCaptureServer(t, tt.platform, &got, &creates)
+
+			err := UploadLocalFileAs(ac, filepath.Join(t.TempDir(), "missing"), "win-server", tt.remotePath, "", "", "")
+
+			require.ErrorContains(t, err, tt.wantErr)
+			assert.Zero(t, creates.Load())
+		})
+	}
+}
+
 func TestUploadFileSendsOneFileIntoADirectoryEndingWithASeparator(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

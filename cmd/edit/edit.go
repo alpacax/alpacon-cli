@@ -14,6 +14,7 @@ import (
 	"github.com/alpacax/alpacon-cli/api/event"
 	ftpapi "github.com/alpacax/alpacon-cli/api/ftp"
 	"github.com/alpacax/alpacon-cli/api/mfa"
+	"github.com/alpacax/alpacon-cli/api/server"
 	"github.com/alpacax/alpacon-cli/client"
 	"github.com/alpacax/alpacon-cli/cmd/worksession"
 	"github.com/alpacax/alpacon-cli/config"
@@ -31,6 +32,7 @@ const uploadCommand = "cp" // the alpacon command that uploads the edited copy
 
 var (
 	selectWorkSession = worksession.Select
+	lookupEditServer  = server.GetServerByName
 	downloadEditFile  = ftpapi.DownloadFileToPath
 	uploadEditFile    = ftpapi.UploadLocalFileAs
 	localEditorRunner = runLocalEditor
@@ -100,6 +102,11 @@ redirections, or '&&' will not work.`,
 			if err != nil {
 				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
 			}
+			srv, err := lookupEditServer(alpaconClient, target.Server)
+			if err != nil {
+				return utils.NewExitError("Failed to edit '%s:%s': %s", target.Server, target.RemotePath, err)
+			}
+			target.Windows = srv.Windows()
 			sel, err := selectWorkSession(ios, alpaconClient, flagWorkSession, worksession.Need{Operation: worksession.Transfer, Server: target.Server, Account: target.Username, Command: "edit"})
 			if err != nil {
 				return utils.NewExitError("%s", err)
@@ -152,6 +159,7 @@ type editTarget struct {
 	Server     string
 	RemotePath string
 	Username   string
+	Windows    bool
 }
 
 type editOptions struct {
@@ -413,9 +421,12 @@ func normalizeEditDeps(deps editDeps) editDeps {
 }
 
 func editTempPath(root string, target editTarget) (string, error) {
-	base, err := utils.RemoteFileName(target.RemotePath)
+	base, err := utils.RemoteFileName(target.RemotePath, target.Windows)
 	if err != nil {
 		return "", err
+	}
+	if target.Windows && !utils.WindowsPathFromRoot(target.RemotePath) {
+		return "", utils.MarkUsageError(fmt.Errorf("remote path on a Windows server must start at a drive's root, such as C:\\: %s", target.RemotePath))
 	}
 	if root == "" {
 		root = defaultEditRoot()
