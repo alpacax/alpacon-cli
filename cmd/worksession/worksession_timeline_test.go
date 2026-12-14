@@ -287,7 +287,7 @@ func TestTimelineJSONCarriesSudoFlow(t *testing.T) {
 	raw, err := json.Marshal(projectTimelineAttributes(&item, nil))
 
 	require.NoError(t, err)
-	assert.JSONEq(t, `{"id":"","timestamp":null,"type":"sudo grant","server":"","user":"","details":"approval: not allowed","sudo":{"sudo_grant_id":"g-1","entry_kind":"filed","entry_outcome":"not_allowed","decision":"pending","refusal_reason":"work_session_terminated","requires_mfa":true}}`, string(raw))
+	assert.JSONEq(t, `{"id":"","timestamp":null,"type":"sudo grant","server":"","user":"","details":"approval: not allowed (work_session_terminated)","sudo":{"sudo_grant_id":"g-1","entry_kind":"filed","entry_outcome":"not_allowed","decision":"pending","refusal_reason":"work_session_terminated","requires_mfa":true}}`, string(raw))
 }
 
 // false and "" are what the server said, not absence, so JSON keeps them.
@@ -334,6 +334,33 @@ func TestFormatDetails_SudoEntryOutcome(t *testing.T) {
 		{"waiting ended by expiry", sudo("expired", "waiting"), "approval: not allowed"},
 		{"waiting ended by refusal", sudo("rejected", "waiting"), "approval: not allowed"},
 		{"unknown outcome", sudo("used", "something_new"), "approval: used"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, formatDetails(&tc.item).String())
+		})
+	}
+}
+
+func TestFormatDetails_SudoRefusalReason(t *testing.T) {
+	t.Parallel()
+	sudo := func(status, outcome string, reason *string) wsapi.TimelineItem {
+		return wsapi.TimelineItem{Type: "sudo_grant", GrantType: "approval", Status: status, EntryOutcome: outcome, RefusalReason: reason}
+	}
+	reason := func(s string) *string { return &s }
+
+	tests := []struct {
+		name string
+		item wsapi.TimelineItem
+		want string
+	}{
+		{"refused with a code", sudo("rejected", "not_allowed", reason("sudo_approval_rejected")), "approval: not allowed (sudo_approval_rejected)"},
+		{"refused with no code", sudo("expired", "not_allowed", reason("")), "approval: not allowed"},
+		{"an older server", sudo("rejected", "not_allowed", nil), "approval: not allowed"},
+		{"allowed rows name no code", sudo("used", "allowed", reason("sudo_approval_rejected")), "approval: allowed"},
+		{"kept for a re-run", sudo("authorized", "not_allowed", reason("sudo_session_missing")), "approval: kept for the next run"},
+		{"a terminal gone after the grant settled", sudo("rejected", "not_allowed", reason("sudo_session_missing")), "approval: not allowed (sudo_session_missing)"},
+		{"a code from a later server, cleaned", sudo("rejected", "not_allowed", reason("new\x1b[31mcode")), "approval: not allowed (newcode)"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
