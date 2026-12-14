@@ -130,9 +130,12 @@ whenever the server reported an exit status.`,
 				}
 				ios.Progress("%s", logsWaitMessage(details, false))
 				waited, ran, werr := event.WaitCommand(alpaconClient, jobID, details, readStarted, timeout, // the first read counts against both deadlines
-					apiworksession.IsEndedStatus, func(d event.EventDetails) {
-						pausedEarlier = keepKnownSessionFields(&d, known, pausedEarlier) // each hold read carries forward what the reads before it knew
-						known, sawHold = d, true
+					apiworksession.IsEndedStatus, func(d event.EventDetails, readHeld bool) {
+						pausedEarlier = keepKnownSessionFields(&d, known, pausedEarlier) // each read carries forward what the reads before it knew
+						known, sawHold = d, sawHold || readHeld
+						if !readHeld { // only a hold read reports the hold
+							return
+						}
 						showBanner := !bannerShown && event.IsAwaitingApprovalStatus(d.Status) && !apiworksession.IsEndedStatus(d.WorkSessionStatus())
 						if showBanner {
 							emitApprovalPending(d, alpaconClient) // the caller can act on the hold while the wait goes on

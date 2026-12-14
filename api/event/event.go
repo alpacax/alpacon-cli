@@ -396,13 +396,13 @@ func PollCommandExecution(ac *client.AlpaconClient, cmdID api.PathID) (EventDeta
 
 // WaitCommand polls from known, read at started. A hold may last until started+timeout,
 // and the run gets ALPACON_EXEC_TIMEOUT from the first delivered read. A hold in an ended session stops it.
-// onHold gets each hold read in order; ran reports a delivered or running read after the last hold.
-func WaitCommand(ac *client.AlpaconClient, cmdID string, known EventDetails, started time.Time, timeout time.Duration, sessionEnded func(status string) bool, onHold func(EventDetails)) (details EventDetails, ran bool, err error) {
+// onRead gets each read in order and whether it is held; ran reports a delivered or running read after the last hold.
+func WaitCommand(ac *client.AlpaconClient, cmdID string, known EventDetails, started time.Time, timeout time.Duration, sessionEnded func(status string) bool, onRead func(d EventDetails, held bool)) (details EventDetails, ran bool, err error) {
 	pathID, err := api.RequireID(cmdID, "command")
 	if err != nil {
 		return known, false, err
 	}
-	return waitCommandObserved(ac, pathID, known, started, timeout, CommandPollTick, sessionEnded, onHold)
+	return waitCommandObserved(ac, pathID, known, started, timeout, CommandPollTick, sessionEnded, onRead)
 }
 
 func waitCommand(ac *client.AlpaconClient, pathID api.PathID, known EventDetails, timeout, tick time.Duration, sessionEnded func(string) bool) (EventDetails, error) {
@@ -410,7 +410,7 @@ func waitCommand(ac *client.AlpaconClient, pathID api.PathID, known EventDetails
 	return details, err
 }
 
-func waitCommandObserved(ac *client.AlpaconClient, pathID api.PathID, known EventDetails, started time.Time, timeout, tick time.Duration, sessionEnded func(string) bool, onHold func(EventDetails)) (details EventDetails, ran bool, err error) {
+func waitCommandObserved(ac *client.AlpaconClient, pathID api.PathID, known EventDetails, started time.Time, timeout, tick time.Duration, sessionEnded func(string) bool, onRead func(EventDetails, bool)) (details EventDetails, ran bool, err error) {
 	var ended *CommandWorkSession // kept on later reads that omit the session: an ended session never becomes active again
 	var holdSeen, holdOpen, approved, delivered bool
 	normalize := func(d EventDetails) (EventDetails, bool) {
@@ -455,11 +455,11 @@ func waitCommandObserved(ac *client.AlpaconClient, pathID api.PathID, known Even
 		switch {
 		case held:
 			ran = false
-			if onHold != nil {
-				onHold(d)
-			}
 		case hasLeftApproval(d.Status):
 			ran = true
+		}
+		if onRead != nil {
+			onRead(d, held)
 		}
 		return d, held
 	}

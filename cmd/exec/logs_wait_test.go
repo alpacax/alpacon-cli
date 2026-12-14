@@ -1233,3 +1233,31 @@ func TestExecLogsWaitReportsAnEndedSessionWithoutApprovalEvidenceNeutrally(t *te
 	assert.Contains(t, stdout, "ended work session")
 	assert.NotContains(t, stdout, "was approved")
 }
+
+func TestExecLogsWaitKeepsAPauseReportedOnlyDuringVerification(t *testing.T) {
+	tests := []struct {
+		name            string
+		approvalRead    string
+		wantConditional bool
+	}{
+		{name: "hold_omits_the_session", approvalRead: heldJob, wantConditional: true},
+		{name: "hold_reports_an_active_session", approvalRead: `{"id":"` + logsWaitJobID + `","status":"awaiting_approval","work_session":{"status":"active"}}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			handler, _ := jobReadHandler(ok(`{"id":"`+logsWaitJobID+`","status":"queued"}`),
+				ok(`{"id":"`+logsWaitJobID+`","status":"verifying","work_session":{"status":"paused"}}`),
+				ok(tt.approvalRead), ok(heldJob))
+
+			stdout, _, exitCode, _ := runExecCommandInBubble(t, handler, "logs", utils.OutputFormatJSON, "--wait", "--timeout", "200ms", logsWaitJobID)
+
+			assert.Equal(t, utils.ExitCodePendingApproval, exitCode, "stdout: %s", stdout)
+			if tt.wantConditional {
+				assert.Contains(t, stdout, "If the work session is still paused")
+				assert.NotContains(t, stdout, `"work_session_paused": true`)
+			} else {
+				assert.NotContains(t, stdout, "Resume")
+			}
+		})
+	}
+}
