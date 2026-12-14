@@ -7,9 +7,11 @@ import (
 )
 
 type ServerAttributes struct {
+	ID        string `json:"id" table:"-"`
 	Name      string `json:"name"`
 	IP        string `json:"ip" table:"IP"`
 	OS        string `json:"os" table:"OS"`
+	Platform  string `json:"platform" table:"-"`
 	Connected bool   `json:"connected"`
 }
 
