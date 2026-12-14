@@ -1204,3 +1204,32 @@ func TestExecLogsWaitEndsAtOnceWhenAQueueAfterAHoldShowsAnEndedSession(t *testin
 	assert.Equal(t, int64(2), reads.Load())
 	assert.Contains(t, stdout, "ended work session")
 }
+
+func TestExecLogsWaitKeepsTheResumeStepInAnAgentsRunTimeout(t *testing.T) {
+	t.Setenv("ALPACON_EXEC_TIMEOUT", "300ms")
+	origFormat := utils.OutputFormat
+	utils.Stdio.SetOutputDefaults("", true)
+	t.Cleanup(func() { utils.Stdio.SetOutputDefaults("", false); utils.OutputFormat = origFormat })
+	handler, _ := jobReadHandler(ok(heldJob), ok(`{"id":"`+logsWaitJobID+`","status":"delivered"}`),
+		ok(`{"id":"`+logsWaitJobID+`","status":"queued","work_session":{"status":"paused"}}`))
+
+	_, stderr, exitCode, _ := runExecCommandInBubble(t, handler, "logs", utils.OutputFormatJSON, "--wait", "--timeout", "200ms", logsWaitJobID)
+
+	assert.Equal(t, utils.ExitCodeGeneralError, exitCode, "stderr: %s", stderr)
+	assert.Contains(t, stderr, "[client_timeout]")
+	assert.Contains(t, stderr, "alpacon exec logs "+logsWaitJobID)
+	assert.Contains(t, stderr, "An authorized person must use Resume on the paused work session")
+}
+
+func TestExecLogsWaitReportsAnEndedSessionWithoutApprovalEvidenceNeutrally(t *testing.T) {
+	handler, _ := jobReadHandler(ok(heldJob),
+		ok(`{"id":"`+logsWaitJobID+`","status":"delivered","verification_status":"skipped"}`),
+		ok(`{"id":"`+logsWaitJobID+`","status":"queued","work_session":{"status":"expired"}}`))
+
+	stdout, _, exitCode, _ := runExecCommandInBubble(t, handler, "logs", utils.OutputFormatJSON, "--wait", "--timeout", "10s", logsWaitJobID)
+
+	assert.Equal(t, utils.ExitCodePendingApproval, exitCode, "stdout: %s", stdout)
+	assert.Contains(t, stdout, "has not started yet")
+	assert.Contains(t, stdout, "ended work session")
+	assert.NotContains(t, stdout, "was approved")
+}

@@ -102,7 +102,7 @@ whenever the server reported an exit status.`,
 			if wait && details.Status == "" { // a read that says nothing about the command, which stays submitted
 				return commandPollFailure(ios, stderr, event.ErrNoCommandStatus, &event.CommandPollError{CommandID: jobID, Err: event.ErrNoCommandStatus})
 			}
-			waitTimedOut, pausedEarlier, bannerShown, sawApprovalHold := false, false, false, false
+			waitTimedOut, pausedEarlier, bannerShown := false, false, false
 			held := (event.IsAwaitingApprovalStatus(details.Status) || event.IsApprovedHandoff(details)) && !apiworksession.IsEndedStatus(details.WorkSessionStatus())
 			if wait && (held || (event.IsRunningStatus(details.Status) && !event.IsApprovedHandoff(details))) { // an approval cannot run it in an ended session
 				known, sawHold := details, false
@@ -125,7 +125,6 @@ whenever the server reported an exit status.`,
 					}
 					return true
 				}
-				sawApprovalHold = event.IsAwaitingApprovalStatus(details.Status)
 				if held {
 					noteResume(details)
 				}
@@ -139,7 +138,6 @@ whenever the server reported an exit status.`,
 							emitApprovalPending(d, alpaconClient) // the caller can act on the hold while the wait goes on
 							bannerShown = true
 						}
-						sawApprovalHold = sawApprovalHold || event.IsAwaitingApprovalStatus(d.Status)
 						if showResume := noteResume(d); showBanner || showResume {
 							ios.Progress("%s", logsWaitMessage(d, !showResume))
 						}
@@ -163,7 +161,11 @@ whenever the server reported an exit status.`,
 					return utils.NewSilentExitError(utils.ExitCodePendingApproval)
 				}
 				if waitTimedOut && (clientTimeout.DuringRun() || event.IsRunningStatus(details.Status)) {
-					return clientTimeoutFailure(clientTimeout, utils.ExecLogsAction(jobID, "Check the command again, or wait on it with a larger ALPACON_EXEC_TIMEOUT; it was not cancelled"))
+					then := []utils.NextAction{utils.ExecLogsAction(jobID, "Check the command again, or wait on it with a larger ALPACON_EXEC_TIMEOUT; it was not cancelled")}
+					if event.IsApprovedHandoff(details) { // a longer wait alone cannot start it in a paused session
+						then = append(then, resumeActions(pendingFromDetails(details, pausedEarlier))...)
+					}
+					return clientTimeoutFailure(clientTimeout, then...)
 				}
 				if werr != nil && !waitTimedOut {
 					if wsErr := utils.WorkSessionReadExitError(werr, utils.OperationCommand, authMethod, resume); wsErr != nil {
@@ -198,7 +200,7 @@ whenever the server reported an exit status.`,
 			waitEndedAfterHold := held && (waitTimedOut || apiworksession.IsEndedStatus(sessionStatus))
 			if event.IsApprovedHandoff(details) || (waitEndedAfterHold && !event.IsAwaitingApprovalStatus(details.Status) && (event.IsHeldStatus(details) || event.IsUndispatchedStatus(details.Status))) {
 				confirmed := event.IsApprovedHandoff(details) && !waitTimedOut && !apiworksession.IsEndedStatus(sessionStatus)
-				if !event.IsApprovedHandoff(details) && (!sawApprovalHold || details.VerificationStatus != "") { // no approval to report
+				if !event.IsApprovedHandoff(details) { // the poll found no approval to report
 					return notStarted(ios, jobID, pendingFromDetails(details, pausedEarlier), false, "has not started yet")
 				}
 				return approvedNotStarted(ios, jobID, pendingFromDetails(details, pausedEarlier), confirmed)

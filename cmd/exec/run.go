@@ -951,17 +951,15 @@ func approvedNotStarted(ios *utils.IOStreams, commandID string, pending *event.P
 }
 
 func notStarted(ios *utils.IOStreams, commandID string, pending *event.PendingApprovalError, confirmed bool, state string) error {
-	sessionStatus, triggeredPause := pending.WorkSessionStatus, pending.SessionMayBePaused()
+	sessionStatus := pending.WorkSessionStatus
 	read := utils.ExecLogsAction(commandID, "Read the command again shortly")
 	if confirmed {
 		read = utils.ExecLogsWaitAction(commandID, "Wait for the approved command to run")
 	}
 	actions := []utils.NextAction{read}
-	switch {
-	case sessionStatus == apiworksession.StatusPaused:
-		actions = append(actions, utils.NextAction{Description: "An authorized person must use Resume on the paused work session in the Alpacon web console before the command can run."})
-	case sessionStatus == "" && triggeredPause:
-		actions = append(actions, utils.NextAction{Description: "If the work session is still paused, an authorized person must use Resume on it in the Alpacon web console before the command can run."})
+	switch resume := resumeActions(pending); {
+	case resume != nil:
+		actions = append(actions, resume...)
 	case apiworksession.IsEndedStatus(sessionStatus):
 		actions = append(actions, utils.NextAction{Description: "The command cannot run in its ended work session; if it is still needed, submit it again in an active work session."})
 	case sessionStatus != "" && sessionStatus != apiworksession.StatusActive:
@@ -972,6 +970,17 @@ func notStarted(ios *utils.IOStreams, commandID string, pending *event.PendingAp
 		pending, actions...,
 	)
 	return utils.NewSilentExitError(utils.ExitCodePendingApproval)
+}
+
+// resumeActions names the Resume step an approved command still needs, definite or conditional on the pause.
+func resumeActions(pending *event.PendingApprovalError) []utils.NextAction {
+	switch {
+	case pending.WorkSessionStatus == apiworksession.StatusPaused:
+		return []utils.NextAction{{Description: "An authorized person must use Resume on the paused work session in the Alpacon web console before the command can run."}}
+	case pending.WorkSessionStatus == "" && pending.SessionMayBePaused():
+		return []utils.NextAction{{Description: "If the work session is still paused, an authorized person must use Resume on it in the Alpacon web console before the command can run."}}
+	}
+	return nil
 }
 
 func mergePendingApprovalMetadata(latest, known *event.PendingApprovalError) {
