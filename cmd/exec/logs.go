@@ -35,10 +35,11 @@ Run the command again later to check for completion. With --wait it instead
 blocks until the command is over and reports it as below. --timeout sets the
 initial wait for dispatch, verification or approval, which rate limiting can
 extend; once the command is delivered, ALPACON_EXEC_TIMEOUT sets how long the
-CLI waits for it to finish. A refusal exits 6. The CLI exits 4 when the initial
-wait ends before delivery, or at once when a held command's work session has
-ended, since it can no longer run. Without --wait, a command the server reports
-as approved but not yet started also exits 4.
+CLI waits for it to finish. If the server refuses to run the command before
+delivery, the CLI exits 6. If the WorkSession gate refuses a status read, it
+exits 3 and leaves the job in place. The CLI exits 4 when the initial wait
+ends before delivery or when a held command's work session has ended.
+Without --wait, an approved command that has yet to start also exits 4.
 
 A finished command's output goes to stdout as raw text, under --output json
 too. Under --output json the outcomes that are not a result print a status
