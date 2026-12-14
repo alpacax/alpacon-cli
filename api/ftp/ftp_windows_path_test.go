@@ -75,6 +75,11 @@ func TestUploadLocalFileAsSplitsTheRemotePathByTheServerRules(t *testing.T) {
 		{name: "windows unc path", platform: "windows", remotePath: `\\fileserver\share\docs\report.txt`, wantName: "report.txt", wantPath: `\\fileserver\share\docs` + "/"},
 		{name: "linux path", platform: "debian", remotePath: "/etc/app.conf", wantName: "app.conf", wantPath: "/etc/"},
 		{name: "linux current directory", platform: "debian", remotePath: "./app.conf", wantName: "app.conf", wantPath: ""},
+		{name: "windows parent of the home", platform: "windows", remotePath: `~\..\report.txt`, wantName: "report.txt", wantPath: "~/../"},
+		{name: "windows drive path in wire form", platform: "windows", remotePath: "/C:/Users/report.txt", wantName: "report.txt", wantPath: "/C:/Users/"},
+		{name: "linux parent of the home", platform: "debian", remotePath: "~/../app.conf", wantName: "app.conf", wantPath: "~/../"},
+		{name: "linux directory that cancels out", platform: "debian", remotePath: "etc/../app.conf", wantName: "app.conf", wantPath: "etc/../"},
+		{name: "linux sibling of the home", platform: "debian", remotePath: "~/../shared/app.conf", wantName: "app.conf", wantPath: "~/../shared/"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -111,6 +116,7 @@ func TestUploadLocalFileAsRefusesARemotePathThatNamesNoFile(t *testing.T) {
 		{name: "windows drive root", platform: "windows", remotePath: `C:\`, wantErr: "file name"},
 		{name: "windows unc share root", platform: "windows", remotePath: `\\fileserver\share`, wantErr: "file name"},
 		{name: "windows drive relative path", platform: "windows", remotePath: "C:report.txt", wantErr: "drive"},
+		{name: "windows drive relative path in wire form", platform: "windows", remotePath: "/C:report.txt", wantErr: "drive"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

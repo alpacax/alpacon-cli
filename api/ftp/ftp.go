@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	pathpkg "path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -546,16 +545,27 @@ func splitRemoteFilePath(remotePath string, windows bool) (name, dir string, err
 	if err != nil {
 		return "", "", err
 	}
+	prefix := strings.TrimSuffix(remotePath, name)
+	segments := prefix
 	if windows {
-		if utils.RemotePathDir(remotePath, true) == "." {
-			return name, "", nil
-		}
-		return name, remoteDirPath(strings.TrimSuffix(remotePath, name), true), nil
+		segments = strings.ReplaceAll(prefix, `\`, "/")
 	}
-	if dir = pathpkg.Dir(remotePath); dir == "." {
+	if namesCurrentDir(segments) {
 		return name, "", nil
 	}
-	return name, remoteDirPath(dir, false), nil
+	return name, remoteDirPath(prefix, windows), nil
+}
+
+func namesCurrentDir(prefix string) bool {
+	if strings.HasPrefix(prefix, "/") {
+		return false
+	}
+	for seg := range strings.SplitSeq(prefix, "/") {
+		if seg != "" && seg != "." {
+			return false
+		}
+	}
+	return true
 }
 
 func remoteDirPath(remotePath string, windows bool) string {

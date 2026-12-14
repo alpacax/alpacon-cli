@@ -35,6 +35,8 @@ func TestRemoteFileName(t *testing.T) {
 		{name: "windows trailing backslash", remotePath: `C:\Users\alice\`, windows: true, wantErr: "file name"},
 		{name: "windows drive root", remotePath: `C:\`, windows: true, wantErr: "file name"},
 		{name: "windows bare drive", remotePath: "C:", windows: true, wantErr: "file name"},
+		{name: "windows drive relative path in wire form", remotePath: "/C:report.txt", windows: true, wantErr: "drive"},
+		{name: "windows drive path in wire form", remotePath: "/C:/report.txt", windows: true, want: "report.txt"},
 		{name: "windows unc share root", remotePath: `\\fileserver\share`, windows: true, wantErr: "file name"},
 		{name: "windows drive relative path", remotePath: "C:report.txt", windows: true, wantErr: "drive's root"},
 		{name: "windows relative path", remotePath: `Documents\report.txt`, windows: true, want: "report.txt"},

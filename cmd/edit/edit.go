@@ -104,6 +104,16 @@ redirections, or '&&' will not work.`,
 			}
 			srv, err := lookupEditServer(alpaconClient, target.Server)
 			if err != nil {
+				err = utils.HandleCommonErrors(utils.MarkSubmission(err), target.Server, mfa.ErrorCallbacks(alpaconClient, func() error {
+					var retryErr error
+					srv, retryErr = lookupEditServer(alpaconClient, target.Server)
+					return utils.MarkSubmission(retryErr)
+				}))
+			}
+			if exitErr, ok := errors.AsType[*utils.ExitError](err); ok {
+				return exitErr
+			}
+			if err != nil {
 				return utils.NewExitError("Failed to edit '%s:%s': %s", target.Server, target.RemotePath, err)
 			}
 			target.Windows = srv.Windows()

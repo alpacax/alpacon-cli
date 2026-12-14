@@ -13,7 +13,7 @@ import (
 func RemoteFileName(remotePath string, windows bool) (string, error) {
 	vol, rest := "", remotePath
 	if windows {
-		vol, rest = splitWindowsVolume(remotePath)
+		vol, rest = splitWindowsVolume(trimWireDriveSlash(remotePath))
 	}
 	name := pathpkg.Base(rest)
 	if rest == "" ||
@@ -33,11 +33,15 @@ func RemoteFileName(remotePath string, windows bool) (string, error) {
 }
 
 func WindowsPathFromRoot(remotePath string) bool {
-	if len(remotePath) >= 3 && remotePath[0] == '/' && isASCIILetter(remotePath[1]) && remotePath[2] == ':' {
-		remotePath = remotePath[1:]
-	}
-	vol, rest := splitWindowsVolume(remotePath)
+	vol, rest := splitWindowsVolume(trimWireDriveSlash(remotePath))
 	return len(vol) > 2 || len(vol) == 2 && strings.HasPrefix(rest, "/")
+}
+
+func trimWireDriveSlash(remotePath string) string {
+	if len(remotePath) >= 3 && remotePath[0] == '/' && isASCIILetter(remotePath[1]) && remotePath[2] == ':' {
+		return remotePath[1:]
+	}
+	return remotePath
 }
 
 // RemotePathBase returns a remote path's last element by the server's rules: a Windows server
