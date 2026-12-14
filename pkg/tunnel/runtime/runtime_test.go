@@ -204,6 +204,22 @@ func TestVerboseCloseOfAnOpenTunnelClosesTheWebSocketWithoutWarning(t *testing.T
 	}
 }
 
+func TestVerboseShutdownAfterTheSessionClosedItselfPrintsNoWarning(t *testing.T) {
+	rt, _ := startAgainstFakeProxy(t)
+
+	_, stderr := testutil.CaptureOutput(t, func() {
+		require.NoError(t, rt.session.Close())
+		select {
+		case <-rt.Done():
+		case <-time.After(5 * time.Second):
+			t.Fatal("the runtime never shut down after its session closed")
+		}
+	})
+
+	assert.Empty(t, stderr)
+	assert.EqualError(t, rt.Cause(), "session closed by remote")
+}
+
 func TestAcceptConnectionsRetriesOnTemporaryError(t *testing.T) {
 	t.Parallel()
 	var attempts atomic.Int32

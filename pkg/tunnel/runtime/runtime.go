@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"slices"
@@ -221,7 +222,8 @@ func (r *Runtime) shutdown(cause error) {
 			}
 		}
 		if r.session != nil {
-			if err := r.session.Close(); err != nil && r.verbose {
+			// smux returns io.ErrClosedPipe once the session closed itself, as its keepalive timeout does.
+			if err := r.session.Close(); err != nil && r.verbose && !errors.Is(err, io.ErrClosedPipe) {
 				utils.CliWarning("Failed to close session: %s", err)
 			}
 		}
