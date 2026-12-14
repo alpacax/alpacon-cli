@@ -290,7 +290,6 @@ func TestTimelineJSONCarriesSudoFlow(t *testing.T) {
 	assert.JSONEq(t, `{"id":"","timestamp":null,"type":"sudo grant","server":"","user":"","details":"approval: not allowed (work_session_terminated)","sudo":{"sudo_grant_id":"g-1","entry_kind":"filed","entry_outcome":"not_allowed","decision":"pending","refusal_reason":"work_session_terminated","requires_mfa":true}}`, string(raw))
 }
 
-// false and "" are what the server said, not absence, so JSON keeps them.
 func TestTimelineJSONKeepsFalseAndEmptySudoValues(t *testing.T) {
 	t.Parallel()
 	wire := `{"type":"sudo_grant","grant_type":"approval","status":"used","entry_outcome":"allowed","refusal_reason":"","requires_mfa":false}`

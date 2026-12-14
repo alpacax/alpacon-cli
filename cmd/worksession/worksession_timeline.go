@@ -340,8 +340,7 @@ func sudoEntryState(item *wsapi.TimelineItem) string {
 	case "allowed":
 		return "allowed"
 	case "not_allowed", "held_for_approval":
-		// A held sudo was refused at once while the approval was pending; a
-		// re-run used the approval.
+		// A held attempt was refused immediately. Its request can still be approved later.
 		return "not allowed"
 	case "waiting":
 		switch item.Status {
