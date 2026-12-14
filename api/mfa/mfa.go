@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"time"
 
@@ -33,6 +34,18 @@ const (
 // caller that needs the link fails as before. An empty answer is not proof of a fresh MFA on its
 // own, so a caller that needs only the MFA (kube mfa) confirms it with CheckMFACompletion.
 var ErrNoMFALink = errors.New("the server issued no MFA link")
+
+const (
+	// agentLinkTimeout bounds the link lookup an agent's refusal waits on: the refusal is
+	// already in hand, so a stalled server must not keep it from being reported.
+	agentLinkTimeout  = 15 * time.Second
+	maxAgentLinkBytes = 2048 // caps a link an agent hands on, as server hints are capped
+)
+
+var (
+	errAgentLinkTimeout = errors.New("the MFA link lookup timed out")
+	errUnusableMFALink  = errors.New("the server issued an MFA link that is not an https URL")
+)
 
 type mfaResponse struct {
 	MfaURL string `json:"mfa_url"`
@@ -103,6 +116,7 @@ func ErrorCallbacks(ac *client.AlpaconClient, retry func() error) utils.ErrorHan
 		OnMFARequired: func(serverName string) error {
 			return HandleMFAError(ac, serverName)
 		},
+		MFALink: ServerLinkForAgent(ac),
 		OnUsernameRequired: func() error {
 			_, err := iam.HandleUsernameRequired(ac)
 			return err
@@ -127,8 +141,73 @@ func WorkspaceErrorCallbacks(ac *client.AlpaconClient, retry func() error) utils
 			utils.OpenBrowser(mfaURL)
 			return nil
 		},
+		MFALink: func(string) (string, error) {
+			return LinkForAgent(ac, func() (string, error) { return GetWorkspaceSecurityMFALink(ac) })
+		},
 		RetryOperation: retry,
 	}
+}
+
+// ServerLinkForAgent is the utils.ErrorHandlerCallbacks MFALink for a server-scoped refusal.
+func ServerLinkForAgent(ac *client.AlpaconClient) func(serverName string) (string, error) {
+	return func(serverName string) (string, error) {
+		return LinkForAgent(ac, func() (string, error) { return GetMFALinkByServerName(ac, serverName) })
+	}
+}
+
+// ServerIDLinkForAgent is ServerLinkForAgent for a caller holding the server's ID.
+func ServerIDLinkForAgent(ac *client.AlpaconClient, serverID string) func(string) (string, error) {
+	return func(string) (string, error) {
+		return LinkForAgent(ac, func() (string, error) { return GetMFALink(ac, serverID) })
+	}
+}
+
+// LinkForAgent returns the link fetch gets, printing and opening nothing, within agentLinkTimeout.
+// A 200 with no link returns "" only once one completion probe confirms MFA is fresh.
+func LinkForAgent(ac *client.AlpaconClient, fetch func() (string, error)) (string, error) {
+	type answer struct {
+		link string
+		err  error
+	}
+	done := make(chan answer, 1) // buffered: a lookup past the deadline still finishes and exits
+	go func() {
+		link, err := linkForAgent(ac, fetch)
+		done <- answer{link: link, err: err}
+	}()
+	select {
+	case a := <-done:
+		return a.link, a.err
+	case <-time.After(agentLinkTimeout):
+		return "", errAgentLinkTimeout
+	}
+}
+
+func linkForAgent(ac *client.AlpaconClient, fetch func() (string, error)) (string, error) {
+	link, err := fetch()
+	if err == nil {
+		if !isAgentLink(link) {
+			return "", errUnusableMFALink
+		}
+		return link, nil
+	}
+	if !errors.Is(err, ErrNoMFALink) {
+		return "", err
+	}
+	completed, checkErr := CheckMFACompletion(ac)
+	if checkErr != nil || !completed {
+		return "", err
+	}
+	return "", nil
+}
+
+// isAgentLink reports whether link is safe to hand an agent as a page a person opens:
+// an absolute https URL with a host, within maxAgentLinkBytes.
+func isAgentLink(link string) bool {
+	if len(link) > maxAgentLinkBytes {
+		return false
+	}
+	parsed, err := url.Parse(link)
+	return err == nil && parsed.Scheme == "https" && parsed.Hostname() != ""
 }
 
 // GetMFALinkByServerName is GetMFALink for a caller holding a server name. The link

@@ -828,6 +828,53 @@ func TestRunAPI_MFARequiredOpensLinkAndRetriesOnce(t *testing.T) {
 	assert.Equal(t, int32(2), calls.Load(), "the endpoint must be hit exactly twice")
 }
 
+func TestRunAPI_AgentMFARefusalCarriesTheLinkInTheEnvelope(t *testing.T) {
+	ac, calls := mfaTestServer(t, func(int) (int, string, string) {
+		return http.StatusUnauthorized, "application/json", `{"code":"auth_mfa_required"}`
+	})
+	original := utils.Stdio
+	t.Cleanup(func() { utils.Stdio = original })
+	utils.Stdio, _, _ = utils.TestIOStreams()
+	utils.Stdio.SetOutputDefaults("", true)
+	var stdout, stderr bytes.Buffer
+
+	_, err := runAPITest(ac, options{Endpoint: "/x"}, &stdout, &stderr, strings.NewReader(""))
+
+	statusErr, ok := errors.AsType[*httpStatusError](err)
+	require.True(t, ok, "want an HTTP status failure, got %v", err)
+	exitErr, ok := statusErr.exitError().(*utils.ExitError)
+	require.True(t, ok)
+	ios, _, errOut := utils.TestIOStreams()
+	ios.SetOutputDefaults("", true)
+	ios.FprintExitError(errOut, exitErr)
+	assert.Contains(t, errOut.String(), `"next_actions":[{"url":"https://example.com/mfa","description":"Ask a person to complete MFA at this link"}]`)
+	assert.Equal(t, int32(1), calls.Load(), "an agent must not wait and retry")
+}
+
+func TestRunAPI_AgentMFARefusalKeepsTheServerHint(t *testing.T) {
+	const hint = "Finish MFA in the web console, then retry."
+	ac, calls := mfaTestServer(t, func(int) (int, string, string) {
+		return http.StatusForbidden, "application/json", `{"code":"auth_mfa_required","hint":"` + hint + `"}`
+	})
+	original := utils.Stdio
+	t.Cleanup(func() { utils.Stdio = original })
+	utils.Stdio, _, _ = utils.TestIOStreams()
+	utils.Stdio.SetOutputDefaults("", true)
+	var stdout, stderr bytes.Buffer
+
+	_, err := runAPITest(ac, options{Endpoint: "/x"}, &stdout, &stderr, strings.NewReader(""))
+
+	statusErr, ok := errors.AsType[*httpStatusError](err)
+	require.True(t, ok, "want an HTTP status failure, got %v", err)
+	exitErr, ok := statusErr.exitError().(*utils.ExitError)
+	require.True(t, ok)
+	ios, _, errOut := utils.TestIOStreams()
+	ios.SetOutputDefaults("", true)
+	ios.FprintExitError(errOut, exitErr)
+	assert.Contains(t, errOut.String(), `"next_actions":[{"description":"`+hint+`"}]`)
+	assert.Equal(t, int32(1), calls.Load())
+}
+
 // The MFA wait is the retried request itself: it keeps going while the endpoint
 // still refuses for MFA and ends on the first answer that is not that refusal.
 // mfaTestServer fails any completion probe as an unexpected request.

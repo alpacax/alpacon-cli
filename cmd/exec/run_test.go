@@ -1048,12 +1048,14 @@ func TestAgentSudoPresenceDenialReportsOneEnvelope(t *testing.T) {
 	original := mfaLinkByServerName
 	t.Cleanup(func() { mfaLinkByServerName = original })
 	for _, tc := range []struct {
-		name    string
-		link    string
-		linkErr error
+		name     string
+		link     string
+		linkErr  error
+		wantLink bool
 	}{
-		{name: "link available", link: "https://example.com/mfa"},
+		{name: "link available", link: "https://example.com/mfa", wantLink: true},
 		{name: "lookup fails", linkErr: errors.New("MFA link unavailable")},
+		{name: "non-https link is withheld", link: "javascript:alert(1)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			lookups := 0
@@ -1081,10 +1083,13 @@ func TestAgentSudoPresenceDenialReportsOneEnvelope(t *testing.T) {
 			assert.Equal(t, utils.ExitCodeGeneralError, exitErr.Code)
 			assert.Contains(t, stderr.String(), `"next_actions":[`)
 			assert.Contains(t, stderr.String(), "complete a step-up")
-			if tc.linkErr == nil {
-				assert.Contains(t, stderr.String(), "Ask a person to complete MFA in a browser: "+tc.link)
+			if tc.wantLink {
+				assert.Contains(t, stderr.String(), `{"url":"`+tc.link+`","description":"Ask a person to complete MFA at this link"}`)
 			} else {
-				assert.NotContains(t, stderr.String(), "Ask a person to complete MFA in a browser")
+				assert.NotContains(t, stderr.String(), `"url"`)
+				if tc.link != "" {
+					assert.NotContains(t, stderr.String(), tc.link)
+				}
 			}
 			assert.Equal(t, 1, strings.Count(stderr.String(), "\n"))
 		})

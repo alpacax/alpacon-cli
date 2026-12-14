@@ -479,7 +479,8 @@ func runWithPresenceStepUp(ios *utils.IOStreams, ac *client.AlpaconClient, serve
 	}
 
 	if ios.AgentMode() {
-		if link, linkErr := mfaLinkByServerName(ac, serverName); linkErr == nil {
+		fetch := func() (string, error) { return mfaLinkByServerName(ac, serverName) }
+		if link, linkErr := mfa.LinkForAgent(ac, fetch); linkErr == nil && link != "" {
 			return &sudoPresenceLink{error: err, url: link}
 		}
 		return err
@@ -1075,7 +1076,8 @@ func commandResultFailure(ios *utils.IOStreams, stderr io.Writer, err error, inv
 			result := remoteFailure(remoteErr.ReportedExitCode, remoteErr.ErrorPhase, remoteErr.Output, "" /* status */)
 			if link, ok := errors.AsType[*sudoPresenceLink](err); ok {
 				result.NextActions = append(result.NextActions, utils.NextAction{
-					Description: "Ask a person to complete MFA in a browser: " + link.url,
+					URL:         link.url,
+					Description: utils.MFALinkDescription,
 				})
 			}
 			return result

@@ -19,6 +19,7 @@ func TestWorkspaceErrorCallbacks_WiresEveryField(t *testing.T) {
 	cb := WorkspaceErrorCallbacks(ac, func() error { retried = true; return nil })
 
 	assert.NotNil(t, cb.OnMFARequired)
+	assert.NotNil(t, cb.MFALink)
 	// Left nil on purpose: a workspace-level change takes no username.
 	assert.Nil(t, cb.OnUsernameRequired)
 

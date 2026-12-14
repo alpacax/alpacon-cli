@@ -47,7 +47,7 @@ type httpStatusError struct {
 	cause      error // a response read error or an MFA wait that ended on this response
 }
 
-type mfaRequiredError struct{}
+type mfaRequiredError struct{ hint string }
 
 // unprocessedResponseError marks a retried response the server did not act on
 // (429 or 503), so the MFA wait rides through it.
@@ -108,11 +108,12 @@ func (e *httpStatusError) failure() utils.Failure {
 		message = e.cause.Error()
 	}
 	return utils.Failure{
-		ErrorCode:  e.errorCode(),
-		Message:    message,
-		Operation:  "api",
-		HTTPStatus: e.status,
-		RetryAfter: e.retryAfter,
+		ErrorCode:   e.errorCode(),
+		Message:     message,
+		Operation:   "api",
+		HTTPStatus:  e.status,
+		RetryAfter:  e.retryAfter,
+		NextActions: utils.RefusalNextActions(e.cause),
 	}
 }
 
@@ -137,6 +138,9 @@ func (e unprocessedResponseError) RetryAfter() time.Duration { return e.retryAft
 func (mfaRequiredError) Error() string       { return "MFA required" }
 func (mfaRequiredError) ErrorCode() string   { return utils.AuthMFARequired }
 func (mfaRequiredError) ErrorSource() string { return "" }
+
+// ErrorHint is the server's own guidance, which takes the place of the MFA link.
+func (e mfaRequiredError) ErrorHint() string { return e.hint }
 
 func (f *fieldFlag) String() string { return "" }
 func (f *fieldFlag) Type() string   { return "field" }
@@ -307,7 +311,7 @@ func runAPI(ac *client.AlpaconClient, opts options, request preparedRequest, std
 				return newHTTPStatusError(response)
 			}
 			if mfaRequired {
-				return utils.MarkSubmission(mfaRequiredError{})
+				return utils.MarkSubmission(mfaRequiredError{hint: utils.ParseRefusalHint(response.Body, response.StatusCode)})
 			}
 			// A complete 429 or 503 arrives without an error. Tag the status so
 			// the wait can ride through it.
@@ -316,7 +320,8 @@ func runAPI(ac *client.AlpaconClient, opts options, request preparedRequest, std
 			}
 			return nil
 		}
-		handleErr := utils.HandleCommonErrors(utils.MarkSubmission(mfaRequiredError{}), "", mfa.WorkspaceErrorCallbacks(ac, retry))
+		refusal := mfaRequiredError{hint: utils.ParseRefusalHint(response.Body, response.StatusCode)}
+		handleErr := utils.HandleCommonErrors(utils.MarkSubmission(refusal), "", mfa.WorkspaceErrorCallbacks(ac, retry))
 		if exitErr, ok := errors.AsType[*utils.ExitError](handleErr); ok {
 			return exitErr.Code, exitErr
 		}

@@ -85,6 +85,7 @@ func requestServerActionWithMFA(alpaconClient *client.AlpaconClient, serverName,
 			OnMFARequired: func(srv string) error {
 				return mfa.HandleMFAError(alpaconClient, srv)
 			},
+			MFALink: mfa.ServerLinkForAgent(alpaconClient),
 			RetryOperation: func() error {
 				return server.RequestServerAction(alpaconClient, serverName, action, force)
 			},

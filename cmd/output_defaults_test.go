@@ -490,23 +490,69 @@ func TestOutputDefaultFixtureProcess(t *testing.T) {
 	os.Exit(0)
 }
 
-func TestDetectedAgentSkipsInteractiveMFARecovery(t *testing.T) {
-	server := cmdtest.Server(t, map[string]cmdtest.Reply{
-		"GET /api/servers/servers/":  {Status: http.StatusOK, Body: `{"results":[{"id":"550e8400-e29b-41d4-a716-446655440000","name":"my-server"}]}`},
-		"POST /api/events/commands/": {Status: http.StatusUnauthorized, Body: `{"code":"auth_mfa_required","detail":"MFA required"}`},
-	})
+func TestDetectedAgentGetsMFARecoveryInTheEnvelope(t *testing.T) {
+	const (
+		serverList = `{"results":[{"id":"550e8400-e29b-41d4-a716-446655440000","name":"my-server"}]}`
+		refusal    = `{"code":"auth_mfa_required","detail":"MFA required"}`
+	)
+	tests := []struct {
+		name      string
+		linkReply cmdtest.Reply
+		done      *cmdtest.Reply
+		wantNext  string
+		wantPosts int
+	}{
+		{
+			name:      "returned link is handed to a person",
+			linkReply: cmdtest.Reply{Status: http.StatusOK, Body: `{"mfa_url":"https://auth.example.com/mfa?ticket=t1"}`},
+			wantNext:  `"next_actions":[{"url":"https://auth.example.com/mfa?ticket=t1","description":"Ask a person to complete MFA at this link"}]`,
+			wantPosts: 1,
+		},
+		{
+			name:      "fresh MFA refused again on the resend keeps the local hint",
+			linkReply: cmdtest.Reply{Status: http.StatusOK, Body: `{}`},
+			done:      &cmdtest.Reply{Status: http.StatusOK, Body: `{"completed":true}`},
+			wantNext:  `"next_actions":[{"description":"Ask a person to run the command with --output table and complete MFA in a browser."}]`,
+			wantPosts: 2,
+		},
+		{
+			name:      "failed link fetch keeps the local hint",
+			linkReply: cmdtest.Reply{Status: http.StatusServiceUnavailable, Body: `{}`},
+			wantNext:  `"next_actions":[{"description":"Ask a person to run the command with --output table and complete MFA in a browser."}]`,
+			wantPosts: 1,
+		},
+		{
+			name:      "non-https link keeps the local hint",
+			linkReply: cmdtest.Reply{Status: http.StatusOK, Body: `{"mfa_url":"javascript:alert(1)"}`},
+			wantNext:  `"next_actions":[{"description":"Ask a person to run the command with --output table and complete MFA in a browser."}]`,
+			wantPosts: 1,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			routes := map[string]cmdtest.Reply{
+				"GET /api/servers/servers/":  {Status: http.StatusOK, Body: serverList},
+				"POST /api/events/commands/": {Status: http.StatusUnauthorized, Body: refusal},
+				"GET /api/auth0/mfa/":        tt.linkReply,
+			}
+			if tt.done != nil {
+				routes["GET /api/auth0/mfa/completion/"] = *tt.done
+			}
+			server := cmdtest.Server(t, routes)
 
-	stdout, stderr, code := runHelperProcess(t, "TestOutputDefaultFixtureProcess", "output-fixture",
-		[]string{"exec", "--detach", "my-server", "--", "true"}, "AI_AGENT=codex",
-		"ALPACON_OUTPUT_FIXTURE="+server.URL, homeEnvVar()+"="+t.TempDir(), "ALPACON_WORK_SESSION=")
+			stdout, stderr, code := runHelperProcess(t, "TestOutputDefaultFixtureProcess", "output-fixture",
+				[]string{"exec", "--detach", "my-server", "--", "true"}, "AI_AGENT=codex",
+				"ALPACON_OUTPUT_FIXTURE="+server.URL, homeEnvVar()+"="+t.TempDir(), "ALPACON_WORK_SESSION=")
 
-	assert.Equal(t, 1, code)
-	assert.Empty(t, stdout)
-	assert.Contains(t, stderr, `"error_code":"auth_mfa_required"`)
-	assert.Contains(t, stderr, `"command":"exec"`)
-	assert.Contains(t, stderr, `"next_actions":[{"description":"Ask a person to run the command with --output table and complete MFA in a browser."}]`)
-	assert.Equal(t, 1, strings.Count(stderr, "\n"))
-	assert.Equal(t, 1, server.Hits("POST /api/events/commands/"))
+			assert.Equal(t, 1, code)
+			assert.Empty(t, stdout)
+			assert.Contains(t, stderr, `"error_code":"auth_mfa_required"`)
+			assert.Contains(t, stderr, `"command":"exec"`)
+			assert.Contains(t, stderr, tt.wantNext)
+			assert.Equal(t, 1, strings.Count(stderr, "\n"))
+			assert.Equal(t, tt.wantPosts, server.Hits("POST /api/events/commands/"))
+		})
+	}
 }
 
 func TestOutputDefaultPartialList(t *testing.T) {
