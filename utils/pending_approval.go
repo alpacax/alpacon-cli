@@ -34,7 +34,7 @@ func pendingApprovalNextActions(wait, retry NextAction, sessionStatus string, tr
 	}
 	guidance := "Approve it out of band in the Alpacon console (web/Slack)."
 	if wait.isZero() {
-		guidance += " Where supported, pass --wait (or --wait-approval DURATION for a longer timeout) on the original command to block until approval."
+		guidance += " Where supported, --wait (or --wait-approval DURATION for a longer timeout) blocks until approval only when passed on the first run."
 	}
 	if sessionStatus == "paused" {
 		guidance = "Approve or confirm it in the Alpacon web console. An authorized person must also use Resume on the paused work session before the command can run."

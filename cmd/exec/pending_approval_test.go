@@ -32,7 +32,7 @@ const (
 
 var (
 	reRunAction   = utils.NextAction{Command: "alpacon exec prod -- sudo reboot"}
-	consoleAction = utils.NextAction{Description: "Approve it out of band in the Alpacon console (web/Slack). Where supported, pass --wait (or --wait-approval DURATION for a longer timeout) on the original command to block until approval."}
+	consoleAction = utils.NextAction{Description: "Approve it out of band in the Alpacon console (web/Slack). Where supported, --wait (or --wait-approval DURATION for a longer timeout) blocks until approval only when passed on the first run."}
 	heldActions   = []utils.NextAction{
 		{Description: "Approval request: " + heldRequestUUID},
 		{Description: "The approval must be decided by " + heldDeadline},
