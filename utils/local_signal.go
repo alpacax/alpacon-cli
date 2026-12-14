@@ -117,7 +117,7 @@ func SignalApprovalPending(err error, fields localsignal.Fields) {
 	// A held command exits without passing an error sink, so its pause is reported here.
 	for e := range errorChain(err) {
 		if pauseTriggered(e) {
-			EmitLocalSignal(localsignal.Paused, localsignal.Fields{Session: fields.Session, ConsoleURL: fields.ConsoleURL, Origin: fields.Origin})
+			EmitLocalSignal(localsignal.Paused, localsignal.Fields{Session: fields.Session, ConsoleURL: fields.ConsoleURL, Origin: fields.Origin, Held: true})
 			return
 		}
 	}

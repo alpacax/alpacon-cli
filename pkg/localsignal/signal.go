@@ -54,6 +54,8 @@ type Fields struct {
 	// Assignee marks a held command whose confirmation is the session's assignee's
 	// own, not an approver's. It changes the wording only, never the kind.
 	Assignee bool
+	// Held marks a pause a held command raised, not a denial. It changes the wording only.
+	Held bool
 }
 
 type Notifier interface {
@@ -296,7 +298,11 @@ func Format(kind Kind, f Fields, folded int) (title, body string) {
 		if session != "" {
 			body += " " + session
 		}
-		body += " is paused after a critical denial. Open the web console for the available recovery actions."
+		if f.Held {
+			body += " is paused by a held command. An authorized person must use Resume on it in the Alpacon web console before the command can run."
+		} else {
+			body += " is paused after a critical denial. Open the web console for the available recovery actions."
+		}
 	default:
 		return "", ""
 	}

@@ -106,9 +106,10 @@ whenever the server reported an exit status.`,
 			}
 			waitTimedOut, pausedEarlier, bannerShown, pauseSignaled := false, false, false, false
 			lastSessionStatus := details.WorkSessionStatus()         // the latest state a read named, which a marker carried forward does not override
+			lastMarker := details.WorkSessionPaused                  // whether the latest read itself carried the pause marker
 			signalPause := func(d event.EventDetails, marker bool) { // marker: this read itself says its hold paused the session
 				if marker && !pauseSignaled && (lastSessionStatus == apiworksession.StatusPaused || lastSessionStatus == "") {
-					utils.EmitLocalSignal(localsignal.Paused, localsignal.Fields{Session: d.WorkSessionID(), ConsoleURL: d.ConsoleURL}, alpaconClient)
+					utils.EmitLocalSignal(localsignal.Paused, localsignal.Fields{Session: d.WorkSessionID(), ConsoleURL: d.ConsoleURL, Held: true}, alpaconClient)
 					pauseSignaled = true
 				}
 			}
@@ -118,7 +119,8 @@ whenever the server reported an exit status.`,
 				sawDelivery := event.IsRunningStatus(details.Status) && !event.IsUndispatchedStatus(details.Status)
 				awaitsResume := func(d event.EventDetails) bool { // a delivery rolled back into a paused session cannot run until Resume
 					status := d.WorkSessionStatus()
-					return sawDelivery && event.IsUndispatchedStatus(d.Status) && (status == apiworksession.StatusPaused || (status == "" && pausedEarlier))
+					rolledBack := event.IsUndispatchedStatus(d.Status) || (d.Status == "error" && event.IsHeldStatus(d))
+					return sawDelivery && rolledBack && (status == apiworksession.StatusPaused || (status == "" && pausedEarlier))
 				}
 				if event.IsAwaitingApprovalStatus(details.Status) {
 					emitApprovalPending(details, alpaconClient)
@@ -147,11 +149,12 @@ whenever the server reported an exit status.`,
 				waited, ran, werr := event.WaitCommand(alpaconClient, jobID, details, readStarted, timeout, // the first read counts against both deadlines
 					apiworksession.IsEndedStatus, func(d event.EventDetails, readHeld bool) {
 						lastSessionStatus = cmp.Or(d.WorkSessionStatus(), lastSessionStatus)
-						marker := d.WorkSessionPaused                                    // before earlier reads' marker is carried into d
+						marker := d.WorkSessionPaused // before earlier reads' marker is carried into d
+						lastMarker = marker
 						pausedEarlier = keepKnownSessionFields(&d, known, pausedEarlier) // each read carries forward what the reads before it knew
 						known, sawHold = d, sawHold || readHeld
 						sawDelivery = sawDelivery || (event.IsRunningStatus(d.Status) && !event.IsUndispatchedStatus(d.Status))
-						if !readHeld { // only a hold read reports the hold
+						if !readHeld {
 							return
 						}
 						showBanner := !bannerShown && event.IsAwaitingApprovalStatus(d.Status) && !apiworksession.IsEndedStatus(d.WorkSessionStatus())
@@ -260,8 +263,8 @@ whenever the server reported an exit status.`,
 			if details.IsRejected() {
 				rejected := details.Rejection()
 				var refusal error = rejected
-				if pauseSignaled { // the wait announced the pause; the envelope still carries the marker
-					refusal = utils.MarkPauseSignaled(rejected)
+				if pauseSignaled || !lastMarker || (lastSessionStatus != apiworksession.StatusPaused && lastSessionStatus != "") {
+					refusal = utils.MarkPauseSignaled(rejected) // announced already, or only historical; the envelope keeps the marker
 				}
 				utils.SignalRefusal(utils.WithSignalFields(refusal, localsignal.Fields{Command: true, Argv0: localsignal.Argv0(details.Line), Server: details.Server.Name, Account: details.Username}, alpaconClient))
 				// A script-body refusal has file-execution guidance of its own.
@@ -340,7 +343,7 @@ func logsWaitMessage(details event.EventDetails, resumeShown, pausedEarlier bool
 	if details.Status == "verifying" {
 		return "Waiting for the command to be verified" + resume + "..."
 	}
-	if event.IsUndispatchedStatus(details.Status) {
+	if event.IsUndispatchedStatus(details.Status) || details.Status == "error" { // an unapproved handoff here is a rolled-back delivery
 		return "Waiting for the command to be dispatched" + resume + "..."
 	}
 	if event.IsRunningStatus(details.Status) {
