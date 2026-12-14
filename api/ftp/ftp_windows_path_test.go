@@ -1,0 +1,168 @@
+package ftp
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/alpacax/alpacon-cli/api"
+	"github.com/alpacax/alpacon-cli/api/server"
+	"github.com/alpacax/alpacon-cli/client"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func uploadCaptureServer(t *testing.T, platform string, got *UploadRequest, creates *atomic.Int32) *client.AlpaconClient {
+	t.Helper()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.Contains(r.URL.Path, "/api/servers/servers"):
+			_ = json.NewEncoder(w).Encode(api.ListResponse[server.ServerDetails]{
+				Count:   1,
+				Results: []server.ServerDetails{{ID: "srv-123", Name: "win-server", Platform: platform}},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/webftp/uploads/":
+			creates.Add(1)
+			_ = json.NewDecoder(r.Body).Decode(got)
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(UploadResponse{ID: "upload-1", Name: got.Name, UploadURL: "http://" + r.Host + "/s3/file"})
+		case r.Method == http.MethodPut && r.URL.Path == "/s3/file":
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/status/"):
+			_ = json.NewEncoder(w).Encode(TransferStatusResponse{Success: new(true)})
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/upload"):
+			w.WriteHeader(http.StatusOK)
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}))
+	t.Cleanup(ts.Close)
+	return &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+}
+
+func writeLocalFile(t *testing.T, name string) string {
+	t.Helper()
+	localFile := filepath.Join(t.TempDir(), name)
+	require.NoError(t, os.WriteFile(localFile, []byte("edited"), 0600))
+	return localFile
+}
+
+func TestUploadFileSendsOneFileIntoADirectoryEndingWithASeparator(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name     string
+		platform string
+		dest     string
+		wantPath string
+	}{
+		{name: "windows trailing backslash", platform: "windows", dest: `win-server:C:\Users\alice\`, wantPath: `C:\Users\alice` + "/"},
+		{name: "windows root without a drive", platform: "windows", dest: `win-server:\`, wantPath: "/"},
+		{name: "windows home directory", platform: "windows", dest: `win-server:~\Documents\`, wantPath: "~/Documents/"},
+		{name: "windows trailing slash", platform: "windows", dest: "win-server:C:/Users/alice/", wantPath: "C:/Users/alice/"},
+		{name: "windows home file", platform: "windows", dest: `win-server:~\report.txt`, wantPath: "~/report.txt"},
+		{name: "windows unc trailing backslash", platform: "windows", dest: `win-server:\\fileserver\share\docs\`, wantPath: `\\fileserver\share\docs` + "/"},
+		{name: "linux trailing slash", platform: "debian", dest: "win-server:/tmp/", wantPath: "/tmp/"},
+		{name: "linux name ending with a backslash", platform: "debian", dest: `win-server:/tmp/report\`, wantPath: `/tmp/report\`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var got UploadRequest
+			var creates atomic.Int32
+			ac := uploadCaptureServer(t, tt.platform, &got, &creates)
+
+			err := UploadFile(ac, []string{writeLocalFile(t, "report.txt")}, tt.dest, "alice", "", false, "")
+
+			require.NoError(t, err)
+			assert.Equal(t, "report.txt", got.Name)
+			assert.Equal(t, tt.wantPath, got.Path)
+		})
+	}
+}
+
+func TestUploadFileSendsSeveralFilesIntoADirectoryEndingWithASeparator(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name     string
+		platform string
+		dest     string
+		wantPath string
+	}{
+		{name: "windows trailing backslash", platform: "windows", dest: `win-server:C:\Users\alice\`, wantPath: `C:\Users\alice` + "/"},
+		{name: "windows root without a drive", platform: "windows", dest: `win-server:\`, wantPath: "/"},
+		{name: "windows home directory", platform: "windows", dest: `win-server:~\Documents\`, wantPath: "~/Documents/"},
+		{name: "windows no trailing separator", platform: "windows", dest: `win-server:C:\Users\alice`, wantPath: `C:\Users\alice` + "/"},
+		{name: "linux trailing slash", platform: "debian", dest: "win-server:/tmp/", wantPath: "/tmp/"},
+		{name: "linux name ending with a backslash", platform: "debian", dest: `win-server:/tmp/report\`, wantPath: `/tmp/report\` + "/"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var got BulkUploadRequest
+			ac := bulkCaptureServer(t, tt.platform, &got)
+
+			err := UploadFile(ac, []string{writeLocalFile(t, "a.txt"), writeLocalFile(t, "b.txt")}, tt.dest, "alice", "", false, "")
+
+			require.Error(t, err)
+			assert.Equal(t, tt.wantPath, got.Path)
+		})
+	}
+}
+
+func TestUploadFolderSendsADirectoryEndingWithTheServersSeparator(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name     string
+		platform string
+		dest     string
+		wantPath string
+	}{
+		{name: "windows trailing backslash", platform: "windows", dest: `win-server:C:\Users\alice\`, wantPath: `C:\Users\alice` + "/"},
+		{name: "windows root without a drive", platform: "windows", dest: `win-server:\`, wantPath: "/"},
+		{name: "windows home directory", platform: "windows", dest: `win-server:~\Documents\`, wantPath: "~/Documents/"},
+		{name: "linux name ending with a backslash", platform: "debian", dest: `win-server:/tmp/report\`, wantPath: `/tmp/report\` + "/"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var got UploadRequest
+			var creates atomic.Int32
+			ac := uploadCaptureServer(t, tt.platform, &got, &creates)
+			folder := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(folder, "a.txt"), []byte("a"), 0600))
+
+			err := UploadFolder(ac, []string{folder}, tt.dest, "alice", "", false, "")
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantPath, got.Path)
+		})
+	}
+}
+
+func bulkCaptureServer(t *testing.T, platform string, got *BulkUploadRequest) *client.AlpaconClient {
+	t.Helper()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.Contains(r.URL.Path, "/api/servers/servers"):
+			_ = json.NewEncoder(w).Encode(api.ListResponse[server.ServerDetails]{
+				Count:   1,
+				Results: []server.ServerDetails{{ID: "srv-123", Name: "win-server", Platform: platform}},
+			})
+		case r.Method == http.MethodPost:
+			_ = json.NewDecoder(r.Body).Decode(got)
+			w.WriteHeader(http.StatusBadRequest)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(ts.Close)
+	return &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+}

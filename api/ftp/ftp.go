@@ -389,12 +389,19 @@ func UploadFile(ac *client.AlpaconClient, src []string, dest, username, groupnam
 		return err
 	}
 
-	serverID, err := server.GetServerIDByName(ac, serverName)
+	srv, err := server.GetServerByName(ac, serverName)
 	if err != nil {
 		return utils.MarkSubmission(err)
 	}
+	serverID := srv.ID
 
 	if len(src) == 1 {
+		if srv.Windows() {
+			remotePath = windowsHomePath(remotePath)
+			if strings.HasSuffix(remotePath, `\`) {
+				remotePath = remoteDirPath(remotePath, true)
+			}
+		}
 		f, err := os.Open(src[0])
 		if err != nil {
 			return err
@@ -422,9 +429,7 @@ func UploadFile(ac *client.AlpaconClient, src []string, dest, username, groupnam
 		return executeSingleUpload(ac, request, readOnly{f}, stat.Size())
 	}
 
-	if !strings.HasSuffix(remotePath, "/") {
-		remotePath += "/"
-	}
+	remotePath = remoteDirPath(remotePath, srv.Windows())
 
 	names := make([]string, len(src))
 	files := make([]io.ReadCloser, len(src))
@@ -549,6 +554,26 @@ func splitRemoteFilePath(remotePath string) (name, dir string, err error) {
 	return name, dir, nil
 }
 
+func remoteDirPath(remotePath string, windows bool) string {
+	if windows {
+		remotePath = windowsHomePath(remotePath)
+	}
+	if windows && strings.HasSuffix(remotePath, `\`) {
+		return strings.TrimSuffix(remotePath, `\`) + "/"
+	}
+	if strings.HasSuffix(remotePath, "/") {
+		return remotePath
+	}
+	return remotePath + "/"
+}
+
+func windowsHomePath(remotePath string) string {
+	if strings.HasPrefix(remotePath, `~\`) {
+		return "~/" + remotePath[2:]
+	}
+	return remotePath
+}
+
 func createFolderZipTempFile(folderPath string) (*os.File, int64, error) {
 	return utils.SpoolToTempFile("alpacon-folder-*.zip", func(w io.Writer) error {
 		return utils.ZipToWriter(folderPath, w)
@@ -579,15 +604,12 @@ func UploadFolder(ac *client.AlpaconClient, src []string, dest, username, groupn
 		return err
 	}
 
-	// The server reads the path as a directory only with a trailing slash.
-	if !strings.HasSuffix(remotePath, "/") {
-		remotePath += "/"
-	}
-
-	serverID, err := server.GetServerIDByName(ac, serverName)
+	srv, err := server.GetServerByName(ac, serverName)
 	if err != nil {
 		return utils.MarkSubmission(err)
 	}
+	serverID := srv.ID
+	remotePath = remoteDirPath(remotePath, srv.Windows())
 
 	// A folder that is missing or cannot be listed fails here, before the server
 	// is asked for an upload slot it would then leave orphaned.
