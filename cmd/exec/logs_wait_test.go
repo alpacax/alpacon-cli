@@ -60,6 +60,8 @@ func TestExecLogsWaitReportsTheResultOnceTheCommandIsOver(t *testing.T) {
 	t.Setenv("ALPACON_EXEC_TIMEOUT", "5s")
 	const resumeProgress = "Waiting for the approved command to start; an authorized person must also use Resume on the paused work session..."
 	pausedQueued := ok(strings.TrimSuffix(approvedQueuedJob, "}") + `,"work_session":{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","status":"paused"}}`)
+	activeHold := ok(strings.TrimSuffix(heldJob, "}") + `,"work_session":{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","status":"active"}}`)
+	legacyPausedHandoff := ok(strings.TrimSuffix(transientJob, "}") + `,"work_session":{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","status":"paused"}}`)
 	for _, tc := range []struct {
 		name        string
 		reads       []jobRead
@@ -72,6 +74,7 @@ func TestExecLogsWaitReportsTheResultOnceTheCommandIsOver(t *testing.T) {
 		{name: "approved_queue_then_phaseless_error", reads: []jobRead{ok(approvedQueuedJob), ok(transientJob), ok(runningJob), ok(finishedJob)}, wantWaiting: "Waiting for the approved command to start...", wantReads: 4},
 		{name: "approved_and_queued_in_a_paused_session", reads: []jobRead{pausedQueued, pausedQueued, ok(finishedJob)}, wantWaiting: resumeProgress, wantReads: 3, wantResume: 1},
 		{name: "paused_approval_first_seen_while_waiting", reads: []jobRead{ok(`{"id":"` + logsWaitJobID + `","status":"verifying"}`), pausedQueued, pausedQueued, ok(finishedJob)}, wantWaiting: "Waiting for the command to be verified...", wantReads: 4, wantResume: 1},
+		{name: "paused_legacy_handoff_after_a_hold", reads: []jobRead{activeHold, legacyPausedHandoff, legacyPausedHandoff, ok(finishedJob)}, wantWaiting: "Waiting for approval in the Alpacon web console...", wantReads: 4, wantResume: 1},
 		{name: "already_running", reads: []jobRead{ok(runningJob), ok(finishedJob)}, wantWaiting: "Waiting for the command to finish...", wantReads: 2},
 		{name: "running_in_an_ended_session", reads: []jobRead{ok(`{"id":"` + logsWaitJobID + `","status":"running","work_session":{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","status":"expired"}}`), ok(finishedJob)}, wantWaiting: "Waiting for the command to finish...", wantReads: 2},
 	} {
@@ -747,12 +750,14 @@ func TestExecLogsWaitReportsADeliveryRolledBackToQueuedInAnEndedSessionAtOnce(t 
 
 func TestExecLogsWaitReportsAnApprovedQueuedJobInAnEndedSessionAtOnce(t *testing.T) {
 	queuedEnded := ok(strings.TrimSuffix(approvedQueuedJob, "}") + `,"work_session":{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","status":"expired"}}`)
+	queuedEndedWithoutVerification := ok(strings.Replace(queuedEnded.body, `,"verification_status":"approved"`, "", 1))
 	for _, tc := range []struct {
 		name  string
 		reads []jobRead
 	}{
 		{name: "first_read", reads: []jobRead{queuedEnded}},
 		{name: "read_while_waiting", reads: []jobRead{ok(heldJob), queuedEnded}},
+		{name: "ended_read_omits_verification_status", reads: []jobRead{ok(approvedQueuedJob), queuedEndedWithoutVerification}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ts, reads := newJobServer(t, tc.reads...)
@@ -763,6 +768,7 @@ func TestExecLogsWaitReportsAnApprovedQueuedJobInAnEndedSessionAtOnce(t *testing
 			assert.Equal(t, utils.ExitCodePendingApproval, exitCode, "stderr: %s", stderr)
 			assert.Less(t, time.Since(start), 2*time.Second, "an approval cannot let a command run in an ended session")
 			assert.Equal(t, int64(len(tc.reads)), reads.Load())
+			assert.Contains(t, stderr, "was approved and has not started yet")
 			assert.Contains(t, stderr, "ended work session")
 		})
 	}
@@ -940,6 +946,7 @@ func TestExecLogsWaitReportsATimeoutBeforeDispatchAgainstTheApprovalWait(t *test
 			}
 			require.NoError(t, json.Unmarshal([]byte(stdout), &got), "stdout: %s", stdout)
 			assert.Contains(t, got.Message, tc.wantMessage)
+			assert.NotContains(t, stdout, `"verification_status"`)
 		})
 	}
 }

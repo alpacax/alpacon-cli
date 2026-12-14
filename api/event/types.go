@@ -282,6 +282,7 @@ type EventDetails struct {
 	// through WorkSessionID, never from either session field directly.
 	WorkSessionPaused bool   `json:"work_session_paused"`
 	FlatWorkSessionID string `json:"work_session_id"`
+	approvedHandoff   bool   // inferred during an existing wait when verification_status is absent
 }
 
 // CommandWorkSession is the work session a command detail names.
