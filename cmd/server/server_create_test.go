@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,11 +16,214 @@ import (
 
 	"github.com/alpacax/alpacon-cli/api/server"
 	"github.com/alpacax/alpacon-cli/client"
+	"github.com/alpacax/alpacon-cli/pkg/cmdtest"
 	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+const (
+	guideTestPlaceholder = "<REGISTRATION_TOKEN>"
+	guideTestKey         = "example-new-key"
+	guideTestLegacyKey   = "example-legacy-key"
+	guideTestNote        = "Replace <REGISTRATION_TOKEN> with the key you saved when the token was created."
+	guideTestEscapeNote  = "Escape the new key before you replace <REGISTRATION_TOKEN> with it: by your shell's rules in commands, and by the file's own rules (such as YAML) in Ansible files."
+)
+
+func TestServerCreateRegistrationGuide(t *testing.T) {
+	t.Parallel()
+	servers := []struct {
+		name  string
+		token string
+	}{
+		{name: "newer-server", token: guideTestPlaceholder},
+		{name: "older-server", token: guideTestLegacyKey},
+	}
+	for _, method := range []string{"token-install", "ansible"} {
+		for _, format := range []string{"plain", "json"} {
+			for _, srv := range servers {
+				for _, tokenFlag := range []string{"new-token", "token"} {
+					t.Run(method+"/"+format+"/"+srv.name+"/"+tokenFlag, func(t *testing.T) {
+						wantToken := srv.token
+						if tokenFlag == "new-token" && srv.token == guideTestPlaceholder {
+							wantToken = guideTestKey
+						}
+						checkServerCreateRegistrationGuide(t, method, format, tokenFlag, srv.token, guideTestKey, wantToken)
+					})
+				}
+			}
+		}
+	}
+}
+
+func TestServerCreateRegistrationGuideKeepsPlaceholderForUnsafeKey(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		key  string
+	}{
+		{name: "apostrophe", key: "example'key"},
+		{name: "typographic-apostrophe", key: "example’key"},
+		{name: "left-typographic-apostrophe", key: "example‘key"},
+		{name: "low-typographic-apostrophe", key: "example‚key"},
+		{name: "reversed-typographic-apostrophe", key: "example‛key"},
+		{name: "double-quote", key: `example"key`},
+		{name: "backslash", key: `example\key`},
+		{name: "space", key: "example key"},
+		{name: "unicode-space", key: "example key"},
+		{name: "control", key: "example\x01key"},
+		{name: "format", key: "example" + string(rune(0x202e)) + "key"},
+		{name: "placeholder", key: "example" + guideTestPlaceholder},
+	}
+	for _, tt := range tests {
+		for _, method := range []string{"token-install", "ansible"} {
+			for _, format := range []string{"plain", "json"} {
+				t.Run(tt.name+"/"+method+"/"+format, func(t *testing.T) {
+					checkServerCreateRegistrationGuide(t, method, format, "new-token", guideTestPlaceholder, tt.key, guideTestPlaceholder)
+				})
+			}
+		}
+	}
+}
+
+func checkServerCreateRegistrationGuide(t *testing.T, method, format, tokenFlag, responseToken, createdKey, wantToken string) {
+	t.Helper()
+	const tokenID = "550e8400-e29b-41d4-a716-446655440000"
+	const tokenName = "my-token"
+	const tokenPath = "/api/servers/registration-tokens/"
+	guideRoute := "POST /api/servers/registration-methods/" + method + "/guide/"
+	guideBody, _ := registrationGuideFixture(t, method, responseToken)
+	routes := map[string]cmdtest.Reply{
+		guideRoute: {
+			Status: http.StatusOK,
+			Body:   guideBody,
+			Inspect: func(r *http.Request) {
+				assert.Equal(t, "json", r.URL.Query().Get("response_type"))
+				var request server.RegistrationMethodGuideRequest
+				if assert.NoError(t, json.NewDecoder(r.Body).Decode(&request)) {
+					assert.Equal(t, server.RegistrationMethodGuideRequest{Platform: "debian", RegistrationToken: tokenID}, request)
+				}
+			},
+		},
+	}
+	tokenRoute := "GET " + tokenPath
+	if tokenFlag == "new-token" {
+		tokenRoute = "POST " + tokenPath
+		body, err := json.Marshal(server.RegistrationTokenCreatedResponse{ID: tokenID, Name: tokenName, Key: createdKey})
+		require.NoError(t, err)
+		routes[tokenRoute] = cmdtest.Reply{
+			Status: http.StatusCreated,
+			Body:   string(body),
+		}
+	} else {
+		routes[tokenRoute] = cmdtest.Reply{
+			Status: http.StatusOK,
+			Body:   fmt.Sprintf(`{"count":1,"results":[{"id":%q,"name":%q}]}`, tokenID, tokenName),
+		}
+	}
+	fake := cmdtest.Server(t, routes)
+	args := []string{"--method", method, "--platform", "debian", "--" + tokenFlag, tokenName}
+	if format == "json" {
+		args = append(args, "--json")
+	}
+	stdout, stderr, code := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command {
+		return newServerCreateCmd(fake.Factory(), ios)
+	}, args...)
+	require.Equal(t, 0, code, stderr)
+	assert.Equal(t, 1, fake.Hits(tokenRoute))
+	assert.Equal(t, 1, fake.Hits(guideRoute))
+
+	wantJSON, wantCommands := registrationGuideFixture(t, method, wantToken)
+	wantNote, otherNote := guideTestNote, guideTestEscapeNote
+	if tokenFlag == "new-token" {
+		wantNote, otherNote = otherNote, wantNote
+	}
+	if format == "json" {
+		if tokenFlag == "new-token" && responseToken == guideTestPlaceholder {
+			keyField := map[string]string{"token-install": "token_key", "ansible": "registration_token"}[method]
+			var fields map[string]any
+			require.NoError(t, json.Unmarshal([]byte(wantJSON), &fields))
+			fields[keyField] = createdKey
+			encoded, err := json.Marshal(fields)
+			require.NoError(t, err)
+			wantJSON = string(encoded)
+		}
+		assert.JSONEq(t, wantJSON, stdout)
+	} else {
+		assert.Empty(t, stdout)
+		for _, command := range wantCommands {
+			assert.Contains(t, "\n"+stderr, "\n"+command+"\n")
+		}
+	}
+	warning := "Warning: New token created. Save the key now—it will not be shown again: " + utils.SanitizeTerminalText(createdKey) + "\n"
+	if tokenFlag == "new-token" {
+		assert.Contains(t, stderr, warning)
+	} else {
+		assert.NotContains(t, stderr, warning)
+	}
+	assert.NotContains(t, stdout, wantNote)
+	if wantToken == guideTestPlaceholder {
+		assert.Equal(t, 1, strings.Count(stderr, wantNote))
+		assert.NotContains(t, stderr, otherNote)
+		if format == "plain" {
+			_, registerStep, found := strings.Cut(stderr, " — Register\n")
+			require.True(t, found, "registration step missing from %q", stderr)
+			_, registerStep, found = strings.Cut(registerStep, wantCommands[len(wantCommands)-1]+"\n")
+			require.True(t, found, "registration command missing from %q", stderr)
+			assert.True(t, strings.HasPrefix(strings.TrimLeft(registerStep, "\n "), wantNote+"\n"), "after the register command: %q", registerStep)
+		}
+	} else {
+		assert.NotContains(t, stdout, "REGISTRATION_TOKEN")
+		assert.NotContains(t, stderr, "REGISTRATION_TOKEN")
+	}
+}
+
+func registrationGuideFixture(t *testing.T, method, token string) (string, []string) {
+	t.Helper()
+	const baseURL = "https://demo.example.com"
+	fields := map[string]any{
+		"method_id":           method,
+		"platform":            "debian",
+		"platform_label":      "Debian",
+		"alpacon_url":         baseURL,
+		"server_name":         "",
+		"package_proxy":       nil,
+		"allow_sudo_with_mfa": false,
+	}
+	var commands []string
+	if method == "token-install" {
+		commands = []string{
+			"apt-get install alpamon",
+			fmt.Sprintf("alpamon setup --token '%s'", token),
+			fmt.Sprintf("sudo alpamon register --url %s --token '%s'", baseURL, token),
+		}
+		tokenKey := token
+		if token == guideTestPlaceholder {
+			tokenKey = ""
+		}
+		fields["token_key"] = tokenKey
+		fields["install_commands"] = commands[:2]
+		fields["register_command"] = commands[2]
+	} else {
+		commands = []string{
+			"ansible-galaxy collection install alpacax.alpacon",
+			fmt.Sprintf("[targets]\nmy-server registration_token='%s'", token),
+			fmt.Sprintf("ansible-playbook -i inventory.ini alpacax.alpacon.register -e registration_token='%s'", token),
+			fmt.Sprintf("- hosts: targets\n  vars:\n    registration_token: '%s'", token),
+			fmt.Sprintf("ansible-playbook -i inventory.ini playbook.yml -e registration_token='%s'", token),
+		}
+		fields["registration_token"] = token
+		fields["collection_install"] = commands[0]
+		fields["inventory_snippet"] = commands[1]
+		fields["run_command_quick"] = commands[2]
+		fields["playbook_snippet"] = commands[3]
+		fields["run_command_custom"] = commands[4]
+	}
+	encoded, err := json.Marshal(fields)
+	require.NoError(t, err)
+	return string(encoded), commands
+}
 
 func TestPrintTokenChoices_StripsControlSequences(t *testing.T) {
 	t.Parallel()
@@ -127,7 +331,7 @@ func TestDisplayAnsibleGuideFromJSON_WarnsOnEveryAlteredField(t *testing.T) {
 		t.Run(f.name, func(t *testing.T) {
 			t.Parallel()
 			ios, _, errOut := utils.TestIOStreams()
-			displayAnsibleGuideFromJSON(ios, f.build("ansible-galaxy install\x1b[2Kevil"))
+			displayAnsibleGuideFromJSON(ios, f.build("ansible-galaxy install\x1b[2Kevil"), "")
 			got := errOut.String()
 
 			assert.NotContains(t, got, "\x1b[2K")
@@ -153,7 +357,7 @@ func TestDisplayGuideFromJSON_WarnsOnEveryAlteredField(t *testing.T) {
 		t.Run(f.name, func(t *testing.T) {
 			t.Parallel()
 			ios, _, errOut := utils.TestIOStreams()
-			displayGuideFromJSON(ios, f.build("curl real.example.com\x1b[2Kevil"))
+			displayGuideFromJSON(ios, f.build("curl real.example.com\x1b[2Kevil"), "")
 			got := errOut.String()
 
 			assert.NotContains(t, got, "\x1b[2K")
@@ -168,7 +372,7 @@ func TestDisplayGuideFromJSON_StaysQuietOnACleanGuide(t *testing.T) {
 	displayGuideFromJSON(ios, server.RegistrationMethodGuideJsonResponse{
 		InstallCommands: []string{"curl -fsSL https://demo.alpacon.io/i.sh | sudo bash"},
 		RegisterCommand: "alpamon register --token abc",
-	})
+	}, "")
 	got := errOut.String()
 
 	assert.NotContains(t, got, "Warning")
