@@ -442,7 +442,7 @@ func TestExecPendingApprovalExits4WithJSONSignal(t *testing.T) {
 	assert.Equal(t, utils.ExitCodePendingApproval, got.ExitCode)
 	// A re-run shares the open request but never reports its status, so --wait only helps on the first run.
 	assert.Equal(t, "Approval required—a human must approve this sudo command in the Alpacon web console. "+
-		"Re-run after approval. Next time, pass --wait (or --wait-approval DURATION for a longer wait) on the first run to block until it is approved.",
+		"Re-run after approval. Next time, run it with 'alpacon exec --wait' (or --wait-approval DURATION for a longer wait) from the start to block until it is approved.",
 		got.Message)
 	require.NotEmpty(t, got.NextActions)
 	assert.Equal(t, "alpacon exec prod -- sudo reboot", got.NextActions[0].Command, "re-run hint should reconstruct the invocation")
