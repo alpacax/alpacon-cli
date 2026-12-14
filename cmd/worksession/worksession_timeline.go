@@ -449,7 +449,7 @@ func sudoRequestLink(item *wsapi.TimelineItem) string {
 	case "adopted":
 		verb = "took over the request"
 	case "redeemed":
-		// Only a run spends the approval; a retry still waiting on MFA or refused leaves it usable.
+		// A retry can end without using the approval, even if the approval itself expires.
 		verb = "used the approval"
 		if item.EntryOutcome != "allowed" {
 			verb = "retried with the approval"
