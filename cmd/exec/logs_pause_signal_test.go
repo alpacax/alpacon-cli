@@ -99,3 +99,69 @@ func TestRefusedCommandPauseBannerFollowsThePauseCodeAndTheCurrentSessionState(t
 		}
 	}
 }
+
+// TestExecLogsWaitPauseBannerFollowsEachReadOfTheWait pins the banner across a wait's reads.
+func TestExecLogsWaitPauseBannerFollowsEachReadOfTheWait(t *testing.T) {
+	const (
+		session = `,"work_session":{"id":"550e8400-e29b-41d4-a716-446655440000","status":`
+		held    = `"status":"awaiting_approval"`
+		marker  = `,"work_session_paused":true`
+	)
+	read := func(fields string) jobRead { return ok(`{"id":"` + logsWaitJobID + `",` + fields + `}`) }
+	tests := []struct {
+		name         string
+		reads        []jobRead
+		wantCode     int
+		wantBanners  int
+		wantBody     string
+		wantNotInErr string
+	}{
+		{
+			name:        "new_marker_with_no_state_after_an_active_read",
+			reads:       []jobRead{read(held + session + `"active"}`), read(held + marker), ok(finishedJob)},
+			wantBanners: 1, wantBody: conditionalHoldPause,
+		},
+		{
+			name:        "new_marker_with_no_state_after_a_paused_read",
+			reads:       []jobRead{read(held + session + `"paused"}`), read(held + marker), ok(finishedJob)},
+			wantBanners: 1, wantBody: conditionalHoldPause,
+		},
+		{
+			name: "a_second_pause_after_the_session_resumed",
+			reads: []jobRead{read(held + marker + session + `"paused"}`), read(held + session + `"active"}`),
+				read(`"status":"denied","denial_code":"session_paused"` + session + `"paused"}`)},
+			wantCode: utils.ExitCodeNotApproved, wantBanners: 2,
+		},
+		{
+			name: "a_file_execution_refusal_after_the_pause_was_announced",
+			reads: []jobRead{read(held + marker + session + `"paused"}`),
+				read(`"status":"rejected","rejection_cause":"use_file_execution","rejection_gate":"approval"`)},
+			wantCode: utils.ExitCodeNotApproved, wantBanners: 1,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ts, _ := newJobServer(t, append(tt.reads, tt.reads[len(tt.reads)-1])...)
+
+			_, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatTable, "--wait", "--timeout", "10s", logsWaitJobID)
+
+			assert.Equal(t, tt.wantCode, exitCode, "stderr: %s", stderr)
+			assert.Equal(t, tt.wantBanners, strings.Count(stderr, pausedBannerTitle), "stderr: %s", stderr)
+			if tt.wantBody != "" {
+				assert.Contains(t, stderr, tt.wantBody)
+			}
+		})
+	}
+}
+
+func TestExecLogsWaitNamesResumeForACommandVerifiedInAPausedSession(t *testing.T) {
+	t.Setenv("ALPACON_EXEC_TIMEOUT", "300ms")
+	verifying := ok(`{"id":"` + logsWaitJobID + `","status":"verifying","work_session":{"id":"550e8400-e29b-41d4-a716-446655440000","status":"paused"}}`)
+	handler, _ := jobReadHandler(verifying, verifying)
+
+	_, stderr, exitCode, _ := runExecCommandInBubble(t, handler, "logs", utils.OutputFormatTable, "--wait", "--timeout", "10s", logsWaitJobID)
+
+	assert.Equal(t, utils.ExitCodePendingApproval, exitCode, "stderr: %s", stderr)
+	assert.Contains(t, stderr, "Waiting for the command to be verified; an authorized person must also use Resume on the paused work session")
+	assert.Contains(t, stderr, "An authorized person must use Resume on the paused work session")
+}
