@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alpacax/alpacon-cli/api/ftp"
 	"github.com/alpacax/alpacon-cli/api/types"
 	wsapi "github.com/alpacax/alpacon-cli/api/worksession"
 	"github.com/alpacax/alpacon-cli/client"
@@ -29,12 +30,12 @@ func TestCpUploadResendsWithTheCreatedWorkSession(t *testing.T) {
 	var sentIDs []string
 	var create wsapi.WorkSessionCreateRequest
 	ac, ios := setupCpOffer(t, &create)
-	uploadCopyObject = func(_ *client.AlpaconClient, _ []string, _ string, _, _ string, _, _ bool, id string) (string, error) {
+	uploadCopyObject = func(_ *client.AlpaconClient, _ []string, _ string, _, _ string, _, _ bool, id string) (string, []ftp.TransferResult, error) {
 		sentIDs = append(sentIDs, id)
 		if len(sentIDs) == 1 {
-			return "web-1", utils.MarkSubmission(cpGateError{})
+			return "web-1", nil, utils.MarkSubmission(cpGateError{})
 		}
-		return "web-1", nil
+		return "web-1", nil, nil
 	}
 
 	cmd := NewCpCmd(func() (*client.AlpaconClient, error) { return ac, nil }, ios)
@@ -51,12 +52,12 @@ func TestCpDownloadResendsWithTheCreatedWorkSession(t *testing.T) {
 	var sentIDs []string
 	var create wsapi.WorkSessionCreateRequest
 	ac, ios := setupCpOffer(t, &create)
-	downloadCopyObject = func(_ *client.AlpaconClient, _ []string, _ string, _, _ string, _ bool, id string) (string, error) {
+	downloadCopyObject = func(_ *client.AlpaconClient, _ []string, _ string, _, _ string, _ bool, id string) (string, []ftp.TransferResult, error) {
 		sentIDs = append(sentIDs, id)
 		if len(sentIDs) == 1 {
-			return "web-1", utils.MarkSubmission(cpGateError{})
+			return "web-1", nil, utils.MarkSubmission(cpGateError{})
 		}
-		return "web-1", nil
+		return "web-1", nil, nil
 	}
 
 	cmd := NewCpCmd(func() (*client.AlpaconClient, error) { return ac, nil }, ios)

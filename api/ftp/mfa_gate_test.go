@@ -208,7 +208,7 @@ func runBulkUpload(t *testing.T, stub *bulkGateStub) error {
 	var err error
 	synctest.Test(t, func(*testing.T) {
 		stub.release = make(chan struct{}) // made in the bubble, or synctest never sees a wait on it as blocked
-		err = UploadFile(stub.client(), files, "my-server:/home/alice/", "", "", false, "")
+		_, err = UploadFile(stub.client(), files, "my-server:/home/alice/", "", "", false, "")
 	})
 	return err
 }

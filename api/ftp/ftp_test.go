@@ -4,6 +4,8 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -185,7 +187,7 @@ func TestExecuteBulkUpload(t *testing.T) {
 	files := []io.Reader{bytes.NewReader([]byte("content1")), bytes.NewReader([]byte("content2"))}
 	sizes := []int64{int64(len("content1")), int64(len("content2"))}
 
-	err := executeBulkUpload(ac, request, files, sizes)
+	_, err := executeBulkUpload(ac, request, files, sizes)
 	require.NoError(t, err)
 
 	assert.Equal(t, []string{"file1.txt", "file2.txt"}, bulkReq.Names)
@@ -249,7 +251,7 @@ func TestExecuteBulkUpload_UploadsConcurrently(t *testing.T) {
 
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- executeBulkUpload(ac, request, files, sizes)
+		errCh <- func() error { _, err := executeBulkUpload(ac, request, files, sizes); return err }()
 	}()
 	for range 2 {
 		select {
@@ -310,7 +312,7 @@ func TestExecuteBulkUpload_PollsConcurrently(t *testing.T) {
 
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- executeBulkUpload(ac, request, files, sizes)
+		errCh <- func() error { _, err := executeBulkUpload(ac, request, files, sizes); return err }()
 	}()
 	for range 2 {
 		select {
@@ -369,7 +371,7 @@ func TestExecuteBulkUpload_NoOverwrite(t *testing.T) {
 
 	files := []io.Reader{bytes.NewReader([]byte("content"))}
 	sizes := []int64{int64(len("content"))}
-	err := executeBulkUpload(ac, request, files, sizes)
+	_, err := executeBulkUpload(ac, request, files, sizes)
 	require.NoError(t, err)
 	assert.False(t, bulkReq.AllowOverwrite)
 }
@@ -417,7 +419,7 @@ func TestExecuteBulkUpload_WithUnzip(t *testing.T) {
 
 	files := []io.Reader{bytes.NewReader([]byte("zipdata"))}
 	sizes := []int64{int64(len("zipdata"))}
-	err := executeBulkUpload(ac, request, files, sizes)
+	_, err := executeBulkUpload(ac, request, files, sizes)
 	require.NoError(t, err)
 	assert.True(t, bulkReq.AllowUnzip)
 	assert.True(t, bulkReq.AllowOverwrite)
@@ -469,7 +471,7 @@ func TestDownloadBulk(t *testing.T) {
 
 	var err error
 	synctest.Test(t, func(t *testing.T) {
-		err = downloadBulk(ac, []string{"/path/file1.txt", "/path/file2.txt"}, dest, "server-id", "admin", "developers", "")
+		_, err = downloadBulk(ac, []string{"/path/file1.txt", "/path/file2.txt"}, dest, "server-id", "admin", "developers", "")
 	})
 	require.NoError(t, err)
 
@@ -531,7 +533,7 @@ func TestDownloadBulk_PreservesExistingArchiveName(t *testing.T) {
 
 	var err error
 	synctest.Test(t, func(t *testing.T) {
-		err = downloadBulk(ac, []string{"/path/file.txt"}, dest, "server-id", "admin", "developers", "")
+		_, err = downloadBulk(ac, []string{"/path/file.txt"}, dest, "server-id", "admin", "developers", "")
 	})
 	require.NoError(t, err)
 
@@ -594,7 +596,7 @@ func TestExecuteSingleUpload(t *testing.T) {
 		AllowOverwrite: true,
 	}
 
-	err := executeSingleUpload(ac, request, bytes.NewReader([]byte("content1")), int64(len("content1")))
+	_, err := executeSingleUpload(ac, request, bytes.NewReader([]byte("content1")), int64(len("content1")))
 	require.NoError(t, err)
 
 	assert.Equal(t, "file1.txt", uploadReq.Name)
@@ -648,7 +650,7 @@ func TestExecuteSingleUpload_TransferFailure(t *testing.T) {
 		Server: "server-id",
 	}
 
-	err := executeSingleUpload(ac, request, bytes.NewReader([]byte("content")), int64(len("content")))
+	_, err := executeSingleUpload(ac, request, bytes.NewReader([]byte("content")), int64(len("content")))
 	require.ErrorContains(t, err, "permission denied")
 }
 
@@ -694,7 +696,7 @@ func TestExecuteSingleUpload_WithUnzip(t *testing.T) {
 		AllowUnzip:     true,
 	}
 
-	err := executeSingleUpload(ac, request, bytes.NewReader([]byte("zipdata")), int64(len("zipdata")))
+	_, err := executeSingleUpload(ac, request, bytes.NewReader([]byte("zipdata")), int64(len("zipdata")))
 	require.NoError(t, err)
 	assert.True(t, uploadReq.AllowUnzip)
 	assert.True(t, uploadReq.AllowOverwrite)
@@ -740,7 +742,7 @@ func TestExecuteBulkUpload_TransferFailure(t *testing.T) {
 
 	files := []io.Reader{bytes.NewReader([]byte("content"))}
 	sizes := []int64{int64(len("content"))}
-	err := executeBulkUpload(ac, request, files, sizes)
+	_, err := executeBulkUpload(ac, request, files, sizes)
 	require.ErrorContains(t, err, "disk full")
 }
 
@@ -773,7 +775,7 @@ func TestExecuteBulkUpload_MismatchedResponseCount(t *testing.T) {
 
 	files := []io.Reader{bytes.NewReader([]byte("content1")), bytes.NewReader([]byte("content2"))}
 	sizes := []int64{int64(len("content1")), int64(len("content2"))}
-	err := executeBulkUpload(ac, request, files, sizes)
+	_, err := executeBulkUpload(ac, request, files, sizes)
 	require.ErrorContains(t, err, "1 upload slots but 2 files")
 }
 
@@ -1044,7 +1046,7 @@ func TestDownloadFile_SendsTheLastRemoteElementByTheServersRules(t *testing.T) {
 			defer ts.Close()
 			ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
-			_ = DownloadFile(ac, []string{"my-server:" + tt.remotePath}, t.TempDir(), "", "", false, "") // the mock refuses the create
+			_, _ = DownloadFile(ac, []string{"my-server:" + tt.remotePath}, t.TempDir(), "", "", false, "") // the mock refuses the create
 
 			assert.Equal(t, tt.wantName, gotName.Load())
 		})
@@ -1085,7 +1087,7 @@ func TestDownloadFile_RefusesANameThatLeavesDestBeforeAskingTheServer(t *testing
 			defer ts.Close()
 			ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
-			err := DownloadFile(ac, []string{"my-server:" + tt.remotePath}, t.TempDir(), "", "", false, "")
+			_, err := DownloadFile(ac, []string{"my-server:" + tt.remotePath}, t.TempDir(), "", "", false, "")
 
 			require.ErrorContains(t, err, "names no file to save")
 			assert.True(t, utils.IsUsageError(err), "want a usage error, got %v", err)
@@ -1106,7 +1108,7 @@ func TestDownloadFile_InputValidation(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := DownloadFile(&client.AlpaconClient{}, tt.sources, "/tmp/dest", "", "", false, "")
+			_, err := DownloadFile(&client.AlpaconClient{}, tt.sources, "/tmp/dest", "", "", false, "")
 			assert.ErrorContains(t, err, tt.wantErr)
 		})
 	}
@@ -1144,7 +1146,7 @@ func TestDownloadFile_SpaceInPath(t *testing.T) {
 
 	sources := []string{"my-server:/path/my file.txt"}
 	// The mock ends the flow early, so the error is expected.
-	_ = DownloadFile(ac, sources, "/tmp/dest", "", "", false, "")
+	_, _ = DownloadFile(ac, sources, "/tmp/dest", "", "", false, "")
 }
 
 func TestDownloadFile_SingleVsBulkRouting(t *testing.T) {
@@ -1198,7 +1200,7 @@ func TestDownloadFile_SingleVsBulkRouting(t *testing.T) {
 			}
 
 			// Error expected since mock doesn't complete the flow
-			_ = DownloadFile(ac, tt.sources, "/tmp/dest", "", "", false, "")
+			_, _ = DownloadFile(ac, tt.sources, "/tmp/dest", "", "", false, "")
 
 			if tt.expectBulk {
 				assert.True(t, hitBulk, "expected bulk download API to be called")
@@ -1260,7 +1262,7 @@ func TestExecuteSingleUpload_WorkSession(t *testing.T) {
 				WorkSession: tt.workSessionID,
 			}
 
-			err := executeSingleUpload(ac, request, bytes.NewReader([]byte("content")), int64(len("content")))
+			_, err := executeSingleUpload(ac, request, bytes.NewReader([]byte("content")), int64(len("content")))
 			require.NoError(t, err)
 
 			v, present := rawBody["work_session"]
@@ -1370,7 +1372,7 @@ func TestExecuteBulkUpload_WorkSession(t *testing.T) {
 			files := []io.Reader{bytes.NewReader([]byte("content"))}
 			sizes := []int64{int64(len("content"))}
 
-			err := executeBulkUpload(ac, request, files, sizes)
+			_, err := executeBulkUpload(ac, request, files, sizes)
 			require.NoError(t, err)
 
 			v, present := rawBody["work_session"]
@@ -1453,7 +1455,7 @@ func TestDownloadFile_WorkSession(t *testing.T) {
 
 			ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
-			_ = DownloadFile(ac, tt.sources, "/tmp/dest", "", "", false, tt.workSessionID)
+			_, _ = DownloadFile(ac, tt.sources, "/tmp/dest", "", "", false, tt.workSessionID)
 
 			v, present := rawBody["work_session"]
 			assert.Equal(t, tt.wantKeyPresent, present)
@@ -1900,7 +1902,7 @@ func TestCompleteSingleUpload_RefusesAnUploadIDThatIsNotOneSegment(t *testing.T)
 		return strings.NewReader(""), 0, func() {}, nil
 	}
 
-	err := completeSingleUpload(ac, "server-1", []byte(`{"id":"../x"}`), open)
+	_, err := completeSingleUpload(ac, "server-1", []byte(`{"id":"../x"}`), open)
 
 	require.ErrorIs(t, err, api.ErrUnusableID)
 	assert.False(t, opened, "the file must not be read for an upload that is refused")
@@ -1920,7 +1922,7 @@ func TestCompleteSingleUpload_TriggersAndPollsTheTrimmedUploadID(t *testing.T) {
 		return strings.NewReader(""), 0, func() {}, nil
 	}
 
-	err := completeSingleUpload(ac, "server-1", []byte(`{"id":" id-1 "}`), open)
+	_, err := completeSingleUpload(ac, "server-1", []byte(`{"id":" id-1 "}`), open)
 
 	require.NoError(t, err)
 	for _, path := range []string{"/api/webftp/uploads/id-1/upload/", "/api/webftp/uploads/id-1/status/"} {
@@ -1939,7 +1941,7 @@ func TestCompleteBulkUpload_RefusesAnUploadIDThatIsNotOneSegment(t *testing.T) {
 		return []io.Reader{strings.NewReader(""), strings.NewReader("")}, []int64{0, 0}, func() {}, nil
 	}
 
-	err := completeBulkUpload(ac, "server-1", []byte(`[{"id":"id-1"},{"id":"../x"}]`), open)
+	_, err := completeBulkUpload(ac, "server-1", []byte(`[{"id":"id-1"},{"id":"../x"}]`), open)
 
 	require.ErrorIs(t, err, api.ErrUnusableID)
 	assert.False(t, opened, "the files must not be read for an upload that is refused")
@@ -1965,7 +1967,7 @@ func TestCompleteBulkUpload_TriggersAndPollsTheTrimmedUploadIDs(t *testing.T) {
 		return []io.Reader{strings.NewReader("")}, []int64{0}, func() {}, nil
 	}
 
-	err := completeBulkUpload(ac, "server-1", []byte(`[{"id":" id-1 "}]`), open)
+	_, err := completeBulkUpload(ac, "server-1", []byte(`[{"id":" id-1 "}]`), open)
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"id-1"}, triggerReq.IDs)
@@ -2136,10 +2138,10 @@ func runCompleteDownload(t *testing.T, mode downloadMode, outcome map[string]any
 	postBody := []byte(`{"id":"download-1","command":"cmd-1","download_url":"` + ac.BaseURL + `/download"}`)
 	synctest.Test(t, func(t *testing.T) {
 		if mode == singleDownload {
-			_, err = completeSingleDownload(ac, "server-1", postBody, remoteFile{path: "/a", name: "a"}, dest, false)
+			_, _, err = completeSingleDownload(ac, "server-1", postBody, remoteFile{path: "/a", name: "a"}, dest, false)
 			return
 		}
-		err = completeBulkDownload(ac, "server-1", postBody, []string{"/a", "/b"}, dest)
+		_, err = completeBulkDownload(ac, "server-1", postBody, []string{"/a", "/b"}, dest)
 	})
 	return hit.Load(), err
 }
@@ -2188,7 +2190,7 @@ func TestCompleteDownload_RefusesAServerIDThatIsNotOneSegment(t *testing.T) {
 			t.Parallel()
 			ac := noDownloadRequestClient(t)
 
-			_, err := completeSingleDownload(ac, "server-1", []byte(tc.body), remoteFile{path: "/remote/file", name: "file"}, t.TempDir(), false)
+			_, _, err := completeSingleDownload(ac, "server-1", []byte(tc.body), remoteFile{path: "/remote/file", name: "file"}, t.TempDir(), false)
 
 			require.ErrorIs(t, err, api.ErrUnusableID)
 			assert.NotErrorIs(t, err, utils.ErrInvalidID)
@@ -2197,7 +2199,7 @@ func TestCompleteDownload_RefusesAServerIDThatIsNotOneSegment(t *testing.T) {
 			t.Parallel()
 			ac := noDownloadRequestClient(t)
 
-			err := completeBulkDownload(ac, "server-1", []byte(tc.body), []string{"/remote/a", "/remote/b"}, t.TempDir())
+			_, err := completeBulkDownload(ac, "server-1", []byte(tc.body), []string{"/remote/a", "/remote/b"}, t.TempDir())
 
 			require.ErrorIs(t, err, api.ErrUnusableID)
 			assert.NotErrorIs(t, err, utils.ErrInvalidID)
@@ -2270,4 +2272,22 @@ func TestUploadContentAsSendsTheGivenBytesToTheExactPath(t *testing.T) {
 			assert.Equal(t, "ws-1", uploadReq.WorkSession)
 		})
 	}
+}
+
+func TestSettledResultReportsADownloadCommandTimeoutAsFailed(t *testing.T) {
+	t.Parallel()
+
+	result := settledResult(downloadTransfer, "t-1", &event.ClientTimeoutError{})
+
+	assert.Equal(t, TransferFailed, result.Status)
+	assert.NotEmpty(t, result.Message)
+}
+
+func TestSettledResultReportsAStatusWaitTimeoutAsPending(t *testing.T) {
+	t.Parallel()
+
+	result := settledResult(uploadTransfer, "t-1", fmt.Errorf("upload transfer status check failed: %w", &transferPendingError{errors.New("timed out")}))
+
+	assert.Equal(t, TransferPending, result.Status)
+	assert.Empty(t, result.Message)
 }

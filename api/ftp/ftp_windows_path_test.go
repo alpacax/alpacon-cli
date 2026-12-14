@@ -185,7 +185,7 @@ func TestUploadFileSendsOneFileIntoADirectoryEndingWithASeparator(t *testing.T) 
 			var creates atomic.Int32
 			ac := uploadCaptureServer(t, tt.platform, &got, &creates)
 
-			err := UploadFile(ac, []string{writeLocalFile(t, "report.txt")}, tt.dest, "alice", "", false, "")
+			_, err := UploadFile(ac, []string{writeLocalFile(t, "report.txt")}, tt.dest, "alice", "", false, "")
 
 			if tt.refused {
 				require.Error(t, err)
@@ -219,7 +219,7 @@ func TestUploadFileSendsSeveralFilesIntoADirectoryEndingWithASeparator(t *testin
 			var got BulkUploadRequest
 			ac := bulkCaptureServer(t, tt.platform, &got)
 
-			err := UploadFile(ac, []string{writeLocalFile(t, "a.txt"), writeLocalFile(t, "b.txt")}, tt.dest, "alice", "", false, "")
+			_, err := UploadFile(ac, []string{writeLocalFile(t, "a.txt"), writeLocalFile(t, "b.txt")}, tt.dest, "alice", "", false, "")
 
 			require.Error(t, err)
 			assert.Equal(t, tt.wantPath, got.Path)
@@ -255,9 +255,9 @@ func TestUploadRefusesAWindowsDriveWithoutItsRoot(t *testing.T) {
 
 			var err error
 			if tt.folder {
-				err = UploadFolder(ac, []string{t.TempDir()}, tt.dest, "alice", "", false, "")
+				_, err = UploadFolder(ac, []string{t.TempDir()}, tt.dest, "alice", "", false, "")
 			} else {
-				err = UploadFile(ac, local, tt.dest, "alice", "", false, "")
+				_, err = UploadFile(ac, local, tt.dest, "alice", "", false, "")
 			}
 
 			require.ErrorContains(t, err, "drive's root")
@@ -290,7 +290,7 @@ func TestUploadFolderSendsADirectoryEndingWithTheServersSeparator(t *testing.T) 
 			folder := t.TempDir()
 			require.NoError(t, os.WriteFile(filepath.Join(folder, "a.txt"), []byte("a"), 0600))
 
-			err := UploadFolder(ac, []string{folder}, tt.dest, "alice", "", false, "")
+			_, err := UploadFolder(ac, []string{folder}, tt.dest, "alice", "", false, "")
 
 			if tt.refused {
 				require.Error(t, err)
@@ -369,7 +369,7 @@ func TestDownloadFileSendsWindowsPathsInTheTransferSpelling(t *testing.T) {
 			var got []string
 			ac := downloadCaptureServer(t, &got)
 
-			err := DownloadFile(ac, tt.sources, t.TempDir(), "alice", "", false, "")
+			_, err := DownloadFile(ac, tt.sources, t.TempDir(), "alice", "", false, "")
 
 			require.Error(t, err)
 			assert.Equal(t, tt.want, got)
@@ -393,7 +393,7 @@ func TestDownloadFileRefusesAWindowsDriveWithoutItsRoot(t *testing.T) {
 			var got []string
 			ac := downloadCaptureServer(t, &got)
 
-			err := DownloadFile(ac, tt.sources, t.TempDir(), "alice", "", true, "")
+			_, err := DownloadFile(ac, tt.sources, t.TempDir(), "alice", "", true, "")
 
 			require.ErrorContains(t, err, "drive's root")
 			assert.True(t, utils.IsUsageError(err), "error must exit 2: %v", err)
@@ -526,7 +526,7 @@ func TestDownloadFolderSendsAnArchiveNameForARoot(t *testing.T) {
 			ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 			dest := t.TempDir()
 
-			err = DownloadFile(ac, []string{"my-server:" + tt.source}, dest, "alice", "", true, "")
+			_, err = DownloadFile(ac, []string{"my-server:" + tt.source}, dest, "alice", "", true, "")
 
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantPath, got.Path)

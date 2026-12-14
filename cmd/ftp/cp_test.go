@@ -539,7 +539,7 @@ func TestDownloadObject_FetchRefusalWithAHintSkipsTheChecklist(t *testing.T) {
 			var err error
 			// The fake clock spends the retry backoff at once.
 			synctest.Test(t, func(t *testing.T) {
-				serverName, err = downloadObject(ac, []string{"my-server:/home/alice/a.txt"}, dest, "", "", false, "")
+				serverName, _, err = downloadObject(ac, []string{"my-server:/home/alice/a.txt"}, dest, "", "", false, "")
 			})
 			require.Error(t, err)
 			assert.Equal(t, "my-server", serverName)
@@ -591,7 +591,7 @@ func TestDownloadObject_SingleFileArrivesInDest(t *testing.T) {
 	var serverName string
 	var err error
 	synctest.Test(t, func(t *testing.T) {
-		serverName, err = downloadObject(ac, []string{"my-server:/tmp/a.txt"}, dest, "alice", "staff", false, "")
+		serverName, _, err = downloadObject(ac, []string{"my-server:/tmp/a.txt"}, dest, "alice", "staff", false, "")
 	})
 
 	require.NoError(t, err)
@@ -650,7 +650,7 @@ func TestDownloadObject_FetchNotFoundNamesTheRemotePathInsteadOfTheGenericCheckl
 			var serverName string
 			var err error
 			synctest.Test(t, func(t *testing.T) { // the fake clock spends the command poll's wait at once
-				serverName, err = downloadObject(ac, []string{"my-server:" + tt.remotePath}, dest, tt.username, tt.groupname, tt.recursive, "")
+				serverName, _, err = downloadObject(ac, []string{"my-server:" + tt.remotePath}, dest, tt.username, tt.groupname, tt.recursive, "")
 			})
 
 			assert.Equal(t, "my-server", serverName)
@@ -677,7 +677,7 @@ func TestDownloadObject_FetchNotFoundKeepsItsStatusInTheJSONEnvelope(t *testing.
 
 	var err error
 	synctest.Test(t, func(t *testing.T) {
-		_, err = downloadObject(ac, []string{"my-server:/tmp/no-such-file.txt"}, dest, "", "", false, "")
+		_, _, err = downloadObject(ac, []string{"my-server:/tmp/no-such-file.txt"}, dest, "", "", false, "")
 	})
 
 	var exitErr *utils.ExitError
@@ -711,7 +711,7 @@ func TestDownloadObject_NotFoundFromAnotherRequestIsNotReportedAsAMissingFile(t 
 
 			var err error
 			synctest.Test(t, func(t *testing.T) {
-				_, err = downloadObject(ac, []string{"my-server:/tmp/a.txt"}, dest, "", "", false, "")
+				_, _, err = downloadObject(ac, []string{"my-server:/tmp/a.txt"}, dest, "", "", false, "")
 			})
 
 			require.Error(t, err)
@@ -752,7 +752,7 @@ func TestDownloadObject_OtherStorageRefusalsKeepTheGenericChecklist(t *testing.T
 
 			var err error
 			synctest.Test(t, func(t *testing.T) {
-				_, err = downloadObject(ac, tt.sources, dest, "", "", false, "")
+				_, _, err = downloadObject(ac, tt.sources, dest, "", "", false, "")
 			})
 
 			var exitErr *utils.ExitError
@@ -779,7 +779,7 @@ func TestDownloadObject_DeniedCommandSkipsTheChecklists(t *testing.T) {
 
 			var err error
 			synctest.Test(t, func(t *testing.T) {
-				_, err = downloadObject(ac, []string{"my-server:/home/alice/a.txt"}, t.TempDir(), "", "", false, "")
+				_, _, err = downloadObject(ac, []string{"my-server:/home/alice/a.txt"}, t.TempDir(), "", "", false, "")
 			})
 
 			var rejected *event.CommandRejectedError
@@ -859,7 +859,7 @@ func TestUploadObject_ReturnsTheMissingSourceAdvice(t *testing.T) {
 	}
 	source := t.TempDir() + "/missing.txt"
 
-	server, err := uploadObject(ac, []string{source}, "my-server:/tmp/", "", "", false, true, "")
+	server, _, err := uploadObject(ac, []string{source}, "my-server:/tmp/", "", "", false, true, "")
 
 	var exitErr *utils.ExitError
 	require.ErrorAs(t, err, &exitErr)
@@ -886,10 +886,12 @@ func TestCopyKeepsADriveRefusalWhoseTextReadsLikeAnotherFailure(t *testing.T) {
 		copy func() (string, error)
 	}{
 		{name: "upload", copy: func() (string, error) {
-			return uploadObject(ac, []string{local}, "win-server:C:permission denied", "", "", false, false, "")
+			name, _, err := uploadObject(ac, []string{local}, "win-server:C:permission denied", "", "", false, false, "")
+			return name, err
 		}},
 		{name: "download", copy: func() (string, error) {
-			return downloadObject(ac, []string{"win-server:C:no such file or directory"}, t.TempDir(), "", "", false, "")
+			name, _, err := downloadObject(ac, []string{"win-server:C:no such file or directory"}, t.TempDir(), "", "", false, "")
+			return name, err
 		}},
 	}
 	for _, tt := range tests {

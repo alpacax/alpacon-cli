@@ -3,6 +3,7 @@ package ftp
 import (
 	"io"
 
+	"github.com/alpacax/alpacon-cli/api"
 	"github.com/alpacax/alpacon-cli/api/server"
 	"github.com/alpacax/alpacon-cli/api/types"
 	"github.com/alpacax/alpacon-cli/utils"
@@ -122,4 +123,31 @@ func newRemoteFile(remotePath string, srv server.ServerRef) remoteFile {
 		path = utils.WindowsWirePath(remotePath)
 	}
 	return remoteFile{path: path, name: utils.RemotePathBase(path, srv.Windows())}
+}
+
+// Transfer statuses a TransferResult reports.
+const (
+	TransferCompleted = "completed"
+	TransferFailed    = "failed"
+	TransferPending   = "pending" // the wait ended before the server settled the transfer
+)
+
+// TransferResult is how one transfer the server created stood when the CLI stopped watching it.
+type TransferResult struct {
+	Source      string `json:"source"`
+	Destination string `json:"destination"`
+	FileID      string `json:"file_id"`
+	Status      string `json:"status"`
+	Message     string `json:"message,omitempty"`
+	DownloadURL string `json:"download_url,omitempty"`
+	kind        transferKind
+}
+
+// StatusPath is the route that reads the transfer's status again.
+func (r TransferResult) StatusPath() string {
+	id, err := api.RequireResponseID(r.FileID, r.kind.name)
+	if err != nil {
+		return ""
+	}
+	return transferStatusURL(r.kind, id)
 }

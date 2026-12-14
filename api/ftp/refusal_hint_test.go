@@ -213,7 +213,8 @@ func uploadTwoFiles(t *testing.T, ac *client.AlpaconClient) error {
 	t.Helper()
 	request := &BulkUploadRequest{Names: []string{"a.txt", "b.txt"}, Path: "/home/alice", Server: "srv-id"}
 	files := []io.Reader{bytes.NewReader([]byte("a")), bytes.NewReader([]byte("b"))}
-	return executeBulkUpload(ac, request, files, []int64{1, 1})
+	_, err := executeBulkUpload(ac, request, files, []int64{1, 1})
+	return err
 }
 
 // A bulk upload whose status polls are refused keeps every refusal behind the

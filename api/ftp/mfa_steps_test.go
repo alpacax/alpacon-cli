@@ -105,7 +105,8 @@ func TestTransfer_MFARefusalAfterTheCreateRetriesOnlyTheRefusedRequest(t *testin
 			},
 			run: func(t *testing.T, ac *client.AlpaconClient) error {
 				t.Helper()
-				return UploadFile(ac, []string{writeTempFile(t, "a.txt"), writeTempFile(t, "b.txt")}, "my-server:/home/alice/", "", "", false, "")
+				_, err := UploadFile(ac, []string{writeTempFile(t, "a.txt"), writeTempFile(t, "b.txt")}, "my-server:/home/alice/", "", "", false, "")
+				return err
 			},
 			wantHits: 2,
 		},

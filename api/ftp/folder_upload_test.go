@@ -42,7 +42,7 @@ func TestUploadFolder_RefusedCreateZipsNothing(t *testing.T) {
 				}),
 			}
 
-			err := UploadFolder(ac, src, "my-server:/tmp/", "", "", false, "")
+			_, err := UploadFolder(ac, src, "my-server:/tmp/", "", "", false, "")
 
 			require.Error(t, err)
 			assert.Equal(t, utils.AuthMFARequired, utils.StructuredErrorCode(err), "the refusal, not a zip failure: %v", err)
@@ -63,7 +63,7 @@ func TestUploadFolder_MissingFolderSendsNoCreate(t *testing.T) {
 		}),
 	}
 
-	err := UploadFolder(ac, []string{filepath.Join(t.TempDir(), "nope")}, "my-server:/tmp/", "", "", false, "")
+	_, err := UploadFolder(ac, []string{filepath.Join(t.TempDir(), "nope")}, "my-server:/tmp/", "", "", false, "")
 
 	require.ErrorContains(t, err, "no such file or directory")
 	assert.Zero(t, posts.Load())
@@ -90,7 +90,7 @@ func TestUploadFolder_UnreadableFolderSendsNoCreate(t *testing.T) {
 		}),
 	}
 
-	err := UploadFolder(ac, []string{folder}, "my-server:/tmp/", "", "", false, "")
+	_, err := UploadFolder(ac, []string{folder}, "my-server:/tmp/", "", "", false, "")
 
 	require.ErrorContains(t, err, "permission denied")
 	assert.Zero(t, posts.Load())

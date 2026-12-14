@@ -138,13 +138,45 @@ func pollTransferStatus(ac *client.AlpaconClient, kind transferKind, id api.Path
 	}
 
 	timedOut := fmt.Sprintf("transfer status polling timed out after %v", timeout)
-	return false, "", utils.HintOnly(timedOut, lastThrottle)
+	return false, "", &transferPendingError{utils.HintOnly(timedOut, lastThrottle)}
+}
+
+// transferPendingError is a status wait that ended while the transfer had not settled.
+type transferPendingError struct{ error }
+
+func (e *transferPendingError) Unwrap() error { return e.error }
+
+// isTransferPending reports whether err only says the final status wait ended before the
+// transfer settled. A download whose command timed out has fetched nothing, so it is a failure.
+func isTransferPending(err error) bool {
+	_, pending := errors.AsType[*transferPendingError](err)
+	return pending
+}
+
+func settledResult(kind transferKind, fileID string, err error) TransferResult {
+	result := TransferResult{FileID: fileID, Status: TransferCompleted, kind: kind}
+	switch {
+	case err == nil:
+	case isTransferPending(err):
+		result.Status = TransferPending
+	default:
+		result.Status, result.Message = TransferFailed, err.Error()
+	}
+	return result
+}
+
+// unlessPending drops err when it only says the transfer was still running.
+func unlessPending(err error) error {
+	if isTransferPending(err) {
+		return nil
+	}
+	return err
 }
 
 func uploadToS3(httpClient *http.Client, uploadURL string, file io.Reader, size int64) error {
 	req, err := http.NewRequest(http.MethodPut, uploadURL, file)
 	if err != nil {
-		return err
+		return utils.RedactURLErrorHostOnly(err) // a URL that does not parse is quoted whole, signature included
 	}
 	req.ContentLength = size
 
@@ -187,34 +219,38 @@ func uploadResponseLabel(resp UploadResponse) string {
 	return resp.ID
 }
 
-func collectConcurrentFailures(count, limit int, fn func(int) error) []error {
+// runConcurrent runs fn for each index, at most limit at once, and returns each index's error.
+func runConcurrent(count, limit int, fn func(int) error) []error {
 	if count == 0 {
 		return nil
 	}
 	limit = min(max(limit, 1), count)
 
-	failuresByIndex := make([]error, count)
+	errs := make([]error, count)
 	sem := make(chan struct{}, limit)
 	var wg sync.WaitGroup
 	for i := range count {
 		sem <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-sem }()
-			failuresByIndex[i] = fn(i)
+			errs[i] = fn(i)
 		})
 	}
 	wg.Wait()
+	return errs
+}
 
+func nonNil(errs []error) []error {
 	var failures []error
-	for _, failure := range failuresByIndex {
-		if failure != nil {
-			failures = append(failures, failure)
+	for _, err := range errs {
+		if err != nil {
+			failures = append(failures, err)
 		}
 	}
 	return failures
 }
 
-func executeSingleUpload(ac *client.AlpaconClient, request *UploadRequest, file io.Reader, size int64) error {
+func executeSingleUpload(ac *client.AlpaconClient, request *UploadRequest, file io.Reader, size int64) (TransferResult, error) {
 	return executeSingleUploadFrom(ac, request, func() (io.Reader, int64, func(), error) {
 		return file, size, func() {}, nil
 	})
@@ -228,10 +264,10 @@ type uploadSource func() (file io.Reader, size int64, cleanup func(), err error)
 // bulkUploadSource is uploadSource for several files.
 type bulkUploadSource func() (files []io.Reader, sizes []int64, cleanup func(), err error)
 
-func executeSingleUploadFrom(ac *client.AlpaconClient, request *UploadRequest, open uploadSource) error {
+func executeSingleUploadFrom(ac *client.AlpaconClient, request *UploadRequest, open uploadSource) (TransferResult, error) {
 	respBody, err := ac.SendPostRequest(uploadAPIURL, request)
 	if err != nil {
-		return utils.MarkSubmission(err)
+		return TransferResult{}, utils.MarkSubmission(err)
 	}
 	// The server accepted the upload; what fails after it is returned untagged,
 	// so it never uploads again.
@@ -240,17 +276,22 @@ func executeSingleUploadFrom(ac *client.AlpaconClient, request *UploadRequest, o
 
 // completeSingleUpload sends the file to the slot the server created, starts
 // the transfer and waits for it. Each request after the create is its own retry
-// unit (transferStep): an MFA refusal of one is retried alone.
-func completeSingleUpload(ac *client.AlpaconClient, serverID string, respBody []byte, open uploadSource) error {
+// unit (transferStep): an MFA refusal of one is retried alone. The result has
+// no FileID when the response names no usable transfer.
+func completeSingleUpload(ac *client.AlpaconClient, serverID string, respBody []byte, open uploadSource) (TransferResult, error) {
 	var response UploadResponse
 	if err := json.Unmarshal(respBody, &response); err != nil {
-		return err
+		return TransferResult{}, err
 	}
 	pathID, err := api.RequireResponseID(response.ID, "upload")
 	if err != nil {
-		return err
+		return TransferResult{}, err
 	}
+	err = sendSingleUpload(ac, serverID, response, pathID, open)
+	return settledResult(uploadTransfer, pathID.String(), err), err
+}
 
+func sendSingleUpload(ac *client.AlpaconClient, serverID string, response UploadResponse, pathID api.PathID, open uploadSource) error {
 	file, size, cleanup, err := open()
 	if err != nil {
 		return err
@@ -283,16 +324,16 @@ func completeSingleUpload(ac *client.AlpaconClient, serverID string, respBody []
 	return nil
 }
 
-func executeBulkUpload(ac *client.AlpaconClient, request *BulkUploadRequest, files []io.Reader, sizes []int64) error {
+func executeBulkUpload(ac *client.AlpaconClient, request *BulkUploadRequest, files []io.Reader, sizes []int64) ([]TransferResult, error) {
 	return executeBulkUploadFrom(ac, request, func() ([]io.Reader, []int64, func(), error) {
 		return files, sizes, func() {}, nil
 	})
 }
 
-func executeBulkUploadFrom(ac *client.AlpaconClient, request *BulkUploadRequest, open bulkUploadSource) error {
+func executeBulkUploadFrom(ac *client.AlpaconClient, request *BulkUploadRequest, open bulkUploadSource) ([]TransferResult, error) {
 	respBody, err := ac.SendPostRequest(uploadBulkAPIURL, request)
 	if err != nil {
-		return utils.MarkSubmission(err)
+		return nil, utils.MarkSubmission(err)
 	}
 	// The server accepted the uploads; what fails after it is returned untagged,
 	// so it never uploads again.
@@ -301,30 +342,41 @@ func executeBulkUploadFrom(ac *client.AlpaconClient, request *BulkUploadRequest,
 
 // completeBulkUpload sends each file to the slot the server created for it,
 // starts the transfers and waits for them. Each request after the create is its
-// own retry unit (transferStep).
-func completeBulkUpload(ac *client.AlpaconClient, serverID string, respBody []byte, open bulkUploadSource) error {
+// own retry unit (transferStep). A transfer still pending when its wait ends
+// is a result, not a failure.
+func completeBulkUpload(ac *client.AlpaconClient, serverID string, respBody []byte, open bulkUploadSource) ([]TransferResult, error) {
 	var responses []UploadResponse
 	if err := json.Unmarshal(respBody, &responses); err != nil {
-		return err
+		return nil, err
 	}
 	pathIDs := make([]api.PathID, len(responses))
 	for i := range responses {
 		pathID, err := api.RequireResponseID(responses[i].ID, "upload")
 		if err != nil {
-			return err
+			return nil, err
 		}
 		pathIDs[i] = pathID
 		responses[i].ID = pathID.String()
 	}
+	results := make([]TransferResult, len(responses))
+	// failAll marks every slot failed by err, which ended the batch before its polls.
+	failAll := func(err error) ([]TransferResult, error) {
+		for i := range results {
+			if results[i].Status == "" {
+				results[i] = settledResult(uploadTransfer, responses[i].ID, err)
+			}
+		}
+		return results, err
+	}
 
 	files, sizes, cleanup, err := open()
 	if err != nil {
-		return err
+		return failAll(err)
 	}
 	defer cleanup()
 
 	if len(responses) != len(files) {
-		return fmt.Errorf("server returned %d upload slots but %d files were provided", len(responses), len(files))
+		return failAll(fmt.Errorf("server returned %d upload slots but %d files were provided", len(responses), len(files)))
 	}
 
 	ids := make([]string, len(responses))
@@ -332,7 +384,7 @@ func completeBulkUpload(ac *client.AlpaconClient, serverID string, respBody []by
 		ids[i] = resp.ID
 	}
 
-	uploadFailures := collectConcurrentFailures(len(responses), bulkUploadConcurrency, func(i int) error {
+	uploadErrs := runConcurrent(len(responses), bulkUploadConcurrency, func(i int) error {
 		resp := responses[i]
 		if resp.UploadURL == "" {
 			return nil
@@ -342,8 +394,14 @@ func completeBulkUpload(ac *client.AlpaconClient, serverID string, respBody []by
 		}
 		return nil
 	})
-	if len(uploadFailures) > 0 {
-		return &utils.BatchError{Header: fmt.Sprintf("upload failed for %d file(s)", len(uploadFailures)), Failures: uploadFailures}
+	if uploadFailures := nonNil(uploadErrs); len(uploadFailures) > 0 {
+		for i, err := range uploadErrs {
+			if err == nil {
+				err = errors.New("not started: another file in the batch failed to upload")
+			}
+			results[i] = settledResult(uploadTransfer, responses[i].ID, err)
+		}
+		return results, &utils.BatchError{Header: fmt.Sprintf("upload failed for %d file(s)", len(uploadFailures)), Failures: uploadFailures}
 	}
 
 	triggerRequest := &BulkUploadTriggerRequest{IDs: ids}
@@ -351,7 +409,7 @@ func completeBulkUpload(ac *client.AlpaconClient, serverID string, respBody []by
 		_, err := ac.SendPostRequest(uploadBulkTriggerURL, triggerRequest)
 		return err
 	}); err != nil {
-		return err
+		return failAll(err)
 	}
 
 	var totalBytes int64
@@ -363,7 +421,7 @@ func completeBulkUpload(ac *client.AlpaconClient, serverID string, respBody []by
 	// One start time for the whole batch: the polls queue behind the concurrency
 	// limit, and all of them belong to this command's MFA wait.
 	batchStart := time.Now()
-	failures := collectConcurrentFailures(len(responses), bulkPollConcurrency, func(i int) error {
+	pollErrs := runConcurrent(len(responses), bulkPollConcurrency, func(i int) error {
 		resp := responses[i]
 		success, message, err := pollTransfer(ac, serverID, uploadTransfer, pathIDs[i], timeout, batchStart)
 		if err != nil {
@@ -374,28 +432,36 @@ func completeBulkUpload(ac *client.AlpaconClient, serverID string, respBody []by
 		}
 		return nil
 	})
+	var failures []error
+	for i, err := range pollErrs {
+		results[i] = settledResult(uploadTransfer, responses[i].ID, err)
+		if results[i].Status == TransferFailed {
+			failures = append(failures, err)
+		}
+	}
 	if len(failures) > 0 {
-		return &utils.BatchError{Header: fmt.Sprintf("upload failed for %d file(s)", len(failures)), Failures: failures}
+		return results, &utils.BatchError{Header: fmt.Sprintf("upload failed for %d file(s)", len(failures)), Failures: failures}
 	}
 
-	return nil
+	return results, nil
 }
 
 // UploadFile uploads local files to a remote server.
 // Uses the single upload API for one file, or the bulk API for multiple files.
+// A transfer still pending when its wait ends is a result, not an error.
 // workSessionID is optional; when non-empty it is attached to the request body.
-func UploadFile(ac *client.AlpaconClient, src []string, dest, username, groupname string, allowOverwrite bool, workSessionID string) error {
+func UploadFile(ac *client.AlpaconClient, src []string, dest, username, groupname string, allowOverwrite bool, workSessionID string) ([]TransferResult, error) {
 	serverName, remotePath, err := utils.SplitPath(dest)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	srv, err := server.GetServerByName(ac, serverName)
 	if err != nil {
-		return utils.MarkSubmission(err)
+		return nil, utils.MarkSubmission(err)
 	}
 	if err := refuseDriveRelative(srv, remotePath); err != nil {
-		return err
+		return nil, err
 	}
 	serverID := srv.ID
 
@@ -405,13 +471,13 @@ func UploadFile(ac *client.AlpaconClient, src []string, dest, username, groupnam
 		}
 		f, err := os.Open(src[0])
 		if err != nil {
-			return err
+			return nil, err
 		}
 		defer func() { _ = f.Close() }()
 
 		stat, err := f.Stat()
 		if err != nil {
-			return err
+			return nil, err
 		}
 
 		spinner := utils.NewSpinner(fmt.Sprintf("Uploading %s...", filepath.Base(src[0])))
@@ -427,7 +493,8 @@ func UploadFile(ac *client.AlpaconClient, src []string, dest, username, groupnam
 			AllowOverwrite: allowOverwrite,
 			WorkSession:    workSessionID,
 		}
-		return executeSingleUpload(ac, request, readOnly{f}, stat.Size())
+		result, err := executeSingleUpload(ac, request, readOnly{f}, stat.Size())
+		return uploadResults([]TransferResult{result}, src, serverName, remotePath, []string{request.Name}), unlessPending(err)
 	}
 
 	remotePath = remoteDirPath(remotePath, srv.Windows())
@@ -441,7 +508,7 @@ func UploadFile(ac *client.AlpaconClient, src []string, dest, username, groupnam
 			for j := range i {
 				_ = files[j].Close()
 			}
-			return err
+			return nil, err
 		}
 		stat, err := f.Stat()
 		if err != nil {
@@ -449,7 +516,7 @@ func UploadFile(ac *client.AlpaconClient, src []string, dest, username, groupnam
 			for j := range i {
 				_ = files[j].Close()
 			}
-			return err
+			return nil, err
 		}
 		names[i] = filepath.Base(filePath)
 		files[i] = f
@@ -481,7 +548,8 @@ func UploadFile(ac *client.AlpaconClient, src []string, dest, username, groupnam
 	for i, f := range files {
 		readers[i] = readOnly{f}
 	}
-	return executeBulkUpload(ac, request, readers, sizes)
+	results, err := executeBulkUpload(ac, request, readers, sizes)
+	return uploadResults(results, src, serverName, remotePath, names), err
 }
 
 // UploadLocalFileAs uploads one local file to the exact remote file path, whatever the local
@@ -536,7 +604,8 @@ func uploadToExactPath(ac *client.AlpaconClient, serverID, remoteName, remoteDir
 		AllowOverwrite: allowOverwrite,
 		WorkSession:    workSessionID,
 	}
-	return executeSingleUpload(ac, request, body, size)
+	_, err := executeSingleUpload(ac, request, body, size)
+	return err
 }
 
 // splitRemoteFilePath splits an exact remote file path into the name and the directory an
@@ -626,19 +695,20 @@ func checkFolderReadable(folderPath string) error {
 // UploadFolder uploads local folders to a remote server.
 // Each folder is zipped before upload and extracted on the server side.
 // Uses the single upload API for one folder, or the bulk API for multiple folders.
+// A transfer still pending when its wait ends is a result, not an error.
 // workSessionID is optional; when non-empty it is attached to the request body.
-func UploadFolder(ac *client.AlpaconClient, src []string, dest, username, groupname string, allowOverwrite bool, workSessionID string) error {
+func UploadFolder(ac *client.AlpaconClient, src []string, dest, username, groupname string, allowOverwrite bool, workSessionID string) ([]TransferResult, error) {
 	serverName, remotePath, err := utils.SplitPath(dest)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	srv, err := server.GetServerByName(ac, serverName)
 	if err != nil {
-		return utils.MarkSubmission(err)
+		return nil, utils.MarkSubmission(err)
 	}
 	if err := refuseDriveRelative(srv, remotePath); err != nil {
-		return err
+		return nil, err
 	}
 	serverID := srv.ID
 	remotePath = remoteDirPath(remotePath, srv.Windows())
@@ -647,7 +717,7 @@ func UploadFolder(ac *client.AlpaconClient, src []string, dest, username, groupn
 	// is asked for an upload slot it would then leave orphaned.
 	for _, folderPath := range src {
 		if err := checkFolderReadable(folderPath); err != nil {
-			return err
+			return nil, err
 		}
 	}
 
@@ -668,13 +738,14 @@ func UploadFolder(ac *client.AlpaconClient, src []string, dest, username, groupn
 			AllowUnzip:     true,
 			WorkSession:    workSessionID,
 		}
-		return executeSingleUploadFrom(ac, request, func() (io.Reader, int64, func(), error) {
+		result, err := executeSingleUploadFrom(ac, request, func() (io.Reader, int64, func(), error) {
 			zipFile, size, err := createFolderZipTempFile(src[0])
 			if err != nil {
 				return nil, 0, nil, err
 			}
 			return readOnly{zipFile}, size, func() { utils.CleanupTempFile(zipFile) }, nil
 		})
+		return uploadResults([]TransferResult{result}, src, serverName, remotePath, []string{filepath.Base(src[0])}), unlessPending(err)
 	}
 
 	names := make([]string, len(src))
@@ -697,7 +768,7 @@ func UploadFolder(ac *client.AlpaconClient, src []string, dest, username, groupn
 		WorkSession:    workSessionID,
 	}
 
-	return executeBulkUploadFrom(ac, request, func() ([]io.Reader, []int64, func(), error) {
+	results, err := executeBulkUploadFrom(ac, request, func() ([]io.Reader, []int64, func(), error) {
 		readers := make([]io.Reader, len(src))
 		sizes := make([]int64, len(src))
 		zipFiles := make([]*os.File, len(src))
@@ -718,6 +789,32 @@ func UploadFolder(ac *client.AlpaconClient, src []string, dest, username, groupn
 		}
 		return readers, sizes, cleanup, nil
 	})
+	folders := make([]string, len(src))
+	for i, folderPath := range src {
+		folders[i] = filepath.Base(folderPath)
+	}
+	return uploadResults(results, src, serverName, remotePath, folders), err
+}
+
+// uploadResults names each result by its local source and the remote path it was sent to,
+// dropping a result whose transfer the server never named.
+func uploadResults(results []TransferResult, src []string, serverName, remotePath string, names []string) []TransferResult {
+	if len(results) != len(src) {
+		return nil // the server's slots do not pair with the sources
+	}
+	var named []TransferResult
+	for i, result := range results {
+		if result.FileID == "" {
+			continue
+		}
+		result.Source = src[i]
+		result.Destination = serverName + ":" + remotePath
+		if strings.HasSuffix(remotePath, "/") {
+			result.Destination += names[i]
+		}
+		named = append(named, result)
+	}
+	return named
 }
 
 func fetchFromURLToFile(ac *client.AlpaconClient, url, filePath string, maxAttempts int) (int64, error) {
@@ -860,10 +957,10 @@ func saveDownloadedURL(ac *client.AlpaconClient, url, dest string, src remoteFil
 	return filePath, written, err
 }
 
-func downloadSingleFileWithResult(ac *client.AlpaconClient, src remoteFile, dest, serverID, username, groupname, resourceType, workSessionID string, recursive bool) (DownloadedFile, error) {
+func downloadSingleFileWithResult(ac *client.AlpaconClient, src remoteFile, dest, serverID, username, groupname, resourceType, workSessionID string, recursive bool) (DownloadedFile, TransferResult, error) {
 	if !recursive { // refuse a name with nowhere to land before the server runs the download
 		if _, err := downloadedFilePath(dest, src); err != nil {
-			return DownloadedFile{}, err
+			return DownloadedFile{}, TransferResult{}, err
 		}
 	}
 	spinner := utils.NewSpinner(fmt.Sprintf("Downloading %s...", src.name))
@@ -872,7 +969,7 @@ func downloadSingleFileWithResult(ac *client.AlpaconClient, src remoteFile, dest
 
 	postBody, err := createSingleDownload(ac, src, serverID, username, groupname, resourceType, workSessionID)
 	if err != nil {
-		return DownloadedFile{}, err
+		return DownloadedFile{}, TransferResult{}, err
 	}
 	// The server accepted the download and runs it; what fails after it is
 	// returned untagged, so it never starts another.
@@ -918,42 +1015,47 @@ func downloadIDs(transferID, commandID string) (api.PathID, api.PathID, error) {
 
 // completeSingleDownload waits for the download the server started, fetches
 // the file to dest and confirms the transfer.
-func completeSingleDownload(ac *client.AlpaconClient, serverID string, postBody []byte, src remoteFile, dest string, recursive bool) (DownloadedFile, error) {
+func completeSingleDownload(ac *client.AlpaconClient, serverID string, postBody []byte, src remoteFile, dest string, recursive bool) (DownloadedFile, TransferResult, error) {
 	var localPath string
-	written, err := completeSingleDownloadWith(ac, serverID, postBody, func(url string) (written int64, err error) {
+	written, result, err := completeSingleDownloadWith(ac, serverID, postBody, func(url string) (written int64, err error) {
 		localPath, written, err = saveDownloadedURL(ac, url, dest, src, recursive, downloadMaxAttempts)
 		return written, err
 	})
 	if err != nil {
-		return DownloadedFile{}, err
+		return DownloadedFile{}, result, err
 	}
 	// Size is what reached disk, not the server's possibly stale size; the edit size guard
 	// reads it.
-	return DownloadedFile{Path: localPath, Size: written}, nil
+	return DownloadedFile{Path: localPath, Size: written}, result, nil
 }
 
 // completeSingleDownloadWith waits for the download the server started, hands
 // its URL to fetch and confirms the transfer, returning the bytes fetch read.
 // Each request after the create is its own retry unit (transferStep).
-func completeSingleDownloadWith(ac *client.AlpaconClient, serverID string, postBody []byte, fetch func(url string) (int64, error)) (int64, error) {
+// The result has no FileID when the response names no usable transfer.
+func completeSingleDownloadWith(ac *client.AlpaconClient, serverID string, postBody []byte, fetch func(url string) (int64, error)) (_ int64, result TransferResult, err error) {
 	var downloadResponse DownloadResponse
 	if err := json.Unmarshal(postBody, &downloadResponse); err != nil {
-		return 0, err
+		return 0, TransferResult{}, err
 	}
 	transferID, commandID, err := downloadIDs(downloadResponse.ID, downloadResponse.Command)
 	if err != nil {
-		return 0, err
+		return 0, TransferResult{}, err
 	}
+	defer func() {
+		result = settledResult(downloadTransfer, transferID.String(), err)
+		result.DownloadURL = downloadResponse.DownloadURL
+	}()
 
 	var status event.EventDetails
 	if err := transferStep(ac, serverID, func() (err error) {
 		status, err = event.PollCommandExecution(ac, commandID)
 		return err
 	}); err != nil {
-		return 0, err
+		return 0, TransferResult{}, err
 	}
 	if err := downloadCommandFailure(status); err != nil {
-		return 0, err
+		return 0, TransferResult{}, err
 	}
 
 	var written int64
@@ -961,22 +1063,22 @@ func completeSingleDownloadWith(ac *client.AlpaconClient, serverID string, postB
 		written, err = fetch(downloadResponse.DownloadURL)
 		return err
 	}); err != nil {
-		return 0, err
+		return 0, TransferResult{}, err
 	}
 
 	timeout := calcPollTimeout(1, written)
 	success, message, err := pollTransfer(ac, serverID, downloadTransfer, transferID, timeout, time.Time{})
 	if err != nil {
-		return 0, fmt.Errorf("download transfer status check failed: %w", err)
+		return 0, TransferResult{}, fmt.Errorf("download transfer status check failed: %w", err)
 	}
 	if !success {
-		return 0, fmt.Errorf("%s", message)
+		return 0, TransferResult{}, fmt.Errorf("%s", message)
 	}
-	return written, nil
+	return written, TransferResult{}, nil
 }
 
 // downloadBulk downloads multiple remote files as a single zip archive using the bulk API.
-func downloadBulk(ac *client.AlpaconClient, remotePaths []string, dest, serverID, username, groupname, workSessionID string) error {
+func downloadBulk(ac *client.AlpaconClient, remotePaths []string, dest, serverID, username, groupname, workSessionID string) (TransferResult, error) {
 	spinner := utils.NewSpinner(fmt.Sprintf("Downloading %d files...", len(remotePaths)))
 	spinner.Start()
 	defer spinner.Stop()
@@ -991,7 +1093,7 @@ func downloadBulk(ac *client.AlpaconClient, remotePaths []string, dest, serverID
 
 	respBody, err := ac.SendPostRequest(downloadBulkAPIURL, request)
 	if err != nil {
-		return utils.MarkSubmission(err)
+		return TransferResult{}, utils.MarkSubmission(err)
 	}
 	// The server accepted the download and runs it; what fails after it is
 	// returned untagged, so it never starts another.
@@ -1000,31 +1102,36 @@ func downloadBulk(ac *client.AlpaconClient, remotePaths []string, dest, serverID
 
 // completeBulkDownload waits for the archive the server builds, fetches and
 // extracts it, and confirms the transfer. Each request after the create is its
-// own retry unit (transferStep).
-func completeBulkDownload(ac *client.AlpaconClient, serverID string, respBody []byte, remotePaths []string, dest string) error {
+// own retry unit (transferStep). The result has no FileID when the response
+// names no usable transfer.
+func completeBulkDownload(ac *client.AlpaconClient, serverID string, respBody []byte, remotePaths []string, dest string) (result TransferResult, err error) {
 	var response BulkDownloadResponse
 	if err := json.Unmarshal(respBody, &response); err != nil {
-		return err
+		return TransferResult{}, err
 	}
 	transferID, commandID, err := downloadIDs(response.ID, response.Command)
 	if err != nil {
-		return err
+		return TransferResult{}, err
 	}
+	defer func() {
+		result = settledResult(downloadTransfer, transferID.String(), err)
+		result.DownloadURL = response.DownloadURL
+	}()
 
 	var status event.EventDetails
 	if err := transferStep(ac, serverID, func() (err error) {
 		status, err = event.PollCommandExecution(ac, commandID)
 		return err
 	}); err != nil {
-		return err
+		return TransferResult{}, err
 	}
 	if err := downloadCommandFailure(status); err != nil {
-		return err
+		return TransferResult{}, err
 	}
 
 	zipPath, err := reserveDownloadArchiveTempPath(dest)
 	if err != nil {
-		return err
+		return TransferResult{}, err
 	}
 	defer func() { _ = utils.DeleteFile(zipPath) }()
 	var written int64
@@ -1032,23 +1139,23 @@ func completeBulkDownload(ac *client.AlpaconClient, serverID string, respBody []
 		written, err = fetchFromURLToFile(ac, response.DownloadURL, zipPath, downloadMaxAttempts)
 		return err
 	}); err != nil {
-		return fmt.Errorf("failed to save downloaded archive: %w", err)
+		return TransferResult{}, fmt.Errorf("failed to save downloaded archive: %w", err)
 	}
 
 	if err := utils.Unzip(zipPath, dest); err != nil {
-		return fmt.Errorf("failed to extract downloaded archive: %w", err)
+		return TransferResult{}, fmt.Errorf("failed to extract downloaded archive: %w", err)
 	}
 
 	timeout := calcPollTimeout(len(remotePaths), written)
 	success, message, err := pollTransfer(ac, serverID, downloadTransfer, transferID, timeout, time.Time{})
 	if err != nil {
-		return fmt.Errorf("download transfer status check failed: %w", err)
+		return TransferResult{}, fmt.Errorf("download transfer status check failed: %w", err)
 	}
 	if !success {
-		return fmt.Errorf("%s", message)
+		return TransferResult{}, fmt.Errorf("%s", message)
 	}
 
-	return nil
+	return TransferResult{}, nil
 }
 
 // mayNameURL is a best-effort sign of a URL whose query or userinfo could hold a credential,
@@ -1085,16 +1192,17 @@ func downloadCommandFailure(status event.EventDetails) error {
 
 // DownloadFile downloads files from a remote server. Each source should be in
 // "server:/path" format. Uses the bulk API for multiple files, or the
-// single-file API for a single file.
+// single-file API for a single file. A transfer still pending when its wait
+// ends is a result, not an error.
 // workSessionID is optional; when non-empty it is attached to the request body.
-func DownloadFile(ac *client.AlpaconClient, sources []string, dest, username, groupname string, recursive bool, workSessionID string) error {
+func DownloadFile(ac *client.AlpaconClient, sources []string, dest, username, groupname string, recursive bool, workSessionID string) ([]TransferResult, error) {
 	if len(sources) == 0 {
-		return fmt.Errorf("no source paths provided")
+		return nil, fmt.Errorf("no source paths provided")
 	}
 
 	serverName, firstPath, err := utils.SplitPath(sources[0])
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	remotePaths := make([]string, 0, len(sources))
@@ -1102,21 +1210,21 @@ func DownloadFile(ac *client.AlpaconClient, sources []string, dest, username, gr
 	for _, src := range sources[1:] {
 		name, p, err := utils.SplitPath(src)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if name != serverName {
-			return fmt.Errorf("all sources must be on the same server (got %q and %q)", serverName, name)
+			return nil, fmt.Errorf("all sources must be on the same server (got %q and %q)", serverName, name)
 		}
 		remotePaths = append(remotePaths, strings.Trim(p, "\""))
 	}
 
 	srv, err := server.GetServerByName(ac, serverName)
 	if err != nil {
-		return utils.MarkSubmission(err)
+		return nil, utils.MarkSubmission(err)
 	}
 
 	if err := refuseDriveRelative(srv, remotePaths...); err != nil {
-		return err
+		return nil, err
 	}
 	if len(remotePaths) > 1 {
 		if srv.Windows() {
@@ -1124,7 +1232,17 @@ func DownloadFile(ac *client.AlpaconClient, sources []string, dest, username, gr
 				remotePaths[i] = utils.WindowsWirePath(p)
 			}
 		}
-		return downloadBulk(ac, remotePaths, dest, srv.ID, username, groupname, workSessionID)
+		// One archive carries every source, so they share its transfer.
+		result, err := downloadBulk(ac, remotePaths, dest, srv.ID, username, groupname, workSessionID)
+		if result.FileID == "" {
+			return nil, err
+		}
+		results := make([]TransferResult, len(sources))
+		for i, src := range sources {
+			results[i] = result
+			results[i].Source, results[i].Destination = src, dest
+		}
+		return results, unlessPending(err)
 	}
 
 	resourceType := "file"
@@ -1132,8 +1250,19 @@ func DownloadFile(ac *client.AlpaconClient, sources []string, dest, username, gr
 		resourceType = "folder"
 	}
 
-	_, err = downloadSingleFileWithResult(ac, newRemoteFile(remotePaths[0], srv), dest, srv.ID, username, groupname, resourceType, workSessionID, recursive)
-	return err
+	src := newRemoteFile(remotePaths[0], srv)
+	file, result, err := downloadSingleFileWithResult(ac, src, dest, srv.ID, username, groupname, resourceType, workSessionID, recursive)
+	if result.FileID == "" {
+		return nil, err
+	}
+	result.Source, result.Destination = sources[0], file.Path
+	if file.Path == "" { // a failed or pending download returns no path; name where it lands
+		result.Destination = dest
+		if localPath, pathErr := downloadedFilePath(dest, src); !recursive && pathErr == nil {
+			result.Destination = localPath
+		}
+	}
+	return []TransferResult{result}, unlessPending(err)
 }
 
 func DownloadFileToPath(ac *client.AlpaconClient, serverName, remotePath, localPath, username, groupname, workSessionID string) (DownloadedFile, error) {
@@ -1144,7 +1273,8 @@ func DownloadFileToPath(ac *client.AlpaconClient, serverName, remotePath, localP
 	if err := refuseDriveRelative(srv, remotePath); err != nil {
 		return DownloadedFile{}, err
 	}
-	return downloadSingleFileWithResult(ac, newRemoteFile(remotePath, srv), localPath, srv.ID, username, groupname, "file", workSessionID, false)
+	file, _, err := downloadSingleFileWithResult(ac, newRemoteFile(remotePath, srv), localPath, srv.ID, username, groupname, "file", workSessionID, false)
+	return file, err
 }
 
 // DownloadFileContent reads one remote file into memory, at most limit bytes of
@@ -1172,7 +1302,7 @@ func DownloadFileContent(ac *client.AlpaconClient, serverName, remotePath, usern
 	// The server accepted the download and runs it; what fails after it is
 	// returned untagged, so it never starts another.
 	var content []byte
-	_, err = completeSingleDownloadWith(ac, serverID, postBody, func(url string) (int64, error) {
+	_, _, err = completeSingleDownloadWith(ac, serverID, postBody, func(url string) (int64, error) {
 		data, err := fetchFromURLLimited(ac, url, limit, downloadMaxAttempts)
 		content = data
 		return int64(len(data)), err
