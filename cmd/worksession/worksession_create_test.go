@@ -984,7 +984,7 @@ func TestWorkSessionCreateUseOnAPendingSessionReportsPendingApproval(t *testing.
 				assert.Contains(t, stderr, "--use requires the session to be active, and work session ses-x is pending. A human must approve it in the Alpacon console (web).")
 				assert.Contains(t, stderr, "alpacon work-session use ses-x")
 				assert.Contains(t, stderr, "alpacon work-session update ses-x --server <server,...>")
-				assert.NotContains(t, stderr, "on the original command", "re-running create with --wait would file a second session")
+				assert.NotContains(t, stderr, "only when passed on the first run", "re-running create with --wait would file a second session")
 				return
 			}
 			var envelope struct {

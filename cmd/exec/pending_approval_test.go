@@ -32,7 +32,7 @@ const (
 
 var (
 	reRunAction   = utils.NextAction{Command: "alpacon exec prod -- sudo reboot"}
-	consoleAction = utils.NextAction{Description: "Approve it out of band in the Alpacon console (web/Slack). Where supported, pass --wait (or --wait-approval DURATION for a longer timeout) on the original command to block until approval."}
+	consoleAction = utils.NextAction{Description: "Approve it out of band in the Alpacon console (web/Slack). Where supported, --wait (or --wait-approval DURATION for a longer timeout) blocks until approval only when passed on the first run."}
 	heldActions   = []utils.NextAction{
 		{Description: "Approval request: " + heldRequestUUID},
 		{Description: "The approval must be decided by " + heldDeadline},
@@ -95,6 +95,7 @@ type pendingApprovalSignal struct {
 	OK          bool               `json:"ok"`
 	Status      string             `json:"status"`
 	ExitCode    int                `json:"exit_code"`
+	Message     string             `json:"message"`
 	RequestID   string             `json:"request_id"`
 	NextActions []utils.NextAction `json:"next_actions"`
 }
@@ -439,6 +440,10 @@ func TestExecPendingApprovalExits4WithJSONSignal(t *testing.T) {
 	assert.False(t, got.OK)
 	assert.Equal(t, utils.PendingApprovalStatus, got.Status)
 	assert.Equal(t, utils.ExitCodePendingApproval, got.ExitCode)
+	// A re-run shares the open request but never reports its status, so --wait only helps on the first run.
+	assert.Equal(t, "Approval required—a human must approve this sudo command in the Alpacon web console. "+
+		"Re-run after approval. Next time, run sudo commands with 'alpacon exec --wait' (or --wait-approval DURATION for a longer wait) from the start to block until they are approved.",
+		got.Message)
 	require.NotEmpty(t, got.NextActions)
 	assert.Equal(t, "alpacon exec prod -- sudo reboot", got.NextActions[0].Command, "re-run hint should reconstruct the invocation")
 

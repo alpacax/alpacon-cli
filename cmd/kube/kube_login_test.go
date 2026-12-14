@@ -512,7 +512,7 @@ func TestWaitForWorkSessionTimeoutNamesTheSessionInsteadOfRerunningWithWait(t *t
 			assert.Equal(t, utils.ExitCodePendingApproval, exitErr.Code)
 			stderr := errOut.String()
 			assert.Contains(t, stderr, tt.wantLine)
-			assert.NotContains(t, stderr, "on the original command")
+			assert.NotContains(t, stderr, "only when passed on the first run")
 		})
 	}
 }
