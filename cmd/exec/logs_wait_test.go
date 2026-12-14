@@ -1479,3 +1479,13 @@ func TestExecLogsWaitDoesNotSignalAPauseOnARejectionAfterTheSessionWasSeenActive
 		})
 	}
 }
+
+func TestExecLogsWaitNamesAConditionalResumeForARolledBackDeliveryCarryingOnlyThePauseMarker(t *testing.T) {
+	markerOnly := ok(`{"id":"` + logsWaitJobID + `","status":"error","work_session_paused":true}`)
+	ts, _ := newJobServer(t, ok(`{"id":"`+logsWaitJobID+`","status":"delivered"}`), markerOnly, markerOnly, ok(finishedJob))
+
+	_, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatTable, "--wait", "--timeout", "10s", logsWaitJobID)
+
+	assert.Equal(t, 0, exitCode, "stderr: %s", stderr)
+	assert.Equal(t, 1, strings.Count(stderr, "if the work session is still paused, an authorized person must also use Resume on it"), "stderr: %s", stderr)
+}

@@ -109,7 +109,7 @@ whenever the server reported an exit status.`,
 			lastMarker := details.WorkSessionPaused                  // whether the latest read itself carried the pause marker
 			signalPause := func(d event.EventDetails, marker bool) { // marker: this read itself says its hold paused the session
 				if marker && !pauseSignaled && (lastSessionStatus == apiworksession.StatusPaused || lastSessionStatus == "") {
-					utils.EmitLocalSignal(localsignal.Paused, localsignal.Fields{Session: d.WorkSessionID(), ConsoleURL: d.ConsoleURL, Held: true}, alpaconClient)
+					utils.EmitLocalSignal(localsignal.Paused, localsignal.Fields{Session: d.WorkSessionID(), ConsoleURL: d.ConsoleURL, Held: true, Unconfirmed: lastSessionStatus == ""}, alpaconClient)
 					pauseSignaled = true
 				}
 			}
@@ -120,7 +120,7 @@ whenever the server reported an exit status.`,
 				awaitsResume := func(d event.EventDetails) bool { // a delivery rolled back into a paused session cannot run until Resume
 					status := d.WorkSessionStatus()
 					rolledBack := event.IsUndispatchedStatus(d.Status) || (d.Status == "error" && event.IsHeldStatus(d))
-					return sawDelivery && rolledBack && (status == apiworksession.StatusPaused || (status == "" && pausedEarlier))
+					return sawDelivery && rolledBack && (status == apiworksession.StatusPaused || (status == "" && (d.WorkSessionPaused || pausedEarlier)))
 				}
 				if event.IsAwaitingApprovalStatus(details.Status) {
 					emitApprovalPending(details, alpaconClient)
@@ -263,8 +263,11 @@ whenever the server reported an exit status.`,
 			if details.IsRejected() {
 				rejected := details.Rejection()
 				var refusal error = rejected
-				if pauseSignaled || !lastMarker || (lastSessionStatus != apiworksession.StatusPaused && lastSessionStatus != "") {
-					refusal = utils.MarkPauseSignaled(rejected) // announced already, or only historical; the envelope keeps the marker
+				switch { // the envelope keeps the marker either way
+				case pauseSignaled:
+					refusal = utils.MarkPauseSignaled(rejected)
+				case !lastMarker || (lastSessionStatus != apiworksession.StatusPaused && lastSessionStatus != ""):
+					refusal = utils.MarkTriggerHandled(rejected) // a historical marker; an explicit pause code still signals
 				}
 				utils.SignalRefusal(utils.WithSignalFields(refusal, localsignal.Fields{Command: true, Argv0: localsignal.Argv0(details.Line), Server: details.Server.Name, Account: details.Username}, alpaconClient))
 				// A script-body refusal has file-execution guidance of its own.
