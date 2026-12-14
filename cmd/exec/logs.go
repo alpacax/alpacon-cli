@@ -32,13 +32,13 @@ every command's ID.
 
 If the command is still running, prints the current status and exits.
 Run the command again later to check for completion. With --wait it instead
-blocks while the command waits to be dispatched, verified or approved, for up
-to --timeout, and then, once it is delivered, while it runs, and reports it as
-below once it is over: exit 6 once refused, and 4 when --timeout ends with the
-command still held, being verified, or not yet dispatched. A held command whose
-work session has ended is reported at once, since it can no longer run. A
-command the server reports as approved but not yet started is still open: it
-exits 4 without --wait, and --wait follows it to its result for up to --timeout.
+blocks until the command is over and reports it as below. --timeout sets the
+initial wait for dispatch, verification or approval, which rate limiting can
+extend; once the command is delivered, ALPACON_EXEC_TIMEOUT sets how long the
+CLI waits for it to finish. A refusal exits 6. The CLI exits 4 when the initial
+wait ends before delivery, or at once when a held command's work session has
+ended, since it can no longer run. Without --wait, a command the server reports
+as approved but not yet started also exits 4.
 
 A finished command's output goes to stdout as raw text, under --output json
 too. Under --output json the outcomes that are not a result print a status

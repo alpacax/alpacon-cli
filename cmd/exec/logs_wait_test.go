@@ -871,20 +871,18 @@ func TestExecLogsWaitNamesTheJobWhenTheFirstReadIsRefused(t *testing.T) {
 
 func TestExecLogsWaitCountsTheFirstReadAgainstTheTimeout(t *testing.T) {
 	var reads atomic.Int64
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if reads.Add(1) == 1 {
-			time.Sleep(500 * time.Millisecond)
+			time.Sleep(500 * time.Millisecond) // on the bubble's clock
 		}
 		_, _ = w.Write([]byte(heldJob))
-	}))
-	t.Cleanup(ts.Close)
-	start := time.Now()
+	})
 
-	_, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatTable, "--wait", "--timeout", "600ms", logsWaitJobID)
+	_, stderr, exitCode, elapsed := runExecCommandInBubble(t, handler, "logs", utils.OutputFormatTable, "--wait", "--timeout", "600ms", logsWaitJobID)
 
 	assert.Equal(t, utils.ExitCodePendingApproval, exitCode, "stderr: %s", stderr)
-	assert.Less(t, time.Since(start), time.Second, "the wait gets what the first read left of --timeout")
+	assert.Equal(t, 600*time.Millisecond, elapsed, "the wait gets what the first read left of --timeout, not all of it")
 }
 
 func TestExecLogsWaitReportsAnEndedSessionWithoutTheApprovalLookup(t *testing.T) {
