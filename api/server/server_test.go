@@ -815,12 +815,41 @@ func TestGetServerListOutputsRowsWithoutOwner(t *testing.T) {
 					assert.NotContains(t, output, "legacy-user")
 					assert.Contains(t, output, "my-server")
 					if format == utils.OutputFormatJSON {
-						assert.JSONEq(t, `[{"name":"my-server","ip":"192.0.2.1","os":"Linux 1","connected":true}]`, output)
+						assert.JSONEq(t, `[{"id":"","name":"my-server","ip":"192.0.2.1","os":"Linux 1","platform":"","connected":true}]`, output)
 					}
 				})
 			}
 		})
 	}
+}
+
+func TestServerListJSONCarriesIDAndPlatformFromListResponse(t *testing.T) {
+	t.Parallel()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"count":1,"results":[{"id":"550e8400-e29b-41d4-a716-446655440000","name":"web-1","remote_ip":"10.0.0.5","os_name":"Ubuntu","os_version":"24.04","platform":"debian","is_connected":true}]}`))
+	}))
+	defer ts.Close()
+	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+	rows, err := GetServerList(ac)
+	require.NoError(t, err)
+	ios, out, _ := utils.TestIOStreams()
+	require.NoError(t, ios.SetOutputFormat(utils.OutputFormatJSON))
+
+	require.NoError(t, ios.PrintTable(rows))
+
+	assert.JSONEq(t, `[{"id":"550e8400-e29b-41d4-a716-446655440000","name":"web-1","ip":"10.0.0.5","os":"Ubuntu 24.04","platform":"debian","connected":true}]`, out.String())
+}
+
+func TestServerListTableKeepsItsColumns(t *testing.T) {
+	t.Parallel()
+	rows := []ServerAttributes{{ID: "550e8400-e29b-41d4-a716-446655440000", Name: "web-1", IP: "10.0.0.5", OS: "Ubuntu 24.04", Platform: "debian", Connected: true}}
+	ios, out, _ := utils.TestIOStreams()
+	require.NoError(t, ios.SetOutputFormat(utils.OutputFormatTable))
+
+	require.NoError(t, ios.PrintTable(rows))
+
+	assert.Equal(t, "NAME    IP         OS             CONNECTED\nweb-1   10.0.0.5   Ubuntu 24.04   true\n", out.String())
 }
 
 func TestGetRegistrationTokenAttributes_JSONNormalizesExpiry(t *testing.T) {
