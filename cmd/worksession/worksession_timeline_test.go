@@ -237,6 +237,7 @@ func TestFormatDetails_SudoGrant(t *testing.T) {
 func TestFormatDetails_SudoRequestLink(t *testing.T) {
 	t.Parallel()
 	const filedAt = "2026-12-10T01:00:00Z"
+	const decidedAt = "2026-12-10T01:20:00Z"
 	cases := []struct {
 		name string
 		wire string
@@ -261,6 +262,26 @@ func TestFormatDetails_SudoRequestLink(t *testing.T) {
 			name: "a request from another work session",
 			wire: `{"type":"sudo_grant","grant_type":"approval","status":"used","entry_outcome":"allowed","entry_kind":"redeemed","request_entry":{"entry_id":null,"entry_kind":"filed","entered_at":null}}`,
 			want: "approval: allowed, used the approval from another work session",
+		},
+		{
+			name: "a held filing says its request is still pending",
+			wire: `{"type":"sudo_grant","grant_type":"approval","status":"pending_approval","entry_outcome":"held_for_approval","entry_kind":"filed","decision":"pending","decided_at":null,"request_entry":null}`,
+			want: "approval: not allowed, request pending",
+		},
+		{
+			name: "a held filing says when its request was approved",
+			wire: `{"type":"sudo_grant","grant_type":"approval","status":"authorized","entry_outcome":"held_for_approval","entry_kind":"filed","decision":"approved","decided_at":"` + decidedAt + `","request_entry":null}`,
+			want: "approval: not allowed, request approved at " + formatTimestamp(decidedAt),
+		},
+		{
+			name: "a held filing from an older server says only its outcome",
+			wire: `{"type":"sudo_grant","grant_type":"approval","status":"authorized","entry_outcome":"held_for_approval"}`,
+			want: "approval: not allowed",
+		},
+		{
+			name: "a filing that was not held names no request",
+			wire: `{"type":"sudo_grant","grant_type":"approval","status":"used","entry_outcome":"not_allowed","entry_kind":"filed","decision":"approved","decided_at":"` + decidedAt + `","request_entry":null}`,
+			want: "approval: not allowed",
 		},
 		{
 			name: "the sudo that filed the request names none",
@@ -358,6 +379,9 @@ func TestFormatDetails_SudoRefusalReason(t *testing.T) {
 		{"an older server", sudo("rejected", "not_allowed", nil), "approval: not allowed"},
 		{"allowed rows name no code", sudo("used", "allowed", reason("sudo_approval_rejected")), "approval: allowed"},
 		{"kept for a re-run", sudo("authorized", "not_allowed", reason("sudo_session_missing")), "approval: kept for the next run"},
+		{"held before another terminal's close kept the approval", sudo("authorized", "held_for_approval", reason("sudo_session_missing")), "approval: not allowed"},
+		{"held before a check refused the approval", sudo("rejected", "held_for_approval", reason("sudo_target_other_person")), "approval: not allowed"},
+		{"ran before the approval was kept", sudo("authorized", "allowed", reason("sudo_session_missing")), "approval: allowed"},
 		{"a terminal gone after the grant settled", sudo("rejected", "not_allowed", reason("sudo_session_missing")), "approval: not allowed (sudo_session_missing)"},
 		{"a code from a later server, cleaned", sudo("rejected", "not_allowed", reason("new\x1b[31mcode")), "approval: not allowed (newcode)"},
 	}

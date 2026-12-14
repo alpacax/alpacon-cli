@@ -310,12 +310,14 @@ func formatDetails(item *wsapi.TimelineItem) utils.TruncatedText {
 	case "sudo_grant":
 		state := sudoEntryState(item)
 		// The code the server gave for the refusal, as a command row names its sudo's.
-		if reason := refusalReason(item); state == "not allowed" && reason != "" {
+		if reason := refusalReason(item); state == "not allowed" && reason != "" && !heldForApproval(item) {
 			state += " (" + utils.SanitizeTerminalText(reason) + ")"
 		}
 		detail := fmt.Sprintf("%s: %s", item.GrantType, state)
 		if link := sudoRequestLink(item); link != "" {
 			detail += ", " + link
+		} else if decision := sudoRequestDecision(item); decision != "" {
+			detail += ", " + decision
 		}
 		if item.Command != nil && *item.Command != "" {
 			return truncatedAfter(detail+" — ", utils.SanitizeTerminalText(*item.Command), 40)
@@ -331,9 +333,11 @@ func formatDetails(item *wsapi.TimelineItem) utils.TruncatedText {
 // and a wait a refusal or an expiry ended, read not allowed. Without an outcome
 // it falls back to the grant's status, which every sudo of the grant shares.
 func sudoEntryState(item *wsapi.TimelineItem) string {
-	// The approval stands, but the terminal waiting on it had closed: the sudo
-	// did not run, and typing it again runs it on this approval.
-	if item.Status == "authorized" && refusalReason(item) == "sudo_session_missing" {
+	// The approval stands, but the terminal waiting on it had closed: that sudo
+	// did not run, and typing it again runs it on this approval. One held earlier
+	// or one that ran keeps its own outcome.
+	if item.Status == "authorized" && refusalReason(item) == "sudo_session_missing" &&
+		!heldForApproval(item) && item.EntryOutcome != "allowed" {
 		return "kept for the next run"
 	}
 	switch item.EntryOutcome {
@@ -367,6 +371,25 @@ func refusalReason(item *wsapi.TimelineItem) string {
 
 // sudoRequestLink names the request a later sudo rode on; "" for the sudo
 // that filed it and for an older server.
+// heldForApproval says the sudo was refused while its request waited, so the
+// grant's later refusal or kept approval is not its own.
+func heldForApproval(item *wsapi.TimelineItem) bool {
+	return item.EntryOutcome == "held_for_approval"
+}
+
+// sudoRequestDecision says where the request a held sudo filed stands: the
+// sudo was refused either way, but the request can still be approved.
+func sudoRequestDecision(item *wsapi.TimelineItem) string {
+	if !heldForApproval(item) || item.Decision == nil || *item.Decision == "" {
+		return ""
+	}
+	text := "request " + utils.SanitizeTerminalText(*item.Decision)
+	if item.DecidedAt != nil && *item.DecidedAt != "" {
+		text += " at " + formatTimestamp(*item.DecidedAt)
+	}
+	return text
+}
+
 func sudoRequestLink(item *wsapi.TimelineItem) string {
 	if item.RequestEntry == nil || item.EntryKind == nil {
 		return ""
