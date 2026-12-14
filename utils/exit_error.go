@@ -47,6 +47,16 @@ func (e *ExitError) Unwrap() []error {
 	return causes
 }
 
+// AppendFollowUps adds next after e's own next actions in both output formats, and reports
+// false, adding nothing, when e prints no follow-ups: a usage error, or its own layout.
+func (e *ExitError) AppendFollowUps(next []NextAction) bool {
+	if e.usage || e.silent || e.print != nil {
+		return false
+	}
+	e.next = append(e.next, next...)
+	return true
+}
+
 // NewExitError is the failure CliErrorWithExit reports: exit 1 with the issue footer, or 2 when an
 // argument is a usage error.
 func NewExitError(msg string, args ...any) error {
@@ -182,6 +192,8 @@ func (s *IOStreams) FprintExitError(w io.Writer, e *ExitError) {
 			failure.ErrorCode, failure.Operation, failure.Err = ErrorCodeUsage, e.operation, nil
 		case e.envelope:
 			failure = Failure{ExitCode: e.Code, Operation: e.operation, WorkSessionID: e.sessionID, Err: e.cause, Message: failure.Message, NextActions: RefusalNextActions(refusalGuidance(e.cause, e.args)), FollowUps: e.next}
+		default:
+			failure.FollowUps = e.next
 		}
 		s.FprintFailureJSON(w, failure)
 		return

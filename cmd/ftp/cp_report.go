@@ -1,15 +1,16 @@
 package ftp
 
 import (
+	"errors"
 	"fmt"
-	"io"
 	"slices"
 
 	"github.com/alpacax/alpacon-cli/api/ftp"
 	"github.com/alpacax/alpacon-cli/utils"
 )
 
-// copyReport is cp's --output json result: one entry per transfer the server created.
+// copyReport is cp's --output json result: one entry per source of a transfer the server created.
+// Several sources can share an archive's transfer, and so its file_id.
 type copyReport struct {
 	OK          bool                 `json:"ok"`
 	Direction   string               `json:"direction"`
@@ -19,16 +20,17 @@ type copyReport struct {
 
 // reportCopy prints how each created transfer ended, as JSON on stdout, and returns the error cp
 // exits with: failure, the pending failure when a transfer had not settled, or a failed write.
+// A transfer still pending adds its status check to that error.
 func reportCopy(ios *utils.IOStreams, direction string, results []ftp.TransferResult, failure error) error {
 	if len(results) == 0 {
 		return failure
 	}
 	actions := pendingActions(direction, results)
-	if failure == nil && len(actions) > 0 {
-		failure = pendingFailure(direction, actions)
-	} else if !ios.IsJSON() {
-		for _, action := range actions {
-			ios.Warning("%s", action.PlainText())
+	if len(actions) > 0 {
+		if failure == nil {
+			failure = pendingFailure(direction, actions, ftp.PendingCause(results))
+		} else if exitErr, ok := errors.AsType[*utils.ExitError](failure); !ok || !exitErr.AppendFollowUps(actions) {
+			warnPending(ios, actions)
 		}
 	}
 	if !ios.IsJSON() {
@@ -44,20 +46,6 @@ func reportCopy(ios *utils.IOStreams, direction string, results []ftp.TransferRe
 		return utils.NewExitError("failed to write the transfer results: %s", err)
 	}
 	return failure
-}
-
-// pendingFailure is exit 1 for a copy cp could not confirm, which is not a failed one: the
-// transfer may still finish, so actions point at its status rather than at a second copy.
-func pendingFailure(direction string, actions []utils.NextAction) error {
-	message := fmt.Sprintf("the %s had not finished when cp stopped waiting; it may still complete", direction)
-	failure := utils.Failure{ExitCode: utils.ExitCodeGeneralError, Operation: direction, Message: message, NextActions: actions}
-	return utils.NewFailureExitError(failure, func(w io.Writer, s *utils.IOStreams) {
-		_, _ = fmt.Fprintf(w, "%s: %s.\n", s.Red("Error"), message)
-		_, _ = fmt.Fprintln(w, "Next:")
-		for _, action := range actions {
-			_, _ = fmt.Fprintf(w, "  %s\n", action.PlainText())
-		}
-	})
 }
 
 // pendingActions names, once per transfer, how to read again a status cp stopped waiting on.
@@ -78,4 +66,26 @@ func pendingActions(direction string, results []ftp.TransferResult) []utils.Next
 		actions = append(actions, utils.NextAction{Command: "alpacon api " + path, Description: description}) // a UUID is one bare word in every shell
 	}
 	return actions
+}
+
+// pendingFailure is exit 1 for a copy cp could not confirm, which is not a failed one: the
+// transfer may still finish, so actions point at its status rather than at a second copy.
+// cause keeps a hint the last status read carried, such as a rate limit's.
+func pendingFailure(direction string, actions []utils.NextAction, cause error) error {
+	err := utils.NewEnvelopeExitErrorWithCode(utils.ExitCodeGeneralError, direction, cause,
+		"the %s had not finished when cp stopped waiting; it may still complete", direction)
+	if exitErr, ok := errors.AsType[*utils.ExitError](err); ok {
+		exitErr.AppendFollowUps(actions)
+	}
+	return err
+}
+
+// warnPending prints actions as table-mode warnings, for a failure that cannot carry them.
+func warnPending(ios *utils.IOStreams, actions []utils.NextAction) {
+	if ios.IsJSON() {
+		return
+	}
+	for _, action := range actions {
+		ios.Warning("%s", action.PlainText())
+	}
 }

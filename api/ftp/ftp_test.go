@@ -1941,10 +1941,15 @@ func TestCompleteBulkUpload_RefusesAnUploadIDThatIsNotOneSegment(t *testing.T) {
 		return []io.Reader{strings.NewReader(""), strings.NewReader("")}, []int64{0, 0}, func() {}, nil
 	}
 
-	_, err := completeBulkUpload(ac, "server-1", []byte(`[{"id":"id-1"},{"id":"../x"}]`), open)
+	results, err := completeBulkUpload(ac, "server-1", []byte(`[{"id":"id-1"},{"id":"../x"}]`), open)
 
 	require.ErrorIs(t, err, api.ErrUnusableID)
 	assert.False(t, opened, "the files must not be read for an upload that is refused")
+	require.Len(t, results, 2)
+	assert.Equal(t, "id-1", results[0].FileID)
+	assert.Equal(t, TransferFailed, results[0].Status)
+	assert.Equal(t, "not started: the server returned an unusable ID for another file in the batch", results[0].Message)
+	assert.Empty(t, results[1].FileID)
 }
 
 func TestCompleteBulkUpload_TriggersAndPollsTheTrimmedUploadIDs(t *testing.T) {
@@ -2295,7 +2300,7 @@ func TestSettledResultReportsAStatusWaitTimeoutAsPending(t *testing.T) {
 func TestSettledResultReportsAnUnreadStatusAsPending(t *testing.T) {
 	t.Parallel()
 
-	result := settledResult(uploadTransfer, "t-1", fmt.Errorf("upload transfer status check failed: %w", &statusUnreadError{errors.New("failed to check transfer status: 404")}))
+	result := settledResult(uploadTransfer, "t-1", fmt.Errorf("upload transfer status check failed: %w", &unconfirmedError{errors.New("failed to check transfer status: 404")}))
 
 	assert.Equal(t, TransferPending, result.Status)
 	assert.Empty(t, result.Message)
@@ -2312,4 +2317,33 @@ func TestUploadResultsKeepsSlotsThatDoNotPairWithTheSources(t *testing.T) {
 		{Destination: "my-server:/tmp/", FileID: "t-2", Status: TransferFailed},
 		{Destination: "my-server:/tmp/", FileID: "t-3", Status: TransferFailed},
 	}, named)
+}
+
+// statusErr is an error that carries the HTTP status its response had.
+type statusErr int
+
+func (e statusErr) Error() string       { return "response body cut short" }
+func (e statusErr) HTTPStatusCode() int { return int(e) }
+
+func TestUnconfirmedIfAcceptedLeavesOnlyALost2xxAnswerPending(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		err    error
+		status string
+	}{
+		{name: "ok whose body was lost", err: statusErr(http.StatusOK), status: TransferPending},
+		{name: "accepted whose body was lost", err: statusErr(http.StatusAccepted), status: TransferPending},
+		{name: "refused", err: statusErr(http.StatusForbidden), status: TransferFailed},
+		{name: "no response", err: errors.New("connection refused"), status: TransferFailed},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			result := settledResult(uploadTransfer, "t-1", unconfirmedIfAccepted(tt.err))
+
+			assert.Equal(t, tt.status, result.Status)
+		})
+	}
 }

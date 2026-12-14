@@ -1,6 +1,7 @@
 package ftp
 
 import (
+	"errors"
 	"io"
 
 	"github.com/alpacax/alpacon-cli/api"
@@ -141,6 +142,7 @@ type TransferResult struct {
 	Message     string `json:"message,omitempty"`
 	DownloadURL string `json:"download_url,omitempty"`
 	kind        transferKind
+	cause       error // why a pending transfer is pending, for the hint it may carry
 }
 
 // StatusPath is the route that reads the transfer's status again.
@@ -150,4 +152,15 @@ func (r TransferResult) StatusPath() string {
 		return ""
 	}
 	return transferStatusURL(r.kind, id)
+}
+
+// PendingCause joins why each pending result is pending, for the hints those errors carry.
+func PendingCause(results []TransferResult) error {
+	var causes []error
+	for _, r := range results {
+		if r.Status == TransferPending && r.cause != nil {
+			causes = append(causes, r.cause)
+		}
+	}
+	return errors.Join(causes...)
 }

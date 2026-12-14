@@ -149,30 +149,11 @@ type transferPendingError struct{ error }
 
 func (e *transferPendingError) Unwrap() error { return e.error }
 
-// statusUnreadError is a status wait that ended on a read that failed, so the transfer may
-// have settled either way; unlike a timeout, its error still ends the command.
-type statusUnreadError struct{ error }
-
-func (e *statusUnreadError) Unwrap() error { return e.error }
-
 // isTransferPending reports whether err only says the final status wait ended before the
 // transfer settled. A download whose command timed out has fetched nothing, so it is a failure.
 func isTransferPending(err error) bool {
 	_, pending := errors.AsType[*transferPendingError](err)
 	return pending
-}
-
-func settledResult(kind transferKind, fileID string, err error) TransferResult {
-	result := TransferResult{FileID: fileID, Status: TransferCompleted, kind: kind}
-	_, unread := errors.AsType[*statusUnreadError](err)
-	switch {
-	case err == nil:
-	case isTransferPending(err) || unread:
-		result.Status = TransferPending
-	default:
-		result.Status, result.Message = TransferFailed, err.Error()
-	}
-	return result
 }
 
 // unlessPending drops err when it only says the transfer was still running.
@@ -181,6 +162,34 @@ func unlessPending(err error) error {
 		return nil
 	}
 	return err
+}
+
+// unconfirmedError is a step after the server accepted the transfer whose answer was lost, so
+// the transfer may have run either way; unlike a timeout, its error still ends the command.
+type unconfirmedError struct{ error }
+
+func (e *unconfirmedError) Unwrap() error { return e.error }
+
+// unconfirmedIfAccepted marks err unconfirmed when the server answered 2xx and the answer was
+// then lost, as a body cut mid-read is.
+func unconfirmedIfAccepted(err error) error {
+	if status := utils.HTTPStatusCode(err); status >= 200 && status < 300 {
+		return &unconfirmedError{err}
+	}
+	return err
+}
+
+func settledResult(kind transferKind, fileID string, err error) TransferResult {
+	result := TransferResult{FileID: fileID, Status: TransferCompleted, kind: kind}
+	_, unconfirmed := errors.AsType[*unconfirmedError](err)
+	switch {
+	case err == nil:
+	case isTransferPending(err) || unconfirmed:
+		result.Status, result.cause = TransferPending, err
+	default:
+		result.Status, result.Message = TransferFailed, err.Error()
+	}
+	return result
 }
 
 func uploadToS3(httpClient *http.Client, uploadURL string, file io.Reader, size int64) error {
@@ -317,7 +326,7 @@ func sendSingleUpload(ac *client.AlpaconClient, serverID string, response Upload
 	triggerURL := api.IDURL(uploadAPIURL, pathID, "upload", nil)
 	if err := transferStep(ac, serverID, func() error {
 		_, err := ac.SendGetRequest(triggerURL)
-		return err
+		return unconfirmedIfAccepted(err)
 	}); err != nil {
 		return err
 	}
@@ -360,10 +369,12 @@ func completeBulkUpload(ac *client.AlpaconClient, serverID string, respBody []by
 		return nil, err
 	}
 	pathIDs := make([]api.PathID, len(responses))
+	var unusable error
 	for i := range responses {
 		pathID, err := api.RequireResponseID(responses[i].ID, "upload")
 		if err != nil {
-			return nil, err
+			unusable, responses[i].ID = err, ""
+			continue
 		}
 		pathIDs[i] = pathID
 		responses[i].ID = pathID.String()
@@ -377,6 +388,14 @@ func completeBulkUpload(ac *client.AlpaconClient, serverID string, respBody []by
 			}
 		}
 		return results, err
+	}
+	if unusable != nil { // the usable slots stay reported, though none of the batch starts
+		for i := range results {
+			if responses[i].ID != "" {
+				results[i] = settledResult(uploadTransfer, responses[i].ID, errors.New("not started: the server returned an unusable ID for another file in the batch"))
+			}
+		}
+		return results, unusable
 	}
 
 	files, sizes, cleanup, err := open()
@@ -417,7 +436,7 @@ func completeBulkUpload(ac *client.AlpaconClient, serverID string, respBody []by
 	triggerRequest := &BulkUploadTriggerRequest{IDs: ids}
 	if err := transferStep(ac, serverID, func() error {
 		_, err := ac.SendPostRequest(uploadBulkTriggerURL, triggerRequest)
-		return err
+		return unconfirmedIfAccepted(err)
 	}); err != nil {
 		return failAll(err)
 	}
@@ -1532,7 +1551,7 @@ func pollTransfer(ac *client.AlpaconClient, serverID string, kind transferKind, 
 		err = fmt.Errorf("%w (the %s may already have completed on the server; check before running it again)", err, kind.name)
 	}
 	if err != nil && !isTransferPending(err) {
-		err = &statusUnreadError{err}
+		err = &unconfirmedError{err}
 	}
 	return success, message, err
 }

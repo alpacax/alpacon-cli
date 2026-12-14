@@ -220,7 +220,7 @@ func TestCpTableFailsAPendingTransferAndNamesItsStatusCheck(t *testing.T) {
 
 	assert.Equal(t, utils.ExitCodeGeneralError, code)
 	assert.Empty(t, stdout)
-	assert.Contains(t, stderr, "Error: the upload had not finished when cp stopped waiting; it may still complete.")
+	assert.Contains(t, stderr, "Error: the upload had not finished when cp stopped waiting; it may still complete\nNext:\n  alpacon api /api/webftp/uploads/"+uploadID+"/status/")
 	assert.Contains(t, stderr, "alpacon api /api/webftp/uploads/"+uploadID+"/status/")
 	assert.NotContains(t, stderr, "Uploaded")
 }
@@ -338,7 +338,41 @@ func TestCpJSONReportsAnUnreadStatusAsPendingAndFails(t *testing.T) {
 	], "next_actions": [{"command": %q, "description": %q}]}`, source, uploadID,
 		"alpacon api /api/webftp/uploads/"+uploadID+"/status/",
 		"The upload of "+source+" had not finished when cp stopped waiting; read its status instead of copying again"), stdout)
-	assert.Contains(t, stderr, "failed to check transfer status")
+	var envelope struct {
+		Message     string             `json:"message"`
+		NextActions []utils.NextAction `json:"next_actions"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(stderr), &envelope), stderr)
+	assert.Contains(t, envelope.Message, "failed to check transfer status")
+	require.NotEmpty(t, envelope.NextActions)
+	assert.Equal(t, "alpacon api /api/webftp/uploads/"+uploadID+"/status/", envelope.NextActions[len(envelope.NextActions)-1].Command)
+}
+
+// Serial: cpJSONScene sets HOME.
+func TestCpJSONKeepsTheRateLimitHintOfAPendingTransfer(t *testing.T) {
+	const hint = "Too many requests were made in a short time; wait, then retry."
+	newClient, home := cpJSONScene(t, map[string]func() (int, string){
+		"GET /api/servers/servers/":                        reply(http.StatusOK, serverListBody),
+		"POST /api/webftp/uploads/":                        reply(http.StatusCreated, `{"id": "`+uploadID+`"}`),
+		"GET /api/webftp/uploads/" + uploadID + "/upload/": reply(http.StatusOK, `{}`),
+		"GET /api/webftp/uploads/" + uploadID + "/status/": reply(http.StatusTooManyRequests, `{"code": "api_rate_limited", "gate": "rate", "hint": "`+hint+`"}`),
+	})
+	source := writeSource(t, home, "a.sh")
+
+	var stderr string
+	var code int
+	synctest.Test(t, func(t *testing.T) {
+		_, stderr, code = runCpJSON(newClient, source, "my-server:/tmp/")
+	})
+
+	assert.Equal(t, utils.ExitCodeGeneralError, code)
+	var envelope struct {
+		NextActions []utils.NextAction `json:"next_actions"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(stderr), &envelope), stderr)
+	require.Len(t, envelope.NextActions, 2)
+	assert.Equal(t, hint, envelope.NextActions[0].Description)
+	assert.Equal(t, "alpacon api /api/webftp/uploads/"+uploadID+"/status/", envelope.NextActions[1].Command)
 }
 
 // Serial: cpJSONScene sets HOME.
