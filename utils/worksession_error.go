@@ -115,8 +115,8 @@ func WorkSessionExitErrorThen(err error, operation, target, authMethod, activeWS
 	})
 }
 
-// WorkSessionReadExitError is the exit-3 diagnostic for a refused read of earlier work, such as
-// 'exec logs': the read sends no session, so its Next list names what can change the answer, then retries with then.
+// WorkSessionReadExitError returns the exit-3 diagnostic for a refused read that sends no session.
+// It lists then as the command the caller can run once read access is restored.
 func WorkSessionReadExitError(err error, operation, authMethod string, then NextAction) error {
 	return workSessionExitError(err, operation, "", authMethod, "", true, then, func(_, hint string) []NextAction {
 		return readWorkSessionGuidance(hint)
