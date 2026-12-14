@@ -49,9 +49,11 @@ func GetServerList(ac *client.AlpaconClient) ([]ServerAttributes, error) {
 	var serverList []ServerAttributes
 	for _, server := range servers {
 		serverList = append(serverList, ServerAttributes{
+			ID:        server.ID,
 			Name:      server.Name,
 			IP:        server.RemoteIP,
 			OS:        fmt.Sprintf("%s %s", server.OSName, server.OSVersion),
+			Platform:  server.Platform,
 			Connected: server.IsConnected,
 		})
 	}
