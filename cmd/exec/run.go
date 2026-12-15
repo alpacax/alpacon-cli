@@ -775,6 +775,12 @@ func waitForSudoGrant(ios *utils.IOStreams, ac *client.AlpaconClient, run comman
 			ctx, cancel := context.WithDeadline(context.Background(), *deadline)
 			read, err := pollApprovalOnce(ctx, ac, denialErr.CommandID)
 			cancel()
+			if err == nil { // a read that lands past the deadline still names where the request stands
+				if read.requestID != "" {
+					lastRequestID = read.requestID
+				}
+				lastHeld, lastGrant = read.held, read.grant
+			}
 			if read.outcome != outcomeApproved && time.Until(*deadline) <= 0 {
 				return timedOut()
 			}
@@ -822,11 +828,6 @@ func waitForSudoGrant(ios *utils.IOStreams, ac *client.AlpaconClient, run comman
 			throttles = 0
 			// No budget reset: reading a still-pending grant is not progress, so the allowance
 			// lasts the whole wait; resetting per poll would re-earn it on any non-429 response.
-			if read.requestID != "" {
-				lastRequestID = read.requestID
-			}
-			lastHeld = read.held
-			lastGrant = read.grant
 			if read.held != nil {
 				lastDeadline = read.held
 			}

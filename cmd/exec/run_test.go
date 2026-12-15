@@ -208,6 +208,32 @@ func stubApprovalWaitSeams(t *testing.T, interval time.Duration, code string) *e
 	return &event.RemoteCommandError{Output: denialLine(code), ReportedExitCode: new(1), CommandID: "8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f"}
 }
 
+// Serial: the wait reads through the getCommandByID seam.
+func TestApprovalWaitTimeoutKeepsTheReadThatCrossedTheDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		denial := stubApprovalWaitSeams(t, 10*time.Millisecond, "SUDO_APPROVAL_REQUIRED")
+		denial.Held = &utils.HeldRequest{ApprovalRequest: heldRequestUUID, StatusPath: heldStatusPath}
+		denial.SudoGrant = event.SudoGrantWire{Status: json.RawMessage(`"pending_approval"`), Held: json.RawMessage(`{}`)}
+		runPresenceStepUp = func(*utils.IOStreams, *client.AlpaconClient, string, string, string, string, map[string]string, *worksession.Selection, string, io.Writer) error {
+			return denial
+		}
+		getCommandByID = func(context.Context, *client.AlpaconClient, string) (event.EventDetails, error) {
+			time.Sleep(2 * time.Second) // answers after the wait's one-second deadline
+			return event.EventDetails{
+				SudoGrantStatus: new("pending_approval"),
+				SudoGrant:       event.SudoGrantWire{Status: json.RawMessage(`"pending_approval"`), Held: json.RawMessage(`null`)},
+			}, nil
+		}
+
+		err := RunExecWithApprovalWait(utils.Stdio, nil, "srv", "sudo whoami", "", "", nil, worksession.Fixed(""), "", time.Second, io.Discard)
+
+		remoteErr, ok := errors.AsType[*event.RemoteCommandError](err)
+		require.True(t, ok, "the timeout must still return the denial: %v", err)
+		assert.Nil(t, remoteErr.Held, "the last read withdrew the hold")
+		assert.JSONEq(t, `null`, string(remoteErr.SudoGrant.Held))
+	})
+}
+
 func TestRunExecWithApprovalWait_NullHeldAfterCancelDoesNotEndTheWait(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		denial := stubApprovalWaitSeams(t, 10*time.Millisecond, "SUDO_APPROVAL_REQUIRED")
