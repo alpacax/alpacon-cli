@@ -11,7 +11,7 @@ The canonical agent guide for Claude and Codex in this repository. Keep it short
 
 Alpacon CLI (`alpacon`, alias `ac`) is the command-line client for [Alpacon](https://alpacon.io), the AI-native PAM: people, AI agents and CI/CD reach servers through one identity, and every command is judged at runtime, recorded, and bounded by a scoped work session. Go, [Cobra](https://github.com/spf13/cobra), golangci-lint v2.
 
-- Commands live in `cmd/<group>/`, HTTP calls in `api/<domain>/`, the client in `client/`, config in `config/`, shared helpers in `utils/` and `pkg/`. Two placements are not obvious: `cp` is in `cmd/ftp/`, `user` and `group` are in `cmd/iam/`.
+- Two command placements are not obvious: `cp` is in `cmd/ftp/`, `user` and `group` are in `cmd/iam/`.
 - `install.ps1` is the Windows installer, a release asset run with `irm | iex` inside the user's own shell; `install.Tests.ps1` pins what it may leave in that shell and the release file names it spells out.
 - README.md is the user contract: "Output contract", "Exit codes", "When a command is denied", "Work sessions". Change it with the behavior.
 
@@ -21,22 +21,14 @@ Alpacon CLI (`alpacon`, alias `ac`) is the command-line client for [Alpacon](htt
 go build -o alpacon .
 go test -race -v -shuffle=on -count=1 ./...   # same as CI
 golangci-lint run ./...                        # CI lints the whole tree at the version pinned in .github/workflows/lint.yaml
-go vet ./...
 ```
 
-Windows installer, on a Windows machine (CI runs the same in `.github/workflows/install-script-tests.yaml`):
+Windows installer, on a Windows machine; PSScriptAnalyzer runs as in `.github/workflows/install-script-tests.yaml`:
 
 ```powershell
 # powershell is Windows PowerShell 5.1, pwsh is PowerShell 7; Bypass covers only the runner file
 powershell -NoProfile -ExecutionPolicy Bypass -File .github/scripts/run-installer-tests.ps1
 pwsh -NoProfile -ExecutionPolicy Bypass -File .github/scripts/run-installer-tests.ps1
-
-Install-Module PSScriptAnalyzer -RequiredVersion 1.24.0 -Force -SkipPublisherCheck -Scope CurrentUser
-Import-Module PSScriptAnalyzer -RequiredVersion 1.24.0 -Force   # auto-loading picks the highest installed version
-$found = @('install.ps1', 'install.Tests.ps1', 'PSScriptAnalyzerSettings.psd1',
-  '.github/scripts/run-installer-tests.ps1' |
-  ForEach-Object { Invoke-ScriptAnalyzer -Path $_ -Settings ./PSScriptAnalyzerSettings.psd1 })
-if ($found.Count -gt 0) { $found; throw 'PSScriptAnalyzer reported findings' }
 ```
 
 ## Guarded by tests
@@ -48,7 +40,7 @@ These rules fail CI when broken. Read the test before working around it; its com
 - Every credential-carrying HTTP client comes from `httpclient.New`: `TestNoOtherHTTPClient` (`pkg/httpclient/boundary_test.go`).
 - The access token is read and written only through `ac.AccessToken()` and `SetAccessToken()`: `TestAccessTokenFieldStaysBehindTheAccessors` (`client/token_boundary_test.go`).
 - `saveConfig` is called only inside `withConfigLock`: `TestSaveConfigIsOnlyUsedInsideWithConfigLock` (`config/lock_test.go`). The writer table in `TestEveryWriterWaitsForTheLockAndLeavesTheFileAlone` is kept by hand, so a new writer needs a row there.
-- A group command run without a subcommand prints its help and exits 2 with an error that names no subcommand; an unknown word exits 2 (except under `exec`, `websh` and `completion`): `cmd/group_guidance_test.go`.
+- A group command run without a subcommand (except `workspace` and its groups, which do real work) prints its help and exits 2 with an error that names no subcommand; an unknown word exits 2 (except under `exec`, `websh` and `completion`): `cmd/group_guidance_test.go`.
 - Every exit code constant is listed once in the catalog: `TestCatalogListsEveryExitCodeConstantOnce` (`cmd/commands_test.go`).
 
 ## Architecture rules
@@ -56,21 +48,21 @@ These rules fail CI when broken. Read the test before working around it; its com
 Nothing enforces these except review.
 
 - **Workspace identity**: code below `cmd/` reads the workspace from `ac.WorkspaceName`, never from a second config read. A command builds its client before it reads the active work session it will send (`worksession.Select` takes the client); a read made before any client exists is only a local check whose answer is never sent.
-- **Command tree**: `newRootCmd(newClient, ios)` in `cmd/root.go` builds the whole tree. No `init()` and no package-level command or flag variable under `cmd/`: a constructor `newXCmd(newClient clientFactory, ios *utils.IOStreams)` adds its own children and binds flags to variables declared inside it. `RunE` calls `newClient()`, never `client.NewAlpaconAPIClient()`.
+- **Command tree**: `newRootCmd(newClient, ios)` in `cmd/root.go` builds the whole tree. No `init()` and no package-level command or flag variable under `cmd/`: a constructor `newXCmd(newClient clientFactory, ios *utils.IOStreams)` adds its own children and binds flags to variables declared inside it. `RunE` calls `newClient()`, never `client.NewAlpaconAPIClient()`. A group takes the client factory only when a command under it needs one; `acl` takes only the streams and reaches the workspace through its own seam.
 - **Leaf commands**: `RunE: utils.WithExitError(...)`, and the failure is returned as a `utils.ExitError` (`NewExitError`, `NewUsageExitError`, `NewExitErrorWithCode`, the `Envelope` variants, `NewSilentExitError`). Nothing below `RunE` prints the failure or exits; `cmd.Execute()` prints it once and exits. To reword, return a new `ExitError`, not a `fmt.Errorf` wrap.
 - **Process exit**: only `cmd.Execute()` ends the process, through `utils.Exit`, which waits for a token refresh to save before `os.Exit`. The two exceptions are `kube`'s second-Ctrl+C callbacks and `utils.reraise` while `$EDITOR` is open; a new exception needs a reason of the same kind added here.
 - **Streams**: under `cmd/`, write through `ios` (`ios.PrintTable`, `ios.PrintJson`, `ios.Info`, `fmt.Fprintln(ios.Out, ...)`), never `os.Stdout`, `fmt.Println` or `utils.OutputFormat`. Only `cmd.Execute()` names `utils.Stdio`. Three leaf commands take no streams: `api` writes through Cobra's `cmd.OutOrStdout()`, and `websh join`/`watch` hand the terminal to a live session. Stdout is data; every message goes to stderr.
 - **Output**: root `--output table|json`, no short form (`-o` belongs to subcommand `--out` flags). JSON is pretty-printed with 2-space indent and an empty list prints `[]`. Precedence: the explicit flag, then a nonempty `ALPACON_OUTPUT`, then JSON for a detected agent and table for everyone else. An agent in JSON gets no color, spinners or prompts; a table override changes presentation only.
 - **Custom parsing**: `websh` and `exec` set `DisableFlagParsing` and parse their own flags, because every word after the server is the remote command. A refusal from their parser returns `ios.NewParseExitError` with the `--output` it read.
-- **Retries after a refusal**: tag only the operation's side-effecting request with `utils.MarkSubmission`; `utils.HandleCommonErrors` retries nothing else. Build callbacks with `mfa.ErrorCallbacks(ac, retry)`, or `mfa.WorkspaceErrorCallbacks(ac, retry)` for anything workspace-wide (role bindings, workspace settings, kube sessions, `alpacon api`). A work-session offer goes through `worksession.Selection.Offer`.
+- **Retries after a refusal**: tag only the operation's side-effecting request with `utils.MarkSubmission`; `utils.HandleCommonErrors` retries nothing else. Build callbacks with `mfa.ErrorCallbacks(ac, retry)`, or `mfa.WorkspaceErrorCallbacks(ac, retry)` for anything workspace-wide (role bindings, workspace settings, kube sessions, `alpacon api`). A command whose callbacks genuinely differ, such as `server`, which needs no username handling, builds `utils.ErrorHandlerCallbacks` itself. A work-session offer goes through `worksession.Selection.Offer`.
 - **Wait loops**: pace them with `utils/poll.go` (`NextPollTick`, `NextPollBackoff`, `ThrottleBudget`, `MaxConsecutivePollFailures`), not a fixed tick. Two waits keep a fixed interval on purpose: the MFA waits, a person waiting on a browser, and the poll beside a connected event stream (`finDeliverablePollTick`, 10s).
 - **Name lookups**: a `GetXIDByName` backed by a server-side exact-match filter goes through `api.ResolveByName[T]`, which refuses a blank name before any request.
-- **Pagination**: `cmd/` never sees pages. Use `api.FetchAllPages[T]` / `FetchAllCursorPages[T]` for whole lists and `FetchPagesUpTo[T]` / `FetchCursorPages[T]` under `--tail`, since the server caps `page_size` at 100. `--tail N` means the newest N entries.
+- **Pagination**: `cmd/` never sees pages. Use `api.FetchAllPages[T]` / `FetchAllCursorPages[T]` for whole lists and `FetchPagesUpTo[T]` / `FetchCursorPages[T]` under `--tail`. `--tail N` means the newest N entries.
 - **Server refusal fields**: a call site that words a failure itself wraps it with `utils.Reword` so the server's `hint` survives. A server hint replaces the CLI's own sentence for that code; check `utils.RefusalHint` before printing local guidance.
 - **Hidden target counts**: counts such as `servers_hidden` are `*int` with `omitempty`, so an older server's missing field never becomes `0`. Render names plus count with `utils.JoinReached`; test for a cluster session with `worksession.IsClusterSession`.
 - **Deployment type**: guard a Cloud-only or self-hosted-only command with `config.IsSaaS()` before building the client. The refusal reads "This command is only available on Alpacon Cloud workspaces." or "This command is only available for self-hosted workspaces.", plus what to run instead when there is one.
 - **Config file** (`~/.alpacon/config.json`, dir `0700`, file `0600`): a writer that decided what to write before a network call compares inside the lock and writes nothing on `ErrWorkspaceChanged` or `ErrLoginChanged`. A file a logout removes is written inside `config.WhileLoggedIn`. Read the package comment in `config/permissions.go` before changing how modes are narrowed.
-- **Smaller conventions**: `user@host` targets parse with `utils.ParseSSHTarget`; table rows are `*Attributes` structs printed with `utils.PrintTable`; aliases are `ls`→`list`, `delete`→`rm`, `describe`→`desc`, plus a semantic alias per group (`workspace`→`ws`).
+- **Smaller conventions**: `user@host` targets parse with `utils.ParseSSHTarget`; table rows are `*Attributes` structs printed with `ios.PrintTable`; aliases are `ls`→`list`, `delete`→`rm`, `describe`→`desc`, plus a semantic alias per group (`workspace`→`ws`).
 
 ## Exit codes
 
@@ -113,7 +105,7 @@ Deferred closes use the named discard, `defer func() { _ = resp.Body.Close() }()
 - Call `t.Parallel()` first unless the test touches process-wide state (`t.Setenv`, `t.Chdir`, a stdout/stderr swap, `utils.OutputFormat`, a package-level seam it reassigns) or shares a Cobra command with another test. Helper-process tests and tests whose subject is a timing window stay serial.
 - A test that waits on a timer runs under `testing/synctest` when everything blocks only on channels, timers and `sync.Cond`; serve HTTP or WebSocket there with `testutil.NewPipeServer`. Where the code already takes a clock seam (`fakePollClock`, `pollSeams`), use it instead. Stay on the real clock when the bubble would hold an `httptest.Server`, an OS pipe, a child process or a contended mutex; a pipe that only captures output goes around `synctest.Test`, not inside it. Build times inside the bubble.
 - Extract command logic into helpers (e.g. `exec.ParseRemoteExecArgs`) and unit-test them directly.
-- Command tests build their own command with the constructors and use `pkg/cmdtest` (`Server`, `Fake.Factory`, `NoClient`, `Run`, `RunCaptured`, `RunJSON`) on `utils.TestIOStreams()`; never swap `os.Stdout` or set `utils.OutputFormat`. API tests use `httptest.NewServer` with a minimal `*client.AlpaconClient`.
+- Command tests build their own command with the constructors and use `pkg/cmdtest` (`Server`, `Fake.Factory`, `NoClient`, `Run`, `RunCaptured`, `RunJSON`) on `utils.TestIOStreams()`. A test of a helper that takes streams reads their buffers instead of swapping `os.Stdout` or setting `utils.OutputFormat`. Code below `cmd/` (Websh and tunnel sessions, the MFA and username prompts, `utils` prompts, spinners, `WarnThrottled`) still writes to the process streams, so only a process-stream capture such as `testutil.CaptureOutput` sees those lines. API tests use `httptest.NewServer` with a minimal `*client.AlpaconClient`.
 - Assertions: `require` when later lines depend on the result, `assert` otherwise; never `require` or `t.Fatalf` inside a handler or goroutine (report with `t.Errorf`, answer 500, return). Prefer `assert.Equal` on a whole known path to a `HasSuffix` wrapped in `True`. No message that restates the assertion; a `True`/`False` message carries the operand. JSON passthrough is one `JSONEq` over the whole body.
 
 ## Public repository
@@ -134,7 +126,4 @@ Everything here is public: comments, fixtures, assertion messages, help text, RE
 
 ## Traps that bit before
 
-- **Workflow actions are pinned by commit SHA** with the version in a trailing comment; `REVIEW.md` "Release workflow" has the rule and how to resolve a SHA.
 - **Raising the golangci-lint pin** can add `modernize` findings in files nobody touched; the PR that raises the pin fixes them.
-- **`install.ps1` runs inside the user's shell**, so every name it leaves there carries `Alpacon` and the file stays pure ASCII (`install.Tests.ps1` holds both). Both exits of `Invoke-AlpaconInstall` call `Set-AlpaconPath`; the call in the skip branch is the PATH repair the README promises, not dead work.
-- **A held command must never be submitted twice.** When merging submission-recovery changes in `exec`, keep the pending-command helpers beside the selection-aware retry path.
