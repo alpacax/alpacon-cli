@@ -569,6 +569,10 @@ func TestExecLogsReportsTheSudoGrantInJSON(t *testing.T) {
 	}{
 		{name: "pending approval", output: approval, grantFields: `"sudo_grant_status":"pending_approval","held":` + held, want: `{"sudo_grant_status":"pending_approval","held":` + held + `,"sudo_denial":{"category":"SUDO_APPROVAL_REQUIRED"}}`},
 		{name: "authorized", output: approval, grantFields: `"sudo_grant_status":"authorized","held":null`, want: `{"sudo_grant_status":"authorized","held":null,"sudo_denial":{"category":"SUDO_APPROVAL_REQUIRED"}}`},
+		{name: "rejected", output: approval, grantFields: `"sudo_grant_status":"rejected","held":null`, want: `{"sudo_grant_status":"rejected","held":null,"sudo_denial":{"category":"SUDO_APPROVAL_REQUIRED"}}`},
+		{name: "expired", output: approval, grantFields: `"sudo_grant_status":"expired","held":null`, want: `{"sudo_grant_status":"expired","held":null,"sudo_denial":{"category":"SUDO_APPROVAL_REQUIRED"}}`},
+		{name: "used by another submission", output: approval, grantFields: `"sudo_grant_status":"used","held":null`, want: `{"sudo_grant_status":"used","held":null,"sudo_denial":{"category":"SUDO_APPROVAL_REQUIRED"}}`},
+		{name: "cancelled while pending", output: approval, grantFields: `"sudo_grant_status":"pending_approval","held":null`, want: `{"sudo_grant_status":"pending_approval","held":null,"sudo_denial":{"category":"SUDO_APPROVAL_REQUIRED"}}`},
 		{name: "no grant bound", output: approval, grantFields: `"sudo_grant_status":null,"held":null`, want: `{"sudo_grant_status":null,"held":null,"sudo_denial":{"category":"SUDO_APPROVAL_REQUIRED"}}`},
 		{name: "newest of two approvals", output: denialLine("SUDO_INTENT_DEVIATION") + approval, grantFields: `"sudo_grant_status":"pending_approval","held":` + held, want: `{"sudo_grant_status":"pending_approval","held":` + held + `,"sudo_denial":{"category":"SUDO_APPROVAL_REQUIRED"}}`},
 		{name: "approval beside a hard denial", output: denialLine("SUDO_RISK_DENIED") + approval, grantFields: `"sudo_grant_status":"pending_approval","held":` + held, want: `{"sudo_grant_status":"pending_approval","held":` + held + `,"sudo_denial":{"category":"SUDO_APPROVAL_REQUIRED"}}`},

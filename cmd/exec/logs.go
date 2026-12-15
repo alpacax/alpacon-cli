@@ -52,9 +52,9 @@ an object. A command that failed with a remote exit status exits with it; one
 that ends stuck, error or cancelled, or reports no exit status, exits 1.
 Either way stderr ends with an error envelope, which carries remote_exit_code
 whenever the server reported an exit status. After a sudo denial a person can
-clear it also carries sudo_denial.category, and, once the denial filed an
-approval, sudo_grant_status and held as the command detail sends them, null
-included. A command that exits 0 after such a denial ends stderr with one
+clear it also carries sudo_denial.category, and sudo_grant_status and held as
+the command detail sends them, null included unless no denial filed an
+approval and both are null. A command that exits 0 after such a denial ends stderr with one
 {"ok":true, ...} line carrying the same keys.`,
 		Example: `  alpacon exec logs 550e8400-e29b-41d4-a716-446655440000
   alpacon exec logs --wait --timeout 30m 550e8400-e29b-41d4-a716-446655440000`,
