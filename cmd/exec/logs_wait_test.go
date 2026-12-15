@@ -1275,7 +1275,7 @@ func TestExecLogsWaitShowsAPauseReportedDuringVerificationWhileItWaits(t *testin
 		approvalRead    string
 		wantConditional int
 	}{
-		{name: "hold_omits_the_session", approvalRead: heldJob, wantConditional: 1},
+		{name: "hold_omits_the_session", approvalRead: heldJob}, // the verifying read already named Resume for this pause
 		{name: "hold_reports_an_active_session", approvalRead: `{"id":"` + logsWaitJobID + `","status":"awaiting_approval","work_session":{"status":"active"}}`},
 	}
 	for _, tt := range tests {
@@ -1287,6 +1287,7 @@ func TestExecLogsWaitShowsAPauseReportedDuringVerificationWhileItWaits(t *testin
 			_, stderr, exitCode, _ := runExecCommandInBubble(t, handler, "logs", utils.OutputFormatTable, "--wait", "--timeout", "10s", logsWaitJobID)
 
 			assert.Equal(t, 0, exitCode, "stderr: %s", stderr)
+			assert.Equal(t, 1, strings.Count(stderr, "Waiting for the command to be verified; an authorized person must also use Resume on the paused work session"), "stderr: %s", stderr)
 			assert.Equal(t, tt.wantConditional, strings.Count(stderr, "if the work session is still paused"), "stderr: %s", stderr)
 		})
 	}

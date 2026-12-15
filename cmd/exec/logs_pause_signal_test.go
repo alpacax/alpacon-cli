@@ -133,6 +133,12 @@ func TestExecLogsWaitPauseBannerFollowsEachReadOfTheWait(t *testing.T) {
 			wantCode: utils.ExitCodeNotApproved, wantBanners: 2,
 		},
 		{
+			name: "one_pause_whose_marker_repeats_after_the_session_resumed",
+			reads: []jobRead{read(held + marker + session + `"paused"}`), read(held + marker + session + `"active"}`),
+				read(held + marker), ok(finishedJob)},
+			wantBanners: 1,
+		},
+		{
 			name: "a_file_execution_refusal_after_the_pause_was_announced",
 			reads: []jobRead{read(held + marker + session + `"paused"}`),
 				read(`"status":"rejected","rejection_cause":"use_file_execution","rejection_gate":"approval"`)},
@@ -164,4 +170,39 @@ func TestExecLogsWaitNamesResumeForACommandVerifiedInAPausedSession(t *testing.T
 	assert.Equal(t, utils.ExitCodePendingApproval, exitCode, "stderr: %s", stderr)
 	assert.Contains(t, stderr, "Waiting for the command to be verified; an authorized person must also use Resume on the paused work session")
 	assert.Contains(t, stderr, "An authorized person must use Resume on the paused work session")
+}
+
+func TestExecLogsWaitNamesResumeForEachPauseItReads(t *testing.T) {
+	const (
+		session = `,"work_session":{"id":"550e8400-e29b-41d4-a716-446655440000","status":`
+		resume  = "an authorized person must also use Resume on the paused work session"
+	)
+	read := func(fields string) jobRead { return ok(`{"id":"` + logsWaitJobID + `",` + fields + `}`) }
+	tests := []struct {
+		name       string
+		reads      []jobRead
+		wantResume int
+	}{
+		{
+			name:       "a_pause_first_read_during_verification",
+			reads:      []jobRead{read(`"status":"queued"` + session + `"active"}`), read(`"status":"verifying"` + session + `"paused"}`), read(`"status":"verifying"` + session + `"paused"}`), ok(finishedJob)},
+			wantResume: 1,
+		},
+		{
+			name: "a_second_pause_after_the_session_resumed",
+			reads: []jobRead{read(`"status":"awaiting_approval"` + session + `"paused"}`), read(`"status":"awaiting_approval"` + session + `"active"}`),
+				read(`"status":"awaiting_approval"` + session + `"paused"}`), ok(finishedJob)},
+			wantResume: 2,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ts, _ := newJobServer(t, append(tt.reads, ok(finishedJob))...)
+
+			_, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatTable, "--wait", "--timeout", "10s", logsWaitJobID)
+
+			assert.Equal(t, 0, exitCode, "stderr: %s", stderr)
+			assert.Equal(t, tt.wantResume, strings.Count(stderr, resume), "stderr: %s", stderr)
+		})
+	}
 }

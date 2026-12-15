@@ -106,8 +106,9 @@ whenever the server reported an exit status.`,
 			waitTimedOut, pausedEarlier, bannerShown, pauseSignaled := false, false, false, false
 			// The latest read's own marker and session state, before earlier reads' fields are carried into it.
 			lastMarker, lastStatus := details.WorkSessionPaused, details.WorkSessionStatus()
+			markerStale := false                        // a read named the session other than paused since the marker last appeared
 			signalPause := func(d event.EventDetails) { // only the latest read's own marker and state decide the banner
-				if lastMarker && !pauseSignaled && (lastStatus == apiworksession.StatusPaused || lastStatus == "") {
+				if lastMarker && !pauseSignaled && (lastStatus == apiworksession.StatusPaused || (lastStatus == "" && !markerStale)) {
 					utils.EmitLocalSignal(localsignal.Paused, localsignal.Fields{Session: d.WorkSessionID(), ConsoleURL: d.ConsoleURL, Held: true, Unconfirmed: lastStatus == ""}, alpaconClient)
 					pauseSignaled = true
 				}
@@ -150,14 +151,23 @@ whenever the server reported an exit status.`,
 				ios.Progress("%s", logsWaitMessage(details, !shown, pausedEarlier))
 				waited, ran, werr := event.WaitCommand(alpaconClient, jobID, details, readStarted, timeout, // the first read counts against both deadlines
 					apiworksession.IsEndedStatus, func(d event.EventDetails, readHeld bool) {
+						newMarker := d.WorkSessionPaused && !lastMarker
 						lastMarker, lastStatus = d.WorkSessionPaused, d.WorkSessionStatus()
-						if lastStatus != "" && lastStatus != apiworksession.StatusPaused {
-							pauseSignaled = false // the announced pause is over; a later one is new
+						switch {
+						case lastStatus != "" && lastStatus != apiworksession.StatusPaused: // the pause announced so far is over
+							pauseSignaled, definiteShown, conditionalShown, markerStale = false, false, false, true
+						case lastStatus == apiworksession.StatusPaused || newMarker:
+							markerStale = false
 						}
 						pausedEarlier = keepKnownSessionFields(&d, known, pausedEarlier) // each read carries forward what the reads before it knew
 						known, sawHold = d, sawHold || readHeld
 						sawDelivery = sawDelivery || (event.IsRunningStatus(d.Status) && !event.IsUndispatchedStatus(d.Status))
+						guide := d // the Resume guidance ignores a marker whose pause a later read saw end
+						guide.WorkSessionPaused = guide.WorkSessionPaused && !markerStale
 						if !readHeld {
+							if noteResume(guide) { // a pause first read while the command waits for dispatch
+								ios.Progress("%s", logsWaitMessage(guide, false, pausedEarlier))
+							}
 							return
 						}
 						showBanner := !bannerShown && event.IsAwaitingApprovalStatus(d.Status) && !apiworksession.IsEndedStatus(d.WorkSessionStatus())
@@ -168,8 +178,8 @@ whenever the server reported an exit status.`,
 						if event.IsAwaitingApprovalStatus(d.Status) || event.IsApprovedHandoff(d) {
 							signalPause(d)
 						}
-						if showResume := noteResume(d); showBanner || showResume {
-							ios.Progress("%s", logsWaitMessage(d, !showResume, pausedEarlier))
+						if showResume := noteResume(guide); showBanner || showResume {
+							ios.Progress("%s", logsWaitMessage(guide, !showResume, pausedEarlier))
 						}
 					})
 				details, held = waited, (held || sawHold) && !ran // a run read after the last hold ends it
