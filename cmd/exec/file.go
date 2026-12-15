@@ -474,14 +474,15 @@ func useFileExecutionFailure(ios *utils.IOStreams, stderr io.Writer, err error, 
 	if !errors.As(err, &rejected) || !rejected.WantsFileExecution() {
 		return nil
 	}
-	return reportUseFileExecution(ios, stderr, rejected, parsed.Server, runAsFlags(parsed), len(parsed.Env) > 0, "", true)
+	return reportUseFileExecution(ios, stderr, err, rejected, parsed.Server, runAsFlags(parsed), len(parsed.Env) > 0, "", true)
 }
 
 // reportUseFileExecution prints the use_file_execution refusal and returns exit 6, the
 // code every settled-without-a-grant command exits with: running the same line
 // again is refused the same way. Under --output json the envelope carries the
 // code as error_code and the replacement commands as next_actions.
-func reportUseFileExecution(ios *utils.IOStreams, stderr io.Writer, rejected *event.CommandRejectedError, server string, accountFlags []string, withEnv bool, accountNote string, runnable bool) error {
+// err is what the pause signal reads, so a caller can mark a pause it already announced.
+func reportUseFileExecution(ios *utils.IOStreams, stderr io.Writer, err error, rejected *event.CommandRejectedError, server string, accountFlags []string, withEnv bool, accountNote string, runnable bool) error {
 	message, actions := useFileExecutionRefusal(rejected.CommandID, server, accountFlags, withEnv, accountNote)
 	if !runnable { // an agent runs Command as written, and the flags hold a value it cannot run
 		for i, action := range actions {
@@ -502,5 +503,5 @@ func reportUseFileExecution(ios *utils.IOStreams, stderr io.Writer, rejected *ev
 		}
 		hint.WriteString(line)
 	}
-	return codedRefusalWithExit(ios, stderr, utils.ExitCodeNotApproved, "command", rejected, message, hint.String(), actions)
+	return codedRefusalWithExit(ios, stderr, utils.ExitCodeNotApproved, "command", err, message, hint.String(), actions)
 }

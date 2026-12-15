@@ -48,6 +48,8 @@ type signalError struct {
 	error
 	fields           localsignal.Fields
 	approvalSignaled bool
+	pauseSignaled    bool // every pause the error carries was announced
+	triggerHandled   bool // its pause marker is historical; an explicit pause code still signals
 }
 
 func (e *signalError) Unwrap() error { return e.error }
@@ -89,6 +91,22 @@ func SignalFields(err error) localsignal.Fields {
 	return fields
 }
 
+// MarkTriggerHandled records that err's pause marker no longer describes the session, so only a pause code signals.
+func MarkTriggerHandled(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &signalError{error: err, fields: SignalFields(err), triggerHandled: true}
+}
+
+// MarkPauseSignaled records that the caller already announced err's session pause, so signaling err skips it.
+func MarkPauseSignaled(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &signalError{error: err, fields: SignalFields(err), pauseSignaled: true}
+}
+
 func MarkApprovalSignaled(err error) error {
 	if err == nil {
 		return nil
@@ -105,10 +123,20 @@ func SignalApprovalPending(err error, fields localsignal.Fields) {
 	fields = responseSignalFields(err, fields)
 	fields.Command = true
 	EmitLocalSignal(localsignal.ApprovalPending, fields)
-	// A held command exits without passing an error sink, so its pause is reported here.
+	// A held command exits without passing an error sink, so its pause is reported here,
+	// unless the session is known to be active or ended by now.
+	status := ""
+	for e := range errorChain(err) {
+		if state, ok := e.(interface{ CurrentWorkSessionStatus() string }); ok && status == "" {
+			status = state.CurrentWorkSessionStatus()
+		}
+	}
+	if status != "" && status != "paused" {
+		return
+	}
 	for e := range errorChain(err) {
 		if pauseTriggered(e) {
-			EmitLocalSignal(localsignal.Paused, localsignal.Fields{Session: fields.Session, ConsoleURL: fields.ConsoleURL, Origin: fields.Origin})
+			EmitLocalSignal(localsignal.Paused, localsignal.Fields{Session: fields.Session, ConsoleURL: fields.ConsoleURL, Origin: fields.Origin, Held: true, Unconfirmed: status == ""})
 			return
 		}
 	}
@@ -178,6 +206,13 @@ func SignalRefusal(err error) { signalRefusal(err, true) }
 func SignalPaused(err error) { signalRefusal(err, false) }
 
 func signalRefusal(err error, command bool) {
+	pauseAnnounced, triggerHandled := false, false
+	for e := range errorChain(err) {
+		if context, ok := e.(*signalError); ok {
+			pauseAnnounced = pauseAnnounced || context.pauseSignaled
+			triggerHandled = triggerHandled || context.triggerHandled
+		}
+	}
 	seen := map[struct {
 		workspace string
 		session   string
@@ -195,6 +230,9 @@ func signalRefusal(err error, command bool) {
 		kind := localsignal.Denied
 		if isPauseCode(code) || (!command && pauseTriggered(e)) {
 			if command {
+				return
+			}
+			if pauseAnnounced || (triggerHandled && !isPauseCode(code)) {
 				return
 			}
 			kind = localsignal.Paused

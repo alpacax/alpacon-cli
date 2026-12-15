@@ -83,7 +83,7 @@ func TestScopeNotAllowedGuidance(t *testing.T) {
 	for _, operation := range []string{OperationCommand, OperationKube} {
 		t.Run(operation, func(t *testing.T) {
 			t.Parallel()
-			envelope := buildWorkSessionErrorEnvelope(WorkSessionScopeNotAllowed, operation, "target", "Browser login", "", "")
+			envelope := buildWorkSessionErrorEnvelope(WorkSessionScopeNotAllowed, operation, "target", "Browser login", "", "", false)
 			assert.Equal(t, "session does not include this scope", envelope.Reason)
 			var descriptions []string
 			for _, action := range envelope.NextActions {
@@ -131,7 +131,7 @@ func TestBuildWorkSessionErrorEnvelope(t *testing.T) {
 
 	for _, code := range tests {
 		t.Run(code, func(t *testing.T) {
-			envelope := buildWorkSessionErrorEnvelope(code, "command", "srv-1", "API token", "", "")
+			envelope := buildWorkSessionErrorEnvelope(code, "command", "srv-1", "API token", "", "", false)
 
 			assert.False(t, envelope.OK)
 			assert.Equal(t, ExitCodeWorkSessionDenied, envelope.ExitCode)
@@ -148,7 +148,7 @@ func TestBuildWorkSessionErrorEnvelope(t *testing.T) {
 
 func TestBuildWorkSessionErrorEnvelope_WithActiveWS(t *testing.T) {
 	t.Parallel()
-	envelope := buildWorkSessionErrorEnvelope(WorkSessionExpired, "webftp", "srv-2", "Browser login", "abc-123-uuid", "")
+	envelope := buildWorkSessionErrorEnvelope(WorkSessionExpired, "webftp", "srv-2", "Browser login", "abc-123-uuid", "", false)
 
 	assert.NotNil(t, envelope.Context.CurrentWorksession)
 	assert.Equal(t, "abc-123-uuid", *envelope.Context.CurrentWorksession)
@@ -173,7 +173,7 @@ func TestBuildWorkSessionErrorEnvelope_WebshAgentActionAvoidsWebshScope(t *testi
 		t.Run(code, func(t *testing.T) {
 			t.Parallel()
 
-			envelope := buildWorkSessionErrorEnvelope(code, OperationWebsh, "srv-1", "Browser login", "", "")
+			envelope := buildWorkSessionErrorEnvelope(code, OperationWebsh, "srv-1", "Browser login", "", "", false)
 
 			agentCmd := `alpacon work-session create --scope command --server srv-1 --expires-in 1h --purpose "<intent>" --requester-type agent`
 			assert.Contains(t, nextActionCommands(envelope.NextActions), agentCmd)
@@ -221,7 +221,7 @@ func TestWorkSessionExpiredSuggestsNewSessionNotExtend(t *testing.T) {
 			t.Parallel()
 
 			text := buildWorkSessionDiagnostic(WorkSessionExpired, tt.operation, tt.target, "Browser login", tt.activeWS, "")
-			envelope := buildWorkSessionErrorEnvelope(WorkSessionExpired, tt.operation, tt.target, "Browser login", tt.activeWS, "")
+			envelope := buildWorkSessionErrorEnvelope(WorkSessionExpired, tt.operation, tt.target, "Browser login", tt.activeWS, "", false)
 
 			assert.Equal(t, tt.want, diagnosticNextCommands(t, text))
 			assert.NotContains(t, text, "work-session extend")
@@ -237,7 +237,7 @@ func TestBuildWorkSessionErrorEnvelope_RequiredKeepsPlaceholder(t *testing.T) {
 	t.Parallel()
 	// For work_session_required, activeWS is unrelated to the suggested `use <ID>`,
 	// so the placeholder must NOT be substituted even when activeWS is known.
-	envelope := buildWorkSessionErrorEnvelope(WorkSessionRequired, "command", "srv-1", "Browser login", "abc-123-uuid", "")
+	envelope := buildWorkSessionErrorEnvelope(WorkSessionRequired, "command", "srv-1", "Browser login", "abc-123-uuid", "", false)
 
 	assert.Contains(t, nextActionCommands(envelope.NextActions), "alpacon work-session use <ID>")
 }
@@ -349,7 +349,7 @@ func TestBuildWorkSessionErrorEnvelope_Kube(t *testing.T) {
 	for _, tc := range kubeWorkSessionCases() {
 		t.Run(kubeCaseName(tc.code, tc.activeWS), func(t *testing.T) {
 			t.Parallel()
-			envelope := buildWorkSessionErrorEnvelope(tc.code, OperationKube, "prod-east", "Browser login", tc.activeWS, "")
+			envelope := buildWorkSessionErrorEnvelope(tc.code, OperationKube, "prod-east", "Browser login", tc.activeWS, "", false)
 
 			assert.False(t, envelope.OK)
 			assert.Equal(t, ExitCodeWorkSessionDenied, envelope.ExitCode)
@@ -439,11 +439,11 @@ func TestWorkSessionNextActions_AgentRecoveryKeepsAllowedScope(t *testing.T) {
 
 func TestBuildWorkSessionErrorEnvelope_TargetClustersOnlyForKube(t *testing.T) {
 	t.Parallel()
-	body, err := json.Marshal(buildWorkSessionErrorEnvelope(WorkSessionRequired, OperationCommand, "web-01", "Browser login", "", ""))
+	body, err := json.Marshal(buildWorkSessionErrorEnvelope(WorkSessionRequired, OperationCommand, "web-01", "Browser login", "", "", false))
 	require.NoError(t, err)
 	assert.NotContains(t, string(body), "target_clusters")
 
-	body, err = json.Marshal(buildWorkSessionErrorEnvelope(WorkSessionRequired, OperationKube, "", "Browser login", "", ""))
+	body, err = json.Marshal(buildWorkSessionErrorEnvelope(WorkSessionRequired, OperationKube, "", "Browser login", "", "", false))
 	require.NoError(t, err)
 	assert.Contains(t, string(body), `"target_servers":[]`)
 	assert.NotContains(t, string(body), "target_clusters")
@@ -487,7 +487,7 @@ func TestWorkSessionAccountNotApproved(t *testing.T) {
 	assert.Contains(t, got, reason)
 	assert.Contains(t, got, "alpacon exec -u <approved account> web-01")
 
-	envelope := buildWorkSessionErrorEnvelope(WorkSessionAccountNotApproved, OperationCommand, "web-01", "Browser login", "", "")
+	envelope := buildWorkSessionErrorEnvelope(WorkSessionAccountNotApproved, OperationCommand, "web-01", "Browser login", "", "", false)
 	assert.Equal(t, WorkSessionAccountNotApproved, envelope.ErrorCode)
 	assert.Equal(t, reason, envelope.Reason)
 }
@@ -514,7 +514,7 @@ func TestWorkSessionAccountNotApproved_RetryCarriesSession(t *testing.T) {
 			actions := workSessionNextActions(WorkSessionAccountNotApproved, OperationCommand, "web-01", tc.activeWS)
 			require.NotEmpty(t, actions)
 			assert.Equal(t, tc.want, actions[0].Command)
-			envelope := buildWorkSessionErrorEnvelope(WorkSessionAccountNotApproved, OperationCommand, "web-01", "Browser login", tc.activeWS, "")
+			envelope := buildWorkSessionErrorEnvelope(WorkSessionAccountNotApproved, OperationCommand, "web-01", "Browser login", tc.activeWS, "", false)
 			assert.Equal(t, tc.want, envelope.NextActions[0].Command)
 			assert.Contains(t, buildWorkSessionDiagnostic(WorkSessionAccountNotApproved, OperationCommand, "web-01", "Browser login", tc.activeWS, ""), tc.want)
 		})
@@ -541,7 +541,7 @@ func TestWorkSessionGuidance_ServerHintComesFirst(t *testing.T) {
 	assert.Equal(t, NextAction{Command: plain[1].Command}, hinted[2])
 	assert.Equal(t, plain[0].Description, hinted[1].Description)
 
-	envelope := buildWorkSessionErrorEnvelope(WorkSessionAccountNotApproved, OperationCommand, "web-01", "Browser login", "", hint)
+	envelope := buildWorkSessionErrorEnvelope(WorkSessionAccountNotApproved, OperationCommand, "web-01", "Browser login", "", hint, false)
 	assert.Equal(t, hinted, envelope.NextActions)
 	assert.Equal(t, ExitCodeWorkSessionDenied, envelope.ExitCode)
 

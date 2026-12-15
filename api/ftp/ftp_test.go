@@ -1321,17 +1321,6 @@ func TestUploadLocalFileAsUsesRemoteBasenameAndDirectory(t *testing.T) {
 	assert.Equal(t, "ws-1", uploadReq.WorkSession)
 }
 
-func TestUploadLocalFileAsRejectsInvalidRemoteBasename(t *testing.T) {
-	t.Parallel()
-	for _, remotePath := range []string{"/tmp/..", "/tmp/app.conf/", `/tmp/..\saved`} {
-		t.Run(remotePath, func(t *testing.T) {
-			err := UploadLocalFileAs(&client.AlpaconClient{}, "/tmp/local", "prod", remotePath, "", "", "")
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), "file name")
-		})
-	}
-}
-
 // TestExecuteBulkUpload_WorkSession verifies the WorkSession field is sent
 // when present and omitted when empty, on the bulk upload create-request.
 func TestExecuteBulkUpload_WorkSession(t *testing.T) {

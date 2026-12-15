@@ -77,6 +77,12 @@ func runInProcess(t *testing.T, workspaceURL, sub, outputFormat string, args []s
 
 func runExecInBubble(t *testing.T, h http.Handler, args ...string) (stdout, stderr string, exitCode int) {
 	t.Helper()
+	stdout, stderr, exitCode, _ = runExecCommandInBubble(t, h, "", "", args...)
+	return stdout, stderr, exitCode
+}
+
+func runExecCommandInBubble(t *testing.T, h http.Handler, sub, outputFormat string, args ...string) (stdout, stderr string, exitCode int, elapsed time.Duration) {
+	t.Helper()
 	var ps *testutil.PipeServer
 	newClient := func() (*client.AlpaconClient, error) {
 		ac, err := testClientFactory(ps.URL)()
@@ -89,10 +95,13 @@ func runExecInBubble(t *testing.T, h http.Handler, args ...string) (stdout, stde
 	around := func(run func()) {
 		synctest.Test(t, func(t *testing.T) {
 			ps = testutil.NewPipeServer(t, h)
+			start := time.Now()
 			run()
+			elapsed = time.Since(start)
 		})
 	}
-	return runInProcessAround(t, testutil.PipeServerURL, newClient, around, "", "", args)
+	stdout, stderr, exitCode = runInProcessAround(t, testutil.PipeServerURL, newClient, around, sub, outputFormat, args)
+	return stdout, stderr, exitCode, elapsed
 }
 
 // runInProcessAround runs the exec command tree inside around as cmd.Execute would, returning its output and exit code.
