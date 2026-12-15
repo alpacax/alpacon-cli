@@ -903,3 +903,24 @@ func TestCopyKeepsADriveRefusalWhoseTextReadsLikeAnotherFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestCopyFlagsKeepTheOptionsARetryNeeds(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name        string
+		recursive   bool
+		noOverwrite bool
+		want        string
+	}{
+		{name: "none", want: ""},
+		{name: "recursive", recursive: true, want: "-r "},
+		{name: "no overwrite", noOverwrite: true, want: "--no-overwrite "},
+		{name: "both", recursive: true, noOverwrite: true, want: "-r --no-overwrite "},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, copyFlags(tt.recursive, tt.noOverwrite))
+		})
+	}
+}

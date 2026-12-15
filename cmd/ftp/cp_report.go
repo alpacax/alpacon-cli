@@ -55,7 +55,7 @@ func pendingActions(direction string, results []ftp.TransferResult) []utils.Next
 			continue
 		}
 		seen = append(seen, r.FileID)
-		description := fmt.Sprintf("The %s of %s had not finished when cp stopped waiting; read its status instead of copying again", direction, r.Source)
+		description := fmt.Sprintf("cp could not confirm the %s of %s. Check its status before copying again", direction, r.Source)
 		path := r.StatusPath()
 		if path == "" || !utils.IsUUID(r.FileID) {
 			actions = append(actions, utils.NextAction{Description: description + " (check transfer " + r.FileID + " in the Alpacon web console)"})
@@ -68,7 +68,7 @@ func pendingActions(direction string, results []ftp.TransferResult) []utils.Next
 
 func pendingFailure(direction string, actions []utils.NextAction, cause error) error {
 	err := utils.NewEnvelopeExitErrorWithCode(utils.ExitCodeGeneralError, direction, cause,
-		"the %s had not finished when cp stopped waiting; it may still complete", direction)
+		"cp could not confirm the %s; it may still complete", direction)
 	if exitErr, ok := errors.AsType[*utils.ExitError](err); ok {
 		exitErr.AppendFollowUps(actions)
 	}

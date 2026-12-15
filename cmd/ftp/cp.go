@@ -3,6 +3,7 @@ package ftp
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"slices"
 	"strings"
@@ -162,12 +163,12 @@ This is client guidance; personal-token enforcement depends on the server versio
 					return reportCopy(ios, direction, results, exitErr)
 				}
 				if plan.isUpload() {
-					return reportCopy(ios, direction, results, utils.NewExitError("Failed to upload to '%s': %s", dest, err))
+					return reportCopy(ios, direction, results, utils.NewExitError("%s to '%s': %s", failureLead("upload", results), dest, err))
 				}
 				if exitErr := reportDownloadRejection(err, wrappedSrc); exitErr != nil {
 					return reportCopy(ios, direction, results, exitErr)
 				}
-				return reportCopy(ios, direction, results, utils.NewExitError("Failed to download from '%s': %s", wrappedSrc, err))
+				return reportCopy(ios, direction, results, utils.NewExitError("%s from '%s': %s", failureLead("download", results), wrappedSrc, err))
 			}
 			if err := reportCopy(ios, direction, results, nil); err != nil {
 				return err
@@ -329,20 +330,23 @@ func uploadObject(client *client.AlpaconClient, src []string, dest, username, gr
 		if utils.HasRefusalOutcome(err) || utils.IsUsageError(err) { // a local refusal names its own fix
 			return serverName, results, err
 		}
+		if unconfirmedOnly(results) { // the advice below is for a failed copy
+			return serverName, results, err
+		}
 		errStr := err.Error()
-		if strings.Contains(errStr, "no such file or directory") {
+		if errors.Is(err, fs.ErrNotExist) { // only a local source; the server's error is text
 			return serverName, results, utils.NewExitError("Source file(s) not found: %s\n\n"+
 				"Please check:\n"+
 				"  • File paths are correct and files exist\n"+
 				"  • You have read permissions for the source files\n"+
 				"  • For folders, use -r flag: alpacon cp -r /local/folder %s",
 				strings.Join(src, ", "), dest)
-		} else if wantsPermissionAdvice(err) && copyAgainFits(results) {
+		} else if permissionAdviceFits(err, results) {
 			failed, retryDest := failedSources(results, src), dest
 			if len(failed) < len(src) && !strings.HasSuffix(dest, "/") {
 				retryDest = dest + "/" // retrying one source must preserve the bulk destination directory
 			}
-			retry := strings.Join(failed, " ")
+			retry := copyFlags(recursive, !allowOverwrite) + strings.Join(failed, " ")
 			return serverName, results, utils.NewExitError("Permission denied uploading to '%s' on server '%s'.\n\n"+
 				"Try these solutions:\n"+
 				"  • Upload as root: alpacon cp -u root %s %s\n"+
@@ -391,6 +395,9 @@ func downloadObject(client *client.AlpaconClient, sources []string, dest, userna
 		if utils.HasRefusalOutcome(err) || utils.IsUsageError(err) { // a local refusal names its own fix
 			return serverName, results, err
 		}
+		if unconfirmedOnly(results) { // the advice below is for a failed copy
+			return serverName, results, err
+		}
 		errStr := err.Error()
 		if strings.Contains(errStr, "no such file or directory") || strings.Contains(errStr, "file not found") {
 			return serverName, results, utils.NewExitError("Source file not found: '%s' on server '%s'.\n\n"+
@@ -400,13 +407,14 @@ func downloadObject(client *client.AlpaconClient, sources []string, dest, userna
 				"  • You have read permissions for the file\n"+
 				"  • For folders, use -r flag: alpacon cp -r %s %s",
 				remotePath, serverName, remotePath, serverName, remoteDirHint(client, serverName, remotePath), srcDisplay, dest)
-		} else if wantsPermissionAdvice(err) && copyAgainFits(results) {
+		} else if permissionAdviceFits(err, results) {
+			retry := copyFlags(recursive, false) + srcDisplay
 			return serverName, results, utils.NewExitError("Permission denied downloading '%s' from server '%s'.\n\n"+
 				"Try these solutions:\n"+
 				"  • Download as root: alpacon cp -u root %s %s\n"+
 				"  • Download as file owner: alpacon cp -u OWNER %s %s\n"+
 				"  • Check file permissions: alpacon exec %s 'ls -la %s'",
-				remotePath, serverName, srcDisplay, dest, srcDisplay, dest, serverName, remotePath)
+				remotePath, serverName, retry, dest, retry, dest, serverName, remotePath)
 		} else if strings.Contains(errStr, "server not found") || strings.Contains(errStr, "unknown host") {
 			return serverName, results, utils.NewExitError("Server '%s' not found.\n\n"+
 				"Please check:\n"+
@@ -453,9 +461,53 @@ func transferAccountCheck(username, groupname, entry string) string {
 	return fmt.Sprintf("The account the transfer ran as (%s) exists on the server and can read the %s", strings.Join(account, ", "), entry)
 }
 
-// Retrying a completed or still-running transfer can duplicate it.
-func copyAgainFits(results []ftp.TransferResult) bool {
-	return len(results) == 0 || slices.ContainsFunc(results, func(r ftp.TransferResult) bool { return r.Status == ftp.TransferFailed })
+// permissionAdviceFits reports whether the run-as-root retry fits: no transfer was created, or
+// every failed one hit a permission error. A mix of causes keeps each file's own error.
+func permissionAdviceFits(err error, results []ftp.TransferResult) bool {
+	if !wantsPermissionAdvice(err) || errors.Is(err, fs.ErrPermission) { // a local file the remote account cannot fix
+		return false
+	}
+	if len(results) == 0 {
+		return true
+	}
+	failed := false
+	for _, r := range results {
+		if r.Status != ftp.TransferFailed {
+			continue
+		}
+		if !isPermissionError(r.Message) {
+			return false
+		}
+		failed = true
+	}
+	return failed
+}
+
+// unconfirmedOnly reports whether some transfer is pending and none is known to have failed, so
+// an error beside them says the outcome is unknown, not that the copy failed.
+func unconfirmedOnly(results []ftp.TransferResult) bool {
+	has := func(status string) bool {
+		return slices.ContainsFunc(results, func(r ftp.TransferResult) bool { return r.Status == status })
+	}
+	return has(ftp.TransferPending) && !has(ftp.TransferFailed)
+}
+
+func failureLead(direction string, results []ftp.TransferResult) string {
+	if unconfirmedOnly(results) {
+		return "Could not confirm the " + direction
+	}
+	return "Failed to " + direction
+}
+
+func copyFlags(recursive, noOverwrite bool) string {
+	var flags string
+	if recursive {
+		flags += "-r "
+	}
+	if noOverwrite {
+		flags += "--no-overwrite "
+	}
+	return flags
 }
 
 func failedSources(results []ftp.TransferResult, src []string) []string {
@@ -478,6 +530,9 @@ func wantsPermissionAdvice(err error) bool {
 	if utils.RefusalHint(err) != "" {
 		return false
 	}
-	errStr := err.Error()
-	return strings.Contains(errStr, "permission denied") || strings.Contains(errStr, "access denied")
+	return isPermissionError(err.Error())
+}
+
+func isPermissionError(text string) bool {
+	return strings.Contains(text, "permission denied") || strings.Contains(text, "access denied")
 }

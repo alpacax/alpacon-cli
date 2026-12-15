@@ -273,7 +273,9 @@ func completeSingleUpload(ac *client.AlpaconClient, serverID string, respBody []
 		return TransferResult{}, err
 	}
 	err = sendSingleUpload(ac, serverID, response, pathID, open)
-	return settledResult(uploadTransfer, pathID.String(), err), err
+	result := settledResult(uploadTransfer, pathID.String(), err)
+	result.serverPath = response.Path
+	return result, err
 }
 
 func sendSingleUpload(ac *client.AlpaconClient, serverID string, response UploadResponse, pathID api.PathID, open uploadSource) error {
@@ -532,7 +534,11 @@ func UploadFile(ac *client.AlpaconClient, src []string, dest, username, groupnam
 			WorkSession:    workSessionID,
 		}
 		result, err := executeSingleUpload(ac, request, readOnly{f}, stat.Size())
-		return uploadResults([]TransferResult{result}, src, serverName, remotePath, []string{request.Name}), unlessPending(err)
+		results := uploadResults([]TransferResult{result}, src, serverName, remotePath, []string{request.Name})
+		if len(results) == 1 && namesAFile(result.serverPath) {
+			results[0].Destination = serverName + ":" + result.serverPath // the server resolves "~" and a directory to the file's path
+		}
+		return results, unlessPending(err)
 	}
 
 	remotePath = remoteDirPath(remotePath, srv.Windows())
@@ -832,6 +838,12 @@ func UploadFolder(ac *client.AlpaconClient, src []string, dest, username, groupn
 		folders[i] = filepath.Base(folderPath)
 	}
 	return uploadResults(results, src, serverName, remotePath, folders), err
+}
+
+// namesAFile reports whether path can replace the destination as typed. An older server may echo
+// a directory as sent, without the file name.
+func namesAFile(path string) bool {
+	return path != "" && !strings.HasSuffix(path, "/")
 }
 
 func uploadResults(results []TransferResult, src []string, serverName, remotePath string, names []string) []TransferResult {

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"testing/synctest"
 
@@ -171,7 +172,7 @@ func TestCpJSONReportsATimedOutTransferAsPendingWithAStatusCheck(t *testing.T) {
 					{"source": %q, "destination": "my-server:/tmp/a.sh", "file_id": %q, "status": "pending"}
 				], "next_actions": [{"command": %q, "description": %q}]}`,
 					filepath.Join(home, "a.sh"), uploadID, uploadStatus,
-					"The upload of "+filepath.Join(home, "a.sh")+" had not finished when cp stopped waiting; read its status instead of copying again")
+					"cp could not confirm the upload of "+filepath.Join(home, "a.sh")+". Check its status before copying again")
 			},
 			next: uploadStatus,
 		},
@@ -184,7 +185,7 @@ func TestCpJSONReportsATimedOutTransferAsPendingWithAStatusCheck(t *testing.T) {
 					{"source": "my-server:/var/log/app.log", "destination": %q, "file_id": %q, "status": "pending", "download_url": %q}
 				], "next_actions": [{"command": %q, "description": %q}]}`,
 					filepath.Join(home, "app.log"), downloadID, downloadURL, downloadStatus,
-					"The download of my-server:/var/log/app.log had not finished when cp stopped waiting; read its status instead of copying again")
+					"cp could not confirm the download of my-server:/var/log/app.log. Check its status before copying again")
 			},
 			next: downloadStatus,
 		},
@@ -203,7 +204,7 @@ func TestCpJSONReportsATimedOutTransferAsPendingWithAStatusCheck(t *testing.T) {
 			assert.Equal(t, utils.ExitCodeGeneralError, code)
 			assert.JSONEq(t, tt.want(home), stdout)
 			envelope := readCpErrorEnvelope(t, stderr)
-			assert.Contains(t, envelope.Message, "had not finished when cp stopped waiting")
+			assert.Contains(t, envelope.Message, "cp could not confirm the")
 			require.Len(t, envelope.NextActions, 1)
 			assert.Equal(t, tt.next, envelope.NextActions[0].Command)
 		})
@@ -223,7 +224,7 @@ func TestCpTableFailsAPendingTransferAndNamesItsStatusCheck(t *testing.T) {
 
 	assert.Equal(t, utils.ExitCodeGeneralError, code)
 	assert.Empty(t, stdout)
-	assert.Contains(t, stderr, "Error: the upload had not finished when cp stopped waiting; it may still complete\nNext:\n  alpacon api /api/webftp/uploads/"+uploadID+"/status/")
+	assert.Contains(t, stderr, "Error: cp could not confirm the upload; it may still complete\nNext:\n  alpacon api /api/webftp/uploads/"+uploadID+"/status/")
 	assert.NotContains(t, stderr, "Uploaded")
 }
 
@@ -281,7 +282,7 @@ func TestCpJSONFailsWhenOneFileIsPendingBesideACompletedOne(t *testing.T) {
 		{"source": %q, "destination": "my-server:/tmp/b.sh", "file_id": %q, "status": "pending"}
 	], "next_actions": [{"command": %q, "description": %q}]}`, first, uploadID, second, secondUploadID,
 		"alpacon api /api/webftp/uploads/"+secondUploadID+"/status/",
-		"The upload of "+second+" had not finished when cp stopped waiting; read its status instead of copying again"), stdout)
+		"cp could not confirm the upload of "+second+". Check its status before copying again"), stdout)
 }
 
 // Serial: cpJSONScene sets HOME.
@@ -306,7 +307,7 @@ func TestCpJSONGivesEverySourceOfABulkDownloadItsSharedTransfer(t *testing.T) {
 		{"source": "my-server:/var/log/b.log", "destination": %q, "file_id": %q, "status": "pending", "download_url": %q}
 	], "next_actions": [{"command": %q, "description": %q}]}`, home, downloadID, downloadURL, home, downloadID, downloadURL,
 		"alpacon api /api/webftp/downloads/"+downloadID+"/status/",
-		"The download of my-server:/var/log/a.log had not finished when cp stopped waiting; read its status instead of copying again"), stdout)
+		"cp could not confirm the download of my-server:/var/log/a.log. Check its status before copying again"), stdout)
 }
 
 func emptyZip(t *testing.T) string {
@@ -328,7 +329,7 @@ func TestCpJSONReportsAnUnreadStatusAsPendingAndFails(t *testing.T) {
 		{"source": %q, "destination": "my-server:/tmp/a.sh", "file_id": %q, "status": "pending"}
 	], "next_actions": [{"command": %q, "description": %q}]}`, source, uploadID,
 		"alpacon api /api/webftp/uploads/"+uploadID+"/status/",
-		"The upload of "+source+" had not finished when cp stopped waiting; read its status instead of copying again"), stdout)
+		"cp could not confirm the upload of "+source+". Check its status before copying again"), stdout)
 	envelope := readCpErrorEnvelope(t, stderr)
 	assert.Contains(t, envelope.Message, "failed to check transfer status")
 	require.NotEmpty(t, envelope.NextActions)
@@ -424,11 +425,14 @@ func TestCpJSONDoesNotCountUnreadStatusesAsFailedUploads(t *testing.T) {
 // Serial: cpJSONScene sets HOME.
 func TestCpJSONRetriesOnlyTheFailedBulkUploadInItsOriginalDirectory(t *testing.T) {
 	tests := []struct {
-		name string
-		dest string
+		name  string
+		flags []string
+		dest  string
+		want  string
 	}{
-		{name: "with trailing slash", dest: "my-server:/tmp/"},
-		{name: "without trailing slash", dest: "my-server:/tmp"},
+		{name: "with trailing slash", dest: "my-server:/tmp/", want: "alpacon cp -u root "},
+		{name: "without trailing slash", dest: "my-server:/tmp", want: "alpacon cp -u root "},
+		{name: "keeping no-overwrite", flags: []string{"--no-overwrite"}, dest: "my-server:/tmp/", want: "alpacon cp -u root --no-overwrite "},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -437,16 +441,17 @@ func TestCpJSONRetriesOnlyTheFailedBulkUploadInItsOriginalDirectory(t *testing.T
 				reply(http.StatusOK, `{"success": false, "message": "permission denied"}`),
 			))
 			first, second := writeSource(t, home, "a.sh"), writeSource(t, home, "b.sh")
+			args := append(append([]string{}, tt.flags...), first, second, tt.dest)
 
 			var stderr string
 			var code int
 			synctest.Test(t, func(t *testing.T) {
-				_, stderr, code = runCpJSON(newClient, first, second, tt.dest)
+				_, stderr, code = runCpJSON(newClient, args...)
 			})
 
 			assert.Equal(t, utils.ExitCodeGeneralError, code)
 			envelope := readCpErrorEnvelope(t, stderr)
-			assert.Contains(t, envelope.Message, "alpacon cp -u root "+second+" my-server:/tmp/")
+			assert.Contains(t, envelope.Message, tt.want+second+" my-server:/tmp/")
 			assert.NotContains(t, envelope.Message, first)
 		})
 	}
@@ -496,4 +501,159 @@ func TestCpJSONGivesNoCopyAgainAdviceForPendingTransfers(t *testing.T) {
 			assert.Contains(t, stderr, "alpacon api "+tt.statusPath)
 		})
 	}
+}
+
+// Serial: cpJSONScene sets HOME.
+func TestCpJSONKeepsEachFilesErrorWhenOnlyAnotherFileHitAPermissionError(t *testing.T) {
+	newClient, home := cpJSONScene(t, bulkUploadRoutes(
+		reply(http.StatusForbidden, `{"detail": "permission denied"}`),
+		reply(http.StatusOK, `{"success": false, "message": "No space left on device"}`),
+	))
+	first, second := writeSource(t, home, "a.sh"), writeSource(t, home, "b.sh")
+
+	var stdout, stderr string
+	var code int
+	synctest.Test(t, func(t *testing.T) {
+		stdout, stderr, code = runCpJSON(newClient, first, second, "my-server:/tmp/")
+	})
+
+	assert.Equal(t, utils.ExitCodeGeneralError, code)
+	assert.Contains(t, stdout, `"status": "pending"`)
+	assert.NotContains(t, stderr, "alpacon cp -u root")
+	assert.Contains(t, stderr, "No space left on device")
+	assert.Contains(t, stderr, "alpacon api /api/webftp/uploads/"+uploadID+"/status/")
+}
+
+// Serial: cpJSONScene sets HOME.
+func TestCpJSONReportsTheFilePathTheServerResolvedForASingleUpload(t *testing.T) {
+	tests := []struct {
+		name       string
+		dest       string
+		serverPath string
+		want       string
+	}{
+		{name: "home directory", dest: "my-server:~", serverPath: "/home/alice/a.sh", want: "my-server:/home/alice/a.sh"},
+		{name: "directory echoed as sent", dest: "my-server:/tmp/", serverPath: "/tmp/", want: "my-server:/tmp/a.sh"},
+		{name: "home echoed as sent", dest: "my-server:~", serverPath: "~", want: "my-server:~"},
+		{name: "no path in the response", dest: "my-server:/tmp/", want: "my-server:/tmp/a.sh"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			routes := singleUploadRoutes(reply(http.StatusOK, completeStatus))
+			routes["POST /api/webftp/uploads/"] = reply(http.StatusCreated, fmt.Sprintf(`{"id": %q, "path": %q}`, uploadID, tt.serverPath))
+			newClient, home := cpJSONScene(t, routes)
+			source := writeSource(t, home, "a.sh")
+
+			stdout, stderr, code := runCpJSON(newClient, source, tt.dest)
+
+			assert.Equal(t, 0, code, stderr)
+			assert.JSONEq(t, fmt.Sprintf(`{"ok": true, "direction": "upload", "results": [
+				{"source": %q, "destination": %q, "file_id": %q, "status": "completed"}
+			]}`, source, tt.want, uploadID), stdout)
+		})
+	}
+}
+
+// Serial: cpJSONScene sets HOME.
+func TestCpJSONKeepsAnUnreadDownloadStatusPendingInsteadOfCallingTheSourceMissing(t *testing.T) {
+	newClient, home := cpJSONScene(t, downloadRoutes(reply(http.StatusNotFound, `{"detail": "file not found"}`)))
+
+	var stdout, stderr string
+	var code int
+	synctest.Test(t, func(t *testing.T) {
+		stdout, stderr, code = runCpJSON(newClient, "my-server:/var/log/app.log", home)
+	})
+
+	assert.Equal(t, utils.ExitCodeGeneralError, code)
+	assert.Contains(t, stdout, `"status": "pending"`)
+	assert.NotContains(t, stderr, "Source file not found")
+	assert.Contains(t, stderr, "Could not confirm the download from")
+	assert.Contains(t, stderr, "alpacon api /api/webftp/downloads/"+downloadID+"/status/")
+}
+
+// Serial: cpJSONScene sets HOME.
+func TestCpJSONGivesNoRemoteAdviceForALocalFileItCannotRead(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("mode 0000 does not stop this account from reading the file")
+	}
+	newClient, home := cpJSONScene(t, singleUploadRoutes(reply(http.StatusOK, completeStatus)))
+	source := writeSource(t, home, "a.sh")
+	require.NoError(t, os.Chmod(source, 0o000))
+
+	_, stderr, code := runCpJSON(newClient, source, "my-server:/tmp/")
+
+	assert.Equal(t, utils.ExitCodeGeneralError, code)
+	assert.Contains(t, stderr, "permission denied")
+	assert.NotContains(t, stderr, "alpacon cp -u root")
+}
+
+// Serial: cpJSONScene sets HOME.
+func TestCpJSONBlamesNoLocalSourceForAnErrorAfterTheUploadStarted(t *testing.T) {
+	missing := reply(http.StatusNotFound, `{"detail": "no such file or directory"}`)
+	tests := []struct {
+		name   string
+		second func() (int, string)
+		want   string
+	}{
+		{name: "beside a full disk", second: reply(http.StatusOK, `{"success": false, "message": "No space left on device"}`), want: "No space left on device"},
+		{name: "with no confirmed failure", second: reply(http.StatusOK, completeStatus), want: "Could not confirm the upload to"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			newClient, home := cpJSONScene(t, bulkUploadRoutes(missing, tt.second))
+			first, second := writeSource(t, home, "a.sh"), writeSource(t, home, "b.sh")
+
+			var stderr string
+			var code int
+			synctest.Test(t, func(t *testing.T) {
+				_, stderr, code = runCpJSON(newClient, first, second, "my-server:/tmp/")
+			})
+
+			assert.Equal(t, utils.ExitCodeGeneralError, code)
+			assert.NotContains(t, stderr, "Source file(s) not found")
+			assert.Contains(t, stderr, tt.want)
+		})
+	}
+}
+
+// Serial: cpJSONScene sets HOME.
+func TestCpJSONKeepsTheDestinationErrorOfARefusedCreate(t *testing.T) {
+	newClient, home := cpJSONScene(t, map[string]func() (int, string){
+		"POST /api/webftp/uploads/": reply(http.StatusBadRequest, `{"detail": "destination: no such file or directory"}`),
+	})
+	source := writeSource(t, home, "a.sh")
+
+	_, stderr, code := runCpJSON(newClient, source, "my-server:/missing/")
+
+	assert.Equal(t, utils.ExitCodeGeneralError, code)
+	assert.Contains(t, stderr, "destination: no such file or directory")
+	assert.NotContains(t, stderr, "Source file(s) not found")
+}
+
+// Serial: cpJSONScene sets HOME.
+func TestCpJSONDoesNotCallTheServerMissingForAnUnreadUploadStatus(t *testing.T) {
+	newClient, home := cpJSONScene(t, singleUploadRoutes(reply(http.StatusNotFound, `{"detail": "server not found"}`)))
+	source := writeSource(t, home, "a.sh")
+
+	var stderr string
+	synctest.Test(t, func(t *testing.T) {
+		_, stderr, _ = runCpJSON(newClient, source, "my-server:/tmp/")
+	})
+
+	assert.Contains(t, stderr, "Could not confirm the upload to")
+	assert.NotContains(t, stderr, "Server is registered")
+}
+
+// Serial: cpJSONScene sets HOME.
+func TestCpJSONKeepsRecursiveInTheDownloadRetry(t *testing.T) {
+	routes := downloadRoutes(reply(http.StatusOK, `{"success": false, "message": "permission denied"}`))
+	routes["GET /api/events/commands/"+downloadCmdID+"/"] = reply(http.StatusOK, `{"status": "failed", "success": false, "result": "permission denied"}`)
+	newClient, home := cpJSONScene(t, routes)
+
+	var stderr string
+	synctest.Test(t, func(t *testing.T) {
+		_, stderr, _ = runCpJSON(newClient, "-r", "my-server:/var/log", home)
+	})
+
+	assert.Contains(t, stderr, "alpacon cp -u root -r my-server:/var/log ")
 }

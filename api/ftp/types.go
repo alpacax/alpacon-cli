@@ -31,6 +31,7 @@ type TransferResult struct {
 	DownloadURL string `json:"download_url,omitempty"`
 	kind        transferKind
 	cause       error
+	serverPath  string // the target path the server recorded for a single upload
 }
 
 // StatusPath returns the transfer's status API path, or an empty string for an unusable FileID.
