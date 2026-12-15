@@ -84,20 +84,28 @@ func (s *IOStreams) PrintPendingApprovalWithError(message, requestID string, cau
 
 func (s *IOStreams) printPendingApproval(message string, ctx pendingApprovalCtx, cause error, wait, retry NextAction, extra ...NextAction) {
 	fields := serverErrorFields(cause)
-	sessionStatus := ""
+	sessionStatus, mayBePaused := "", fields["work_session_paused"] == true
 	for err := range errorChain(cause) {
 		if state, ok := err.(interface{ CurrentWorkSessionStatus() string }); ok {
 			sessionStatus = state.CurrentWorkSessionStatus()
+			if paused, ok := err.(interface{ SessionMayBePaused() bool }); ok {
+				mayBePaused = paused.SessionMayBePaused() // it reads the marker, and knows when its pause ended
+			}
 			break
 		}
 	}
-	s.printPending(message, ctx, fields, pendingApprovalNextActions(wait, retry, sessionStatus, fields["work_session_paused"] == true, extra...))
+	s.printPending(message, ctx, fields, pendingApprovalNextActions(wait, retry, sessionStatus, mayBePaused, extra...))
 }
 
 // PrintPendingOutcome is the pending envelope with the caller's actions alone, for an open outcome
 // that may wait on no approval at all, so no console pointer is added.
 func (s *IOStreams) PrintPendingOutcome(message string, actions ...NextAction) {
 	s.printPending(message, pendingApprovalCtx{}, nil, actions)
+}
+
+// PrintPendingOutcomeWithError is PrintPendingOutcome that keeps the cause's server fields.
+func (s *IOStreams) PrintPendingOutcomeWithError(message string, cause error, actions ...NextAction) {
+	s.printPending(message, pendingApprovalCtx{}, serverErrorFields(cause), actions)
 }
 
 func (s *IOStreams) printPending(message string, ctx pendingApprovalCtx, fields map[string]any, actions []NextAction) {
