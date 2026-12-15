@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/alpacax/alpacon-cli/client"
 	"github.com/alpacax/alpacon-cli/pkg/testutil"
@@ -260,4 +261,44 @@ func TestTransfer_AgentWithFreshMFAResendsOnlyTheRefusedRequest(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int32(1), stub.creates.Load(), "the transfer must be created once")
 	assert.Equal(t, int32(2), stub.refusedHits.Load(), "once refused, once resent")
+}
+
+// Requests refused together share one MFA wait, but not its retry's answer: once MFA went through,
+// a covered request is sent again, so one file's 404 is never reported for another.
+func TestTransferStep_CoveredRefusalResendsItsOwnRequest(t *testing.T) {
+	original := utils.Stdio
+	t.Cleanup(func() { utils.Stdio = original })
+	utils.Stdio, _, _ = utils.TestIOStreams()
+	utils.Stdio.SetOutputDefaults("", true)
+	var aHits, bHits atomic.Int32
+	answer := func(hits *atomic.Int32, then int, body string) (int, string) {
+		if hits.Add(1) == 1 {
+			return http.StatusForbidden, mfaRefusal
+		}
+		return then, body
+	}
+	ac := &client.AlpaconClient{BaseURL: testutil.StubBaseURL, WorkspaceName: "my-workspace", HTTPClient: testutil.StubClient(func(r *http.Request) (int, string) {
+		switch r.URL.Path {
+		case "/api/auth0/mfa/":
+			return http.StatusOK, `{}`
+		case "/api/auth0/mfa/completion/":
+			return http.StatusOK, `{"completed": true}`
+		case "/api/webftp/uploads/t-1/status/":
+			return answer(&aHits, http.StatusNotFound, `{"detail": "not found"}`)
+		case "/api/webftp/uploads/t-2/status/":
+			return answer(&bHits, http.StatusOK, `{}`)
+		}
+		return http.StatusNotFound, `{}`
+	})}
+	refusedAt := time.Now()
+	step := func(url string) func() error {
+		return func() error { _, err := ac.SendGetRequest(url); return err }
+	}
+
+	errA := transferStepProbed(ac, "srv-id", refusedAt, step("/api/webftp/uploads/t-1/status/"), nil)
+	errB := transferStepProbed(ac, "srv-id", refusedAt, step("/api/webftp/uploads/t-2/status/"), nil)
+
+	assert.Equal(t, http.StatusNotFound, utils.HTTPStatusCode(errA))
+	require.NoError(t, errB)
+	assert.Equal(t, int32(2), bHits.Load(), "the covered request must be sent again")
 }

@@ -1295,16 +1295,18 @@ func gateFor(ac *client.AlpaconClient, serverID string) *mfaGate {
 }
 
 // await runs wait unless one ended after refusedAt, in which case it returns
-// that wait's outcome. waited reports whether this call ran the wait.
-func (g *mfaGate) await(refusedAt time.Time, wait func() error) (waited bool, err error) {
+// that wait's shared outcome. wait returns its own result and the outcome a
+// covered request takes; nil sends that request again. waited reports whether
+// this call ran the wait.
+func (g *mfaGate) await(refusedAt time.Time, wait func() (own, shared error)) (waited bool, err error) {
 	g.lock <- struct{}{}
 	defer func() { <-g.lock }()
 	if g.endedAt.After(refusedAt) {
 		return false, g.endErr
 	}
-	err = wait()
-	g.endedAt, g.endErr = time.Now(), err
-	return true, err
+	own, shared := wait()
+	g.endedAt, g.endErr = time.Now(), shared
+	return true, own
 }
 
 func transferStepDone(kind transferKind, id api.PathID) utils.CompletedStep {
@@ -1355,14 +1357,22 @@ func transferStepProbed(ac *client.AlpaconClient, serverID string, refusedAt tim
 			return err
 		}
 
-		waited, werr := gateFor(ac, serverID).await(refusedAt, func() error {
-			return utils.HandleCommonErrors(utils.MarkSubmission(err), "", utils.ErrorHandlerCallbacks{
+		waited, werr := gateFor(ac, serverID).await(refusedAt, func() (error, error) {
+			retried := false
+			result := utils.HandleCommonErrors(utils.MarkSubmission(err), "", utils.ErrorHandlerCallbacks{
 				OnMFARequired: func(string) error { return mfa.HandleMFAErrorForServerID(ac, serverID) },
 				MFALink:       mfa.ServerIDLinkForAgent(ac, serverID),
 				RetryOperation: func() error {
+					retried = true
 					return utils.MarkSubmission(retry())
 				},
 			})
+			// An agent resends only once the completion probe proved MFA fresh, so what the resend
+			// answered is this request's alone and a covered request is sent again.
+			if retried && utils.Stdio.AgentMode() && utils.StructuredErrorCode(result) != utils.AuthMFARequired {
+				return result, nil
+			}
+			return result, result
 		})
 		if werr != nil {
 			return werr
