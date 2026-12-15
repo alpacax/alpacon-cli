@@ -416,15 +416,11 @@ func WaitExitError(ios *utils.IOStreams, operation string, session *wsapi.WorkSe
 	}
 	var pending *pendingWaitError
 	if errors.As(err, &pending) {
-		// The last read outdates the create's answer, which may have come before the rating.
-		latest := *session
-		message := fmt.Sprintf("Work session %s: %s. The outcome is still open.", session.ID, err)
-		if pending.admissionState != "" {
-			latest.AdmissionState = pending.admissionState
-			message = fmt.Sprintf("Work session %s: %s. The outcome is still open: it is %s.", session.ID, err, admissionText(pending.admissionState))
+		if pending.last != nil {
+			session = pending.last // outdates the create's answer, which may have come before the rating
 		}
 		// The refusal a timed-out wait ended on, if any, adds its hint.
-		return pendingExitError(ios, &latest, wait, next, message, append(utils.RefusalNextActions(err), pendingNext...)...)
+		return pendingExitError(ios, session, wait, next, openWaitMessage(session, err), append(utils.RefusalNextActions(err), pendingNext...)...)
 	}
 	// Named, since the session exists whatever the read said: a caller that lost the ID would create another.
 	return utils.NewSessionEnvelopeExitError(operation, session.ID, []utils.NextAction{statusReadAction(session.ID)},
@@ -437,6 +433,7 @@ func pendingExitError(ios *utils.IOStreams, session *wsapi.WorkSession, wait, ne
 		ID:                session.ID,
 		ApprovalRequestID: session.ApprovalRequestID,
 		AdmissionState:    session.AdmissionState,
+		NoApprover:        session.AdmissionState == wsapi.AdmissionRiskBandPending || awaitsActivation(session),
 	}, wait, next, extra...)
 	return utils.NewSilentExitError(utils.ExitCodePendingApproval)
 }
@@ -485,7 +482,7 @@ type terminalWaitError struct {
 	// sessionID names the session left behind. The session outlives a refusal, so a
 	// caller told only "rejected" has no way back to it.
 	sessionID string
-	// session is set when a rule rejected it, so the JSON context can carry the gate and next step.
+	// session is the session as last read, so the JSON context can say how admission was decided.
 	session *wsapi.WorkSession
 }
 
@@ -505,8 +502,8 @@ type pendingWaitError struct {
 	// ended on it, so it still prints. Only the hint is kept: the refusal's code
 	// must not reclassify a wait that is still pending.
 	hint string
-	// admissionState is what the last read said the session waits for, empty when it did not say.
-	admissionState string
+	// last is the session as last read, nil when no read succeeded.
+	last *wsapi.WorkSession
 }
 
 func (e *pendingWaitError) Error() string     { return e.message }
@@ -518,17 +515,19 @@ type terminalWaitErrorCtx struct {
 	Operation     string `json:"operation"`
 	WorkSessionID string `json:"work_session_id,omitempty"`
 
-	// Set when a rule rejected the session.
-	AdmissionState string          `json:"admission_state,omitempty"`
-	RejectionGate  string          `json:"rejection_gate,omitempty"`
-	NextStep       *wsapi.NextStep `json:"next_step,omitempty"`
+	// How admission was decided, as far as the server says.
+	AdmissionState string              `json:"admission_state,omitempty"`
+	RejectionGate  string              `json:"rejection_gate,omitempty"`
+	NextStep       *wsapi.NextStep     `json:"next_step,omitempty"`
+	AISuggestion   *wsapi.AISuggestion `json:"ai_suggestion,omitempty"`
 }
 
 func printTerminalWaitErrorJSON(ios *utils.IOStreams, operation string, terminal *terminalWaitError, err error) {
 	utils.SignalPaused(err)
 	ctx := terminalWaitErrorCtx{Operation: operation, WorkSessionID: terminal.sessionID}
 	if session := terminal.session; session != nil {
-		ctx.AdmissionState, ctx.RejectionGate, ctx.NextStep = session.AdmissionState, session.RejectionGate, session.NextStep
+		ctx.AdmissionState, ctx.AISuggestion = session.AdmissionState, session.AISuggestion
+		ctx.RejectionGate, ctx.NextStep = session.RejectionGate, session.NextStep
 	}
 	utils.PrintJSONError(ios.ErrOut, utils.JSONErrorEnvelope[terminalWaitErrorCtx]{
 		OK:          false,
@@ -885,12 +884,16 @@ func waitForApproval(ctx context.Context, ios *utils.IOStreams, ac *client.Alpac
 	// got one: a wait that times out on it keeps it behind the timeout, so its
 	// hint still reaches the output.
 	var lastRefusal error
-	waitingFor := "" // the last read's admission state while the session is pending
+	var last *wsapi.WorkSession
 	timedOut := func() error {
-		if ctx.Err() != nil {
-			return &pendingWaitError{message: "stopped waiting for approval", admissionState: waitingFor}
+		goal := "approval"
+		if last != nil && awaitsActivation(last) {
+			goal = "activation"
 		}
-		return &pendingWaitError{message: fmt.Sprintf("timed out waiting for approval after %s", timeout), hint: utils.RefusalHint(lastRefusal), admissionState: waitingFor}
+		if ctx.Err() != nil {
+			return &pendingWaitError{message: "stopped waiting for " + goal, last: last}
+		}
+		return &pendingWaitError{message: fmt.Sprintf("timed out waiting for %s after %s", goal, timeout), hint: utils.RefusalHint(lastRefusal), last: last}
 	}
 	failures := 0
 	throttles := 0
@@ -939,7 +942,7 @@ func waitForApproval(ctx context.Context, ios *utils.IOStreams, ac *client.Alpac
 				// The session exists and is still pending, so exit on the pending contract like the
 				// timeout: exit 1 reads as retryable, and an agent would file a second session.
 				ios.Warning("Approval wait gave up after %d failed polls (%s); the work session is still pending.", failures, err)
-				return nil, &pendingWaitError{message: fmt.Sprintf("gave up after %d failed polls", failures), admissionState: waitingFor}
+				return nil, &pendingWaitError{message: fmt.Sprintf("gave up after %d failed polls", failures), last: last}
 			}
 			ios.Warning("Poll failed (%s); still waiting.", err)
 			if !pollSleep(ctx, deadline, utils.NextPollBackoff(interval, failures-1, utils.RetryAfter(err))) {
@@ -974,16 +977,13 @@ func waitForApproval(ctx context.Context, ios *utils.IOStreams, ac *client.Alpac
 			return nil, terminal
 		}
 
+		last = s
 		waitMsg := waitMsgApproval
-		waitingFor = ""
-		switch s.Status {
-		case wsapi.StatusApproved:
+		switch {
+		case s.Status == wsapi.StatusApproved:
 			waitMsg = waitMsgActivation
-		case wsapi.StatusPending:
-			waitingFor = s.AdmissionState
-			if waitingFor == wsapi.AdmissionRiskBandPending {
-				waitMsg = waitMsgRating
-			}
+		case s.AdmissionState == wsapi.AdmissionRiskBandPending:
+			waitMsg = waitMsgRating
 		}
 		// Elapsed is measured from the start, since a 429's extension moves the deadline; the
 		// window moves with it, or an extended wait would read as one that outran it.

@@ -2,6 +2,7 @@ package worksession
 
 import (
 	"fmt"
+	"strings"
 
 	wsapi "github.com/alpacax/alpacon-cli/api/worksession"
 	"github.com/alpacax/alpacon-cli/utils"
@@ -68,28 +69,65 @@ func pendingCreateMessage(session *wsapi.WorkSession) string {
 	return fmt.Sprintf("%s %s %s", lead, session.ID, pendingReason(session))
 }
 
-// admittedMessage is the line a finished wait prints.
-func admittedMessage(session *wsapi.WorkSession, id string) string {
-	outcome := "approved"
+// admittedOutcome words who let the session in, or just that it was when the server does not say.
+func admittedOutcome(session *wsapi.WorkSession) string {
 	switch session.AdmissionState {
 	case wsapi.AdmissionOpenedByRule, wsapi.AdmissionApprovedByPerson:
-		outcome = admissionText(session.AdmissionState)
+		return admissionText(session.AdmissionState)
 	}
-	return fmt.Sprintf("Work session %s %s.", id, outcome)
+	return "approved"
 }
 
-// settledSession is settledNegatively for a session in hand, naming the gate and the next step when
-// a rule rejected it.
+// admittedMessage is the line a finished wait prints.
+func admittedMessage(session *wsapi.WorkSession, id string) string {
+	return fmt.Sprintf("Work session %s %s.", id, admittedOutcome(session))
+}
+
+// awaitsActivation reports a session that was let in and has not started. An older server's session
+// does not count, so its wait keeps the approval wording.
+func awaitsActivation(session *wsapi.WorkSession) bool {
+	return session.Status == wsapi.StatusApproved && session.RiskBandPending != nil
+}
+
+// openWaitMessage says how a wait on session ended with the outcome still open.
+func openWaitMessage(session *wsapi.WorkSession, err error) string {
+	message := fmt.Sprintf("Work session %s: %s.", session.ID, err)
+	if awaitsActivation(session) {
+		return fmt.Sprintf("%s It was %s but is not active yet.", message, admittedOutcome(session))
+	}
+	if state := admissionText(session.AdmissionState); state != "" {
+		return fmt.Sprintf("%s The outcome is still open: it is %s.", message, state)
+	}
+	return message + " The outcome is still open."
+}
+
+// settledSession is settledNegatively for a session in hand, adding how admission was decided: the
+// gate and the next step when a rule rejected it, else who let it in and its rating.
 func settledSession(session *wsapi.WorkSession) *terminalWaitError {
 	terminal := settledNegatively(session.Status, session.ID)
-	if terminal == nil || session.AdmissionState != wsapi.AdmissionRejectedByRule {
-		return terminal
+	if terminal == nil {
+		return nil
 	}
 	terminal.session = session
-	detail := "gate: " + utils.SanitizeTerminalText(session.RejectionGate)
-	if kind := nextStepKind(session); kind != "" {
-		detail += ", next step: " + utils.SanitizeTerminalText(kind)
+	var details []string
+	add := func(label, value string) {
+		if value != "" {
+			details = append(details, label+value)
+		}
 	}
-	terminal.message = fmt.Sprintf("work session was rejected by a rule (%s)", detail)
+	if session.AdmissionState == wsapi.AdmissionRejectedByRule {
+		terminal.message = "work session was rejected by a rule"
+		add("gate: ", session.RejectionGate)
+		add("next step: ", nextStepKind(session))
+	} else {
+		if session.Status == wsapi.StatusExpired && session.RiskBandPending != nil {
+			terminal.message = "work session expired" // such a server expires only a session that was let in
+		}
+		add("", admissionText(session.AdmissionState))
+		add("risk rating: ", session.RiskRating())
+	}
+	if len(details) > 0 {
+		terminal.message += " (" + utils.SanitizeTerminalText(strings.Join(details, ", ")) + ")"
+	}
 	return terminal
 }

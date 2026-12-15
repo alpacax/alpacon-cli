@@ -2,6 +2,7 @@ package utils
 
 import (
 	"fmt"
+	"slices"
 )
 
 // pendingApprovalCtx is the machine-readable context for a pending-approval signal. A field is
@@ -79,12 +80,19 @@ type PendingSession struct {
 	ID                string
 	ApprovalRequestID string
 	AdmissionState    string
+	// NoApprover drops the pointer to approve it in the console, since no approver is being asked.
+	NoApprover bool
 }
 
 // PrintPendingSession is PrintPendingApprovalAwaiting for a work session, with what it waits for in
 // the context.
 func (s *IOStreams) PrintPendingSession(message string, session PendingSession, wait, retry NextAction, extra ...NextAction) {
 	ctx := pendingApprovalCtx{RequestID: session.ApprovalRequestID, WorkSessionID: session.ID, AdmissionState: session.AdmissionState}
+	if session.NoApprover {
+		actions := append([]NextAction{wait, retry}, extra...)
+		s.printPending(message, ctx, nil, slices.DeleteFunc(actions, NextAction.isZero))
+		return
+	}
 	s.printPendingApproval(message, ctx, nil, wait, retry, extra...)
 }
 

@@ -109,6 +109,12 @@ func (ws *WorkSession) showsRating() bool {
 	if ws.RiskBandPending == nil || ws.AISuggestion == nil || ws.AISuggestion.RiskLevel == "" {
 		return false
 	}
+	return ws.admissionDecided()
+}
+
+// admissionDecided reports whether the session was let in or turned down by a person. A rule's
+// rejection does not count, since it names its gate instead of the rating.
+func (ws *WorkSession) admissionDecided() bool {
 	return slices.Contains(admittedStatuses, ws.Status) || ws.Status == StatusRejected && ws.RejectionGate == ""
 }
 
@@ -120,12 +126,75 @@ func (ws *WorkSession) RiskRating() string {
 	return ws.AISuggestion.RiskLevel
 }
 
-// withAdmissionState adds admission_state to a session body and leaves every byte the server sent.
+// withAdmissionState adds admission_state to a session body and takes the rating out until admission
+// is decided. It leaves every other byte the server sent, and the whole body of an older server.
 func withAdmissionState(body []byte) []byte {
 	var session WorkSession
-	if json.Unmarshal(body, &session) != nil || session.AdmissionState == "" {
+	if json.Unmarshal(body, &session) != nil || session.RiskBandPending == nil {
+		return body
+	}
+	if !session.admissionDecided() {
+		body = withoutRating(body)
+	}
+	if session.AdmissionState == "" {
 		return body
 	}
 	object := bytes.TrimSuffix(bytes.TrimSpace(body), []byte("}"))
 	return fmt.Appendf(nil, `%s,"admission_state":%q}`, object, session.AdmissionState)
+}
+
+// withoutRating takes out of a session body what the server itself leaves out for a credential it
+// withholds the rating from: the level, its explanation, each sudo policy's own level, and the
+// decision of a rule that matched on it.
+func withoutRating(body []byte) []byte {
+	var session struct {
+		Decision   map[string]any `json:"admission_decision"`
+		Suggestion map[string]any `json:"ai_suggestion"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.UseNumber()
+	if decoder.Decode(&session) != nil {
+		return body
+	}
+	if session.Decision["band"] != nil {
+		body = replaceMember(body, "admission_decision", nil)
+	}
+	if session.Suggestion == nil {
+		return body
+	}
+	delete(session.Suggestion, "risk_level")
+	session.Suggestion["reasoning"] = ""
+	policies, _ := session.Suggestion["sudo_policy_assessments"].([]any)
+	for _, policy := range policies {
+		if policy, ok := policy.(map[string]any); ok {
+			delete(policy, "risk_level")
+			delete(policy, "concerns")
+		}
+	}
+	return replaceMember(body, "ai_suggestion", session.Suggestion)
+}
+
+// replaceMember sets a top-level member that object, a valid JSON object, already has, and leaves
+// every other byte.
+func replaceMember(object []byte, name string, value any) []byte {
+	var encoded bytes.Buffer
+	encoder := json.NewEncoder(&encoded)
+	encoder.SetEscapeHTML(false)
+	if encoder.Encode(value) != nil {
+		return object
+	}
+	decoder := json.NewDecoder(bytes.NewReader(object))
+	_, _ = decoder.Token() // the opening brace
+	for decoder.More() {
+		key, err := decoder.Token()
+		var old json.RawMessage
+		if err != nil || decoder.Decode(&old) != nil {
+			break
+		}
+		if key == name {
+			end := int(decoder.InputOffset())
+			return slices.Concat(object[:end-len(old)], bytes.TrimSpace(encoded.Bytes()), object[end:])
+		}
+	}
+	return object
 }
