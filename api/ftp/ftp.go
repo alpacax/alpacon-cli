@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	pathpkg "path"
@@ -14,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/alpacax/alpacon-cli/api"
@@ -170,13 +172,27 @@ type unconfirmedError struct{ error }
 
 func (e *unconfirmedError) Unwrap() error { return e.error }
 
-// unconfirmedIfAccepted marks err unconfirmed when the server answered 2xx and the answer was
-// then lost, as a body cut mid-read is.
+// unconfirmedIfAccepted marks err unconfirmed when the server may have acted on the request: a
+// lost 2xx answer, a gateway that gave up on the server (502, 504), or a connection that broke.
 func unconfirmedIfAccepted(err error) error {
-	if status := utils.HTTPStatusCode(err); status >= 200 && status < 300 {
+	status := utils.HTTPStatusCode(err)
+	switch {
+	case status >= 200 && status < 300, status == http.StatusBadGateway, status == http.StatusGatewayTimeout,
+		status == 0 && lostAnswer(err):
 		return &unconfirmedError{err}
 	}
 	return err
+}
+
+// lostAnswer reports whether err is a connection that ended or timed out once it was open; a
+// refused or failed dial never carried the request.
+func lostAnswer(err error) bool {
+	if opErr, ok := errors.AsType[*net.OpError](err); ok && opErr.Op == "dial" {
+		return false
+	}
+	netErr, isNetErr := errors.AsType[net.Error](err)
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) ||
+		(isNetErr && netErr.Timeout())
 }
 
 func settledResult(kind transferKind, fileID string, err error) TransferResult {
@@ -462,14 +478,28 @@ func completeBulkUpload(ac *client.AlpaconClient, serverID string, respBody []by
 		return nil
 	})
 	var failures []error
+	var failed, unconfirmed int
 	for i, err := range pollErrs {
 		results[i] = settledResult(uploadTransfer, responses[i].ID, err)
-		if unlessPending(err) != nil {
-			failures = append(failures, err)
+		if unlessPending(err) == nil {
+			continue
+		}
+		failures = append(failures, err)
+		if results[i].Status == TransferFailed {
+			failed++
+		} else {
+			unconfirmed++
 		}
 	}
 	if len(failures) > 0 {
-		return results, &utils.BatchError{Header: fmt.Sprintf("upload failed for %d file(s)", len(failures)), Failures: failures}
+		var header []string
+		if failed > 0 {
+			header = append(header, fmt.Sprintf("upload failed for %d file(s)", failed))
+		}
+		if unconfirmed > 0 {
+			header = append(header, fmt.Sprintf("could not confirm the upload of %d file(s)", unconfirmed))
+		}
+		return results, &utils.BatchError{Header: strings.Join(header, "; "), Failures: failures}
 	}
 
 	return results, nil
@@ -825,9 +855,8 @@ func UploadFolder(ac *client.AlpaconClient, src []string, dest, username, groupn
 	return uploadResults(results, src, serverName, remotePath, folders), err
 }
 
-// uploadResults names each result by its local source and the remote path it was sent to,
-// dropping a result whose transfer the server never named. When the server's slots do not
-// pair with the sources, a result keeps no source and names the destination as given.
+// uploadResults names each result by its source and remote path, dropping one the server never
+// named; slots that do not pair with the sources keep no source and the destination as given.
 func uploadResults(results []TransferResult, src []string, serverName, remotePath string, names []string) []TransferResult {
 	paired := len(results) == len(src)
 	var named []TransferResult

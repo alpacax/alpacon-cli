@@ -18,9 +18,8 @@ type copyReport struct {
 	NextActions []utils.NextAction   `json:"next_actions,omitempty"`
 }
 
-// reportCopy prints how each created transfer ended, as JSON on stdout, and returns the error cp
-// exits with: failure, the pending failure when a transfer had not settled, or a failed write.
-// A transfer still pending adds its status check to that error.
+// reportCopy prints each created transfer's outcome as JSON on stdout and returns the error cp
+// exits with, which carries the status check of every transfer still pending.
 func reportCopy(ios *utils.IOStreams, direction string, results []ftp.TransferResult, failure error) error {
 	if len(results) == 0 {
 		return failure
@@ -29,8 +28,11 @@ func reportCopy(ios *utils.IOStreams, direction string, results []ftp.TransferRe
 	if len(actions) > 0 {
 		if failure == nil {
 			failure = pendingFailure(direction, actions, ftp.PendingCause(results))
-		} else if exitErr, ok := errors.AsType[*utils.ExitError](failure); !ok || !exitErr.AppendFollowUps(actions) {
-			warnPending(ios, actions)
+		} else {
+			actions := append(pendingHints(failure, ftp.PendingCause(results)), actions...)
+			if exitErr, ok := errors.AsType[*utils.ExitError](failure); !ok || !exitErr.AppendFollowUps(actions) {
+				warnPending(ios, actions)
+			}
 		}
 	}
 	if !ios.IsJSON() {
@@ -68,9 +70,8 @@ func pendingActions(direction string, results []ftp.TransferResult) []utils.Next
 	return actions
 }
 
-// pendingFailure is exit 1 for a copy cp could not confirm, which is not a failed one: the
-// transfer may still finish, so actions point at its status rather than at a second copy.
-// cause keeps a hint the last status read carried, such as a rate limit's.
+// pendingFailure is exit 1 for a copy cp could not confirm: actions point at its status rather
+// than at a second copy, and cause keeps a hint the last status read carried.
 func pendingFailure(direction string, actions []utils.NextAction, cause error) error {
 	err := utils.NewEnvelopeExitErrorWithCode(utils.ExitCodeGeneralError, direction, cause,
 		"the %s had not finished when cp stopped waiting; it may still complete", direction)
@@ -78,6 +79,19 @@ func pendingFailure(direction string, actions []utils.NextAction, cause error) e
 		exitErr.AppendFollowUps(actions)
 	}
 	return err
+}
+
+// pendingHints lists what cause, why the pending transfers are pending, advises that failure
+// does not already say, such as a rate limit's hint to wait.
+func pendingHints(failure, cause error) []utils.NextAction {
+	said := utils.RefusalNextActions(failure)
+	var hints []utils.NextAction
+	for _, hint := range utils.RefusalNextActions(cause) {
+		if !slices.ContainsFunc(said, func(a utils.NextAction) bool { return a.Command == hint.Command && a.Description == hint.Description }) {
+			hints = append(hints, hint)
+		}
+	}
+	return hints
 }
 
 // warnPending prints actions as table-mode warnings, for a failure that cannot carry them.

@@ -228,7 +228,7 @@ func TestExecuteBulkUpload_StatusRefusalsKeepTheirHints(t *testing.T) {
 		t.Parallel()
 		err := uploadTwoFiles(t, bulkStatusRefusalServer(t, func(string) string { return hint }))
 		require.Error(t, err)
-		assert.True(t, strings.HasPrefix(err.Error(), "upload failed for 2 file(s):\n  a.txt: failed to check transfer status: "), "err: %q", err.Error())
+		assert.True(t, strings.HasPrefix(err.Error(), "could not confirm the upload of 2 file(s):\n  a.txt: failed to check transfer status: "), "err: %q", err.Error())
 		assert.Contains(t, err.Error(), "\n  b.txt: failed to check transfer status: ")
 		assert.Equal(t, hint, utils.RefusalHint(err))
 		assert.Equal(t, []utils.NextAction{{Description: hint}}, utils.RefusalNextActions(err))
@@ -284,7 +284,7 @@ func TestExecuteBulkUpload_WorkSessionRefusalStaysInTheBatch(t *testing.T) {
 	_, stderr := testutil.CaptureOutput(t, func() {
 		utils.CliError("Failed to upload to '%s': %s", "my-server:/home/alice", err)
 	})
-	assert.Contains(t, stderr, "upload failed for 2 file(s):\n  a.txt: ")
+	assert.Contains(t, stderr, "could not confirm the upload of 2 file(s):\n  a.txt: ")
 	assert.Contains(t, stderr, "\n  b.txt: ")
 	assert.Equal(t, 1, strings.Count(stderr, "Hint: "+gateHint), "stderr: %q", stderr)
 	assert.Equal(t, 1, strings.Count(stderr, "Hint: "+scopeHint), "stderr: %q", stderr)

@@ -337,14 +337,19 @@ func uploadObject(client *client.AlpaconClient, src []string, dest, username, gr
 				"  • You have read permissions for the source files\n"+
 				"  • For folders, use -r flag: alpacon cp -r /local/folder %s",
 				strings.Join(src, ", "), dest)
-		} else if wantsPermissionAdvice(err) {
+		} else if wantsPermissionAdvice(err) && copyAgainFits(results) {
+			failed, retryDest := failedSources(results, src), dest
+			if len(failed) < len(src) && !strings.HasSuffix(dest, "/") {
+				retryDest = dest + "/" // a single source keeps the directory a bulk upload sent it to
+			}
+			retry := strings.Join(failed, " ")
 			return serverName, results, utils.NewExitError("Permission denied uploading to '%s' on server '%s'.\n\n"+
 				"Try these solutions:\n"+
 				"  • Upload as root: alpacon cp -u root %s %s\n"+
 				"  • Upload to writable location: alpacon cp %s %s:/tmp/\n"+
 				"  • Check destination directory permissions\n"+
 				"  • Ensure destination directory exists",
-				remotePath, serverName, strings.Join(src, " "), dest, strings.Join(src, " "), serverName)
+				remotePath, serverName, retry, retryDest, retry, serverName)
 		} else if strings.Contains(errStr, "server not found") || strings.Contains(errStr, "unknown host") {
 			return serverName, results, utils.NewExitError("Server '%s' not found.\n\n"+
 				"Please check:\n"+
@@ -395,7 +400,7 @@ func downloadObject(client *client.AlpaconClient, sources []string, dest, userna
 				"  • You have read permissions for the file\n"+
 				"  • For folders, use -r flag: alpacon cp -r %s %s",
 				remotePath, serverName, remotePath, serverName, remoteDirHint(client, serverName, remotePath), srcDisplay, dest)
-		} else if wantsPermissionAdvice(err) {
+		} else if wantsPermissionAdvice(err) && copyAgainFits(results) {
 			return serverName, results, utils.NewExitError("Permission denied downloading '%s' from server '%s'.\n\n"+
 				"Try these solutions:\n"+
 				"  • Download as root: alpacon cp -u root %s %s\n"+
@@ -446,6 +451,27 @@ func transferAccountCheck(username, groupname, entry string) string {
 		return fmt.Sprintf("Your account can read the %s, or name one that can with -u and -g", entry)
 	}
 	return fmt.Sprintf("The account the transfer ran as (%s) exists on the server and can read the %s", strings.Join(account, ", "), entry)
+}
+
+// copyAgainFits reports whether advice to copy again fits results: none were created, or one
+// failed. When every transfer completed or may still finish, a second copy could repeat it.
+func copyAgainFits(results []ftp.TransferResult) bool {
+	return len(results) == 0 || slices.ContainsFunc(results, func(r ftp.TransferResult) bool { return r.Status == ftp.TransferFailed })
+}
+
+// failedSources names the sources whose transfer failed, so advice to copy again leaves out the
+// ones that completed or may still finish; it falls back to src when no result names a source.
+func failedSources(results []ftp.TransferResult, src []string) []string {
+	var failed []string
+	for _, r := range results {
+		if r.Status == ftp.TransferFailed && r.Source != "" {
+			failed = append(failed, r.Source)
+		}
+	}
+	if len(failed) == 0 {
+		return src
+	}
+	return failed
 }
 
 // wantsPermissionAdvice reports whether err is a permission error the run-as-root advice fits:

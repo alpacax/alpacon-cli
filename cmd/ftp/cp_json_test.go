@@ -411,3 +411,147 @@ func TestCpJSONReportsADownloadWhoseCommandIDIsUnusable(t *testing.T) {
 	]}`, filepath.Join(home, "app.log"), downloadID, downloadURL), stdout)
 	assert.Contains(t, stderr, "unusable command ID")
 }
+
+// Serial: cpJSONScene sets HOME.
+func TestCpJSONKeepsAPendingFilesHintBesideAFailedOne(t *testing.T) {
+	const hint = "Too many requests were made in a short time; wait, then retry."
+	newClient, home := cpJSONScene(t, map[string]func() (int, string){
+		"GET /api/servers/servers/":                              reply(http.StatusOK, serverListBody),
+		"POST /api/webftp/uploads/bulk/":                         reply(http.StatusCreated, `[{"id": "`+uploadID+`", "name": "a.sh"}, {"id": "`+secondUploadID+`", "name": "b.sh"}]`),
+		"POST /api/webftp/uploads/bulk-upload/":                  reply(http.StatusOK, `{}`),
+		"GET /api/webftp/uploads/" + uploadID + "/status/":       reply(http.StatusOK, `{"success": false, "message": "No space left on device"}`),
+		"GET /api/webftp/uploads/" + secondUploadID + "/status/": reply(http.StatusTooManyRequests, `{"code": "api_rate_limited", "gate": "rate", "hint": "`+hint+`"}`),
+	})
+	first, second := writeSource(t, home, "a.sh"), writeSource(t, home, "b.sh")
+
+	var stderr string
+	var code int
+	synctest.Test(t, func(t *testing.T) {
+		_, stderr, code = runCpJSON(newClient, first, second, "my-server:/tmp/")
+	})
+
+	assert.Equal(t, utils.ExitCodeGeneralError, code)
+	var envelope struct {
+		Message     string             `json:"message"`
+		NextActions []utils.NextAction `json:"next_actions"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(stderr), &envelope), stderr)
+	assert.Contains(t, envelope.Message, "No space left on device")
+	var descriptions, commands []string
+	for _, action := range envelope.NextActions {
+		descriptions, commands = append(descriptions, action.Description), append(commands, action.Command)
+	}
+	assert.Contains(t, descriptions, hint)
+	assert.Contains(t, commands, "alpacon api /api/webftp/uploads/"+secondUploadID+"/status/")
+}
+
+// Serial: cpJSONScene sets HOME.
+func TestCpJSONDoesNotCountUnreadStatusesAsFailedUploads(t *testing.T) {
+	newClient, home := cpJSONScene(t, map[string]func() (int, string){
+		"GET /api/servers/servers/":                              reply(http.StatusOK, serverListBody),
+		"POST /api/webftp/uploads/bulk/":                         reply(http.StatusCreated, `[{"id": "`+uploadID+`", "name": "a.sh"}, {"id": "`+secondUploadID+`", "name": "b.sh"}]`),
+		"POST /api/webftp/uploads/bulk-upload/":                  reply(http.StatusOK, `{}`),
+		"GET /api/webftp/uploads/" + uploadID + "/status/":       reply(http.StatusNotFound, `{"detail": "gone"}`),
+		"GET /api/webftp/uploads/" + secondUploadID + "/status/": reply(http.StatusNotFound, `{"detail": "gone"}`),
+	})
+	first, second := writeSource(t, home, "a.sh"), writeSource(t, home, "b.sh")
+
+	_, stderr, code := runCpJSON(newClient, first, second, "my-server:/tmp/")
+
+	assert.Equal(t, utils.ExitCodeGeneralError, code)
+	assert.NotContains(t, stderr, "upload failed")
+	assert.Contains(t, stderr, "could not confirm the upload of 2 file(s)")
+}
+
+// Serial: cpJSONScene sets HOME.
+func TestCpJSONReportsABulkUploadWithAPendingAndARefusedFile(t *testing.T) {
+	newClient, home := cpJSONScene(t, map[string]func() (int, string){
+		"GET /api/servers/servers/":                              reply(http.StatusOK, serverListBody),
+		"POST /api/webftp/uploads/bulk/":                         reply(http.StatusCreated, `[{"id": "`+uploadID+`", "name": "a.sh"}, {"id": "`+secondUploadID+`", "name": "b.sh"}]`),
+		"POST /api/webftp/uploads/bulk-upload/":                  reply(http.StatusOK, `{}`),
+		"GET /api/webftp/uploads/" + uploadID + "/status/":       reply(http.StatusOK, pendingStatus),
+		"GET /api/webftp/uploads/" + secondUploadID + "/status/": reply(http.StatusOK, `{"success": false, "message": "permission denied"}`),
+	})
+	first, second := writeSource(t, home, "a.sh"), writeSource(t, home, "b.sh")
+
+	var stderr string
+	var code int
+	synctest.Test(t, func(t *testing.T) {
+		_, stderr, code = runCpJSON(newClient, first, second, "my-server:/tmp/")
+	})
+
+	assert.Equal(t, utils.ExitCodeGeneralError, code)
+	var envelope struct {
+		Message string `json:"message"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(stderr), &envelope), stderr)
+	assert.Contains(t, envelope.Message, "alpacon cp -u root "+second+" my-server:/tmp/")
+	assert.NotContains(t, envelope.Message, first)
+}
+
+// Serial: cpJSONScene sets HOME.
+func TestCpJSONKeepsTheDirectoryOfABulkUploadInItsCopyAgainAdvice(t *testing.T) {
+	newClient, home := cpJSONScene(t, map[string]func() (int, string){
+		"GET /api/servers/servers/":                              reply(http.StatusOK, serverListBody),
+		"POST /api/webftp/uploads/bulk/":                         reply(http.StatusCreated, `[{"id": "`+uploadID+`", "name": "a.sh"}, {"id": "`+secondUploadID+`", "name": "b.sh"}]`),
+		"POST /api/webftp/uploads/bulk-upload/":                  reply(http.StatusOK, `{}`),
+		"GET /api/webftp/uploads/" + uploadID + "/status/":       reply(http.StatusOK, pendingStatus),
+		"GET /api/webftp/uploads/" + secondUploadID + "/status/": reply(http.StatusOK, `{"success": false, "message": "permission denied"}`),
+	})
+	first, second := writeSource(t, home, "a.sh"), writeSource(t, home, "b.sh")
+
+	var stderr string
+	var code int
+	synctest.Test(t, func(t *testing.T) {
+		_, stderr, code = runCpJSON(newClient, first, second, "my-server:/tmp")
+	})
+
+	assert.Equal(t, utils.ExitCodeGeneralError, code)
+	var envelope struct {
+		Message string `json:"message"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(stderr), &envelope), stderr)
+	assert.Contains(t, envelope.Message, "alpacon cp -u root "+second+" my-server:/tmp/")
+	assert.NotContains(t, envelope.Message, first)
+}
+
+// Serial: cpJSONScene sets HOME.
+func TestCpJSONGivesNoCopyAgainAdviceWhenNoUploadFailed(t *testing.T) {
+	newClient, home := cpJSONScene(t, map[string]func() (int, string){
+		"GET /api/servers/servers/":                              reply(http.StatusOK, serverListBody),
+		"POST /api/webftp/uploads/bulk/":                         reply(http.StatusCreated, `[{"id": "`+uploadID+`", "name": "a.sh"}, {"id": "`+secondUploadID+`", "name": "b.sh"}]`),
+		"POST /api/webftp/uploads/bulk-upload/":                  reply(http.StatusOK, `{}`),
+		"GET /api/webftp/uploads/" + uploadID + "/status/":       reply(http.StatusForbidden, `{"detail": "permission denied"}`),
+		"GET /api/webftp/uploads/" + secondUploadID + "/status/": reply(http.StatusForbidden, `{"detail": "permission denied"}`),
+	})
+	first, second := writeSource(t, home, "a.sh"), writeSource(t, home, "b.sh")
+
+	stdout, stderr, code := runCpJSON(newClient, first, second, "my-server:/tmp/")
+
+	assert.Equal(t, utils.ExitCodeGeneralError, code)
+	assert.Contains(t, stdout, `"status": "pending"`)
+	assert.NotContains(t, stderr, "alpacon cp -u root")
+	assert.Contains(t, stderr, "alpacon api /api/webftp/uploads/"+uploadID+"/status/")
+}
+
+// Serial: cpJSONScene sets HOME.
+func TestCpJSONGivesNoCopyAgainAdviceWhenTheDownloadIsPending(t *testing.T) {
+	newClient, home := cpJSONScene(t, map[string]func() (int, string){
+		"GET /api/servers/servers/":                            reply(http.StatusOK, serverListBody),
+		"POST /api/webftp/downloads/":                          reply(http.StatusCreated, downloadCreate),
+		"GET /api/events/commands/" + downloadCmdID + "/":      reply(http.StatusOK, `{"status": "completed", "success": true}`),
+		"GET /storage/app.log":                                 reply(http.StatusOK, "log line"),
+		"GET /api/webftp/downloads/" + downloadID + "/status/": reply(http.StatusForbidden, `{"detail": "permission denied"}`),
+	})
+
+	var stdout, stderr string
+	var code int
+	synctest.Test(t, func(t *testing.T) {
+		stdout, stderr, code = runCpJSON(newClient, "my-server:/var/log/app.log", home)
+	})
+
+	assert.Equal(t, utils.ExitCodeGeneralError, code)
+	assert.Contains(t, stdout, `"status": "pending"`)
+	assert.NotContains(t, stderr, "alpacon cp -u root")
+	assert.Contains(t, stderr, "alpacon api /api/webftp/downloads/"+downloadID+"/status/")
+}

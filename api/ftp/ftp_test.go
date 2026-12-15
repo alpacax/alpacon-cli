@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -2325,7 +2327,7 @@ type statusErr int
 func (e statusErr) Error() string       { return "response body cut short" }
 func (e statusErr) HTTPStatusCode() int { return int(e) }
 
-func TestUnconfirmedIfAcceptedLeavesOnlyALost2xxAnswerPending(t *testing.T) {
+func TestUnconfirmedIfAcceptedLeavesPendingAnAnswerTheServerMayHaveActedOn(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name   string
@@ -2334,8 +2336,13 @@ func TestUnconfirmedIfAcceptedLeavesOnlyALost2xxAnswerPending(t *testing.T) {
 	}{
 		{name: "ok whose body was lost", err: statusErr(http.StatusOK), status: TransferPending},
 		{name: "accepted whose body was lost", err: statusErr(http.StatusAccepted), status: TransferPending},
+		{name: "gateway timeout", err: statusErr(http.StatusGatewayTimeout), status: TransferPending},
+		{name: "bad gateway", err: statusErr(http.StatusBadGateway), status: TransferPending},
+		{name: "unavailable never processed", err: statusErr(http.StatusServiceUnavailable), status: TransferFailed},
 		{name: "refused", err: statusErr(http.StatusForbidden), status: TransferFailed},
 		{name: "no response", err: errors.New("connection refused"), status: TransferFailed},
+		{name: "connection lost before the answer", err: &url.Error{Op: "Get", URL: "https://x", Err: io.ErrUnexpectedEOF}, status: TransferPending},
+		{name: "dial refused", err: &url.Error{Op: "Get", URL: "https://x", Err: &net.OpError{Op: "dial", Err: errors.New("connection refused")}}, status: TransferFailed},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
