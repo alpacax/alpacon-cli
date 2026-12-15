@@ -335,7 +335,7 @@ func ParseRemoteExecArgs(ios *utils.IOStreams, args []string) RemoteExecArgs {
 		}
 		// The upload writes to the cleaned path while the agent opens the path as
 		// given, and a symlink before ".." makes those two different files.
-		if upload && pathpkg.Clean(filePath) != filePath {
+		if slashed := strings.ReplaceAll(filePath, `\`, "/"); upload && pathpkg.Clean(slashed) != slashed { // a Windows server splits on \ too
 			return fail(fmt.Sprintf("--upload needs a clean --file path, without '.', '..', or repeated or trailing slashes: %s", filePath))
 		}
 		if len(commandParts) > 0 && !separated {

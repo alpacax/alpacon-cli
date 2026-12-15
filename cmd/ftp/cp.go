@@ -330,7 +330,7 @@ func uploadObject(client *client.AlpaconClient, src []string, dest, username, gr
 		if exitErr, ok := errors.AsType[*utils.ExitError](err); ok {
 			return serverName, exitErr // the MFA failure's text is not an upload failure to classify
 		}
-		if utils.HasRefusalOutcome(err) {
+		if utils.HasRefusalOutcome(err) || utils.IsUsageError(err) { // a local refusal names its own fix
 			return serverName, err
 		}
 		errStr := err.Error()
@@ -386,7 +386,7 @@ func downloadObject(client *client.AlpaconClient, sources []string, dest, userna
 		if exitErr, ok := errors.AsType[*utils.ExitError](err); ok {
 			return serverName, exitErr // the MFA failure's text is not a download failure to classify
 		}
-		if utils.HasRefusalOutcome(err) {
+		if utils.HasRefusalOutcome(err) || utils.IsUsageError(err) { // a local refusal names its own fix
 			return serverName, err
 		}
 		errStr := err.Error()

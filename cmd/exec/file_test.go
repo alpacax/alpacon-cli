@@ -270,6 +270,11 @@ func TestParseRemoteExecArgs_FileErrors(t *testing.T) {
 			expectedErr: "--upload needs a clean --file path, without '.', '..', or repeated or trailing slashes: /opt/link/../deploy.sh",
 		},
 		{
+			name:        "upload to a windows path with dot-dot",
+			args:        []string{"--file", `/C:\scripts\..\report.ps1`, "--upload", "win-server"},
+			expectedErr: `--upload needs a clean --file path, without '.', '..', or repeated or trailing slashes: /C:\scripts\..\report.ps1`,
+		},
+		{
 			name:        "upload to a path with a repeated slash",
 			args:        []string{"--file", "/opt//deploy.sh", "--upload", "prod-web"},
 			expectedErr: "--upload needs a clean --file path, without '.', '..', or repeated or trailing slashes: /opt//deploy.sh",
