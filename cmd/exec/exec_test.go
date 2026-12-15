@@ -276,6 +276,21 @@ func TestExecReportsTheSudoGrantOfACommandThatExitedZero(t *testing.T) {
 	}
 }
 
+func TestExecSudoGrantNoticeTakesTheNewestDenialInTheServersOrder(t *testing.T) {
+	t.Parallel()
+	older, newer := denialLine("SUDO_APPROVAL_REQUIRED"), denialLine("SUDO_INTENT_DEVIATION")
+	w := &commandIDWriter{Writer: &bytes.Buffer{}, stderr: io.Discard}
+	w.CommandSubmitted(submittedCommandID)
+	streamed := newer + older // a chunk recovered at the end lands after the ones that followed it
+	_, _ = io.WriteString(w, streamed)
+	w.CommandSettled(event.EventDetails{Result: older + newer, SudoGrant: event.SudoGrantWire{Status: json.RawMessage(`"pending_approval"`)}})
+
+	grant := w.settledGrant([]byte(streamed))
+
+	require.NotNil(t, grant)
+	assert.Equal(t, "SUDO_INTENT_DEVIATION", grant.Category)
+}
+
 func TestExecReportsNoSudoGrantForARunAfterApprovalThatExitedZero(t *testing.T) {
 	home := t.TempDir()
 	writeExecCommandTestConfig(t, home, "https://workspace.example")

@@ -518,11 +518,14 @@ func (w *commandIDWriter) CommandSettled(details event.EventDetails) {
 	w.settled = &details
 }
 
-// settledGrant reads the last run's output alone: a run after an approval no longer carries the
-// denial an earlier run printed.
+// settledGrant reads the server's own result, in run order, and falls back to the last run's
+// streamed output, where a chunk recovered late lands out of order.
 func (w *commandIDWriter) settledGrant(output []byte) *utils.SudoGrant {
 	if w.settled == nil {
 		return nil
+	}
+	if w.settled.Result != "" {
+		return sudoGrantReport(w.settled.SudoGrant, w.settled.Result)
 	}
 	return sudoGrantReport(w.settled.SudoGrant, string(output[w.runStart:]))
 }
