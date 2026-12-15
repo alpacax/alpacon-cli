@@ -437,7 +437,7 @@ func waitCommandObserved(ac *client.AlpaconClient, pathID api.PathID, known Even
 			case "queued", "scheduled":
 				d.approvedHandoff = approved
 			case "error":
-				d.approvedHandoff = (approved || holdSeen) && IsHeldStatus(d)
+				d.approvedHandoff = (approved || holdOpen) && IsHeldStatus(d)
 			}
 		}
 		held := awaitingApproval || IsApprovedHandoff(d) ||

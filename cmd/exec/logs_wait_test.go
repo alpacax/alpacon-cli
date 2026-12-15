@@ -1232,16 +1232,20 @@ func TestExecLogsWaitKeepsTheResumeStepInAnAgentsRunTimeout(t *testing.T) {
 }
 
 func TestExecLogsWaitReportsAnEndedSessionWithoutApprovalEvidenceNeutrally(t *testing.T) {
-	handler, _ := jobReadHandler(ok(heldJob),
-		ok(`{"id":"`+logsWaitJobID+`","status":"delivered","verification_status":"skipped"}`),
-		ok(`{"id":"`+logsWaitJobID+`","status":"queued","work_session":{"status":"expired"}}`))
+	for _, final := range []string{"queued", "error"} {
+		t.Run(final, func(t *testing.T) {
+			handler, _ := jobReadHandler(ok(heldJob),
+				ok(`{"id":"`+logsWaitJobID+`","status":"delivered","verification_status":"skipped"}`),
+				ok(`{"id":"`+logsWaitJobID+`","status":"`+final+`","work_session":{"status":"expired"}}`))
 
-	stdout, _, exitCode, _ := runExecCommandInBubble(t, handler, "logs", utils.OutputFormatJSON, "--wait", "--timeout", "10s", logsWaitJobID)
+			stdout, _, exitCode, _ := runExecCommandInBubble(t, handler, "logs", utils.OutputFormatJSON, "--wait", "--timeout", "10s", logsWaitJobID)
 
-	assert.Equal(t, utils.ExitCodePendingApproval, exitCode, "stdout: %s", stdout)
-	assert.Contains(t, stdout, "has not started yet")
-	assert.Contains(t, stdout, "ended work session")
-	assert.NotContains(t, stdout, "was approved")
+			assert.Equal(t, utils.ExitCodePendingApproval, exitCode, "stdout: %s", stdout)
+			assert.Contains(t, stdout, "has not started yet")
+			assert.Contains(t, stdout, "ended work session")
+			assert.NotContains(t, stdout, "was approved")
+		})
+	}
 }
 
 func TestExecLogsWaitKeepsAPauseReportedOnlyDuringVerification(t *testing.T) {
