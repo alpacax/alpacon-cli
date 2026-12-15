@@ -308,3 +308,14 @@ func TestExecLogsWaitSaysWhenAHeldCommandIsApproved(t *testing.T) {
 	assert.Equal(t, 0, exitCode, "stderr: %s", stderr)
 	assert.Equal(t, 1, strings.Count(stderr, "Waiting for the approved command to start..."), "stderr: %s", stderr)
 }
+
+func TestExecLogsWaitDoesNotSayAnApprovedCommandWillStartInAnEndedSession(t *testing.T) {
+	const session = `,"work_session":{"id":"550e8400-e29b-41d4-a716-446655440000","status":`
+	ts, _ := newJobServer(t, ok(`{"id":"`+logsWaitJobID+`","status":"awaiting_approval"`+session+`"active"}}`),
+		ok(`{"id":"`+logsWaitJobID+`","status":"queued","verification_status":"approved"`+session+`"expired"}}`))
+
+	_, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatTable, "--wait", "--timeout", "10s", logsWaitJobID)
+
+	assert.Equal(t, utils.ExitCodePendingApproval, exitCode, "stderr: %s", stderr)
+	assert.NotContains(t, stderr, "Waiting for the approved command to start")
+}

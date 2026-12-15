@@ -764,6 +764,7 @@ func TestExecLogsWaitBoundsAFirstReadThatNeverAnswers(t *testing.T) {
 
 // Serial: it shortens approvalLookupTimeout.
 func TestExecLogsWaitReportsTheHoldWhenTheApprovalLookupNeverAnswers(t *testing.T) {
+	var lookups atomic.Int32
 	saved := approvalLookupTimeout
 	approvalLookupTimeout = 100 * time.Millisecond
 	t.Cleanup(func() { approvalLookupTimeout = saved })
@@ -774,6 +775,7 @@ func TestExecLogsWaitReportsTheHoldWhenTheApprovalLookupNeverAnswers(t *testing.
 			_, _ = w.Write([]byte(heldJob))
 			return
 		}
+		lookups.Add(1)
 		select { // the approval request lookup
 		case <-r.Context().Done():
 		case <-release:
@@ -786,6 +788,7 @@ func TestExecLogsWaitReportsTheHoldWhenTheApprovalLookupNeverAnswers(t *testing.
 
 	assert.Less(t, time.Since(start), 2*time.Second)
 	assert.Equal(t, utils.ExitCodePendingApproval, exitCode, "stderr: %s", stderr)
+	assert.Positive(t, lookups.Load(), "the lookup must start and be cut off, not be skipped")
 }
 
 func TestExecLogsWaitFollowsADeliveryAnOlderServerRolledBackToItsResult(t *testing.T) {

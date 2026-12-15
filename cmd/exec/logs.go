@@ -187,7 +187,7 @@ whenever the server reported an exit status.`,
 						if event.IsAwaitingApprovalStatus(d.Status) || event.IsApprovedHandoff(d) {
 							signalPause(d)
 						}
-						approvedNow := !approvedShown && event.IsApprovedHandoff(d) // say once that the approval came
+						approvedNow := !approvedShown && event.IsApprovedHandoff(d) && !apiworksession.IsEndedStatus(d.WorkSessionStatus()) // say once that the approval came
 						approvedShown = approvedShown || approvedNow
 						if showResume := noteResume(guide); showBanner || showResume || approvedNow {
 							ios.Progress("%s", logsWaitMessage(guide, !showResume, pausedEarlier))
