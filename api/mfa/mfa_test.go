@@ -676,7 +676,7 @@ func TestLinkForAgent_StalledRequestIsCancelledAtTheDeadline(t *testing.T) {
 					WorkspaceName: "my-workspace",
 					HTTPClient: testutil.HandlerClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 						if r.URL.Path == tt.stall {
-							<-r.Context().Done() // a request the server never answers
+							<-r.Context().Done()
 							close(cancelled)
 							return
 						}

@@ -829,50 +829,41 @@ func TestRunAPI_MFARequiredOpensLinkAndRetriesOnce(t *testing.T) {
 }
 
 func TestRunAPI_AgentMFARefusalCarriesTheLinkInTheEnvelope(t *testing.T) {
-	ac, calls := mfaTestServer(t, func(int) (int, string, string) {
-		return http.StatusUnauthorized, "application/json", `{"code":"auth_mfa_required"}`
-	})
-	original := utils.Stdio
-	t.Cleanup(func() { utils.Stdio = original })
-	utils.Stdio, _, _ = utils.TestIOStreams()
-	utils.Stdio.SetOutputDefaults("", true)
-	var stdout, stderr bytes.Buffer
-
-	_, err := runAPITest(ac, options{Endpoint: "/x"}, &stdout, &stderr, strings.NewReader(""))
-
-	statusErr, ok := errors.AsType[*httpStatusError](err)
-	require.True(t, ok, "want an HTTP status failure, got %v", err)
-	exitErr, ok := statusErr.exitError().(*utils.ExitError)
-	require.True(t, ok, "want *utils.ExitError, got %T", statusErr.exitError())
-	ios, _, errOut := utils.TestIOStreams()
-	ios.SetOutputDefaults("", true)
-	ios.FprintExitError(errOut, exitErr)
-	assert.Contains(t, errOut.String(), `"next_actions":[{"url":"https://example.com/mfa","description":"Ask a person to complete MFA at this link"}]`)
-	assert.Equal(t, int32(1), calls.Load(), "an agent must not wait and retry")
-}
-
-func TestRunAPI_AgentMFARefusalKeepsTheServerHintBesideTheLink(t *testing.T) {
 	const hint = "Finish MFA in the web console, then retry."
-	ac, calls := mfaTestServer(t, func(int) (int, string, string) {
-		return http.StatusForbidden, "application/json", `{"code":"auth_mfa_required","hint":"` + hint + `"}`
-	})
-	original := utils.Stdio
-	t.Cleanup(func() { utils.Stdio = original })
-	utils.Stdio, _, _ = utils.TestIOStreams()
-	utils.Stdio.SetOutputDefaults("", true)
-	var stdout, stderr bytes.Buffer
+	const linkAction = `{"url":"https://example.com/mfa","description":"Ask a person to complete MFA at this link"}`
+	tests := []struct {
+		name     string
+		status   int
+		body     string
+		wantNext string
+	}{
+		{name: "link alone", status: http.StatusUnauthorized, body: `{"code":"auth_mfa_required"}`, wantNext: `"next_actions":[` + linkAction + `]`},
+		{name: "server hint kept beside the link", status: http.StatusForbidden, body: `{"code":"auth_mfa_required","hint":"` + hint + `"}`, wantNext: `"next_actions":[{"description":"` + hint + `"},` + linkAction + `]`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ac, calls := mfaTestServer(t, func(int) (int, string, string) {
+				return tt.status, "application/json", tt.body
+			})
+			original := utils.Stdio
+			t.Cleanup(func() { utils.Stdio = original })
+			utils.Stdio, _, _ = utils.TestIOStreams()
+			utils.Stdio.SetOutputDefaults("", true)
+			var stdout, stderr bytes.Buffer
 
-	_, err := runAPITest(ac, options{Endpoint: "/x"}, &stdout, &stderr, strings.NewReader(""))
+			_, err := runAPITest(ac, options{Endpoint: "/x"}, &stdout, &stderr, strings.NewReader(""))
 
-	statusErr, ok := errors.AsType[*httpStatusError](err)
-	require.True(t, ok, "want an HTTP status failure, got %v", err)
-	exitErr, ok := statusErr.exitError().(*utils.ExitError)
-	require.True(t, ok, "want *utils.ExitError, got %T", statusErr.exitError())
-	ios, _, errOut := utils.TestIOStreams()
-	ios.SetOutputDefaults("", true)
-	ios.FprintExitError(errOut, exitErr)
-	assert.Contains(t, errOut.String(), `"next_actions":[{"description":"`+hint+`"},{"url":"https://example.com/mfa","description":"Ask a person to complete MFA at this link"}]`)
-	assert.Equal(t, int32(1), calls.Load())
+			statusErr, ok := errors.AsType[*httpStatusError](err)
+			require.True(t, ok, "want an HTTP status failure, got %v", err)
+			exitErr, ok := statusErr.exitError().(*utils.ExitError)
+			require.True(t, ok, "want *utils.ExitError, got %T", statusErr.exitError())
+			ios, _, errOut := utils.TestIOStreams()
+			ios.SetOutputDefaults("", true)
+			ios.FprintExitError(errOut, exitErr)
+			assert.Contains(t, errOut.String(), tt.wantNext)
+			assert.Equal(t, int32(1), calls.Load(), "an agent must not wait and retry")
+		})
+	}
 }
 
 // The MFA wait is the retried request itself: it keeps going while the endpoint

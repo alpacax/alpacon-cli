@@ -75,6 +75,15 @@ func (e codedTestError) ErrorSource() string { return "" }
 // typedMFARefusal is the refusal a retried attempt gets while MFA is pending.
 func typedMFARefusal() error { return codedTestError{code: AuthMFARequired} }
 
+// useAgentStdio swaps the global Stdio, so its callers stay serial.
+func useAgentStdio(t *testing.T) {
+	t.Helper()
+	original := Stdio
+	t.Cleanup(func() { Stdio = original })
+	Stdio, _, _ = TestIOStreams()
+	Stdio.SetOutputDefaults("", true)
+}
+
 func TestHandleCommonErrors_MFA_RetriesUntilTheRequestPasses(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -294,10 +303,7 @@ func TestHandleCommonErrors_MFA_StopsAtANonRetryableAnswer(t *testing.T) {
 }
 
 func TestHandleCommonErrors_AgentMFAKeepsOrSuppliesGuidance(t *testing.T) {
-	original := Stdio
-	t.Cleanup(func() { Stdio = original })
-	Stdio, _, _ = TestIOStreams()
-	Stdio.SetOutputDefaults("", true)
+	useAgentStdio(t)
 
 	const serverHint = "Complete MFA on the workspace."
 	tests := []struct {
@@ -328,12 +334,11 @@ func TestHandleCommonErrors_AgentMFAKeepsOrSuppliesGuidance(t *testing.T) {
 }
 
 func TestHandleCommonErrors_AgentMFAHandsOnTheLink(t *testing.T) {
-	original := Stdio
-	t.Cleanup(func() { Stdio = original })
-	Stdio, _, _ = TestIOStreams()
-	Stdio.SetOutputDefaults("", true)
+	useAgentStdio(t)
 
 	const link = "https://auth.example.com/mfa?ticket=t1"
+	const serverHint = "Complete MFA on the workspace."
+	hinted := &hintedError{code: AuthMFARequired, hint: serverHint}
 	localHint := []NextAction{{Description: "Ask a person to run the command with --output table and complete MFA in a browser."}}
 	tests := []struct {
 		name        string
@@ -356,6 +361,10 @@ func TestHandleCommonErrors_AgentMFAHandsOnTheLink(t *testing.T) {
 			retry:    func() error { return nil },
 			wantNext: []NextAction{{Description: MFAFreshDescription + " after 30s"}},
 		},
+		// A server hint says what to do but carries no page, so an agent still gets the link beside it.
+		{name: "server hint gets the link beside it", refusal: hinted, link: link, retry: func() error { return nil }, wantNext: []NextAction{{Description: serverHint}, {URL: link, Description: MFALinkDescription}}},
+		{name: "server hint with a failed link fetch keeps the hint alone", refusal: hinted, fetchErr: errors.New("link unavailable"), retry: func() error { return nil }, wantNext: []NextAction{{Description: serverHint}}},
+		{name: "server hint with fresh MFA resends the request once", refusal: hinted, retry: func() error { return nil }, wantNil: true, wantRetries: 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -393,10 +402,7 @@ func TestHandleCommonErrors_AgentMFAHandsOnTheLink(t *testing.T) {
 }
 
 func TestHandleCommonErrors_AgentMFAResendSettlesAUsernameRefusal(t *testing.T) {
-	original := Stdio
-	t.Cleanup(func() { Stdio = original })
-	Stdio, _, _ = TestIOStreams()
-	Stdio.SetOutputDefaults("", true)
+	useAgentStdio(t)
 	answers := []error{MarkSubmission(codedTestError{code: UsernameRequired}), nil}
 	sent, prompts := 0, 0
 	callbacks := ErrorHandlerCallbacks{
@@ -430,45 +436,6 @@ func TestCarriesNextAction(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			assert.Equal(t, tt.want, CarriesNextAction(tt.err))
-		})
-	}
-}
-
-// A server hint says what to do but carries no page, so an agent still gets the link beside it.
-func TestHandleCommonErrors_AgentMFAWithAServerHintStillFetchesTheLink(t *testing.T) {
-	original := Stdio
-	t.Cleanup(func() { Stdio = original })
-	Stdio, _, _ = TestIOStreams()
-	Stdio.SetOutputDefaults("", true)
-	const serverHint = "Complete MFA on the workspace."
-	const link = "https://auth.example.com/mfa?ticket=t1"
-	tests := []struct {
-		name        string
-		link        string
-		fetchErr    error
-		wantNext    []NextAction
-		wantNil     bool
-		wantRetries int
-	}{
-		{name: "link beside the hint", link: link, wantNext: []NextAction{{Description: serverHint}, {URL: link, Description: MFALinkDescription}}},
-		{name: "failed link fetch keeps the hint alone", fetchErr: errors.New("link unavailable"), wantNext: []NextAction{{Description: serverHint}}},
-		{name: "fresh MFA resends the request once", wantNil: true, wantRetries: 1},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			fetches, retries := 0, 0
-
-			result := HandleCommonErrors(MarkSubmission(&hintedError{code: AuthMFARequired, hint: serverHint}), "server1", ErrorHandlerCallbacks{
-				MFALink:        func(string) (string, error) { fetches++; return tt.link, tt.fetchErr },
-				RetryOperation: func() error { retries++; return nil },
-			})
-
-			if tt.wantNil {
-				require.NoError(t, result)
-			}
-			assert.Equal(t, tt.wantNext, RefusalNextActions(result))
-			assert.Equal(t, 1, fetches)
-			assert.Equal(t, tt.wantRetries, retries)
 		})
 	}
 }

@@ -73,6 +73,15 @@ func (s *stepStub) client() *client.AlpaconClient {
 	}
 }
 
+// useAgentStdio swaps the global utils.Stdio, so its callers stay serial.
+func useAgentStdio(t *testing.T) {
+	t.Helper()
+	original := utils.Stdio
+	t.Cleanup(func() { utils.Stdio = original })
+	utils.Stdio, _, _ = utils.TestIOStreams()
+	utils.Stdio.SetOutputDefaults("", true)
+}
+
 func TestTransfer_MFARefusalAfterTheCreateRetriesOnlyTheRefusedRequest(t *testing.T) {
 	t.Setenv("ALPACON_NO_BROWSER", "1")
 	t.Setenv("HOME", t.TempDir())
@@ -180,10 +189,7 @@ func TestTransfer_StatusPollRefusedForGoodSaysTheTransferMayHaveCompleted(t *tes
 // transfer the server already created, so a re-run does not create it blind.
 func TestTransfer_AgentMFARefusalAfterTheCreateNamesTheCreatedTransfer(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	original := utils.Stdio
-	t.Cleanup(func() { utils.Stdio = original })
-	utils.Stdio, _, _ = utils.TestIOStreams()
-	utils.Stdio.SetOutputDefaults("", true)
+	useAgentStdio(t)
 
 	tests := []struct {
 		name string
@@ -245,14 +251,9 @@ func TestTransfer_AgentMFARefusalAfterTheCreateNamesTheCreatedTransfer(t *testin
 	}
 }
 
-// MFA a person finished between the refusal and the link request needs no re-run: the
-// refused request alone goes out again and the transfer completes.
 func TestTransfer_AgentWithFreshMFAResendsOnlyTheRefusedRequest(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	original := utils.Stdio
-	t.Cleanup(func() { utils.Stdio = original })
-	utils.Stdio, _, _ = utils.TestIOStreams()
-	utils.Stdio.SetOutputDefaults("", true)
+	useAgentStdio(t)
 	stub := &stepStub{refuseMethod: http.MethodGet, refusePath: "/api/webftp/uploads/t-1/upload/", refusals: 1, mfaFresh: true}
 	ac := stub.client()
 
@@ -266,10 +267,7 @@ func TestTransfer_AgentWithFreshMFAResendsOnlyTheRefusedRequest(t *testing.T) {
 // Requests refused together share one MFA wait, but not its retry's answer: once MFA went through,
 // a covered request is sent again, so one file's 404 is never reported for another.
 func TestTransferStep_CoveredRefusalResendsItsOwnRequest(t *testing.T) {
-	original := utils.Stdio
-	t.Cleanup(func() { utils.Stdio = original })
-	utils.Stdio, _, _ = utils.TestIOStreams()
-	utils.Stdio.SetOutputDefaults("", true)
+	useAgentStdio(t)
 	var aHits, bHits atomic.Int32
 	answer := func(hits *atomic.Int32, then int, body string) (int, string) {
 		if hits.Add(1) == 1 {

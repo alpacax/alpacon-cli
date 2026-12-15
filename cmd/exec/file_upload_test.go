@@ -98,8 +98,7 @@ type fileUploadServer struct {
 	// createRefusals is how many leading upload creates are refused with 403
 	// auth_mfa_required before one is accepted.
 	createRefusals int
-	// refuseSubmit refuses the command submission with 403 auth_mfa_required.
-	refuseSubmit bool
+	refuseSubmit   bool
 }
 
 func (s *fileUploadServer) record(step string) {

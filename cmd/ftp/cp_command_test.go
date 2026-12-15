@@ -24,6 +24,11 @@ const (
 // which the WorkSession lookup reads.
 func cpScene(t *testing.T, createStatus int, createBody string) (*cmdtest.Fake, string) {
 	t.Helper()
+	return cpSceneWithStatus(t, createStatus, createBody, cmdtest.Reply{Status: http.StatusOK, Body: `{"success": true, "message": "uploaded"}`})
+}
+
+func cpSceneWithStatus(t *testing.T, createStatus int, createBody string, status cmdtest.Reply) (*cmdtest.Fake, string) {
+	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home) // os.UserHomeDir reads it on Windows
@@ -34,7 +39,7 @@ func cpScene(t *testing.T, createStatus int, createBody string) (*cmdtest.Fake, 
 		"GET /api/servers/servers/":                        {Status: http.StatusOK, Body: `{"count": 1, "results": [{"id": "3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47", "name": "my-server"}]}`},
 		uploadCreateRoute:                                  {Status: createStatus, Body: createBody},
 		uploadTriggerRoute:                                 {Status: http.StatusOK, Body: `{}`},
-		"GET /api/webftp/uploads/" + uploadID + "/status/": {Status: http.StatusOK, Body: `{"success": true, "message": "uploaded"}`},
+		"GET /api/webftp/uploads/" + uploadID + "/status/": status,
 	})
 	return ts, source
 }
@@ -50,20 +55,9 @@ func TestCpUploadsTheFile(t *testing.T) {
 	assert.Equal(t, 1, ts.Hits(uploadTriggerRoute))
 }
 
-// Serial: it sets HOME.
+// Serial: cpSceneWithStatus sets HOME.
 func TestCpUploadRewordedAfterTheCreateStillNamesTheUpload(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-	t.Setenv("ALPACON_WORK_SESSION", "")
-	source := filepath.Join(home, "app.conf")
-	require.NoError(t, os.WriteFile(source, []byte("listen 80"), 0o600))
-	ts := cmdtest.Server(t, map[string]cmdtest.Reply{
-		"GET /api/servers/servers/":                        {Status: http.StatusOK, Body: `{"count": 1, "results": [{"id": "3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47", "name": "my-server"}]}`},
-		uploadCreateRoute:                                  {Status: http.StatusCreated, Body: `{"id": "` + uploadID + `"}`},
-		uploadTriggerRoute:                                 {Status: http.StatusOK, Body: `{}`},
-		"GET /api/webftp/uploads/" + uploadID + "/status/": {Status: http.StatusForbidden, Body: `{"detail": "permission denied"}`},
-	})
+	ts, source := cpSceneWithStatus(t, http.StatusCreated, `{"id": "`+uploadID+`"}`, cmdtest.Reply{Status: http.StatusForbidden, Body: `{"detail": "permission denied"}`})
 
 	_, stderr, code := cmdtest.RunJSON(func(ios *utils.IOStreams) *cobra.Command { return NewCpCmd(ts.Factory(), ios) }, source, "my-server:/etc/app/")
 

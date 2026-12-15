@@ -1929,23 +1929,7 @@ func TestCompleteSingleUpload_TriggersAndPollsTheTrimmedUploadID(t *testing.T) {
 	}
 }
 
-func TestCompleteBulkUpload_RefusesAnUploadIDThatIsNotOneSegment(t *testing.T) {
-	t.Parallel()
-	ts := testutil.NewNoRequestServer(t)
-	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
-	opened := false
-	open := func() ([]io.Reader, []int64, func(), error) {
-		opened = true
-		return []io.Reader{strings.NewReader(""), strings.NewReader("")}, []int64{0, 0}, func() {}, nil
-	}
-
-	err := completeBulkUpload(ac, "server-1", []byte(`[{"id":"id-1"},{"id":"../x"}]`), open)
-
-	require.ErrorIs(t, err, api.ErrUnusableID)
-	assert.False(t, opened, "the files must not be read for an upload that is refused")
-}
-
-func TestCompleteBulkUpload_BadUploadIDStillNamesTheUsableOnes(t *testing.T) {
+func TestCompleteBulkUpload_RefusesABadUploadIDAndNamesTheUsableOnes(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name string
@@ -1959,14 +1943,17 @@ func TestCompleteBulkUpload_BadUploadIDStillNamesTheUsableOnes(t *testing.T) {
 			t.Parallel()
 			ts := testutil.NewNoRequestServer(t)
 			ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+			opened := false
 			open := func() ([]io.Reader, []int64, func(), error) {
-				return nil, nil, func() {}, nil
+				opened = true
+				return []io.Reader{strings.NewReader(""), strings.NewReader("")}, []int64{0, 0}, func() {}, nil
 			}
 
 			err := completeBulkUpload(ac, "server-1", []byte(tt.body), open)
 
 			require.ErrorIs(t, err, api.ErrUnusableID)
 			assert.Equal(t, []utils.CompletedStep{{Step: "upload", ID: "id-1"}}, utils.CompletedSteps(err))
+			assert.False(t, opened, "the files must not be read for an upload that is refused")
 		})
 	}
 }
