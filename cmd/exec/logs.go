@@ -153,7 +153,7 @@ whenever the server reported an exit status.`,
 					}
 					return true
 				}
-				shown, approvedShown, runShown := noteResume(details), event.IsApprovedHandoff(details), false
+				shown, approvedShown, runShown := noteResume(details), event.IsApprovedHandoff(details), sawDelivery
 				ios.Progress("%s", logsWaitMessage(details, !shown, pausedEarlier))
 				waited, ran, werr := event.WaitCommand(alpaconClient, jobID, details, readStarted, timeout, // the first read counts against both deadlines
 					apiworksession.IsEndedStatus, func(d event.EventDetails, readHeld bool) {
