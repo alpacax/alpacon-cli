@@ -453,7 +453,7 @@ func (ac *AlpaconClient) createRequest(method, url string, body io.Reader) (*htt
 
 // readJSONResponse reads the body and surfaces 401/403 with server detail.
 // A framing or content-type error returns the bytes read for refusal detection.
-func readJSONResponse(resp *http.Response) ([]byte, error) {
+func readJSONResponse(resp *http.Response, trace *writeTrace) ([]byte, error) {
 	body, readErr := io.ReadAll(resp.Body)
 	if err := checkAuthStatus(resp.StatusCode, body); err != nil {
 		return nil, withRetryAfter(withStatus(err, resp.StatusCode), resp.Header)
@@ -465,7 +465,7 @@ func readJSONResponse(resp *http.Response) ([]byte, error) {
 		if resp.StatusCode == http.StatusTooManyRequests {
 			readErr = withRetryAfter(readErr, resp.Header)
 		}
-		return body, readErr
+		return body, trace.markLost(readErr, resp)
 	}
 
 	// Empty content type is allowed for responses without content (e.g. PATCH).
@@ -622,16 +622,18 @@ func replayableClone(req *http.Request) (*http.Request, bool) {
 // roundTripWithStatus returns the response body, the HTTP status, kept on a failure when a response came back,
 // and the request that response answers (see httpclient.RecordingLastHop), or req when Do failed.
 func (ac *AlpaconClient) roundTripWithStatus(req *http.Request, workspace bool) ([]byte, int, *http.Request, error) {
-	hop := req
-	resp, err := httpclient.RecordingLastHop(ac.HTTPClient, &hop).Do(req)
+	traced, trace := traceWrites(req)
+	hop := traced
+	resp, err := httpclient.RecordingLastHop(ac.HTTPClient, &hop).Do(traced)
 	if err != nil {
-		return nil, redirectRefusedStatus(resp), req, utils.WithRedirectStatus(utils.RedactURLError(err), resp)
+		err = trace.markLost(utils.RedactURLError(err), resp) // marked after redaction, which rebuilds err
+		return nil, redirectRefusedStatus(resp), req, utils.WithRedirectStatus(err, resp)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	warnWorkSessionRequiredSoon(resp.Header)
 
 	workspaceRefusal := workspace && utils.IsRefusalStatus(resp.StatusCode) && ac.IsWorkspaceResponse(resp)
-	respBody, err := readJSONResponse(resp)
+	respBody, err := readJSONResponse(resp, trace)
 	if err != nil && (!workspaceRefusal || !hasIssuedRefusalBody(respBody, resp.StatusCode)) {
 		return nil, resp.StatusCode, hop, ac.withRefusalNextFor(err, workspaceRefusal)
 	}
@@ -934,16 +936,17 @@ func hasRawSpaceOrBadEscape(query string) bool {
 
 // rawRoundTrip sends req and returns the response with the request it answers (see httpclient.RecordingLastHop), or req when Do failed.
 func (ac *AlpaconClient) rawRoundTrip(req *http.Request) (*RawResponse, *http.Request, error) {
-	hop := req
-	resp, err := httpclient.RecordingLastHop(httpclient.StopAtCrossOrigin(ac.HTTPClient), &hop).Do(req)
+	traced, trace := traceWrites(req)
+	hop := traced
+	resp, err := httpclient.RecordingLastHop(httpclient.StopAtCrossOrigin(ac.HTTPClient), &hop).Do(traced)
 	if err != nil {
-		return nil, req, utils.WithRedirectStatus(err, resp)
+		return nil, req, utils.WithRedirectStatus(trace.markLost(err, resp), resp)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	warnWorkSessionRequiredSoon(resp.Header)
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil && resp.StatusCode != http.StatusTooManyRequests {
-		return nil, hop, err
+		return nil, hop, trace.markLost(err, resp)
 	}
 	response := &RawResponse{Status: resp.Status, StatusCode: resp.StatusCode, Proto: resp.Proto, Header: resp.Header.Clone(), Body: respBody}
 	return response, hop, withRetryAfter(withStatus(err, resp.StatusCode), resp.Header)

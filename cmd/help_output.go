@@ -67,9 +67,11 @@ context.operation, and usually command. Optional fields, only ever added:
 http_status, retry_after, reason (why a work session refused it), server,
 next_actions (its url is a page a person opens, such as an MFA link),
 partial.count (rows already on stdout), context.work_session_id (the work
-session the failed command created or waited on), and context.created (the
+session the failed command created or waited on), context.created (the
 uploads or downloads the server had already created, so check them before
-running the command again).
+running the command again), and outcome_unknown (true when a write was sent
+and its response lost; it was not resent, so check whether it landed before
+running it again).
 
 error_code is the server's code when it sent one, otherwise the CLI's own:
 usage_error, confirmation_required, not_logged_in, network_error,

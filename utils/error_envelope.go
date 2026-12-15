@@ -27,15 +27,16 @@ func newFailureEnvelope(exitCode int, errorCode, operation string, err error, me
 		operation = CommandName
 	}
 	env := JSONErrorEnvelope[cliErrorCtx]{
-		OK:          false,
-		ExitCode:    exitCode,
-		ErrorCode:   errorCode,
-		Message:     message,
-		Context:     cliErrorCtx{Operation: operation, Created: CreatedSteps(err)},
-		HTTPStatus:  HTTPStatusCode(err),
-		RetryAfter:  retryAfterSeconds(RetryAfter(err)),
-		Server:      serverErrorFields(err),
-		NextActions: RefusalNextActions(err),
+		OK:             false,
+		ExitCode:       exitCode,
+		ErrorCode:      errorCode,
+		OutcomeUnknown: IsOutcomeUnknown(err),
+		Message:        message,
+		Context:        cliErrorCtx{Operation: operation, Created: CreatedSteps(err)},
+		HTTPStatus:     HTTPStatusCode(err),
+		RetryAfter:     retryAfterSeconds(RetryAfter(err)),
+		Server:         serverErrorFields(err),
+		NextActions:    RefusalNextActions(err),
 	}
 	env.setSudoGrant(sudoGrantOf(err))
 	return env
