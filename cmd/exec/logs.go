@@ -157,7 +157,7 @@ whenever the server reported an exit status.`,
 				ios.Progress("%s", logsWaitMessage(details, !shown, pausedEarlier))
 				waited, ran, werr := event.WaitCommand(alpaconClient, jobID, details, readStarted, timeout, // the first read counts against both deadlines
 					apiworksession.IsEndedStatus, func(d event.EventDetails, readHeld bool) {
-						newMarker := d.WorkSessionPaused && !lastMarker
+						newMarker := d.WorkSessionPaused && !known.WorkSessionPaused // known keeps a marker a read omitted
 						lastMarker, lastStatus = d.WorkSessionPaused, d.WorkSessionStatus()
 						switch {
 						case lastStatus != "" && lastStatus != apiworksession.StatusPaused: // the pause announced so far is over

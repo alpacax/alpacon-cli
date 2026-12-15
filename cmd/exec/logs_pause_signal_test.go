@@ -149,6 +149,23 @@ func TestExecLogsWaitPauseBannerFollowsEachReadOfTheWait(t *testing.T) {
 			wantCode: utils.ExitCodeNotApproved, wantBanners: 1,
 		},
 		{
+			name: "a_rejection_repeating_the_marker_after_an_active_read_omitted_it",
+			reads: []jobRead{read(held + marker + session + `"paused"}`), read(held + session + `"active"}`),
+				read(`"status":"rejected","rejection_cause":"approval_rejected","rejection_gate":"approval"` + marker)},
+			wantCode: utils.ExitCodeNotApproved, wantBanners: 1,
+		},
+		{
+			name: "a_hold_repeating_the_marker_after_an_active_read_omitted_it",
+			reads: []jobRead{read(held + marker + session + `"paused"}`), read(held + session + `"active"}`),
+				read(held + marker), ok(finishedJob)},
+			wantBanners: 1,
+		},
+		{
+			name:        "a_marker_first_read_after_an_active_read_without_one",
+			reads:       []jobRead{read(held + session + `"active"}`), read(held + session + `"active"}`), read(held + marker), ok(finishedJob)},
+			wantBanners: 1, wantBody: conditionalHoldPause,
+		},
+		{
 			name: "a_later_pause_the_repeated_marker_does_not_attribute",
 			reads: []jobRead{read(held + marker + session + `"paused"}`), read(held + marker + session + `"active"}`),
 				read(held + marker + session + `"paused"}`), ok(finishedJob)},
