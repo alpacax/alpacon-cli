@@ -160,6 +160,10 @@ func TestWorkSessionCreateNamesTheAdmissionState(t *testing.T) {
 			wantStderr: []string{"Work session " + admissionID + " approved by a person.", "Risk rating: low"},
 			wantState:  "approved_by_person", wantRating: "low",
 		},
+		{
+			name: "let in after the wait without saying who decided", created: createdForApprover, read: recorded{scenario: "opened_under_advisory"}, args: []string{"--wait"},
+			wantStderr: []string{"Work session " + admissionID + " opened.\n"},
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -332,7 +336,7 @@ func TestTimedOutWaitNamesWhatTheSessionWaitsFor(t *testing.T) {
 		},
 		{
 			name: "the start of a session advisory mode let in", created: createdForRating, read: notStarted("opened_under_advisory"), wantProgress: waitMsgActivation,
-			wantMessage: "timed out waiting for activation after 3s. It was approved but is not active yet.",
+			wantMessage: "timed out waiting for activation after 3s. It was opened but is not active yet.",
 		},
 		{name: "an older server, pending", created: olderPending, read: olderPending, wantProgress: waitMsgApproval, wantMessage: stillOpen + ".", wantPointer: true},
 		{name: "an older server, approved", created: olderPending, read: notStarted("approved_by_person", testutil.FromOlderServer), wantProgress: waitMsgActivation, wantMessage: stillOpen + ".", wantPointer: true},
@@ -372,6 +376,61 @@ func TestTimedOutWaitNamesWhatTheSessionWaitsFor(t *testing.T) {
 			assert.Equal(t, tc.wantPointer, strings.Contains(out.String(), approvePointer), "stdout: %s", out.String())
 		})
 	}
+}
+
+const (
+	ratingBanner   = "==== ALPACON: RISK RATING PENDING ===="
+	approvalBanner = "==== ALPACON: APPROVAL PENDING ===="
+)
+
+// The local signal names what the session waits for, once per wait. It reaches the process's stderr.
+func TestWorkSessionCreateSignalsWhatTheSessionWaitsFor(t *testing.T) {
+	tests := []struct {
+		name         string
+		created      recorded
+		read         recorded
+		args         []string
+		wantRating   int
+		wantApproval int
+	}{
+		{name: "the rating", created: createdForRating, wantRating: 1},
+		{name: "the rating, read again by the wait", created: createdForRating, read: recorded{scenario: "waiting_for_rating"}, args: []string{"--wait-approval", "200ms"}, wantRating: 1},
+		{name: "an approver", created: createdForApprover, wantApproval: 1},
+		{name: "an older server", created: olderPending, wantApproval: 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, stderr := testutil.CaptureOutput(t, func() { createWith(t, cmdtest.RunCaptured, tc.created, tc.read, tc.args...) })
+
+			assert.Equal(t, tc.wantRating, strings.Count(stderr, ratingBanner), "stderr: %s", stderr)
+			assert.Equal(t, tc.wantApproval, strings.Count(stderr, approvalBanner), "stderr: %s", stderr)
+		})
+	}
+}
+
+func TestWaitSignalsTheApprovalOnceTheSessionIsRated(t *testing.T) {
+	var reads []string
+	for _, scenario := range []string{"waiting_for_rating", "waiting_for_rating", "rated_waiting_for_approver", "rated_waiting_for_approver", "approved_by_person"} {
+		reads = append(reads, recorded{scenario: scenario}.body(t))
+	}
+	ac := &client.AlpaconClient{BaseURL: testutil.StubBaseURL, HTTPClient: testutil.StubClient(func(*http.Request) (int, string) {
+		read := reads[0]
+		reads = reads[1:]
+		return http.StatusOK, read
+	})}
+	ios, _, _ := utils.TestIOStreams()
+	var err error
+
+	_, stderr := testutil.CaptureOutput(t, func() {
+		synctest.Test(t, func(*testing.T) {
+			_, err = WaitForApproval(ios, ac, admissionID, false, time.Second, time.Minute)
+		})
+	})
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, strings.Count(stderr, ratingBanner), "stderr: %s", stderr)
+	assert.Equal(t, 1, strings.Count(stderr, approvalBanner), "stderr: %s", stderr)
+	assert.Less(t, strings.Index(stderr, ratingBanner), strings.Index(stderr, approvalBanner))
 }
 
 func TestWorkSessionListJSONCarriesTheAdmissionState(t *testing.T) {

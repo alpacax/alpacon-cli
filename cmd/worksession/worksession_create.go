@@ -285,10 +285,7 @@ CLUSTER' create the session itself.`,
 				warnBroadSudoPolicies(ios, session.SudoPolicies)
 				warnBroadSudoPolicies(ios, session.ProposedSudoPolicies)
 			}
-			approvalSignaled := session.Status == wsapi.StatusPending
-			if approvalSignaled {
-				utils.EmitLocalSignal(localsignal.ApprovalPending, localsignal.Fields{Session: session.ID, ConsoleURL: session.ConsoleURL}, ac)
-			}
+			signaled := signalPending(ac, session, "")
 			afterApproval := afterApprovalAction(sessionRequesterType, session.ID, pendingAccountRunGuidance("exec", account))
 			if clusterName != "" {
 				afterApproval = clusterKubeLoginAction(clusterName, session.ID)
@@ -355,7 +352,7 @@ CLUSTER' create the session itself.`,
 			}
 
 			// Phase 2: poll. With --use we wait for active; otherwise approved is enough.
-			finalSession, err := waitForApproval(context.Background(), ios, ac, session.ID, useAfterCreate, ApprovalPollInterval, waitTimeout, approvalSignaled)
+			finalSession, err := waitForApproval(context.Background(), ios, ac, session.ID, useAfterCreate, ApprovalPollInterval, waitTimeout, signaled)
 			if err != nil {
 				return WaitExitError(ios, opCreate, session, eventWaitAction(session.ID), afterApproval, err, pendingFollowUps(clusterName, session)...)
 			}
@@ -375,7 +372,7 @@ CLUSTER' create the session itself.`,
 			desc, err := RunUse(ac, session.ID)
 			if err != nil {
 				// Partial success (approved, use failed)—nil omits the server error_code.
-				return utils.NewSessionEnvelopeExitError(opCreate, session.ID, []utils.NextAction{statusReadAction(session.ID)}, nil, "Work session %s approved but failed to set as active: %s. %s to retry.", session.ID, err, useHint(session.ID))
+				return utils.NewSessionEnvelopeExitError(opCreate, session.ID, []utils.NextAction{statusReadAction(session.ID)}, nil, "Work session %s %s but failed to set as active: %s. %s to retry.", session.ID, admittedOutcome(finalSession), err, useHint(session.ID))
 			}
 			message := activeWorkSessionSetMessage(admittedMessage(finalSession, session.ID)+" ", session.ID, desc)
 			if ios.IsJSON() {
@@ -873,11 +870,12 @@ func buildSudoPolicies(specs []string, reason string) []wsapi.SudoPolicyInline {
 // other transient failures end it at MaxConsecutivePollFailures; 429s are bounded by the throttle
 // budget and the deadline instead.
 func WaitForApproval(ios *utils.IOStreams, ac *client.AlpaconClient, id string, untilActive bool, interval, timeout time.Duration) (*wsapi.WorkSession, error) {
-	return waitForApproval(context.Background(), ios, ac, id, untilActive, interval, timeout, false)
+	return waitForApproval(context.Background(), ios, ac, id, untilActive, interval, timeout, "")
 }
 
-// waitForApproval is WaitForApproval ended early by ctx, which leaves the outcome open.
-func waitForApproval(ctx context.Context, ios *utils.IOStreams, ac *client.AlpaconClient, id string, untilActive bool, interval, timeout time.Duration, signaled bool) (*wsapi.WorkSession, error) {
+// waitForApproval is WaitForApproval ended early by ctx, which leaves the outcome open. signaled is
+// the wait the caller already raised the local signal for, if any.
+func waitForApproval(ctx context.Context, ios *utils.IOStreams, ac *client.AlpaconClient, id string, untilActive bool, interval, timeout time.Duration, signaled localsignal.Kind) (*wsapi.WorkSession, error) {
 	start := time.Now()
 	deadline := start.Add(timeout)
 	// lastRefusal is the refusal (a 429 in practice) the latest poll got, if it
@@ -950,10 +948,7 @@ func waitForApproval(ctx context.Context, ios *utils.IOStreams, ac *client.Alpac
 			}
 			continue
 		}
-		if s.Status == wsapi.StatusPending && !signaled {
-			utils.EmitLocalSignal(localsignal.ApprovalPending, localsignal.Fields{Session: id, ConsoleURL: s.ConsoleURL}, ac)
-			signaled = true
-		}
+		signaled = signalPending(ac, s, signaled)
 		failures = 0
 		throttles = 0
 		// Only a status change is progress. Resetting on every successful poll would

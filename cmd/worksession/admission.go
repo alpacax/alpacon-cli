@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	wsapi "github.com/alpacax/alpacon-cli/api/worksession"
+	"github.com/alpacax/alpacon-cli/client"
+	"github.com/alpacax/alpacon-cli/pkg/localsignal"
 	"github.com/alpacax/alpacon-cli/utils"
 )
 
@@ -69,11 +71,31 @@ func pendingCreateMessage(session *wsapi.WorkSession) string {
 	return fmt.Sprintf("%s %s %s", lead, session.ID, pendingReason(session))
 }
 
-// admittedOutcome words who let the session in, or just that it was when the server does not say.
+// signalPending raises the local signal for what a pending session waits for, unless signaled already
+// names it, and returns what was last signaled.
+func signalPending(ac *client.AlpaconClient, session *wsapi.WorkSession, signaled localsignal.Kind) localsignal.Kind {
+	if session.Status != wsapi.StatusPending {
+		return signaled
+	}
+	kind := localsignal.ApprovalPending
+	if session.AdmissionState == wsapi.AdmissionRiskBandPending {
+		kind = localsignal.RatingPending // no approver has been asked yet
+	}
+	if kind != signaled {
+		utils.EmitLocalSignal(kind, localsignal.Fields{Session: session.ID, ConsoleURL: session.ConsoleURL}, ac)
+	}
+	return kind
+}
+
+// admittedOutcome words who let the session in. When that is open it says only that the session was
+// opened, except on an older server, which keeps the wording it had.
 func admittedOutcome(session *wsapi.WorkSession) string {
 	switch session.AdmissionState {
 	case wsapi.AdmissionOpenedByRule, wsapi.AdmissionApprovedByPerson:
 		return admissionText(session.AdmissionState)
+	}
+	if session.RiskBandPending != nil {
+		return "opened"
 	}
 	return "approved"
 }

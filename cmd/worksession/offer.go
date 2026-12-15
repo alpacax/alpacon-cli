@@ -296,7 +296,7 @@ func (s *Selection) settle(ctx context.Context, session *wsapi.WorkSession, wait
 		if session.TargetAccountUsername != "" || s.need.Account != "" {
 			s.ios.Info("The approver can change the account the session declares.")
 		}
-		final, err := waitForApproval(ctx, s.ios, s.ac, session.ID, true, ApprovalPollInterval, utils.DefaultApprovalWaitTimeout, false)
+		final, err := waitForApproval(ctx, s.ios, s.ac, session.ID, true, ApprovalPollInterval, utils.DefaultApprovalWaitTimeout, "")
 		if err != nil {
 			resumeAction.Description = strings.TrimPrefix(resumeAction.Description, onceActive)
 			resumeAction.Description = "set this session active, then " + s.resumeStep() + resumeAction.Description
