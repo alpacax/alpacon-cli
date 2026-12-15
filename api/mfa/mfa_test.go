@@ -613,6 +613,7 @@ func TestLinkForAgent(t *testing.T) {
 		{name: "returned link", linkStatus: http.StatusOK, linkBody: `{"mfa_url":"` + link + `"}`, wantLink: link},
 		{name: "no link and MFA confirmed fresh", linkStatus: http.StatusOK, linkBody: `{}`, completed: `{"completed":true}`, wantCompleted: 1},
 		{name: "no link but MFA not fresh", linkStatus: http.StatusOK, linkBody: `{}`, completed: `{"completed":false}`, wantErr: true, wantNoLink: true, wantCompleted: 1},
+		{name: "no link and a failed completion probe", linkStatus: http.StatusOK, linkBody: `{}`, completed: "unavailable", wantErr: true, wantNoLink: true, wantCompleted: 1},
 		{name: "failed link fetch", linkStatus: http.StatusServiceUnavailable, linkBody: `{}`, wantErr: true},
 		{name: "non-https link", linkStatus: http.StatusOK, linkBody: `{"mfa_url":"javascript:alert(1)"}`, wantErr: true},
 		{name: "plain http link", linkStatus: http.StatusOK, linkBody: `{"mfa_url":"http://auth.example.com/mfa"}`, wantErr: true},

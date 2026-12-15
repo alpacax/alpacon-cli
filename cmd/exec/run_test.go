@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/alpacax/alpacon-cli/api/event"
+	"github.com/alpacax/alpacon-cli/api/mfa"
 	"github.com/alpacax/alpacon-cli/api/types"
 	"github.com/alpacax/alpacon-cli/client"
 	"github.com/alpacax/alpacon-cli/cmd/worksession"
@@ -1056,6 +1057,7 @@ func TestAgentSudoPresenceDenialReportsOneEnvelope(t *testing.T) {
 		{name: "link available", link: "https://example.com/mfa", wantLink: true},
 		{name: "lookup fails", linkErr: errors.New("MFA link unavailable")},
 		{name: "non-https link is withheld", link: "javascript:alert(1)"},
+		{name: "MFA already fresh hands on no empty link", linkErr: mfa.ErrNoMFALink},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			lookups := 0
@@ -1068,7 +1070,10 @@ func TestAgentSudoPresenceDenialReportsOneEnvelope(t *testing.T) {
 			ios.SetOutputDefaults("", true)
 			denial := &event.RemoteCommandError{Output: "Alpacon denied this sudo command (SUDO_PRESENCE_REQUIRED)."}
 			runs := 0
-			err := runWithPresenceStepUp(ios, nil, "my-server", func() error {
+			ac := &client.AlpaconClient{BaseURL: testutil.StubBaseURL, HTTPClient: testutil.StubClient(func(*http.Request) (int, string) {
+				return http.StatusOK, `{"completed": true}`
+			})}
+			err := runWithPresenceStepUp(ios, ac, "my-server", func() error {
 				runs++
 				return denial
 			})
@@ -1087,6 +1092,7 @@ func TestAgentSudoPresenceDenialReportsOneEnvelope(t *testing.T) {
 				assert.Contains(t, stderr.String(), `{"url":"`+tc.link+`","description":"Ask a person to complete MFA at this link"}`)
 			} else {
 				assert.NotContains(t, stderr.String(), `"url"`)
+				assert.NotContains(t, stderr.String(), utils.MFALinkDescription)
 				if tc.link != "" {
 					assert.NotContains(t, stderr.String(), tc.link)
 				}

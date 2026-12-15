@@ -47,7 +47,7 @@ func (s *stepStub) client() *client.AlpaconClient {
 				return http.StatusOK, `{"mfa_url": "https://example.com/mfa"}`
 			case r.URL.Path == "/api/servers/servers/":
 				return http.StatusOK, `{"count": 1, "results": [{"id": "srv-id", "name": "my-server"}]}`
-			case r.Method == http.MethodPost && (r.URL.Path == uploadAPIURL || r.URL.Path == downloadAPIURL):
+			case r.Method == http.MethodPost && (r.URL.Path == uploadAPIURL || r.URL.Path == downloadAPIURL || r.URL.Path == downloadBulkAPIURL):
 				s.creates.Add(1)
 				return http.StatusCreated, `{"id": "t-1", "command": "cmd-1", "download_url": "http://stub.invalid/blob"}`
 			case r.Method == http.MethodPost && r.URL.Path == uploadBulkAPIURL:
@@ -215,6 +215,15 @@ func TestTransfer_AgentMFARefusalAfterTheCreateNamesTheCreatedTransfer(t *testin
 				t.Helper()
 				_, err := DownloadFileToPath(ac, "my-server", "/home/alice/a.txt", filepath.Join(t.TempDir(), "a.txt"), "", "", "")
 				return err
+			},
+			want: []utils.CompletedStep{{Step: "download", ID: "t-1"}},
+		},
+		{
+			name: "bulk download fetch",
+			stub: &stepStub{refuseMethod: http.MethodGet, refusePath: "/blob", refusals: -1, blob: "content"},
+			run: func(t *testing.T, ac *client.AlpaconClient) error {
+				t.Helper()
+				return DownloadFile(ac, []string{"my-server:/home/alice/a.txt", "my-server:/home/alice/b.txt"}, t.TempDir(), "", "", false, "")
 			},
 			want: []utils.CompletedStep{{Step: "download", ID: "t-1"}},
 		},

@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 func TestCompletedSteps_ReadsEveryStepThroughWrapping(t *testing.T) {
@@ -50,32 +49,4 @@ func TestFailureEnvelope_ListsCompletedStepsInContext(t *testing.T) {
 			assert.Equal(t, tt.want, env.Context.Completed)
 		})
 	}
-}
-
-func TestExitError_KeepCompletedStepsReachesTheEnvelope(t *testing.T) {
-	t.Parallel()
-	upload := CompletedStep{Step: "upload", ID: "550e8400-e29b-41d4-a716-446655440000"}
-	inner, ok := NewExitError("MFA authentication failed: %s", errors.New("link unavailable")).(*ExitError)
-	require.True(t, ok)
-	err := WithCompletedSteps(inner, upload)
-	ios, _, errOut := TestIOStreams()
-	require.NoError(t, ios.SetOutputFormat(OutputFormatJSON))
-
-	ios.FprintExitError(errOut, inner.KeepCompletedSteps(err))
-
-	assert.Contains(t, errOut.String(), `"completed":[{"step":"upload","id":"550e8400-e29b-41d4-a716-446655440000"}]`)
-}
-
-func TestWorkSessionExitError_ListsCompletedStepsInTheEnvelope(t *testing.T) {
-	t.Parallel()
-	upload := CompletedStep{Step: "upload", ID: "550e8400-e29b-41d4-a716-446655440000"}
-	refusal := WithCompletedSteps(&fakeAPIError{code: WorkSessionRequired, status: 403}, upload)
-	exitErr, ok := errors.AsType[*ExitError](WorkSessionExitError(refusal, OperationWebFTP, "my-server", "Browser login", ""))
-	require.True(t, ok)
-	ios, _, errOut := TestIOStreams()
-	require.NoError(t, ios.SetOutputFormat(OutputFormatJSON))
-
-	ios.FprintExitError(errOut, exitErr)
-
-	assert.Contains(t, errOut.String(), `"completed":[{"step":"upload","id":"550e8400-e29b-41d4-a716-446655440000"}]`)
 }

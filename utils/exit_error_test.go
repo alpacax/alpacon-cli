@@ -252,6 +252,34 @@ func TestWorkSessionExitError_PrintsTheGateDiagnosticAndExits3(t *testing.T) {
 	assert.Equal(t, buildWorkSessionDiagnostic(WorkSessionRequired, OperationWebsh, "my-server", "Browser login", "", "")+"\n", stderr.String())
 }
 
+func TestExitError_KeepCompletedStepsReachesTheEnvelope(t *testing.T) {
+	t.Parallel()
+	upload := CompletedStep{Step: "upload", ID: "550e8400-e29b-41d4-a716-446655440000"}
+	var inner *ExitError
+	require.ErrorAs(t, NewExitError("MFA authentication failed: %s", errors.New("link unavailable")), &inner)
+	err := WithCompletedSteps(inner, upload)
+	ios, _, errOut := TestIOStreams()
+	require.NoError(t, ios.SetOutputFormat(OutputFormatJSON))
+
+	ios.FprintExitError(errOut, inner.KeepCompletedSteps(err))
+
+	assert.Contains(t, errOut.String(), `"completed":[{"step":"upload","id":"550e8400-e29b-41d4-a716-446655440000"}]`)
+}
+
+func TestWorkSessionExitError_ListsCompletedStepsInTheEnvelope(t *testing.T) {
+	t.Parallel()
+	upload := CompletedStep{Step: "upload", ID: "550e8400-e29b-41d4-a716-446655440000"}
+	refusal := WithCompletedSteps(&fakeAPIError{code: WorkSessionRequired, status: 403}, upload)
+	var exitErr *ExitError
+	require.ErrorAs(t, WorkSessionExitError(refusal, OperationWebFTP, "my-server", "Browser login", ""), &exitErr)
+	ios, _, errOut := TestIOStreams()
+	require.NoError(t, ios.SetOutputFormat(OutputFormatJSON))
+
+	ios.FprintExitError(errOut, exitErr)
+
+	assert.Contains(t, errOut.String(), `"completed":[{"step":"upload","id":"550e8400-e29b-41d4-a716-446655440000"}]`)
+}
+
 func TestWorkSessionExitError_IsNilForAnyOtherError(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
