@@ -333,7 +333,7 @@ func uploadObject(client *client.AlpaconClient, src []string, dest, username, gr
 			return serverName, exitErr // the MFA failure's text is not an upload failure to classify
 		}
 		if utils.HasRefusalOutcome(err) || utils.IsUsageError(err) || // a local refusal names its own fix
-			utils.StructuredErrorCode(err) == utils.AuthMFARequired || carriesRefusalStep(err) {
+			utils.StructuredErrorCode(err) == utils.AuthMFARequired || utils.CarriesNextAction(err) {
 			return serverName, err
 		}
 		errStr := err.Error()
@@ -392,7 +392,7 @@ func downloadObject(client *client.AlpaconClient, sources []string, dest, userna
 			return serverName, exitErr // the MFA failure's text is not a download failure to classify
 		}
 		if utils.HasRefusalOutcome(err) || utils.IsUsageError(err) || // a local refusal names its own fix
-			utils.StructuredErrorCode(err) == utils.AuthMFARequired || carriesRefusalStep(err) {
+			utils.StructuredErrorCode(err) == utils.AuthMFARequired || utils.CarriesNextAction(err) {
 			return serverName, err
 		}
 		errStr := err.Error()
@@ -464,16 +464,6 @@ func keepTransferSteps(failure, transferErr error) error {
 		return exitErr.KeepCompletedSteps(transferErr)
 	}
 	return failure
-}
-
-// carriesRefusalStep reports whether any failure in err, a bulk transfer's included, carries its own
-// next step, such as an MFA link, which a reworded message would drop.
-func carriesRefusalStep(err error) bool {
-	_, ok := errors.AsType[interface {
-		error
-		ErrorNextAction() utils.NextAction
-	}](err)
-	return ok
 }
 
 // wantsPermissionAdvice reports whether err is a permission error the run-as-root advice fits:

@@ -477,34 +477,6 @@ func TestWantsPermissionAdvice(t *testing.T) {
 	}
 }
 
-type stepCarrier struct{}
-
-func (stepCarrier) Error() string { return "MFA required" }
-func (stepCarrier) ErrorNextAction() utils.NextAction {
-	return utils.NextAction{URL: "https://auth.example.com/mfa", Description: utils.MFALinkDescription}
-}
-
-// A bulk transfer joins its files' failures: one file's MFA link must not be reworded away by
-// the advice another file's failure fits.
-func TestCarriesRefusalStep(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name string
-		err  error
-		want bool
-	}{
-		{name: "a step beside a missing file", err: errors.Join(errors.New("a.txt: no such file or directory"), stepCarrier{}), want: true},
-		{name: "a step beside a permission error", err: errors.Join(errors.New("a.txt: permission denied"), fmt.Errorf("b.txt: %w", stepCarrier{})), want: true},
-		{name: "no step", err: errors.Join(errors.New("a.txt: no such file or directory"), errors.New("b.txt: permission denied"))},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			assert.Equal(t, tt.want, carriesRefusalStep(tt.err))
-		})
-	}
-}
-
 func TestDownloadObject_RewordedFailureStillNamesTheDownload(t *testing.T) {
 	t.Parallel()
 	ac, _ := downloadClientAnswering(t, "/api/webftp/downloads/t-1/status/", http.StatusForbidden, `{"detail": "permission denied"}`)

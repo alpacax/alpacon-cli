@@ -400,6 +400,28 @@ func TestHandleCommonErrors_AgentMFAResendSettlesAUsernameRefusal(t *testing.T) 
 	assert.Equal(t, 2, sent)
 }
 
+// A bulk transfer joins its files' failures: one file's MFA link must not be reworded away by
+// the advice another file's failure fits.
+func TestCarriesNextAction(t *testing.T) {
+	t.Parallel()
+	link := mfaStepUp{error: typedMFARefusal(), link: "https://auth.example.com/mfa"}
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "a link beside a missing file", err: errors.Join(errors.New("a.txt: no such file or directory"), link), want: true},
+		{name: "a wrapped link beside a permission error", err: errors.Join(errors.New("a.txt: permission denied"), fmt.Errorf("b.txt: %w", link)), want: true},
+		{name: "no step", err: errors.Join(errors.New("a.txt: no such file or directory"), errors.New("b.txt: permission denied"))},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, CarriesNextAction(tt.err))
+		})
+	}
+}
+
 func TestHandleCommonErrors_AgentMFAWithAServerHintFetchesNoLink(t *testing.T) {
 	original := Stdio
 	t.Cleanup(func() { Stdio = original })

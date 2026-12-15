@@ -185,13 +185,27 @@ func legacyRefusalNextActions(err error) []NextAction {
 	}
 	actions = append(actions, heldNextActions(err)...)
 	for cause := range errorChain(err) {
-		if carrier, ok := cause.(interface{ ErrorNextAction() NextAction }); ok {
+		if carrier, ok := cause.(nextActionCarrier); ok {
 			if action := carrier.ErrorNextAction(); !slices.ContainsFunc(actions, action.equal) {
 				actions = append(actions, action)
 			}
 		}
 	}
 	return actions
+}
+
+// nextActionCarrier is an error that names its own next step, such as an MFA link.
+type nextActionCarrier interface{ ErrorNextAction() NextAction }
+
+// CarriesNextAction reports whether any error in err's chain, a joined one's included, names its
+// own next step, which a caller rewording the failure would drop.
+func CarriesNextAction(err error) bool {
+	for cause := range errorChain(err) {
+		if _, ok := cause.(nextActionCarrier); ok {
+			return true
+		}
+	}
+	return false
 }
 
 // Reword returns an error that reads as message and keeps err in its chain,
