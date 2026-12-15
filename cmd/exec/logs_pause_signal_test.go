@@ -151,6 +151,21 @@ func TestExecLogsWaitPauseBannerFollowsEachReadOfTheWait(t *testing.T) {
 			wantBanners: 1,
 		},
 		{
+			name:  "a_marker_first_read_beside_an_active_session_then_repeated",
+			reads: []jobRead{read(held + marker + session + `"active"}`), read(held + marker), read(held + marker), ok(finishedJob)},
+		},
+		{
+			name: "a_hold_marker_repeated_on_its_rejection",
+			reads: []jobRead{read(held + marker + session + `"paused"}`),
+				read(`"status":"rejected","rejection_cause":"approval_rejected","rejection_gate":"approval"` + marker + session + `"paused"}`)},
+			wantCode: utils.ExitCodeNotApproved, wantBanners: 1,
+		},
+		{
+			name:        "a_delivery_rolled_back_by_its_pausing_hold",
+			reads:       []jobRead{read(`"status":"delivered"`), read(`"status":"error"` + marker + session + `"paused"}`), ok(finishedJob)},
+			wantBanners: 1,
+		},
+		{
 			name: "a_file_execution_refusal_after_the_pause_was_announced",
 			reads: []jobRead{read(held + marker + session + `"paused"}`),
 				read(`"status":"rejected","rejection_cause":"use_file_execution","rejection_gate":"approval"`)},
@@ -236,5 +251,36 @@ func TestExecLogsWaitTimeoutDoesNotNameResumeForAPauseThatEnded(t *testing.T) {
 				assert.Contains(t, stdout, `"work_session_paused": true`)
 			}
 		})
+	}
+}
+
+func TestExecLogsWaitTimeoutNamesResumeForAPauseOnlyItsStateReported(t *testing.T) {
+	const session = `,"work_session":{"id":"550e8400-e29b-41d4-a716-446655440000","status":`
+	read := func(fields string) jobRead {
+		return ok(`{"id":"` + logsWaitJobID + `","status":"awaiting_approval","work_session_paused":true` + fields + `}`)
+	}
+	tests := []struct {
+		name            string
+		reads           []jobRead
+		wantConditional bool
+	}{
+		{name: "marker_first_read_beside_an_active_session", reads: []jobRead{read(session + `"active"}`), read(""), read("")}},
+		{name: "a_later_pause_reported_by_its_state", reads: []jobRead{read(session + `"paused"}`), read(session + `"active"}`), read(session + `"paused"}`), read(""), read("")}, wantConditional: true},
+	}
+	for _, tt := range tests {
+		for _, format := range []string{utils.OutputFormatTable, utils.OutputFormatJSON} {
+			t.Run(tt.name+"/"+format, func(t *testing.T) {
+				handler, _ := jobReadHandler(tt.reads...)
+
+				stdout, stderr, exitCode, _ := runExecCommandInBubble(t, handler, "logs", format, "--wait", "--timeout", "30s", logsWaitJobID)
+
+				assert.Equal(t, utils.ExitCodePendingApproval, exitCode, "stderr: %s", stderr)
+				outcome := stdout
+				if format == utils.OutputFormatTable {
+					outcome = stderr[strings.LastIndex(stderr, "Approval required"):] // the outcome, not the progress lines
+				}
+				assert.Equal(t, tt.wantConditional, strings.Contains(strings.ToLower(outcome), "if the work session is still paused"), "outcome: %s", outcome)
+			})
+		}
 	}
 }

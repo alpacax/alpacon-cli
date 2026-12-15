@@ -106,7 +106,8 @@ whenever the server reported an exit status.`,
 			waitTimedOut, pausedEarlier, bannerShown, pauseSignaled := false, false, false, false
 			// The latest read's own marker and session state, before earlier reads' fields are carried into it.
 			lastMarker, lastStatus := details.WorkSessionPaused, details.WorkSessionStatus()
-			markerStale := false // a read named the session other than paused since the marker last appeared
+			// A read named the session other than paused since the marker last appeared.
+			markerStale := details.WorkSessionPaused && lastStatus != "" && lastStatus != apiworksession.StatusPaused
 			pendingOf := func(d event.EventDetails) *event.PendingApprovalError {
 				pending := pendingFromDetails(d, pausedEarlier)
 				pending.PauseEnded = markerStale // the envelope keeps the marker; the guidance drops it
@@ -134,7 +135,7 @@ whenever the server reported an exit status.`,
 					emitApprovalPending(details, alpaconClient)
 					bannerShown = true
 				}
-				if event.IsAwaitingApprovalStatus(details.Status) || event.IsApprovedHandoff(details) {
+				if event.IsAwaitingApprovalStatus(details.Status) || event.IsApprovedHandoff(details) || awaitsResume(details) {
 					signalPause(details)
 				}
 				definiteShown, conditionalShown := false, false // each kind of Resume guidance is shown once
@@ -169,6 +170,9 @@ whenever the server reported an exit status.`,
 						sawDelivery = sawDelivery || (event.IsRunningStatus(d.Status) && !event.IsUndispatchedStatus(d.Status))
 						guide := d // the Resume guidance ignores a marker whose pause a later read saw end
 						guide.WorkSessionPaused = guide.WorkSessionPaused && !markerStale
+						if awaitsResume(d) { // a delivery its own pausing hold rolled back
+							signalPause(d)
+						}
 						if !readHeld {
 							if noteResume(guide) { // a pause first read while the command waits for dispatch
 								ios.Progress("%s", logsWaitMessage(guide, false, pausedEarlier))

@@ -149,7 +149,7 @@ type PendingApprovalError struct {
 	WorkSessionPaused bool
 	// SessionPausedEarlier says an earlier read saw the session paused while the latest names no status.
 	SessionPausedEarlier bool
-	// PauseEnded says a later read saw the pause behind the marker end, so the marker alone suggests no Resume.
+	// PauseEnded says a read saw the pause behind the marker end, so the marker alone suggests no Resume.
 	PauseEnded bool `json:"-"`
 	// Approved says the last read was the transient error status between approval and the run.
 	Approved            bool
@@ -506,7 +506,7 @@ func (e *PendingApprovalError) CurrentWorkSessionStatus() string { return e.Work
 
 // SessionMayBePaused reports a pause the hold caused or an earlier read saw, for conditional Resume guidance.
 func (e *PendingApprovalError) SessionMayBePaused() bool {
-	return !e.PauseEnded && (e.WorkSessionPaused || e.SessionPausedEarlier)
+	return (e.WorkSessionPaused && !e.PauseEnded) || e.SessionPausedEarlier
 }
 
 func (e *PendingApprovalError) ErrorFields() map[string]any {

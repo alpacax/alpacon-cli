@@ -1668,6 +1668,16 @@ func TestMergePendingApprovalMetadataKeepsAnEarlierPauseConditional(t *testing.T
 	assert.Equal(t, known.WorkSessionID, latest.WorkSessionID)
 }
 
+func TestMergePendingApprovalMetadataTreatsAMarkerSeenBesideAnActiveSessionAsHistory(t *testing.T) {
+	t.Parallel()
+	latest := &event.PendingApprovalError{WorkSessionPaused: true}
+
+	mergePendingApprovalMetadata(latest, &event.PendingApprovalError{WorkSessionPaused: true, WorkSessionStatus: "active"})
+
+	assert.True(t, latest.WorkSessionPaused, "the envelope keeps the marker")
+	assert.False(t, latest.SessionMayBePaused(), "the active read showed the marked pause had ended")
+}
+
 func TestMergePendingApprovalMetadataKeepsAnEndedSession(t *testing.T) {
 	t.Parallel()
 	latest := &event.PendingApprovalError{}
