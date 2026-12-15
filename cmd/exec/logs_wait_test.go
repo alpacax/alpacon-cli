@@ -1013,7 +1013,7 @@ func TestExecLogsWaitReportsATimeoutBeforeDispatchAgainstTheApprovalWait(t *test
 		wantMessage  string
 		wantInOutput string // carried only by the last read, so the report must come from it
 	}{
-		{name: "queued_before_verification", reads: []jobRead{ok(`{"id":"` + logsWaitJobID + `","status":"queued","verification_status":"skipped"}`)}, wantMessage: "had not been verified when --timeout ended"},
+		{name: "queued_before_verification", reads: []jobRead{ok(`{"id":"` + logsWaitJobID + `","status":"queued","verification_status":"skipped"}`)}, wantMessage: "had not been dispatched when --timeout ended; it has not run."},
 		{name: "queued_after_approval", reads: []jobRead{ok(heldJob), ok(approvedQueuedJob)}, wantMessage: "was approved and has not started yet"},
 		{name: "queued_without_verification_status_after_approval", reads: []jobRead{ok(`{"id":"` + logsWaitJobID + `","status":"verifying"}`), ok(handoffJob), ok(`{"id":"` + logsWaitJobID + `","status":"queued","work_session":{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","status":"active"}}`)}, wantMessage: "was approved and has not started yet", wantInOutput: "3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47"},
 	} {

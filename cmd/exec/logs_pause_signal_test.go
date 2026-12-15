@@ -1,6 +1,7 @@
 package exec
 
 import (
+	"net/http"
 	"strings"
 	"testing"
 
@@ -283,4 +284,27 @@ func TestExecLogsWaitTimeoutNamesResumeForAPauseOnlyItsStateReported(t *testing.
 			})
 		}
 	}
+}
+
+func TestExecLogsWaitDoesNotRepeatAnAnnouncedPauseOnAFailedRead(t *testing.T) {
+	const session = `"work_session":{"id":"550e8400-e29b-41d4-a716-446655440000","status":"paused"}`
+	ts, _ := newJobServer(t, ok(`{"id":"`+logsWaitJobID+`","status":"awaiting_approval","work_session_paused":true,`+session+`}`),
+		jobRead{code: http.StatusForbidden, body: `{"code":"session_paused","gate":"work_session","work_session_id":"550e8400-e29b-41d4-a716-446655440000"}`})
+
+	_, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatTable, "--wait", "--timeout", "10s", logsWaitJobID)
+
+	assert.Equal(t, utils.ExitCodeGeneralError, exitCode, "stderr: %s", stderr) // session_paused is not a gate code, so the read failed
+	assert.Equal(t, 1, strings.Count(stderr, pausedBannerTitle), "stderr: %s", stderr)
+}
+
+func TestExecLogsWaitSaysWhenAHeldCommandIsApproved(t *testing.T) {
+	const active = `,"work_session":{"id":"550e8400-e29b-41d4-a716-446655440000","status":"active"}`
+	ts, _ := newJobServer(t, ok(`{"id":"`+logsWaitJobID+`","status":"awaiting_approval"`+active+`}`),
+		ok(`{"id":"`+logsWaitJobID+`","status":"queued","verification_status":"approved"`+active+`}`),
+		ok(`{"id":"`+logsWaitJobID+`","status":"queued","verification_status":"approved"`+active+`}`), ok(finishedJob))
+
+	_, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatTable, "--wait", "--timeout", "10s", logsWaitJobID)
+
+	assert.Equal(t, 0, exitCode, "stderr: %s", stderr)
+	assert.Equal(t, 1, strings.Count(stderr, "Waiting for the approved command to start..."), "stderr: %s", stderr)
 }

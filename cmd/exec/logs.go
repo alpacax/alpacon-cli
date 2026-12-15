@@ -153,7 +153,7 @@ whenever the server reported an exit status.`,
 					}
 					return true
 				}
-				shown := noteResume(details)
+				shown, approvedShown := noteResume(details), event.IsApprovedHandoff(details)
 				ios.Progress("%s", logsWaitMessage(details, !shown, pausedEarlier))
 				waited, ran, werr := event.WaitCommand(alpaconClient, jobID, details, readStarted, timeout, // the first read counts against both deadlines
 					apiworksession.IsEndedStatus, func(d event.EventDetails, readHeld bool) {
@@ -187,7 +187,9 @@ whenever the server reported an exit status.`,
 						if event.IsAwaitingApprovalStatus(d.Status) || event.IsApprovedHandoff(d) {
 							signalPause(d)
 						}
-						if showResume := noteResume(guide); showBanner || showResume {
+						approvedNow := !approvedShown && event.IsApprovedHandoff(d) // say once that the approval came
+						approvedShown = approvedShown || approvedNow
+						if showResume := noteResume(guide); showBanner || showResume || approvedNow {
 							ios.Progress("%s", logsWaitMessage(guide, !showResume, pausedEarlier))
 						}
 					})
@@ -199,12 +201,12 @@ whenever the server reported an exit status.`,
 					if event.IsApprovedHandoff(details) {
 						return approvedNotStarted(ios, jobID, pendingOf(details), false)
 					}
-					state := "had not been verified"
+					state := "had not been dispatched"
 					if details.Status == "verifying" {
 						state = "was still being verified"
 					}
 					ios.PrintPendingOutcomeWithError(
-						fmt.Sprintf("Command %s %s when --timeout ended; its approval is unresolved.", utils.SanitizeTerminalText(jobID), state),
+						fmt.Sprintf("Command %s %s when --timeout ended; it has not run.", utils.SanitizeTerminalText(jobID), state),
 						pendingOf(details), append([]utils.NextAction{heldJobAction(jobID, details.WorkSessionStatus())},
 							resumeActions(pendingOf(details))...)...,
 					)
@@ -220,6 +222,9 @@ whenever the server reported an exit status.`,
 					return clientTimeoutFailure(clientTimeout, then...)
 				}
 				if werr != nil && !waitTimedOut {
+					if pauseSignaled { // the reads already announced this pause
+						werr = utils.MarkPauseSignaled(werr)
+					}
 					if wsErr := utils.WorkSessionReadExitError(werr, utils.OperationCommand, authMethod, resume); wsErr != nil {
 						return wsErr
 					}
