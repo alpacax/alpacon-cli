@@ -525,7 +525,7 @@ func NotifyRenewal(ctx context.Context) {
 // renewedRequest reports whether err, the server's answer to req, is a renewable stale-token rejection
 // and, if the renewal succeeds, returns req ready to replay.
 func (ac *AlpaconClient) renewedRequest(req *http.Request, err error) (*http.Request, bool) {
-	if ac.noRenewal || !isStaleCredential(err) {
+	if ac.noRenewal || utils.IsOutcomeUnknown(err) || !isStaleCredential(err) {
 		return nil, false
 	}
 	sent, ok := strings.CutPrefix(req.Header.Get("Authorization"), bearerPrefix)
@@ -635,7 +635,7 @@ func (ac *AlpaconClient) roundTripWithStatus(req *http.Request, workspace bool) 
 	workspaceRefusal := workspace && utils.IsRefusalStatus(resp.StatusCode) && ac.IsWorkspaceResponse(resp)
 	respBody, err := readJSONResponse(resp, trace)
 	if err != nil && (!workspaceRefusal || !hasIssuedRefusalBody(respBody, resp.StatusCode)) {
-		return nil, resp.StatusCode, hop, ac.withRefusalNextFor(err, workspaceRefusal)
+		return nil, resp.StatusCode, hop, trace.markLost(ac.withRefusalNextFor(err, workspaceRefusal), resp)
 	}
 
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
@@ -643,7 +643,7 @@ func (ac *AlpaconClient) roundTripWithStatus(req *http.Request, workspace bool) 
 		if resp.StatusCode == http.StatusPaymentRequired {
 			apiErr = ac.rewritePlanLimitMessage(apiErr)
 		}
-		return nil, resp.StatusCode, hop, ac.withRefusalNextFor(apiErr, workspaceRefusal)
+		return nil, resp.StatusCode, hop, trace.markLost(ac.withRefusalNextFor(apiErr, workspaceRefusal), resp)
 	}
 
 	return respBody, resp.StatusCode, hop, nil
@@ -851,7 +851,7 @@ func (ac *AlpaconClient) sendRawRequest(req *http.Request, header http.Header) (
 		return response, err
 	}
 	// A caller-supplied Authorization is never renewed: replaying would swap in the CLI's own token.
-	if hasHeader(header, "Authorization") {
+	if hasHeader(header, "Authorization") || response.writeMayHaveLanded {
 		return response, nil
 	}
 	var authErr error
@@ -948,7 +948,7 @@ func (ac *AlpaconClient) rawRoundTrip(req *http.Request) (*RawResponse, *http.Re
 	if err != nil && resp.StatusCode != http.StatusTooManyRequests {
 		return nil, hop, trace.markLost(err, resp)
 	}
-	response := &RawResponse{Status: resp.Status, StatusCode: resp.StatusCode, Proto: resp.Proto, Header: resp.Header.Clone(), Body: respBody}
+	response := &RawResponse{Status: resp.Status, StatusCode: resp.StatusCode, Proto: resp.Proto, Header: resp.Header.Clone(), Body: respBody, writeMayHaveLanded: trace.lost(resp)}
 	return response, hop, withRetryAfter(withStatus(err, resp.StatusCode), resp.Header)
 }
 

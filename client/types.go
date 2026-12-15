@@ -47,6 +47,8 @@ type RawResponse struct {
 	Proto      string
 	Header     http.Header
 	Body       []byte
+
+	writeMayHaveLanded bool // a renewal must not replay the write
 }
 
 type CurrentUserResponse struct {

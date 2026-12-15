@@ -154,7 +154,7 @@ func withoutMFALink(err error, run string) error {
 }
 
 func handleSubmissionError(err error, serverName string, callbacks ErrorHandlerCallbacks, restoreMFA func(string) error) error {
-	if !IsSubmissionError(err) || HasIssuedRefusalStep(err) || HTTPStatusCode(err) == http.StatusTooManyRequests {
+	if !IsSubmissionError(err) || IsOutcomeUnknown(err) || HasIssuedRefusalStep(err) || HTTPStatusCode(err) == http.StatusTooManyRequests {
 		return err
 	}
 	if isWorkSessionCode(StructuredErrorCode(err)) {

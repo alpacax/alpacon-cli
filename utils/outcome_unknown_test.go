@@ -78,6 +78,22 @@ func TestLostSubmissionIsNeverTakenForAnUnprocessedOneEvenOverAFailedDial(t *tes
 	assert.False(t, unprocessed)
 }
 
+func TestLostSubmissionCarryingARefusalCodeIsNotResentAfterRecovery(t *testing.T) {
+	t.Parallel()
+	refusedAfterRedirect := MarkSubmission(MarkOutcomeUnknown(&codedTestError{code: AuthMFARequired}))
+	prompts, sends := 0, 0
+
+	result := HandleCommonErrors(refusedAfterRedirect, "my-server", ErrorHandlerCallbacks{
+		OnMFARequired:  func(string) error { prompts++; return nil },
+		RetryOperation: func() error { sends++; return nil },
+	})
+
+	require.Error(t, result)
+	assert.True(t, IsOutcomeUnknown(result))
+	assert.Equal(t, 0, prompts)
+	assert.Equal(t, 0, sends)
+}
+
 func asExitError(t *testing.T, err error) *ExitError {
 	t.Helper()
 	require.Error(t, err)

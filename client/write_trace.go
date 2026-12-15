@@ -38,13 +38,20 @@ func traceWrites(req *http.Request) (*http.Request, *writeTrace) {
 	})), t
 }
 
-// markLost marks err outcome-unknown when a sent write got no full answer: none at all,
-// a truncated 2xx body, or a 3xx whose next hop failed or was refused.
+// markLost marks err outcome-unknown when a sent write got no answer of its own: none at all,
+// a truncated 2xx body, or a 3xx whose next hop failed, was refused or answered with an error.
 func (t *writeTrace) markLost(err error, resp *http.Response) error {
-	if !t.changesState || !t.written.Load() || (resp != nil && resp.StatusCode >= http.StatusBadRequest) {
+	if !t.lost(resp) {
 		return err
 	}
 	return utils.MarkOutcomeUnknown(err)
+}
+
+func (t *writeTrace) lost(resp *http.Response) bool {
+	if !t.changesState || !t.written.Load() {
+		return false
+	}
+	return resp == nil || resp.StatusCode < http.StatusBadRequest || (resp.Request != nil && resp.Request.Response != nil)
 }
 
 func isSafeMethod(method string) bool {
