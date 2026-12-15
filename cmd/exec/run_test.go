@@ -1024,7 +1024,7 @@ func TestPrintPresenceStepUpLink(t *testing.T) {
 	// The link is printed unconditionally: api/mfa never hands back an empty URL
 	// with a nil error, so there is nothing left for this caller to filter.
 	t.Run("prints the link", func(t *testing.T) {
-		mfaLinkByServerName = func(*client.AlpaconClient, string) (string, error) {
+		mfaLinkByServerName = func(context.Context, *client.AlpaconClient, string) (string, error) {
 			return "https://example.com/mfa", nil
 		}
 
@@ -1035,7 +1035,7 @@ func TestPrintPresenceStepUpLink(t *testing.T) {
 	})
 
 	t.Run("stays silent when the link cannot be fetched", func(t *testing.T) {
-		mfaLinkByServerName = func(*client.AlpaconClient, string) (string, error) {
+		mfaLinkByServerName = func(context.Context, *client.AlpaconClient, string) (string, error) {
 			return "", errors.New("failed to parse MFA URL response")
 		}
 
@@ -1049,19 +1049,20 @@ func TestAgentSudoPresenceDenialReportsOneEnvelope(t *testing.T) {
 	original := mfaLinkByServerName
 	t.Cleanup(func() { mfaLinkByServerName = original })
 	for _, tc := range []struct {
-		name     string
-		link     string
-		linkErr  error
-		wantLink bool
+		name      string
+		link      string
+		linkErr   error
+		wantLink  bool
+		wantFresh bool
 	}{
 		{name: "link available", link: "https://example.com/mfa", wantLink: true},
 		{name: "lookup fails", linkErr: errors.New("MFA link unavailable")},
 		{name: "non-https link is withheld", link: "javascript:alert(1)"},
-		{name: "MFA already fresh hands on no empty link", linkErr: mfa.ErrNoMFALink},
+		{name: "MFA already fresh says to run again", linkErr: mfa.ErrNoMFALink, wantFresh: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			lookups := 0
-			mfaLinkByServerName = func(_ *client.AlpaconClient, server string) (string, error) {
+			mfaLinkByServerName = func(_ context.Context, _ *client.AlpaconClient, server string) (string, error) {
 				lookups++
 				assert.Equal(t, "my-server", server)
 				return tc.link, tc.linkErr
@@ -1087,7 +1088,12 @@ func TestAgentSudoPresenceDenialReportsOneEnvelope(t *testing.T) {
 			ios.PrintExitError(exitErr)
 			assert.Equal(t, utils.ExitCodeGeneralError, exitErr.Code)
 			assert.Contains(t, stderr.String(), `"next_actions":[`)
-			assert.Contains(t, stderr.String(), "complete a step-up")
+			if tc.wantFresh {
+				assert.Contains(t, stderr.String(), `{"description":"`+utils.MFAFreshDescription+`"}`)
+				assert.NotContains(t, stderr.String(), "complete a step-up")
+			} else {
+				assert.Contains(t, stderr.String(), "complete a step-up")
+			}
 			if tc.wantLink {
 				assert.Contains(t, stderr.String(), `{"url":"`+tc.link+`","description":"Ask a person to complete MFA at this link"}`)
 			} else {

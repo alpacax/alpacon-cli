@@ -1,6 +1,7 @@
 package mfa
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -638,7 +639,7 @@ func TestLinkForAgent(t *testing.T) {
 			defer ts.Close()
 			ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL, WorkspaceName: "my-workspace"}
 
-			got, err := LinkForAgent(ac, func() (string, error) { return GetMFALink(ac, "srv-id") })
+			got, err := LinkForAgent(ac, func(ctx context.Context) (string, error) { return mfaLink(ctx, ac, "srv-id") })
 
 			if tt.wantErr {
 				require.Error(t, err)
@@ -654,20 +655,49 @@ func TestLinkForAgent(t *testing.T) {
 	}
 }
 
-func TestLinkForAgent_StalledLookupEndsAtTheDeadline(t *testing.T) {
+// A lookup or completion probe the server never answers is cancelled at agentLinkTimeout, so
+// the refusal is reported then and no request is left running.
+func TestLinkForAgent_StalledRequestIsCancelledAtTheDeadline(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		release := make(chan struct{})
-		defer close(release)
-		started := time.Now()
+	tests := []struct {
+		name  string
+		stall string
+	}{
+		{name: "link lookup", stall: mfaURL + "/"},
+		{name: "completion probe", stall: mfaCompletionURL},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				cancelled := make(chan struct{})
+				ac := &client.AlpaconClient{
+					BaseURL:       testutil.StubBaseURL,
+					WorkspaceName: "my-workspace",
+					HTTPClient: testutil.HandlerClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						if r.URL.Path == tt.stall {
+							<-r.Context().Done() // a request the server never answers
+							close(cancelled)
+							return
+						}
+						w.Header().Set("Content-Type", "application/json")
+						_, _ = w.Write([]byte(`{}`))
+					})),
+				}
+				started := time.Now()
 
-		link, err := LinkForAgent(&client.AlpaconClient{}, func() (string, error) {
-			<-release
-			return "https://auth.example.com/mfa", nil
+				link, err := LinkForAgent(ac, func(ctx context.Context) (string, error) { return mfaLink(ctx, ac, "srv-id") })
+
+				require.ErrorIs(t, err, errAgentLinkTimeout)
+				assert.Empty(t, link)
+				assert.Equal(t, agentLinkTimeout, time.Since(started))
+				synctest.Wait()
+				select {
+				case <-cancelled:
+				default:
+					t.Error("the stalled request was left running past the deadline")
+				}
+			})
 		})
-
-		require.ErrorIs(t, err, errAgentLinkTimeout)
-		assert.Empty(t, link)
-		assert.Equal(t, agentLinkTimeout, time.Since(started))
-	})
+	}
 }

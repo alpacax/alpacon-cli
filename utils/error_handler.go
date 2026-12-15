@@ -9,7 +9,9 @@ import (
 const (
 	// MFALinkDescription describes a next action whose URL is an MFA step-up link.
 	MFALinkDescription = "Ask a person to complete MFA at this link"
-	mfaWaitMessage     = "Waiting for MFA authentication..."
+	// MFAFreshDescription is the next action for a refusal whose MFA the server already holds as fresh.
+	MFAFreshDescription = "MFA is already complete: run the command again"
+	mfaWaitMessage      = "Waiting for MFA authentication..."
 )
 
 var maxRetryDuration = 3 * time.Minute
@@ -42,30 +44,40 @@ func HandleCommonErrors(err error, serverName string, callbacks ErrorHandlerCall
 		return err
 	}
 	result := endSubmission(handleSubmissionError(err, serverName, callbacks, nil))
-	if Stdio.AgentMode() && StructuredErrorCode(result) == AuthMFARequired && !HasIssuedRefusalStep(result) && RefusalHint(result) == "" {
+	if Stdio.AgentMode() && StructuredErrorCode(result) == AuthMFARequired && !HasIssuedRefusalStep(result) {
 		return agentMFARecovery(result, serverName, callbacks)
 	}
 	return result
 }
 
-// agentMFARecovery hands an agent's MFA refusal the step-up link. When MFA is already fresh it
-// resends the refused request once; without a usable link the refusal keeps the local hint.
+// agentMFARecovery hands an agent's MFA refusal the step-up link beside any server hint. When MFA
+// is already fresh it resends the refused request once, unless a 429 asked the caller to wait.
 func agentMFARecovery(err error, serverName string, callbacks ErrorHandlerCallbacks) error {
 	if callbacks.MFALink == nil {
-		return mfaRecoveryRequired{err}
+		return withoutMFALink(err)
 	}
 	link, fetchErr := callbacks.MFALink(serverName)
 	switch {
 	case link != "":
 		return mfaStepUp{error: err, link: link}
-	case fetchErr != nil || callbacks.RetryOperation == nil:
-		return mfaRecoveryRequired{err}
+	case fetchErr != nil:
+		return withoutMFALink(err)
+	case HTTPStatusCode(err) == http.StatusTooManyRequests || callbacks.RetryOperation == nil:
+		return mfaFresh{err}
 	}
 	retried := endSubmission(handleSubmissionError(callbacks.RetryOperation(), serverName, callbacks, nil))
-	if StructuredErrorCode(retried) == AuthMFARequired && !HasIssuedRefusalStep(retried) && RefusalHint(retried) == "" {
-		return mfaRecoveryRequired{retried} // fresh by the probe yet refused again: no second resend
+	if StructuredErrorCode(retried) == AuthMFARequired && !HasIssuedRefusalStep(retried) {
+		return withoutMFALink(retried) // fresh by the probe yet refused again: no second resend
 	}
 	return retried
+}
+
+// withoutMFALink keeps a server hint as the refusal's guidance and adds the local one otherwise.
+func withoutMFALink(err error) error {
+	if RefusalHint(err) != "" {
+		return err
+	}
+	return mfaRecoveryRequired{err}
 }
 
 // mfaStepUp carries the step-up link a person opens.
@@ -78,6 +90,18 @@ func (e mfaStepUp) Unwrap() error { return e.error }
 
 func (e mfaStepUp) ErrorNextAction() NextAction {
 	return NextAction{URL: e.link, Description: MFALinkDescription}
+}
+
+// mfaFresh is a refusal whose MFA the server already holds as fresh, so running again is the step.
+type mfaFresh struct{ error }
+
+func (e mfaFresh) Unwrap() error { return e.error }
+
+func (e mfaFresh) ErrorNextAction() NextAction {
+	if wait := RetryAfter(e.error); wait > 0 {
+		return NextAction{Description: fmt.Sprintf("%s after %ds", MFAFreshDescription, retryAfterSeconds(wait))}
+	}
+	return NextAction{Description: MFAFreshDescription}
 }
 
 // mfaRecoveryRequired carries a local action while preserving the typed refusal.
