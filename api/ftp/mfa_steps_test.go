@@ -300,3 +300,49 @@ func TestTransferStep_CoveredRefusalResendsItsOwnRequest(t *testing.T) {
 	require.NoError(t, errB)
 	assert.Equal(t, int32(2), bHits.Load(), "the covered request must be sent again")
 }
+
+// An agent's resend after a shared MFA wait is sent outside the gate, so one that stalls holds up no
+// other refused request of the transfer.
+func TestTransferStep_AgentResendHoldsUpNoOtherRequest(t *testing.T) {
+	useAgentStdio(t)
+	synctest.Test(t, func(t *testing.T) {
+		otherDone := make(chan struct{})
+		var aHits, bHits atomic.Int32
+		ac := &client.AlpaconClient{BaseURL: testutil.StubBaseURL, WorkspaceName: "my-workspace", HTTPClient: testutil.StubClient(func(r *http.Request) (int, string) {
+			switch r.URL.Path {
+			case "/api/auth0/mfa/":
+				return http.StatusOK, `{}`
+			case "/api/auth0/mfa/completion/":
+				return http.StatusOK, `{"completed": true}`
+			case "/api/webftp/uploads/t-1/status/":
+				if aHits.Add(1) == 1 {
+					return http.StatusForbidden, mfaRefusal
+				}
+				<-otherDone // the resend stalls until the other request is through
+				return http.StatusOK, `{}`
+			case "/api/webftp/uploads/t-2/status/":
+				if bHits.Add(1) == 1 {
+					return http.StatusForbidden, mfaRefusal
+				}
+				return http.StatusOK, `{}`
+			}
+			return http.StatusNotFound, `{}`
+		})}
+		refusedAt := time.Now()
+		step := func(url string) func() error {
+			return func() error { _, err := ac.SendGetRequest(url); return err }
+		}
+		stalled := make(chan error, 1)
+		go func() {
+			stalled <- transferStepProbed(ac, "srv-id", refusedAt, step("/api/webftp/uploads/t-1/status/"), nil)
+		}()
+		synctest.Wait()
+
+		errB := transferStepProbed(ac, "srv-id", refusedAt, step("/api/webftp/uploads/t-2/status/"), nil)
+		close(otherDone)
+
+		require.NoError(t, errB)
+		require.NoError(t, <-stalled)
+		assert.Equal(t, int32(2), bHits.Load())
+	})
+}

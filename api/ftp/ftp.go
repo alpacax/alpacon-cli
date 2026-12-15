@@ -1290,17 +1290,17 @@ func gateFor(ac *client.AlpaconClient, serverID string) *mfaGate {
 	return gate.(*mfaGate)
 }
 
-// await runs wait unless one ended after refusedAt, then returning that wait's shared outcome. wait
-// returns its own error and the one a covered request takes, nil meaning resend; waited says it ran.
-func (g *mfaGate) await(refusedAt time.Time, wait func() (own, shared error)) (waited bool, err error) {
+// await runs wait unless one ended after refusedAt, in which case it returns
+// that wait's outcome. waited reports whether this call ran the wait.
+func (g *mfaGate) await(refusedAt time.Time, wait func() error) (waited bool, err error) {
 	g.lock <- struct{}{}
 	defer func() { <-g.lock }()
 	if g.endedAt.After(refusedAt) {
 		return false, g.endErr
 	}
-	own, shared := wait()
-	g.endedAt, g.endErr = time.Now(), shared
-	return true, own
+	err = wait()
+	g.endedAt, g.endErr = time.Now(), err
+	return true, err
 }
 
 func transferStepDone(kind transferKind, id api.PathID) utils.CompletedStep {
@@ -1339,6 +1339,7 @@ func transferStepProbed(ac *client.AlpaconClient, serverID string, refusedAt tim
 		retry = step
 	}
 	waits := 0
+	agent, resent := utils.Stdio.AgentMode(), false
 	for {
 		err := step()
 		if utils.HTTPStatusCode(err) == http.StatusTooManyRequests || utils.StructuredErrorCode(err) != utils.AuthMFARequired || utils.HasIssuedRefusalStep(err) {
@@ -1351,22 +1352,25 @@ func transferStepProbed(ac *client.AlpaconClient, serverID string, refusedAt tim
 			return err
 		}
 
-		waited, werr := gateFor(ac, serverID).await(refusedAt, func() (error, error) {
-			retried := false
-			result := utils.HandleCommonErrors(utils.MarkSubmission(err), "", utils.ErrorHandlerCallbacks{
+		if resent {
+			// Fresh by the probe yet refused again: no second resend, as for a submission.
+			return utils.HandleCommonErrors(utils.MarkSubmission(err), "", utils.ErrorHandlerCallbacks{})
+		}
+
+		waited, werr := gateFor(ac, serverID).await(refusedAt, func() error {
+			return utils.HandleCommonErrors(utils.MarkSubmission(err), "", utils.ErrorHandlerCallbacks{
 				OnMFARequired: func(string) error { return mfa.HandleMFAErrorForServerID(ac, serverID) },
 				MFALink:       mfa.ServerIDLinkForAgent(ac, serverID),
 				RetryOperation: func() error {
-					retried = true
+					if agent {
+						// Sent again below, outside the gate, so a stalled resend holds up no other
+						// request; a covered request takes the nil and is sent again as well.
+						resent = true
+						return nil
+					}
 					return utils.MarkSubmission(retry())
 				},
 			})
-			// An agent resends only once the completion probe proved MFA fresh, so what the resend
-			// answered is this request's alone and a covered request is sent again.
-			if retried && utils.Stdio.AgentMode() && utils.StructuredErrorCode(result) != utils.AuthMFARequired {
-				return result, nil
-			}
-			return result, result
 		})
 		if werr != nil {
 			return werr
@@ -1374,7 +1378,7 @@ func transferStepProbed(ac *client.AlpaconClient, serverID string, refusedAt tim
 		if waited {
 			waits++
 		}
-		if waited && probe == nil {
+		if waited && probe == nil && !resent {
 			// The retried request was the step itself, and it went through.
 			return nil
 		}
