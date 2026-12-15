@@ -13,7 +13,7 @@ type completedStepsError struct {
 }
 
 // WithCompletedSteps returns err carrying steps for the error envelope's context.completed,
-// or nil when err is nil.
+// or err itself when it is nil or steps is empty.
 func WithCompletedSteps(err error, steps ...CompletedStep) error {
 	if err == nil || len(steps) == 0 {
 		return err

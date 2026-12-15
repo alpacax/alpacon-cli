@@ -200,8 +200,7 @@ func linkForAgent(ac *client.AlpaconClient, fetch func() (string, error)) (strin
 	return "", nil
 }
 
-// isAgentLink reports whether link is safe to hand an agent as a page a person opens:
-// an absolute https URL with a host, within maxAgentLinkBytes.
+// isAgentLink reports whether link is safe to hand an agent as a page a person opens.
 func isAgentLink(link string) bool {
 	if len(link) > maxAgentLinkBytes {
 		return false

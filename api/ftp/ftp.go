@@ -1302,7 +1302,6 @@ func (g *mfaGate) await(refusedAt time.Time, wait func() error) (waited bool, er
 	return true, err
 }
 
-// transferStepDone names a transfer the server created, which a failure after the create leaves behind.
 func transferStepDone(kind transferKind, id api.PathID) utils.CompletedStep {
 	return utils.CompletedStep{Step: kind.name, ID: id.String()}
 }
