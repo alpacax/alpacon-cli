@@ -174,8 +174,8 @@ whenever the server reported an exit status.`,
 							signalPause(d)
 						}
 						if !readHeld {
-							if !runShown && (held || sawHold) && event.IsRunningStatus(d.Status) && !event.IsUndispatchedStatus(d.Status) {
-								runShown = true // the hold is over and the command runs
+							if !runShown && event.IsRunningStatus(d.Status) && !event.IsUndispatchedStatus(d.Status) {
+								runShown = true // the command left the queue and runs
 								ios.Progress("%s", logsWaitMessage(d, true, pausedEarlier))
 							}
 							if noteResume(guide) { // a pause first read while the command waits for dispatch

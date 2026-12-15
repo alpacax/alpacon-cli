@@ -367,3 +367,15 @@ func TestExecLogsWaitSaysOnceThatADeliveredCommandIsRunningAcrossARedelivery(t *
 	assert.Equal(t, 0, exitCode, "stderr: %s", stderr)
 	assert.Equal(t, 1, strings.Count(stderr, "Waiting for the command to finish..."), "stderr: %s", stderr)
 }
+
+func TestExecLogsWaitSaysWhenADispatchedCommandStartsRunning(t *testing.T) {
+	const active = `,"work_session":{"id":"550e8400-e29b-41d4-a716-446655440000","status":"active"}`
+	ts, _ := newJobServer(t, ok(`{"id":"`+logsWaitJobID+`","status":"queued","verification_status":"skipped"`+active+`}`),
+		ok(`{"id":"`+logsWaitJobID+`","status":"delivered"`+active+`}`),
+		ok(`{"id":"`+logsWaitJobID+`","status":"running"`+active+`}`), ok(finishedJob))
+
+	_, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatTable, "--wait", "--timeout", "10s", logsWaitJobID)
+
+	assert.Equal(t, 0, exitCode, "stderr: %s", stderr)
+	assert.Equal(t, 1, strings.Count(stderr, "Waiting for the command to finish..."), "stderr: %s", stderr)
+}
