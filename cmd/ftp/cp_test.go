@@ -870,3 +870,34 @@ func TestUploadObject_ReturnsTheMissingSourceAdvice(t *testing.T) {
 	assert.Contains(t, output.String(), "Source file(s) not found: "+source)
 	assert.NotContains(t, output.String(), "Failed to upload to")
 }
+
+func TestCopyKeepsADriveRefusalWhoseTextReadsLikeAnotherFailure(t *testing.T) {
+	t.Parallel()
+	ac := &client.AlpaconClient{
+		BaseURL: testutil.StubBaseURL,
+		HTTPClient: testutil.StubClient(func(r *http.Request) (int, string) {
+			return http.StatusOK, `{"count":1,"results":[{"id":"server","name":"win-server","platform":"windows"}]}`
+		}),
+	}
+	local := filepath.Join(t.TempDir(), "report.txt")
+	require.NoError(t, os.WriteFile(local, []byte("a"), 0600))
+	tests := []struct {
+		name string
+		copy func() (string, error)
+	}{
+		{name: "upload", copy: func() (string, error) {
+			return uploadObject(ac, []string{local}, "win-server:C:permission denied", "", "", false, false, "")
+		}},
+		{name: "download", copy: func() (string, error) {
+			return downloadObject(ac, []string{"win-server:C:no such file or directory"}, t.TempDir(), "", "", false, "")
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := tt.copy()
+
+			require.ErrorContains(t, err, "drive's root")
+			assert.True(t, utils.IsUsageError(err), "error must exit 2: %v", err)
+		})
+	}
+}

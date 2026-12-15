@@ -7,9 +7,8 @@ import (
 	"strings"
 )
 
-// RemoteFileName returns a remote file path's last element by the server's rules, refusing a path
-// that names no single file or, on a Windows server, is relative to a drive. A Windows server also
-// splits on a backslash after its volume.
+// RemoteFileName returns a remote file path's last element by the server's rules, splitting on a
+// backslash too on a Windows server, and refuses a path that names no file or is drive-relative.
 func RemoteFileName(remotePath string, windows bool) (string, error) {
 	vol, rest := "", remotePath
 	if windows {
@@ -36,7 +35,7 @@ func RemoteFileName(remotePath string, windows bool) (string, error) {
 // separator, such as C: or C:docs, as a usage error.
 func RefuseWindowsDriveRelative(remotePath string) error {
 	vol, rest := splitWindowsVolume(trimWireDriveSlash(remotePath))
-	if len(vol) == 2 && !strings.HasPrefix(rest, "/") {
+	if len(vol) == 2 && vol[1] == ':' && !strings.HasPrefix(rest, "/") { // a bare // is a UNC root, left to the server
 		return driveRelativeError(vol, remotePath)
 	}
 	return nil
@@ -51,18 +50,18 @@ func WindowsPathFromRoot(remotePath string) bool {
 	return len(vol) == 2 && strings.HasPrefix(rest, "/")
 }
 
-// WindowsWirePath spells a Windows remote path the way the transfer API accepts it: forward
-// slashes only, and a drive path behind a leading slash (C:\Users becomes /C:/Users).
+// WindowsWirePath spells a Windows remote path the way the transfer API takes it: forward slashes and a
+// drive behind a leading slash (C:\a\b becomes /C:/a/b). It validates nothing.
 func WindowsWirePath(remotePath string) string {
 	p := strings.ReplaceAll(remotePath, `\`, "/")
 	if len(p) >= 2 && isASCIILetter(p[0]) && p[1] == ':' {
-		return "/" + p
+		p = "/" + p
 	}
 	return p
 }
 
 func trimWireDriveSlash(remotePath string) string {
-	if len(remotePath) >= 3 && remotePath[0] == '/' && isASCIILetter(remotePath[1]) && remotePath[2] == ':' {
+	if len(remotePath) >= 3 && (remotePath[0] == '/' || remotePath[0] == '\\') && isASCIILetter(remotePath[1]) && remotePath[2] == ':' {
 		return remotePath[1:]
 	}
 	return remotePath
@@ -74,7 +73,7 @@ func RemotePathBase(remotePath string, windows bool) string {
 	if !windows {
 		return filepath.Base(remotePath) // the client's separators, as before: the name is saved locally and sent as Name
 	}
-	_, rest := splitWindowsVolume(remotePath)
+	_, rest := splitWindowsVolume(trimWireDriveSlash(remotePath))
 	return pathpkg.Base(rest)
 }
 
@@ -83,7 +82,7 @@ func RemotePathDir(remotePath string, windows bool) string {
 	if !windows {
 		return pathpkg.Dir(remotePath)
 	}
-	vol, rest := splitWindowsVolume(remotePath)
+	vol, rest := splitWindowsVolume(trimWireDriveSlash(remotePath))
 	if rest == "" && len(vol) > 2 { // a UNC share is always rooted
 		rest = "/"
 	}

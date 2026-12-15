@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -139,6 +140,16 @@ type editServerCounts struct {
 	downloads      atomic.Int32
 }
 
+func invalidTransferPath(p string) bool { // the WebFTP checks a Windows edit path can trip
+	return strings.Contains(p, `\`) || strings.HasPrefix(p, "//") || unrootedDrive.MatchString(p) || dotElement.MatchString(p) ||
+		!strings.HasPrefix(p, "/") && !strings.HasPrefix(p, "~/")
+}
+
+var (
+	unrootedDrive = regexp.MustCompile(`^/[A-Za-z]:[^/]`)
+	dotElement    = regexp.MustCompile(`(^|/)\.\.?(/|$)|.//|[\x00-\x1f\x7f-\x{9f}]`)
+)
+
 func windowsEditServer(t *testing.T, download, upload *map[string]any, counts *editServerCounts) *httptest.Server {
 	t.Helper()
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -155,7 +166,7 @@ func windowsEditServer(t *testing.T, download, upload *map[string]any, counts *e
 		case route == "POST /api/webftp/downloads/":
 			counts.downloads.Add(1)
 			_ = json.NewDecoder(r.Body).Decode(download)
-			if p, _ := (*download)["path"].(string); strings.Contains(p, `\`) || !strings.HasPrefix(p, "/") && !strings.HasPrefix(p, "~/") {
+			if p, _ := (*download)["path"].(string); invalidTransferPath(p) {
 				w.WriteHeader(http.StatusBadRequest)
 				_, _ = w.Write([]byte(`{"code":"webftp_invalid_path"}`))
 				return
@@ -169,7 +180,7 @@ func windowsEditServer(t *testing.T, download, upload *map[string]any, counts *e
 			_, _ = w.Write([]byte("original\n"))
 		case route == "POST /api/webftp/uploads/":
 			_ = json.NewDecoder(r.Body).Decode(upload)
-			if p, _ := (*upload)["path"].(string); strings.Contains(p, `\`) || !strings.HasPrefix(p, "/") && !strings.HasPrefix(p, "~/") {
+			if p, _ := (*upload)["path"].(string); invalidTransferPath(p) {
 				w.WriteHeader(http.StatusBadRequest)
 				_, _ = w.Write([]byte(`{"code":"webftp_invalid_path"}`))
 				return
@@ -231,6 +242,7 @@ func TestEditWritesAWindowsBackslashPathBackToTheSameFile(t *testing.T) {
 	}
 }
 
+// Serial: it sets HOME and replaces the editor runner, a package-level seam.
 func TestEditLooksTheServerUpAgainAfterMFA(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -241,6 +253,9 @@ func TestEditLooksTheServerUpAgainAfterMFA(t *testing.T) {
 	var counts editServerCounts
 	counts.lookupRefusals.Store(1)
 	ts := windowsEditServer(t, &download, &upload, &counts)
+	originalEditor := localEditorRunner
+	localEditorRunner = func(_, _ string) error { return nil } // no real editor binary on every runner
+	t.Cleanup(func() { localEditorRunner = originalEditor })
 	newClient := func() (*client.AlpaconClient, error) {
 		return &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL, UserAgent: "alpacon-test", WorkspaceName: "my-workspace"}, nil
 	}

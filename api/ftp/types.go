@@ -121,5 +121,5 @@ func newRemoteFile(remotePath string, srv server.ServerRef) remoteFile {
 	if srv.Windows() {
 		path = utils.WindowsWirePath(remotePath)
 	}
-	return remoteFile{path: path, name: utils.RemotePathBase(remotePath, srv.Windows())}
+	return remoteFile{path: path, name: utils.RemotePathBase(path, srv.Windows())}
 }

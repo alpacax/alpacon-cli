@@ -20,8 +20,8 @@ import (
 )
 
 var (
-	unsupportedTransferPath = regexp.MustCompile(`\\|^[A-Za-z]:|^/[A-Za-z]:[^/]`)
-	refusedTransferPath     = regexp.MustCompile(`^//|(^|/)\.\.(/|$)`)
+	unsupportedTransferPath = regexp.MustCompile(`^[A-Za-z]:|^/[A-Za-z]:[^/]`)
+	refusedTransferPath     = regexp.MustCompile(`\\|^//|.//|(^|/)\.\.?(/|$)|[\x00-\x1f\x7f-\x{9f}]`)
 )
 
 func uploadCaptureServer(t *testing.T, platform string, got *UploadRequest, creates *atomic.Int32) *client.AlpaconClient {
@@ -37,7 +37,7 @@ func uploadCaptureServer(t *testing.T, platform string, got *UploadRequest, crea
 		case r.Method == http.MethodPost && r.URL.Path == "/api/webftp/uploads/":
 			creates.Add(1)
 			_ = json.NewDecoder(r.Body).Decode(got)
-			if refusedTransferPath.MatchString(got.Path) || platform == "windows" && unsupportedTransferPath.MatchString(got.Path) {
+			if refusedTransferPath.MatchString(got.Path) || unsupportedTransferPath.MatchString(got.Path) || refusedTransferPath.MatchString(got.Name) {
 				w.WriteHeader(http.StatusBadRequest)
 				_, _ = w.Write([]byte(`{"code":"webftp_invalid_path"}`))
 				return
@@ -91,7 +91,11 @@ func TestUploadLocalFileAsSplitsTheRemotePathByTheServerRules(t *testing.T) {
 		{name: "windows parent of the home", platform: "windows", remotePath: `~\..\report.txt`, wantName: "report.txt", wantPath: "~/../", refused: true},
 		{name: "windows drive path in wire form", platform: "windows", remotePath: "/C:/Users/report.txt", wantName: "report.txt", wantPath: "/C:/Users/"},
 		{name: "linux parent of the home", platform: "debian", remotePath: "~/../app.conf", wantName: "app.conf", wantPath: "~/../", refused: true},
-		{name: "linux directory that cancels out", platform: "debian", remotePath: "etc/../app.conf", wantName: "app.conf", wantPath: "etc/../", refused: true},
+		{name: "linux directory that cancels out", platform: "debian", remotePath: "etc/../app.conf", wantName: "app.conf", wantPath: ""},
+		{name: "linux absolute directory holding a parent element", platform: "debian", remotePath: "/srv/../etc/app.conf", wantName: "app.conf", wantPath: "/etc/"},
+		{name: "windows drive directory holding a parent element", platform: "windows", remotePath: `C:\Users\..\Public\report.txt`, wantName: "report.txt", wantPath: "/C:/Public/"},
+		{name: "windows parent element at a drive root", platform: "windows", remotePath: `/D:\..\report.ps1`, wantName: "report.ps1", wantPath: "/D:/"},
+		{name: "windows drive behind a backslash", platform: "windows", remotePath: `\C:\Users\report.txt`, wantName: "report.txt", wantPath: "/C:/Users/"},
 		{name: "linux directory holding a current element", platform: "debian", remotePath: "/srv/./scripts/report.sh", wantName: "report.sh", wantPath: "/srv/scripts/"},
 		{name: "linux directory behind a doubled leading slash", platform: "debian", remotePath: "//srv/scripts/report.sh", wantName: "report.sh", wantPath: "/srv/scripts/"},
 		{name: "windows directory holding a current element", platform: "windows", remotePath: `C:\srv\.\scripts\report.ps1`, wantName: "report.ps1", wantPath: "/C:/srv/scripts/"},
@@ -169,7 +173,7 @@ func TestUploadFileSendsOneFileIntoADirectoryEndingWithASeparator(t *testing.T) 
 		{name: "windows home file", platform: "windows", dest: `win-server:~\report.txt`, wantPath: "~/report.txt"},
 		{name: "windows unc trailing backslash", platform: "windows", dest: `win-server:\\fileserver\share\docs\`, wantPath: "//fileserver/share/docs/", refused: true},
 		{name: "linux trailing slash", platform: "debian", dest: "win-server:/tmp/", wantPath: "/tmp/"},
-		{name: "linux name ending with a backslash", platform: "debian", dest: `win-server:/tmp/report\`, wantPath: `/tmp/report\`},
+		{name: "linux name ending with a backslash", platform: "debian", dest: `win-server:/tmp/report\`, wantPath: `/tmp/report\`, refused: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -232,6 +236,8 @@ func TestUploadRefusesAWindowsDriveWithoutItsRoot(t *testing.T) {
 		{name: "one file into a drive relative directory", dest: "win-server:C:docs", files: []string{"report.txt"}},
 		{name: "several files into a bare drive in wire form", dest: "win-server:/C:", files: []string{"a.txt", "b.txt"}},
 		{name: "folder into a bare drive", dest: "win-server:D:", folder: true},
+		{name: "one file into a bare drive behind a backslash", dest: `win-server:\C:`, files: []string{"report.txt"}},
+		{name: "one file into a drive relative directory behind a backslash", dest: `win-server:\C:docs`, files: []string{"report.txt"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -265,11 +271,12 @@ func TestUploadFolderSendsADirectoryEndingWithTheServersSeparator(t *testing.T) 
 		platform string
 		dest     string
 		wantPath string
+		refused  bool
 	}{
 		{name: "windows trailing backslash", platform: "windows", dest: `win-server:C:\Users\alice\`, wantPath: "/C:/Users/alice/"},
 		{name: "windows root without a drive", platform: "windows", dest: `win-server:\`, wantPath: "/"},
 		{name: "windows home directory", platform: "windows", dest: `win-server:~\Documents\`, wantPath: "~/Documents/"},
-		{name: "linux name ending with a backslash", platform: "debian", dest: `win-server:/tmp/report\`, wantPath: `/tmp/report\` + "/"},
+		{name: "linux name ending with a backslash", platform: "debian", dest: `win-server:/tmp/report\`, wantPath: `/tmp/report\` + "/", refused: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -282,7 +289,11 @@ func TestUploadFolderSendsADirectoryEndingWithTheServersSeparator(t *testing.T) 
 
 			err := UploadFolder(ac, []string{folder}, tt.dest, "alice", "", false, "")
 
-			require.NoError(t, err)
+			if tt.refused {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
 			assert.Equal(t, tt.wantPath, got.Path)
 		})
 	}
@@ -298,7 +309,7 @@ func bulkCaptureServer(t *testing.T, platform string, got *BulkUploadRequest) *c
 				Count:   1,
 				Results: []server.ServerDetails{{ID: "srv-123", Name: "win-server", Platform: platform}},
 			})
-		case r.Method == http.MethodPost:
+		case r.Method == http.MethodPost && r.URL.Path == "/api/webftp/uploads/bulk/":
 			_ = json.NewDecoder(r.Body).Decode(got)
 			w.WriteHeader(http.StatusBadRequest)
 		default:
@@ -359,6 +370,98 @@ func TestDownloadFileSendsWindowsPathsInTheTransferSpelling(t *testing.T) {
 
 			require.Error(t, err)
 			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestDownloadFileRefusesAWindowsDriveWithoutItsRoot(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		sources []string
+	}{
+		{name: "bare drive", sources: []string{"win-server:C:"}},
+		{name: "drive relative file", sources: []string{`win-server:C:logs\a.txt`}},
+		{name: "drive relative among several", sources: []string{`win-server:C:\logs\a.txt`, `win-server:C:b.txt`}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var got []string
+			ac := downloadCaptureServer(t, &got)
+
+			err := DownloadFile(ac, tt.sources, t.TempDir(), "alice", "", true, "")
+
+			require.ErrorContains(t, err, "drive's root")
+			assert.True(t, utils.IsUsageError(err), "error must exit 2: %v", err)
+			assert.Empty(t, got)
+		})
+	}
+}
+
+func TestNewRemoteFileNamesTheTransferAfterThePathItSends(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name       string
+		remotePath string
+		wantPath   string
+		wantName   string
+	}{
+		{name: "drive file", remotePath: `C:\logs\app.log`, wantPath: "/C:/logs/app.log", wantName: "app.log"},
+		{name: "folder ending with a backslash", remotePath: `C:\logs\`, wantPath: "/C:/logs/", wantName: "logs"},
+		{name: "home", remotePath: `~\`, wantPath: "~/", wantName: "~"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got := newRemoteFile(tt.remotePath, server.ServerRef{ID: "srv-123", Platform: "windows"})
+
+			assert.Equal(t, tt.wantPath, got.path)
+			assert.Equal(t, tt.wantName, got.name)
+		})
+	}
+}
+
+func TestUploadContentAsSplitsAWindowsPathByTheServerRules(t *testing.T) {
+	t.Parallel()
+	var got UploadRequest
+	var creates atomic.Int32
+	ac := uploadCaptureServer(t, "windows", &got, &creates)
+
+	err := UploadContentAs(ac, "win-server", `/C:\scripts\run.ps1`, []byte("Write-Output 1"), "alice", "", "", false)
+
+	require.NoError(t, err)
+	assert.Equal(t, "run.ps1", got.Name)
+	assert.Equal(t, "/C:/scripts/", got.Path)
+}
+
+func TestReadingOneWindowsFileRefusesADriveWithoutItsRoot(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		read func(ac *client.AlpaconClient) error
+	}{
+		{name: "into memory", read: func(ac *client.AlpaconClient) error {
+			_, err := DownloadFileContent(ac, "win-server", "/C:x.ps1", "alice", "", "", 1024)
+			return err
+		}},
+		{name: "to a path", read: func(ac *client.AlpaconClient) error {
+			_, err := DownloadFileToPath(ac, "win-server", `C:x.ps1`, filepath.Join(t.TempDir(), "x.ps1"), "alice", "", "")
+			return err
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var got []string
+			ac := downloadCaptureServer(t, &got)
+
+			err := tt.read(ac)
+
+			require.ErrorContains(t, err, "drive's root")
+			assert.True(t, utils.IsUsageError(err), "error must exit 2: %v", err)
+			assert.Empty(t, got)
 		})
 	}
 }
