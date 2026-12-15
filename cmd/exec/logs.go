@@ -211,7 +211,7 @@ whenever the server reported an exit status.`,
 					}
 					ios.PrintPendingOutcomeWithError(
 						fmt.Sprintf("Command %s %s when --timeout ended; it has not run.", utils.SanitizeTerminalText(jobID), state),
-						pendingOf(details), append([]utils.NextAction{heldJobAction(jobID, details.WorkSessionStatus())},
+						pendingOf(details), append([]utils.NextAction{queuedJobAction(jobID, details.WorkSessionStatus(), held)},
 							resumeActions(pendingOf(details))...)...,
 					)
 					return utils.NewSilentExitError(utils.ExitCodePendingApproval)
@@ -484,6 +484,14 @@ func heldCommandMessage(assignee bool, requestID, status string) string {
 		return fmt.Sprintf("Confirmation required—this command is awaiting your own confirmation as the session's assignee, not an approver's%s, in the Alpacon web console; status %s. It runs automatically once confirmed.", request, status)
 	}
 	return fmt.Sprintf("Approval required—this command is awaiting human approval%s in the Alpacon web console; status %s. It runs automatically once approved.", request, status)
+}
+
+// queuedJobAction names the wait for a command that has not run, held or not yet dispatched.
+func queuedJobAction(jobID, sessionStatus string, held bool) utils.NextAction {
+	if held || apiworksession.IsEndedStatus(sessionStatus) {
+		return heldJobAction(jobID, sessionStatus)
+	}
+	return utils.ExecLogsWaitAction(jobID, "Wait for the command to be dispatched; running the command again would submit it a second time")
 }
 
 // logsAccountFlags repeats the refused run's -u, -g and --work-session flags from the command detail, with a

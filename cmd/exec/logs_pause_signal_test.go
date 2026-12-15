@@ -379,3 +379,14 @@ func TestExecLogsWaitSaysWhenADispatchedCommandStartsRunning(t *testing.T) {
 	assert.Equal(t, 0, exitCode, "stderr: %s", stderr)
 	assert.Equal(t, 1, strings.Count(stderr, "Waiting for the command to finish..."), "stderr: %s", stderr)
 }
+
+func TestExecLogsWaitTimeoutDoesNotCallANeverHeldCommandHeld(t *testing.T) {
+	queued := ok(`{"id":"` + logsWaitJobID + `","status":"queued","verification_status":"skipped","work_session":{"id":"550e8400-e29b-41d4-a716-446655440000","status":"active"}}`)
+	ts, _ := newJobServer(t, queued)
+
+	stdout, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatJSON, "--wait", "--timeout", "1s", logsWaitJobID)
+
+	assert.Equal(t, utils.ExitCodePendingApproval, exitCode, "stderr: %s", stderr)
+	assert.Contains(t, stdout, "had not been dispatched")
+	assert.NotContains(t, stdout, "held command")
+}
