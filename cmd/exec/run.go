@@ -993,7 +993,7 @@ func mergePendingApprovalMetadata(latest, known *event.PendingApprovalError) {
 	} else if latest.WorkSessionStatus == "" { // any other status may have changed, so it only makes a pause possible
 		latest.SessionPausedEarlier = latest.SessionPausedEarlier || known.WorkSessionStatus == apiworksession.StatusPaused ||
 			(known.WorkSessionStatus == "" && known.SessionPausedEarlier)
-		latest.PauseEnded = latest.PauseEnded || known.WorkSessionStatus == apiworksession.StatusActive || // the marked pause had ended
+		latest.PauseEnded = latest.PauseEnded || (known.WorkSessionPaused && known.WorkSessionStatus == apiworksession.StatusActive) || // the marked pause had ended
 			(known.WorkSessionStatus == "" && known.PauseEnded)
 	}
 	if latest.ConsoleURL == "" {
