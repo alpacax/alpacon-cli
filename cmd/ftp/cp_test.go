@@ -924,3 +924,38 @@ func TestCopyKeepsADriveRefusalWhoseTextReadsLikeAnotherFailure(t *testing.T) {
 		})
 	}
 }
+
+type mfaRefusal struct{}
+
+func (mfaRefusal) Error() string       { return "MFA required" }
+func (mfaRefusal) ErrorCode() string   { return utils.AuthMFARequired }
+func (mfaRefusal) ErrorSource() string { return "" }
+
+// A batch hides its items' codes, so an agent's MFA refusal beside a missing file is told apart
+// by its recovery hint, which cp's missing-file wording would drop. Serial: it swaps utils.Stdio.
+func TestNamesItsOwnFixKeepsAnMFARefusalInABatch(t *testing.T) {
+	original := utils.Stdio
+	t.Cleanup(func() { utils.Stdio = original })
+	utils.Stdio, _, _ = utils.TestIOStreams()
+	utils.Stdio.SetOutputDefaults("", true)
+	refusal := utils.HandleCommonErrors(utils.MarkSubmission(mfaRefusal{}), "", utils.ErrorHandlerCallbacks{
+		MFALink: func(string) (string, error) { return "", errors.New("link lookup failed") },
+	})
+	missing := errors.New("open /tmp/app.conf: no such file or directory")
+
+	tests := []struct {
+		name     string
+		failures []error
+		want     bool
+	}{
+		{name: "MFA refusal beside a missing file", failures: []error{refusal, missing}, want: true},
+		{name: "missing file alone", failures: []error{missing}, want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			batch := &utils.BatchError{Header: "uploads failed", Failures: tt.failures}
+
+			assert.Equal(t, tt.want, namesItsOwnFix(batch))
+		})
+	}
+}

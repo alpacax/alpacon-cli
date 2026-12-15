@@ -313,6 +313,14 @@ func (p copyPlan) validate() error {
 	return nil
 }
 
+// namesItsOwnFix reports whether err already says what to do next, which cp's own wording of a
+// transfer failure would drop.
+func namesItsOwnFix(err error) bool {
+	return utils.HasRefusalOutcome(err) || utils.IsUsageError(err) ||
+		utils.StructuredErrorCode(err) == utils.AuthMFARequired || utils.CarriesNextAction(err) ||
+		utils.RefusalHint(err) != "" // a batch hides its items' codes, not their hints
+}
+
 // uploadObject returns the destination server name so the caller can report
 // errors against it without parsing dest a second time.
 func uploadObject(client *client.AlpaconClient, src []string, dest, username, groupname string, recursive, allowOverwrite bool, workSessionID string) (serverName string, err error) {
@@ -332,8 +340,7 @@ func uploadObject(client *client.AlpaconClient, src []string, dest, username, gr
 		if exitErr, ok := errors.AsType[*utils.ExitError](err); ok {
 			return serverName, exitErr // the MFA failure's text is not an upload failure to classify
 		}
-		if utils.HasRefusalOutcome(err) || utils.IsUsageError(err) || // a local refusal names its own fix
-			utils.StructuredErrorCode(err) == utils.AuthMFARequired || utils.CarriesNextAction(err) {
+		if namesItsOwnFix(err) {
 			return serverName, err
 		}
 		errStr := err.Error()
@@ -391,8 +398,7 @@ func downloadObject(client *client.AlpaconClient, sources []string, dest, userna
 		if exitErr, ok := errors.AsType[*utils.ExitError](err); ok {
 			return serverName, exitErr // the MFA failure's text is not a download failure to classify
 		}
-		if utils.HasRefusalOutcome(err) || utils.IsUsageError(err) || // a local refusal names its own fix
-			utils.StructuredErrorCode(err) == utils.AuthMFARequired || utils.CarriesNextAction(err) {
+		if namesItsOwnFix(err) {
 			return serverName, err
 		}
 		errStr := err.Error()
