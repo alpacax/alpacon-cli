@@ -89,7 +89,7 @@ func (s *IOStreams) printPendingApproval(message string, ctx pendingApprovalCtx,
 		if state, ok := err.(interface{ CurrentWorkSessionStatus() string }); ok {
 			sessionStatus = state.CurrentWorkSessionStatus()
 			if paused, ok := err.(interface{ SessionMayBePaused() bool }); ok {
-				mayBePaused = mayBePaused || paused.SessionMayBePaused()
+				mayBePaused = paused.SessionMayBePaused() // it reads the marker, and knows when its pause ended
 			}
 			break
 		}

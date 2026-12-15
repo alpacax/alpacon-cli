@@ -139,6 +139,18 @@ func TestExecLogsWaitPauseBannerFollowsEachReadOfTheWait(t *testing.T) {
 			wantBanners: 1,
 		},
 		{
+			name: "a_rejection_repeating_the_marker_of_a_pause_that_ended",
+			reads: []jobRead{read(held + marker + session + `"paused"}`), read(held + marker + session + `"active"}`),
+				read(`"status":"rejected","rejection_cause":"approval_rejected","rejection_gate":"approval"` + marker)},
+			wantCode: utils.ExitCodeNotApproved, wantBanners: 1,
+		},
+		{
+			name: "a_later_pause_the_repeated_marker_does_not_attribute",
+			reads: []jobRead{read(held + marker + session + `"paused"}`), read(held + marker + session + `"active"}`),
+				read(held + marker + session + `"paused"}`), ok(finishedJob)},
+			wantBanners: 1,
+		},
+		{
 			name: "a_file_execution_refusal_after_the_pause_was_announced",
 			reads: []jobRead{read(held + marker + session + `"paused"}`),
 				read(`"status":"rejected","rejection_cause":"use_file_execution","rejection_gate":"approval"`)},
@@ -203,6 +215,26 @@ func TestExecLogsWaitNamesResumeForEachPauseItReads(t *testing.T) {
 
 			assert.Equal(t, 0, exitCode, "stderr: %s", stderr)
 			assert.Equal(t, tt.wantResume, strings.Count(stderr, resume), "stderr: %s", stderr)
+		})
+	}
+}
+
+func TestExecLogsWaitTimeoutDoesNotNameResumeForAPauseThatEnded(t *testing.T) {
+	const session = `,"work_session":{"id":"550e8400-e29b-41d4-a716-446655440000","status":`
+	read := func(fields string) jobRead {
+		return ok(`{"id":"` + logsWaitJobID + `","status":"awaiting_approval","work_session_paused":true` + fields + `}`)
+	}
+	for _, format := range []string{utils.OutputFormatTable, utils.OutputFormatJSON} {
+		t.Run(format, func(t *testing.T) {
+			handler, _ := jobReadHandler(read(session+`"paused"}`), read(session+`"active"}`), read(""), read(""))
+
+			stdout, stderr, exitCode, _ := runExecCommandInBubble(t, handler, "logs", format, "--wait", "--timeout", "30s", logsWaitJobID)
+
+			assert.Equal(t, utils.ExitCodePendingApproval, exitCode, "stderr: %s", stderr)
+			assert.NotContains(t, strings.ToLower(stdout+stderr), "if the work session is still paused")
+			if format == utils.OutputFormatJSON { // the envelope keeps the historical marker
+				assert.Contains(t, stdout, `"work_session_paused": true`)
+			}
 		})
 	}
 }

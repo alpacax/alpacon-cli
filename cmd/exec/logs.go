@@ -106,9 +106,14 @@ whenever the server reported an exit status.`,
 			waitTimedOut, pausedEarlier, bannerShown, pauseSignaled := false, false, false, false
 			// The latest read's own marker and session state, before earlier reads' fields are carried into it.
 			lastMarker, lastStatus := details.WorkSessionPaused, details.WorkSessionStatus()
-			markerStale := false                        // a read named the session other than paused since the marker last appeared
+			markerStale := false // a read named the session other than paused since the marker last appeared
+			pendingOf := func(d event.EventDetails) *event.PendingApprovalError {
+				pending := pendingFromDetails(d, pausedEarlier)
+				pending.PauseEnded = markerStale // the envelope keeps the marker; the guidance drops it
+				return pending
+			}
 			signalPause := func(d event.EventDetails) { // only the latest read's own marker and state decide the banner
-				if lastMarker && !pauseSignaled && (lastStatus == apiworksession.StatusPaused || (lastStatus == "" && !markerStale)) {
+				if lastMarker && !pauseSignaled && !markerStale && (lastStatus == apiworksession.StatusPaused || lastStatus == "") {
 					utils.EmitLocalSignal(localsignal.Paused, localsignal.Fields{Session: d.WorkSessionID(), ConsoleURL: d.ConsoleURL, Held: true, Unconfirmed: lastStatus == ""}, alpaconClient)
 					pauseSignaled = true
 				}
@@ -156,7 +161,7 @@ whenever the server reported an exit status.`,
 						switch {
 						case lastStatus != "" && lastStatus != apiworksession.StatusPaused: // the pause announced so far is over
 							pauseSignaled, definiteShown, conditionalShown, markerStale = false, false, false, true
-						case lastStatus == apiworksession.StatusPaused || newMarker:
+						case newMarker: // a repeated marker names the pause that ended, not a later one
 							markerStale = false
 						}
 						pausedEarlier = keepKnownSessionFields(&d, known, pausedEarlier) // each read carries forward what the reads before it knew
@@ -188,7 +193,7 @@ whenever the server reported an exit status.`,
 				waitTimedOut = timedOut
 				if waitTimedOut && !clientTimeout.DuringRun() && event.IsUndispatchedStatus(details.Status) { // a rolled-back delivery spent the run deadline
 					if event.IsApprovedHandoff(details) {
-						return approvedNotStarted(ios, jobID, pendingFromDetails(details, pausedEarlier), false)
+						return approvedNotStarted(ios, jobID, pendingOf(details), false)
 					}
 					state := "had not been verified"
 					if details.Status == "verifying" {
@@ -196,15 +201,17 @@ whenever the server reported an exit status.`,
 					}
 					ios.PrintPendingOutcomeWithError(
 						fmt.Sprintf("Command %s %s when --timeout ended; its approval is unresolved.", utils.SanitizeTerminalText(jobID), state),
-						pendingFromDetails(details, pausedEarlier), append([]utils.NextAction{heldJobAction(jobID, details.WorkSessionStatus())},
-							resumeActions(pendingFromDetails(details, pausedEarlier))...)...,
+						pendingOf(details), append([]utils.NextAction{heldJobAction(jobID, details.WorkSessionStatus())},
+							resumeActions(pendingOf(details))...)...,
 					)
 					return utils.NewSilentExitError(utils.ExitCodePendingApproval)
 				}
 				if waitTimedOut && (clientTimeout.DuringRun() || event.IsRunningStatus(details.Status)) {
 					then := []utils.NextAction{utils.ExecLogsAction(jobID, "Check the command again, or wait on it with a larger ALPACON_EXEC_TIMEOUT; it was not cancelled")}
-					if event.IsApprovedHandoff(details) || awaitsResume(details) { // a longer wait alone cannot start it in a paused session
-						then = append(then, resumeActions(pendingFromDetails(details, pausedEarlier))...)
+					guide := details
+					guide.WorkSessionPaused = guide.WorkSessionPaused && !markerStale
+					if event.IsApprovedHandoff(details) || awaitsResume(guide) { // a longer wait alone cannot start it in a paused session
+						then = append(then, resumeActions(pendingOf(details))...)
 					}
 					return clientTimeoutFailure(clientTimeout, then...)
 				}
@@ -242,12 +249,12 @@ whenever the server reported an exit status.`,
 			if event.IsApprovedHandoff(details) || (waitEndedAfterHold && !event.IsAwaitingApprovalStatus(details.Status) && (event.IsHeldStatus(details) || event.IsUndispatchedStatus(details.Status))) {
 				confirmed := event.IsApprovedHandoff(details) && !waitTimedOut && !apiworksession.IsEndedStatus(sessionStatus)
 				if !event.IsApprovedHandoff(details) { // the poll found no approval to report
-					return notStarted(ios, jobID, pendingFromDetails(details, pausedEarlier), false, "has not started yet")
+					return notStarted(ios, jobID, pendingOf(details), false, "has not started yet")
 				}
 				if !wait { // a wait signaled from the reads themselves
 					signalPause(details)
 				}
-				return approvedNotStarted(ios, jobID, pendingFromDetails(details, pausedEarlier), confirmed)
+				return approvedNotStarted(ios, jobID, pendingOf(details), confirmed)
 			}
 
 			// Exit 0 would read as a command that finished with nothing to show.
@@ -270,7 +277,7 @@ whenever the server reported an exit status.`,
 					ios.Warning("failed to read approval request: %s", lookupErr)
 				}
 				message := heldCommandMessage(assignee, requestID, details.Status)
-				pending := pendingFromDetails(details, pausedEarlier)
+				pending := pendingOf(details)
 				message = withSessionResumeGuidance(message, pending)
 				ios.PrintPendingApprovalAwaitingWithError(message, requestID, pending, heldJobAction(jobID, pending.WorkSessionStatus), utils.NextAction{} /* retry: a re-run would submit it again */)
 				return utils.NewSilentExitError(utils.ExitCodePendingApproval)
@@ -284,7 +291,7 @@ whenever the server reported an exit status.`,
 				switch { // the envelope keeps the marker either way
 				case pauseSignaled:
 					refusal = utils.MarkPauseSignaled(rejected)
-				case !lastMarker || (lastStatus != apiworksession.StatusPaused && lastStatus != ""):
+				case !lastMarker || markerStale || (lastStatus != apiworksession.StatusPaused && lastStatus != ""):
 					refusal = utils.MarkTriggerHandled(rejected) // a historical marker; an explicit pause code still signals
 				}
 				utils.SignalRefusal(utils.WithSignalFields(refusal, localsignal.Fields{Command: true, Argv0: localsignal.Argv0(details.Line), Server: details.Server.Name, Account: details.Username}, alpaconClient))
