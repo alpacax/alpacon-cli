@@ -169,29 +169,31 @@ func newFileExecution(spec FileExecArgs, content string) event.FileExecution {
 }
 
 // uploadFile writes file.Content to its --file path on the server as the run-as account and group,
-// so what lands there is what the reviewer sees. It returns the failure's exit, since a script that
-// was not written must not be submitted.
-func uploadFile(ios *utils.IOStreams, stderr io.Writer, ac *client.AlpaconClient, parsed RemoteExecArgs, file event.FileExecution, selection *worksession.Selection, authMethod string) error {
-	upload := func() error {
-		return uploadContentAs(ac, parsed.Server, file.Path, []byte(file.Content),
+// so what lands there is what the reviewer sees, and returns the upload. It returns the failure's
+// exit, since a script that was not written must not be submitted.
+func uploadFile(ios *utils.IOStreams, stderr io.Writer, ac *client.AlpaconClient, parsed RemoteExecArgs, file event.FileExecution, selection *worksession.Selection, authMethod string) (utils.CompletedStep, error) {
+	var created utils.CompletedStep
+	upload := func() (err error) {
+		created, err = uploadContentAs(ac, parsed.Server, file.Path, []byte(file.Content),
 			parsed.Username, parsed.Groupname, selection.ID(), parsed.File.Overwrite)
+		return err
 	}
 	err := upload()
 	if err != nil {
 		err = utils.HandleCommonErrors(err, parsed.Server, selection.Offer(mfa.ErrorCallbacks(ac, upload)))
 	}
 	if err == nil {
-		return nil
+		return created, nil
 	}
 	if exitErr, ok := errors.AsType[*utils.ExitError](err); ok {
-		return exitErr.KeepCompletedSteps(err)
+		return utils.CompletedStep{}, exitErr.KeepCompletedSteps(err)
 	}
 	signalArgs := parsed
 	signalArgs.WorkSessionID = selection.ID()
 	err = utils.WithSignalFields(err, commandSignalFields(err, signalArgs), ac)
 	utils.SignalRefusal(err)
 	if wsErr := utils.WorkSessionExitError(err, utils.OperationWebFTP, parsed.Server, authMethod, selection.ID()); wsErr != nil {
-		return wsErr
+		return utils.CompletedStep{}, wsErr
 	}
 	var hint string
 	// The agent answers "PATH already exists." for an existing file.
@@ -201,7 +203,7 @@ func uploadFile(ios *utils.IOStreams, stderr io.Writer, ac *client.AlpaconClient
 	// codedRefusal writes raw and appends its own period; drop the one the
 	// agent's message ends with.
 	msg := strings.TrimSuffix(utils.SanitizeTerminalText(fmt.Sprintf("failed to upload the script to '%s:%s': %s", parsed.Server, file.Path, err)), ".")
-	return codedRefusal(ios, stderr, utils.OperationWebFTP, err, msg, hint)
+	return utils.CompletedStep{}, codedRefusal(ios, stderr, utils.OperationWebFTP, err, msg, hint)
 }
 
 // downloadFile reads the script from its --file path on the server as the run-as account and

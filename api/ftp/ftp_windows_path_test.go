@@ -432,7 +432,7 @@ func TestUploadContentAsSplitsAWindowsPathByTheServerRules(t *testing.T) {
 	var creates atomic.Int32
 	ac := uploadCaptureServer(t, "windows", &got, &creates)
 
-	err := UploadContentAs(ac, "win-server", `/C:\scripts\run.ps1`, []byte("Write-Output 1"), "alice", "", "", false)
+	_, err := UploadContentAs(ac, "win-server", `/C:\scripts\run.ps1`, []byte("Write-Output 1"), "alice", "", "", false)
 
 	require.NoError(t, err)
 	assert.Equal(t, "run.ps1", got.Name)

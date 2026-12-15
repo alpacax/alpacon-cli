@@ -151,12 +151,12 @@ func TestExecUploadOfferResendsWithCreatedFileCommandSession(t *testing.T) {
 	original := uploadContentAs
 	t.Cleanup(func() { uploadContentAs = original })
 	var ids []string
-	uploadContentAs = func(_ *client.AlpaconClient, _, _ string, _ []byte, _, _, id string, _ bool) error {
+	uploadContentAs = func(_ *client.AlpaconClient, _, _ string, _ []byte, _, _, id string, _ bool) (utils.CompletedStep, error) {
 		ids = append(ids, id)
 		if len(ids) == 1 {
-			return utils.MarkSubmission(execUserCodedErr{code: utils.WorkSessionRequired})
+			return utils.CompletedStep{}, utils.MarkSubmission(execUserCodedErr{code: utils.WorkSessionRequired})
 		}
-		return errExecOfferRetryObserved
+		return utils.CompletedStep{}, errExecOfferRetryObserved
 	}
 	local := t.TempDir() + "/deploy.sh"
 	require.NoError(t, os.WriteFile(local, []byte("echo ok\n"), 0600))
@@ -176,7 +176,9 @@ func TestExecOfferAfterUploadSaysNotToUploadAgain(t *testing.T) {
 	installExecOfferSelection(t, worksession.FileCommand)
 	originalUpload, originalSubmit := uploadContentAs, submitFileCommand
 	t.Cleanup(func() { uploadContentAs, submitFileCommand = originalUpload, originalSubmit })
-	uploadContentAs = func(*client.AlpaconClient, string, string, []byte, string, string, string, bool) error { return nil }
+	uploadContentAs = func(*client.AlpaconClient, string, string, []byte, string, string, string, bool) (utils.CompletedStep, error) {
+		return utils.CompletedStep{Step: "upload", ID: "550e8400-e29b-41d4-a716-446655440000"}, nil
+	}
 	submitFileCommand = func(*client.AlpaconClient, string, event.FileExecution, string, string, string, string) (event.CommandResponse, error) {
 		return event.CommandResponse{}, utils.MarkSubmission(execUserCodedErr{code: utils.WorkSessionRequired})
 	}

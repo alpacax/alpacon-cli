@@ -61,9 +61,9 @@ func TestExecFileUploadLateApprovalSuggestsSkippingUpload(t *testing.T) {
 		newCommandStream = func(*client.AlpaconClient) commandStream { return stream }
 		installExecOfferSelection(t, worksession.FileCommand)
 		uploads := 0
-		uploadContentAs = func(*client.AlpaconClient, string, string, []byte, string, string, string, bool) error {
+		uploadContentAs = func(*client.AlpaconClient, string, string, []byte, string, string, string, bool) (utils.CompletedStep, error) {
 			uploads++
-			return nil
+			return utils.CompletedStep{}, nil
 		}
 		getCommandByID = func(context.Context, *client.AlpaconClient, string) (event.EventDetails, error) {
 			time.Sleep(time.Second + time.Millisecond)
@@ -98,6 +98,8 @@ type fileUploadServer struct {
 	// createRefusals is how many leading upload creates are refused with 403
 	// auth_mfa_required before one is accepted.
 	createRefusals int
+	// refuseSubmit refuses the command submission with 403 auth_mfa_required.
+	refuseSubmit bool
 }
 
 func (s *fileUploadServer) record(step string) {
@@ -153,6 +155,11 @@ func fileUploadHandler(s *fileUploadServer, status string) http.Handler {
 			s.commandBody = body
 			s.mu.Unlock()
 			s.record("command-submit")
+			if s.refuseSubmit {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`{"code":"auth_mfa_required","source":"command"}`))
+				return
+			}
 			_, _ = w.Write([]byte(`[{"id":"cmd-file-1","shell":"file"}]`))
 		default:
 			http.NotFound(w, r)
@@ -225,6 +232,36 @@ func TestExecFileUploadRetriesTheCreateAfterMFA(t *testing.T) {
 	defer s.mu.Unlock()
 	assert.Equal(t, []string{"upload-create-refused", "upload-create", "upload-put", "upload-trigger", "command-submit"}, s.steps)
 	assert.Equal(t, content, string(s.putBody))
+}
+
+// An agent whose script upload went through but whose submission was refused learns the upload is
+// done, so a re-run can drop --upload instead of writing the script again.
+func TestExecFileUploadThenRefusedSubmissionNamesTheUpload(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("ALPACON_WORK_SESSION", "")
+	script := filepath.Join(home, "deploy.sh")
+	require.NoError(t, os.WriteFile(script, []byte("echo deploy\n"), 0o600))
+	s := fileUploadServer{refuseSubmit: true}
+	ts := newFileUploadServer(&s, `{"success":true}`)
+	defer ts.Close()
+	writeExecCommandTestConfig(t, home, ts.URL)
+	original := utils.Stdio
+	t.Cleanup(func() { utils.Stdio = original })
+	ios, stdout, stderr := utils.TestIOStreams()
+	ios.SetOutputDefaults("", true)
+	utils.Stdio = ios
+	parsed := ParseRemoteExecArgs(ios, []string{"--detach", "--upload", "--file", "/opt/deploy.sh", "--file-from", script, "prod"})
+	require.Empty(t, parsed.Err)
+
+	err := RemoteExec(ios, testClientFactory(ts.URL), stdout, stderr, parsed)
+
+	var exitErr *utils.ExitError
+	require.ErrorAs(t, err, &exitErr)
+	ios.PrintExitError(exitErr)
+	assert.Contains(t, stderr.String(), `"error_code":"auth_mfa_required"`)
+	assert.Contains(t, stderr.String(), `"completed":[{"step":"upload","id":"upload-1"}]`)
+	assert.Contains(t, stderr.String(), `"url":"https://example.com/mfa"`)
 }
 
 // TestExecFileUploadRefusedExistingFileNeverSubmits pins that a failed write

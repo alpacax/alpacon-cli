@@ -300,6 +300,25 @@ This is client guidance; personal-token enforcement depends on the server versio
 // RemoteExec is the shared post-parse execution path for exec and websh command mode, returning
 // the failure as a utils.ExitError. Requires Server, Command or File, and the parsed --output applied.
 func RemoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io.Writer, parsed RemoteExecArgs) error {
+	var uploaded []utils.CompletedStep
+	return keepUploadedScript(remoteExec(ios, newClient, stdout, stderr, parsed, &uploaded), uploaded)
+}
+
+// keepUploadedScript names the script --upload wrote in a later failure's envelope, so a re-run
+// knows the script is already on the server.
+func keepUploadedScript(err error, uploaded []utils.CompletedStep) error {
+	if err == nil || len(uploaded) == 0 {
+		return err
+	}
+	marked := utils.WithCompletedSteps(err, uploaded...)
+	if exitErr, ok := errors.AsType[*utils.ExitError](err); ok {
+		return exitErr.KeepCompletedSteps(marked)
+	}
+	return marked
+}
+
+// remoteExec is RemoteExec, adding the upload --upload made to uploaded.
+func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io.Writer, parsed RemoteExecArgs, uploaded *[]utils.CompletedStep) error {
 	// A local script is read before any network call, so a missing or oversized file fails here;
 	// a --from-server script is read once the client exists.
 	var file *event.FileExecution
@@ -333,9 +352,11 @@ func RemoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 	}
 
 	if file != nil && parsed.File.Upload {
-		if err := uploadFile(ios, stderr, alpaconClient, parsed, *file, selection, authMethod); err != nil {
+		created, err := uploadFile(ios, stderr, alpaconClient, parsed, *file, selection, authMethod)
+		if err != nil {
 			return err
 		}
+		*uploaded = append(*uploaded, created)
 		selection.ResumeWith("re-run this command without --upload and --overwrite, since the script is already on the server")
 	}
 	if parsed.File != nil && parsed.File.FromServer {

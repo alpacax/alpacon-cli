@@ -594,7 +594,7 @@ func TestExecuteSingleUpload(t *testing.T) {
 		AllowOverwrite: true,
 	}
 
-	err := executeSingleUpload(ac, request, bytes.NewReader([]byte("content1")), int64(len("content1")))
+	_, err := executeSingleUpload(ac, request, bytes.NewReader([]byte("content1")), int64(len("content1")))
 	require.NoError(t, err)
 
 	assert.Equal(t, "file1.txt", uploadReq.Name)
@@ -648,7 +648,7 @@ func TestExecuteSingleUpload_TransferFailure(t *testing.T) {
 		Server: "server-id",
 	}
 
-	err := executeSingleUpload(ac, request, bytes.NewReader([]byte("content")), int64(len("content")))
+	_, err := executeSingleUpload(ac, request, bytes.NewReader([]byte("content")), int64(len("content")))
 	require.ErrorContains(t, err, "permission denied")
 }
 
@@ -694,7 +694,7 @@ func TestExecuteSingleUpload_WithUnzip(t *testing.T) {
 		AllowUnzip:     true,
 	}
 
-	err := executeSingleUpload(ac, request, bytes.NewReader([]byte("zipdata")), int64(len("zipdata")))
+	_, err := executeSingleUpload(ac, request, bytes.NewReader([]byte("zipdata")), int64(len("zipdata")))
 	require.NoError(t, err)
 	assert.True(t, uploadReq.AllowUnzip)
 	assert.True(t, uploadReq.AllowOverwrite)
@@ -1260,7 +1260,7 @@ func TestExecuteSingleUpload_WorkSession(t *testing.T) {
 				WorkSession: tt.workSessionID,
 			}
 
-			err := executeSingleUpload(ac, request, bytes.NewReader([]byte("content")), int64(len("content")))
+			_, err := executeSingleUpload(ac, request, bytes.NewReader([]byte("content")), int64(len("content")))
 			require.NoError(t, err)
 
 			v, present := rawBody["work_session"]
@@ -1900,7 +1900,7 @@ func TestCompleteSingleUpload_RefusesAnUploadIDThatIsNotOneSegment(t *testing.T)
 		return strings.NewReader(""), 0, func() {}, nil
 	}
 
-	err := completeSingleUpload(ac, "server-1", []byte(`{"id":"../x"}`), open)
+	_, err := completeSingleUpload(ac, "server-1", []byte(`{"id":"../x"}`), open)
 
 	require.ErrorIs(t, err, api.ErrUnusableID)
 	assert.False(t, opened, "the file must not be read for an upload that is refused")
@@ -1920,7 +1920,7 @@ func TestCompleteSingleUpload_TriggersAndPollsTheTrimmedUploadID(t *testing.T) {
 		return strings.NewReader(""), 0, func() {}, nil
 	}
 
-	err := completeSingleUpload(ac, "server-1", []byte(`{"id":" id-1 "}`), open)
+	_, err := completeSingleUpload(ac, "server-1", []byte(`{"id":" id-1 "}`), open)
 
 	require.NoError(t, err)
 	for _, path := range []string{"/api/webftp/uploads/id-1/upload/", "/api/webftp/uploads/id-1/status/"} {
@@ -2289,8 +2289,9 @@ func TestUploadContentAsSendsTheGivenBytesToTheExactPath(t *testing.T) {
 
 			ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 			content := []byte("#!/bin/bash\necho deploy\n")
-			err := UploadContentAs(ac, "prod", "/opt/app/deploy.sh", content, "root", "ops", "ws-1", overwrite)
+			created, err := UploadContentAs(ac, "prod", "/opt/app/deploy.sh", content, "root", "ops", "ws-1", overwrite)
 			require.NoError(t, err)
+			assert.Equal(t, utils.CompletedStep{Step: "upload", ID: "upload-1"}, created)
 
 			mu.Lock()
 			defer mu.Unlock()
