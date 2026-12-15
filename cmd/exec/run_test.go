@@ -420,22 +420,24 @@ func TestRunExecWithApprovalWait_SecondDenialDoesNotOpenAnotherWait(t *testing.T
 }
 
 func TestRunExecWithApprovalWait_TimeoutCarriesTheApprovalRequestID(t *testing.T) {
-	denial := stubApprovalWaitSeams(t, time.Millisecond, "SUDO_APPROVAL_REQUIRED")
+	synctest.Test(t, func(t *testing.T) {
+		denial := stubApprovalWaitSeams(t, time.Millisecond, "SUDO_APPROVAL_REQUIRED")
 
-	runPresenceStepUp = func(*utils.IOStreams, *client.AlpaconClient, string, string, string, string, map[string]string, *worksession.Selection, string, io.Writer) error {
-		return denial
-	}
-	getCommandByID = func(context.Context, *client.AlpaconClient, string) (event.EventDetails, error) {
-		status := "pending_approval"
-		requestID := "req-9"
-		return event.EventDetails{SudoGrantStatus: &status, SudoApprovalRequestID: &requestID}, nil
-	}
+		runPresenceStepUp = func(*utils.IOStreams, *client.AlpaconClient, string, string, string, string, map[string]string, *worksession.Selection, string, io.Writer) error {
+			return denial
+		}
+		getCommandByID = func(context.Context, *client.AlpaconClient, string) (event.EventDetails, error) {
+			status := "pending_approval"
+			requestID := "req-9"
+			return event.EventDetails{SudoGrantStatus: &status, SudoApprovalRequestID: &requestID}, nil
+		}
 
-	err := RunExecWithApprovalWait(utils.Stdio, nil, "srv", "cmd", "", "", nil, worksession.Fixed(""), "", 20*time.Millisecond, io.Discard)
+		err := RunExecWithApprovalWait(utils.Stdio, nil, "srv", "cmd", "", "", nil, worksession.Fixed(""), "", 20*time.Millisecond, io.Discard)
 
-	var remoteErr *event.RemoteCommandError
-	require.ErrorAs(t, err, &remoteErr)
-	assert.Equal(t, "req-9", remoteErr.ApprovalRequestID)
+		var remoteErr *event.RemoteCommandError
+		require.ErrorAs(t, err, &remoteErr)
+		assert.Equal(t, "req-9", remoteErr.ApprovalRequestID)
+	})
 }
 
 // TestRunExecWithApprovalWait_EntersLoopOnIntentDeviation pins that an intent-deviation denial

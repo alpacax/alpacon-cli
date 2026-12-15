@@ -860,17 +860,18 @@ func TestPollForApproval_EveryEndedStatusHasACase(t *testing.T) {
 	// A status IsEndedStatus accepts must end the wait, not poll until the timeout.
 	for _, status := range wsapi.EndedStatuses() {
 		t.Run(status, func(t *testing.T) {
-			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = fmt.Fprintf(w, `{"id":"ws-uuid","status":%q}`, status)
-			}))
-			defer ts.Close()
+			synctest.Test(t, func(t *testing.T) {
+				ts := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = fmt.Fprintf(w, `{"id":"ws-uuid","status":%q}`, status)
+				}))
 
-			ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
-			_, err := WaitForApproval(utils.Stdio, ac, "ws-uuid", false, time.Millisecond, 50*time.Millisecond)
+				ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+				_, err := WaitForApproval(utils.Stdio, ac, "ws-uuid", false, time.Millisecond, 50*time.Millisecond)
 
-			var terminal *terminalWaitError
-			assert.ErrorAs(t, err, &terminal, "no case for ended status %q in the create --wait switch", status)
+				var terminal *terminalWaitError
+				assert.ErrorAs(t, err, &terminal, "no case for ended status %q in the create --wait switch", status)
+			})
 		})
 	}
 }
@@ -878,25 +879,26 @@ func TestPollForApproval_EveryEndedStatusHasACase(t *testing.T) {
 func TestPollForApproval_TimeoutOnARefusalKeepsTheHint(t *testing.T) {
 	t.Parallel()
 	const hint = "Too many requests were made in a short time; wait, then retry."
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusTooManyRequests)
-		_, _ = w.Write([]byte(`{"code": "api_rate_limited", "gate": "rate", "hint": "` + hint + `"}`))
-	}))
-	defer ts.Close()
+	synctest.Test(t, func(t *testing.T) {
+		ts := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"code": "api_rate_limited", "gate": "rate", "hint": "` + hint + `"}`))
+		}))
 
-	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
-	_, err := WaitForApproval(utils.Stdio, ac, "ws-uuid", false, time.Millisecond, 30*time.Millisecond)
+		ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+		_, err := WaitForApproval(utils.Stdio, ac, "ws-uuid", false, time.Millisecond, 30*time.Millisecond)
 
-	require.Error(t, err)
-	var pending *pendingWaitError
-	require.ErrorAs(t, err, &pending)
-	assert.Contains(t, err.Error(), "timed out waiting for approval")
-	assert.Equal(t, []utils.NextAction{{Description: hint}}, utils.RefusalNextActions(err))
-	// Only the hint goes with the timeout, never the refusal's code or status.
-	code, _ := utils.ParseErrorResponse(err)
-	assert.Empty(t, code)
-	assert.Zero(t, utils.HTTPStatusCode(err))
+		require.Error(t, err)
+		var pending *pendingWaitError
+		require.ErrorAs(t, err, &pending)
+		assert.Contains(t, err.Error(), "timed out waiting for approval")
+		assert.Equal(t, []utils.NextAction{{Description: hint}}, utils.RefusalNextActions(err))
+		// Only the hint goes with the timeout, never the refusal's code or status.
+		code, _ := utils.ParseErrorResponse(err)
+		assert.Empty(t, code)
+		assert.Zero(t, utils.HTTPStatusCode(err))
+	})
 }
 
 func TestPollForApproval_PlainTimeoutCarriesNoHint(t *testing.T) {

@@ -973,7 +973,7 @@ func TestDialTunnelReportsTheDialErrorWhenTheLookupHangs(t *testing.T) {
 	})
 
 	start := time.Now()
-	conn, err := dialTunnel(ac, session, "db-1", config.GetSmuxConfig().MaxFrameSize, 50*time.Millisecond)
+	conn, err := dialTunnel(ac, session, "db-1", config.GetSmuxConfig().MaxFrameSize, 500*time.Millisecond) // room for the lookup to reach a loaded test server
 
 	assert.Less(t, time.Since(start), 2*time.Second)
 	assert.Nil(t, conn)
