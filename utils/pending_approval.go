@@ -12,6 +12,12 @@ type pendingApprovalCtx struct {
 	WorkSessionID string `json:"work_session_id,omitempty"`
 	// AdmissionState is what the work session waits for, empty when the server does not say.
 	AdmissionState string `json:"admission_state,omitempty"`
+	// AISuggestion carries the work session's risk rating once admission is decided.
+	AISuggestion *pendingSuggestion `json:"ai_suggestion,omitempty"`
+}
+
+type pendingSuggestion struct {
+	RiskLevel string `json:"risk_level"`
 }
 
 // pendingApprovalJSON is the JSON envelope printed under --output json for a
@@ -75,11 +81,12 @@ func (s *IOStreams) PrintPendingApprovalAwaiting(message, requestID, sessionID s
 	s.PrintPendingSession(message, PendingSession{ID: sessionID, ApprovalRequestID: requestID}, wait, retry, extra...)
 }
 
-// PendingSession is a work session that is not open yet.
+// PendingSession is a work session that cannot be used yet.
 type PendingSession struct {
 	ID                string
 	ApprovalRequestID string
 	AdmissionState    string
+	RiskRating        string
 	// NoApprover drops the pointer to approve it in the console, since no approver is being asked.
 	NoApprover bool
 }
@@ -88,6 +95,9 @@ type PendingSession struct {
 // the context.
 func (s *IOStreams) PrintPendingSession(message string, session PendingSession, wait, retry NextAction, extra ...NextAction) {
 	ctx := pendingApprovalCtx{RequestID: session.ApprovalRequestID, WorkSessionID: session.ID, AdmissionState: session.AdmissionState}
+	if session.RiskRating != "" {
+		ctx.AISuggestion = &pendingSuggestion{RiskLevel: session.RiskRating}
+	}
 	if session.NoApprover {
 		actions := append([]NextAction{wait, retry}, extra...)
 		s.printPending(message, ctx, nil, slices.DeleteFunc(actions, NextAction.isZero))

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/alpacax/alpacon-cli/pkg/testutil"
@@ -150,7 +151,7 @@ func TestGetWorkSessionRawAddsTheAdmissionState(t *testing.T) {
 		{
 			name: "a rating to hide between fields to keep",
 			body: `{"z":1.50, "status":"pending","risk_band_pending":false,"ai_suggestion": {"risk_level":"low","score":12345678901234567890,"note":"a<b"} ,"a":12345678901234567890}`,
-			want: `{"z":1.50, "status":"pending","risk_band_pending":false,"ai_suggestion": {"note":"a<b","reasoning":"","score":12345678901234567890} ,"a":12345678901234567890,"admission_state":"approval_pending"}`,
+			want: `{"z":1.50, "status":"pending","risk_band_pending":false,"ai_suggestion": {"note":"a<b","score":12345678901234567890} ,"a":12345678901234567890,"admission_state":"approval_pending"}`,
 		},
 		{
 			name: "an older server",
@@ -204,6 +205,57 @@ func TestGetWorkSessionRawShowsTheRatingOnlyAfterTheDecision(t *testing.T) {
 			assert.JSONEq(t, string(wantBody), rawSession(t, body))
 		})
 	}
+}
+
+func TestGetWorkSessionRawWithUnreadableFields(t *testing.T) {
+	t.Parallel()
+	set := func(field string, value any) func(map[string]any) {
+		return func(session map[string]any) { session[field] = value }
+	}
+	tests := []struct {
+		name       string
+		scenario   string
+		edits      []func(map[string]any)
+		wantState  any
+		wantRating bool
+	}{
+		{name: "another field, waiting for an approver", scenario: "rated_waiting_for_approver", edits: []func(map[string]any){set("expires_at", "")}, wantState: AdmissionApprovalPending},
+		{name: "another field, rejected by a rule", scenario: "rejected_by_rule", edits: []func(map[string]any){set("expires_at", "")}, wantState: AdmissionRejectedByRule},
+		{name: "another field, approved by a person", scenario: "approved_by_person", edits: []func(map[string]any){set("expires_at", "")}, wantState: AdmissionApprovedByPerson, wantRating: true},
+		{name: "another field on an older server", scenario: "rated_waiting_for_approver", edits: []func(map[string]any){set("expires_at", ""), testutil.FromOlderServer}, wantRating: true},
+		{name: "the status", scenario: "rated_waiting_for_approver", edits: []func(map[string]any){set("status", 1)}},
+		{name: "what the session waits for", scenario: "rated_waiting_for_approver", edits: []func(map[string]any){set("risk_band_pending", "no")}},
+		{name: "the decision", scenario: "rated_waiting_for_approver", edits: []func(map[string]any){set("admission_decision", "matched band LOW")}},
+		{name: "the assessment", scenario: "rated_waiting_for_approver", edits: []func(map[string]any){set("ai_suggestion", "low risk")}, wantState: AdmissionApprovalPending},
+		{name: "a policy's assessment", scenario: "rated_waiting_for_approver", edits: []func(map[string]any){set("ai_suggestion", map[string]any{"sudo_policy_assessments": "low risk"})}, wantState: AdmissionApprovalPending},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			raw := rawSession(t, testutil.RecordedWorkSession(t, tc.scenario, append([]func(map[string]any){testutil.WithRatingShown}, tc.edits...)...))
+
+			var got map[string]any
+			require.NoError(t, json.Unmarshal([]byte(raw), &got))
+			assert.Equal(t, tc.wantState, got["admission_state"])
+			told := strings.Contains(strings.ToLower(raw), `"low"`) || strings.Contains(raw, "low risk") || strings.Contains(raw, "band LOW")
+			assert.Equal(t, tc.wantRating, told, "body: %s", raw)
+		})
+	}
+}
+
+func TestGetWorkSessionRawRefusesAnAnswerThatIsNoSession(t *testing.T) {
+	t.Parallel()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[` + testutil.RecordedWorkSession(t, "rated_waiting_for_approver", testutil.WithRatingShown) + `]`))
+	}))
+	t.Cleanup(ts.Close)
+
+	body, err := GetWorkSessionRaw(newTestClient(ts), testutil.RecordedWorkSessionID)
+
+	require.Error(t, err)
+	assert.Empty(t, body)
+	assert.NotContains(t, err.Error(), "low")
 }
 
 func TestProjectAttributesCarriesTheAdmissionState(t *testing.T) {

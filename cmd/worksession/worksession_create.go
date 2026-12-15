@@ -430,7 +430,8 @@ func pendingExitError(ios *utils.IOStreams, session *wsapi.WorkSession, wait, ne
 		ID:                session.ID,
 		ApprovalRequestID: session.ApprovalRequestID,
 		AdmissionState:    session.AdmissionState,
-		NoApprover:        session.AdmissionState == wsapi.AdmissionRiskBandPending || awaitsActivation(session),
+		RiskRating:        session.RiskRating(),
+		NoApprover:        session.AdmissionState == wsapi.AdmissionRiskBandPending || inactiveReason(session) != "",
 	}, wait, next, extra...)
 	return utils.NewSilentExitError(utils.ExitCodePendingApproval)
 }
@@ -885,7 +886,7 @@ func waitForApproval(ctx context.Context, ios *utils.IOStreams, ac *client.Alpac
 	var last *wsapi.WorkSession
 	timedOut := func() error {
 		goal := "approval"
-		if last != nil && awaitsActivation(last) {
+		if inactiveReason(last) != "" {
 			goal = "activation"
 		}
 		if ctx.Err() != nil {
@@ -939,7 +940,11 @@ func waitForApproval(ctx context.Context, ios *utils.IOStreams, ac *client.Alpac
 			if failures >= utils.MaxConsecutivePollFailures {
 				// The session exists and is still pending, so exit on the pending contract like the
 				// timeout: exit 1 reads as retryable, and an agent would file a second session.
-				ios.Warning("Approval wait gave up after %d failed polls (%s); the work session is still pending.", failures, err)
+				state := "is still pending"
+				if reason := inactiveReason(last); reason != "" {
+					state = reason
+				}
+				ios.Warning("Approval wait gave up after %d failed polls (%s); the work session %s.", failures, err, state)
 				return nil, &pendingWaitError{message: fmt.Sprintf("gave up after %d failed polls", failures), last: last}
 			}
 			ios.Warning("Poll failed (%s); still waiting.", err)
@@ -975,7 +980,7 @@ func waitForApproval(ctx context.Context, ios *utils.IOStreams, ac *client.Alpac
 		last = s
 		waitMsg := waitMsgApproval
 		switch {
-		case s.Status == wsapi.StatusApproved:
+		case s.Status == wsapi.StatusApproved, inactiveReason(s) != "":
 			waitMsg = waitMsgActivation
 		case s.AdmissionState == wsapi.AdmissionRiskBandPending:
 			waitMsg = waitMsgRating

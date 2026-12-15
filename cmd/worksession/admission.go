@@ -105,17 +105,31 @@ func admittedMessage(session *wsapi.WorkSession, id string) string {
 	return fmt.Sprintf("Work session %s %s.", id, admittedOutcome(session))
 }
 
-// awaitsActivation reports a session that was let in and has not started. An older server's session
-// does not count, so its wait keeps the approval wording.
-func awaitsActivation(session *wsapi.WorkSession) bool {
-	return session.Status == wsapi.StatusApproved && session.RiskBandPending != nil
+// inactiveReason completes "the work session ..." for one that was let in but cannot be used now, and
+// is empty for any other. An older server's session does not count, so its wait keeps the approval
+// wording.
+func inactiveReason(session *wsapi.WorkSession) string {
+	if session == nil || session.RiskBandPending == nil {
+		return ""
+	}
+	switch session.Status {
+	case wsapi.StatusApproved:
+		return fmt.Sprintf("was %s but is not active yet", admittedOutcome(session))
+	case wsapi.StatusPaused:
+		return fmt.Sprintf("was %s but is paused; a person must resume or end it in the Alpacon web console", admittedOutcome(session))
+	}
+	return ""
 }
 
 // openWaitMessage says how a wait on session ended with the outcome still open.
 func openWaitMessage(session *wsapi.WorkSession, err error) string {
 	message := fmt.Sprintf("Work session %s: %s.", session.ID, err)
-	if awaitsActivation(session) {
-		return fmt.Sprintf("%s It was %s but is not active yet.", message, admittedOutcome(session))
+	if reason := inactiveReason(session); reason != "" {
+		message += " It " + reason + "."
+		if rating := session.RiskRating(); rating != "" {
+			message += " Risk rating: " + rating + "."
+		}
+		return message
 	}
 	if state := admissionText(session.AdmissionState); state != "" {
 		return fmt.Sprintf("%s The outcome is still open: it is %s.", message, state)

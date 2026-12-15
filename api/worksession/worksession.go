@@ -286,7 +286,7 @@ func GetWorkSessionRaw(ac *client.AlpaconClient, id string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return withAdmissionState(body), nil
+	return withAdmissionState(body)
 }
 
 // GetWorkSessionTimeline reads a work session's timeline by cursor. Its items carry no

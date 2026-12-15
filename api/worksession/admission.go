@@ -3,6 +3,7 @@ package worksession
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 )
@@ -127,51 +128,87 @@ func (ws *WorkSession) RiskRating() string {
 }
 
 // withAdmissionState adds admission_state to a session body and takes the rating out until admission
-// is decided. It leaves every other byte the server sent, and the whole body of an older server.
-func withAdmissionState(body []byte) []byte {
-	var session WorkSession
-	if json.Unmarshal(body, &session) != nil || session.RiskBandPending == nil {
-		return body
+// is decided. It leaves every other field as the server sent it, and the whole body of an older server.
+func withAdmissionState(body []byte) ([]byte, error) {
+	if !json.Valid(body) {
+		return body, nil // printing it reports that the server did not send JSON
+	}
+	// Only the fields admission turns on, so that the answer does not depend on any other.
+	var sent struct {
+		Status            string             `json:"status"`
+		ApprovalRequestID string             `json:"approval_request_id"`
+		RiskBandPending   *bool              `json:"risk_band_pending"`
+		RejectionGate     string             `json:"rejection_gate"`
+		Decision          *admissionDecision `json:"admission_decision"`
+	}
+	if json.Unmarshal(body, &sent) != nil {
+		return withoutRating(body)
+	}
+	if sent.RiskBandPending == nil {
+		return body, nil
+	}
+	session := WorkSession{
+		Status: sent.Status, ApprovalRequestID: sent.ApprovalRequestID,
+		RiskBandPending: sent.RiskBandPending, RejectionGate: sent.RejectionGate,
 	}
 	if !session.admissionDecided() {
-		body = withoutRating(body)
+		var err error
+		if body, err = withoutRating(body); err != nil {
+			return nil, err
+		}
 	}
-	if session.AdmissionState == "" {
-		return body
+	state := session.admissionState(sent.Decision)
+	if state == "" {
+		return body, nil
 	}
 	object := bytes.TrimSuffix(bytes.TrimSpace(body), []byte("}"))
-	return fmt.Appendf(nil, `%s,"admission_state":%q}`, object, session.AdmissionState)
+	return fmt.Appendf(nil, `%s,"admission_state":%q}`, object, state), nil
 }
 
 // withoutRating takes out of a session body what the server itself leaves out for a credential it
 // withholds the rating from: the level, its explanation, each sudo policy's own level, and the
-// decision of a rule that matched on it.
-func withoutRating(body []byte) []byte {
-	var session struct {
-		Decision   map[string]any `json:"admission_decision"`
-		Suggestion map[string]any `json:"ai_suggestion"`
-	}
+// decision of a rule that matched on it. A part in a form it does not know goes whole.
+func withoutRating(body []byte) ([]byte, error) {
+	var session map[string]any
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.UseNumber()
 	if decoder.Decode(&session) != nil {
-		return body
+		return nil, errors.New("the server did not answer with a work session")
 	}
-	if session.Decision["band"] != nil {
-		body = replaceMember(body, "admission_decision", nil)
-	}
-	if session.Suggestion == nil {
-		return body
-	}
-	delete(session.Suggestion, "risk_level")
-	session.Suggestion["reasoning"] = ""
-	policies, _ := session.Suggestion["sudo_policy_assessments"].([]any)
-	for _, policy := range policies {
-		if policy, ok := policy.(map[string]any); ok {
-			delete(policy, "risk_level")
-			delete(policy, "concerns")
+	if sent := session["admission_decision"]; sent != nil {
+		if decision, ok := sent.(map[string]any); !ok || decision["band"] != nil {
+			body = replaceMember(body, "admission_decision", nil)
 		}
 	}
-	return replaceMember(body, "ai_suggestion", session.Suggestion)
+	if sent := session["ai_suggestion"]; sent != nil {
+		body = replaceMember(body, "ai_suggestion", unratedSuggestion(sent))
+	}
+	return body, nil
+}
+
+// unratedSuggestion is the server's assessment without its rating, nil when it is no object.
+func unratedSuggestion(sent any) any {
+	suggestion, ok := sent.(map[string]any)
+	if !ok {
+		return nil
+	}
+	delete(suggestion, "risk_level")
+	if _, ok := suggestion["reasoning"]; ok {
+		suggestion["reasoning"] = ""
+	}
+	if sent, ok := suggestion["sudo_policy_assessments"]; ok {
+		policies, _ := sent.([]any)
+		unrated := []any{}
+		for _, sent := range policies {
+			if policy, ok := sent.(map[string]any); ok {
+				delete(policy, "risk_level")
+				delete(policy, "concerns")
+				unrated = append(unrated, policy)
+			}
+		}
+		suggestion["sudo_policy_assessments"] = unrated
+	}
+	return suggestion
 }
 
 // replaceMember sets a top-level member that object, a valid JSON object, already has, and leaves

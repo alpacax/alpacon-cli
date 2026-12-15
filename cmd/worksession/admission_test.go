@@ -312,6 +312,10 @@ func TestWorkSessionCreateOnAnOlderServer(t *testing.T) {
 func TestTimedOutWaitNamesWhatTheSessionWaitsFor(t *testing.T) {
 	t.Parallel()
 	const stillOpen = "timed out waiting for approval after 3s. The outcome is still open"
+	const notActive = "timed out waiting for activation after 3s. "
+	paused := func(scenario string, edits ...sessionEdit) recorded {
+		return recorded{scenario: scenario, edits: append(edits, testutil.WithStatus(wsapi.StatusPaused))}
+	}
 	notStarted := func(scenario string, edits ...sessionEdit) recorded {
 		return recorded{scenario: scenario, edits: append(edits, testutil.WithStatus(wsapi.StatusApproved))}
 	}
@@ -322,24 +326,31 @@ func TestTimedOutWaitNamesWhatTheSessionWaitsFor(t *testing.T) {
 		wantProgress string
 		wantMessage  string
 		wantState    string
+		wantRating   string
 		wantPointer  bool
 	}{
 		{name: "the rating", created: createdForRating, read: recorded{scenario: "waiting_for_rating"}, wantProgress: waitMsgRating, wantMessage: stillOpen + ": it is waiting for the AI risk rating.", wantState: "risk_band_pending"},
 		{name: "an approver", created: createdForRating, read: recorded{scenario: "rated_waiting_for_approver"}, wantProgress: waitMsgApproval, wantMessage: stillOpen + ": it is waiting for an approver.", wantState: "approval_pending", wantPointer: true},
 		{
 			name: "the start of a session a rule opened", created: createdForRating, read: notStarted("opened_by_rule_after_rating"), wantProgress: waitMsgActivation,
-			wantMessage: "timed out waiting for activation after 3s. It was opened by a rule without an approver but is not active yet.", wantState: "opened_by_rule",
+			wantMessage: notActive + "It was opened by a rule without an approver but is not active yet. Risk rating: low.", wantState: "opened_by_rule", wantRating: "low",
 		},
 		{
 			name: "the start of a session a person approved", created: createdForRating, read: notStarted("approved_by_person"), wantProgress: waitMsgActivation,
-			wantMessage: "timed out waiting for activation after 3s. It was approved by a person but is not active yet.", wantState: "approved_by_person",
+			wantMessage: notActive + "It was approved by a person but is not active yet. Risk rating: low.", wantState: "approved_by_person", wantRating: "low",
 		},
 		{
 			name: "the start of a session advisory mode let in", created: createdForRating, read: notStarted("opened_under_advisory"), wantProgress: waitMsgActivation,
-			wantMessage: "timed out waiting for activation after 3s. It was opened but is not active yet.",
+			wantMessage: notActive + "It was opened but is not active yet.",
+		},
+		{
+			name: "a person to resume a paused session", created: createdForApprover, read: paused("approved_by_person"), wantProgress: waitMsgActivation,
+			wantMessage: notActive + "It was approved by a person but is paused; a person must resume or end it in the Alpacon web console. Risk rating: low.",
+			wantState:   "approved_by_person", wantRating: "low",
 		},
 		{name: "an older server, pending", created: olderPending, read: olderPending, wantProgress: waitMsgApproval, wantMessage: stillOpen + ".", wantPointer: true},
 		{name: "an older server, approved", created: olderPending, read: notStarted("approved_by_person", testutil.FromOlderServer), wantProgress: waitMsgActivation, wantMessage: stillOpen + ".", wantPointer: true},
+		{name: "an older server, paused", created: olderPending, read: paused("approved_by_person", testutil.FromOlderServer), wantProgress: waitMsgApproval, wantMessage: stillOpen + ".", wantPointer: true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -368,9 +379,14 @@ func TestTimedOutWaitNamesWhatTheSessionWaitsFor(t *testing.T) {
 				Message string `json:"message"`
 				Context struct {
 					AdmissionState string `json:"admission_state"`
+					AISuggestion   struct {
+						RiskLevel string `json:"risk_level"`
+					} `json:"ai_suggestion"`
 				} `json:"context"`
 			}
 			require.NoError(t, json.Unmarshal(out.Bytes(), &got), "stdout: %s", out.String())
+			assert.Equal(t, tc.wantRating, got.Context.AISuggestion.RiskLevel)
+			assert.Equal(t, tc.wantRating != "", strings.Contains(out.String(), "ai_suggestion"), "stdout: %s", out.String())
 			assert.Equal(t, "Work session "+admissionID+": "+tc.wantMessage, got.Message)
 			assert.Equal(t, tc.wantState, got.Context.AdmissionState)
 			assert.Equal(t, tc.wantPointer, strings.Contains(out.String(), approvePointer), "stdout: %s", out.String())
@@ -404,6 +420,43 @@ func TestWorkSessionCreateSignalsWhatTheSessionWaitsFor(t *testing.T) {
 
 			assert.Equal(t, tc.wantRating, strings.Count(stderr, ratingBanner), "stderr: %s", stderr)
 			assert.Equal(t, tc.wantApproval, strings.Count(stderr, approvalBanner), "stderr: %s", stderr)
+		})
+	}
+}
+
+func TestAbandonedWaitSaysWhetherTheSessionIsStillPending(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		read recorded
+		want string
+	}{
+		{name: "pending", read: recorded{scenario: "waiting_for_rating"}, want: "; the work session is still pending."},
+		{name: "let in", read: recorded{scenario: "approved_by_person", edits: []sessionEdit{testutil.WithStatus(wsapi.StatusApproved)}}, want: "; the work session was approved by a person but is not active yet."},
+		{name: "let in on an older server", read: recorded{scenario: "approved_by_person", edits: []sessionEdit{testutil.WithStatus(wsapi.StatusApproved), testutil.FromOlderServer}}, want: "; the work session is still pending."},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			read, answered := tc.read.body(t), false
+			ac := &client.AlpaconClient{BaseURL: testutil.StubBaseURL, HTTPClient: testutil.StubClient(func(*http.Request) (int, string) {
+				if answered {
+					return http.StatusBadGateway, `{}`
+				}
+				answered = true
+				return http.StatusOK, read
+			})}
+			ios, _, errOut := utils.TestIOStreams()
+			var err error
+
+			synctest.Test(t, func(*testing.T) {
+				_, err = WaitForApproval(ios, ac, admissionID, true, time.Second, time.Hour)
+			})
+
+			var pending *pendingWaitError
+			require.ErrorAs(t, err, &pending)
+			assert.Contains(t, errOut.String(), "Approval wait gave up after")
+			assert.Contains(t, errOut.String(), tc.want)
 		})
 	}
 }
