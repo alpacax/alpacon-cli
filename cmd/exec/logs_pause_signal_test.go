@@ -81,6 +81,9 @@ func TestRefusedCommandPauseBannerFollowsThePauseCodeAndTheCurrentSessionState(t
 		{name: "superseded_by_a_pause", read: `"status":"denied","denial_code":"superseded_by_pause"` + session + `"paused"}`, wantBanner: 1},
 		{name: "rejected_hold_that_paused_the_session", read: `"status":"rejected","rejection_cause":"approval_rejected","rejection_gate":"approval","work_session_paused":true` + session + `"paused"}`, wantBanner: 1},
 		{name: "rejected_hold_whose_session_resumed", read: `"status":"rejected","rejection_cause":"approval_rejected","rejection_gate":"approval","work_session_paused":true` + session + `"active"}`},
+		{name: "superseded_by_a_pause_since_resumed", read: `"status":"denied","denial_code":"superseded_by_pause"` + session + `"active"}`},
+		{name: "superseded_by_a_pause_since_ended", read: `"status":"denied","denial_code":"superseded_by_pause"` + session + `"expired"}`},
+		{name: "denied_by_a_pause_since_resumed", read: `"status":"denied","denial_code":"session_paused"` + session + `"active"}`},
 	}
 	for _, tt := range tests {
 		for _, wait := range []bool{false, true} {

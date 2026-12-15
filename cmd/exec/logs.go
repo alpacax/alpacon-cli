@@ -175,7 +175,7 @@ whenever the server reported an exit status.`,
 						}
 						if !readHeld {
 							if !runShown && event.IsRunningStatus(d.Status) && !event.IsUndispatchedStatus(d.Status) {
-								runShown = true // the command left the queue and runs
+								runShown = true
 								ios.Progress("%s", logsWaitMessage(d, true, pausedEarlier))
 							}
 							if noteResume(guide) { // a pause first read while the command waits for dispatch
@@ -301,8 +301,8 @@ whenever the server reported an exit status.`,
 			if details.IsRejected() {
 				rejected := details.Rejection()
 				var refusal error = rejected
-				switch { // the envelope keeps the marker either way
-				case pauseSignaled:
+				switch current := details.WorkSessionStatus(); { // the envelope keeps the marker either way
+				case pauseSignaled, current != "" && current != apiworksession.StatusPaused: // announced, or no longer paused
 					refusal = utils.MarkPauseSignaled(rejected)
 				case !lastMarker || markerStale || (lastStatus != apiworksession.StatusPaused && lastStatus != ""):
 					refusal = utils.MarkTriggerHandled(rejected) // a historical marker; an explicit pause code still signals
