@@ -13,7 +13,7 @@ Alpacon CLI (`alpacon`, alias `ac`) is the command-line client for [Alpacon](htt
 
 - Two command placements are not obvious: `cp` is in `cmd/ftp/`, `user` and `group` are in `cmd/iam/`.
 - `install.ps1` is the Windows installer, a release asset run with `irm | iex` inside the user's own shell; `install.Tests.ps1` pins what it may leave in that shell and the release file names it spells out.
-- README.md is the user contract: "Output contract", "Exit codes", "When a command is denied", "Work sessions". Change it with the behavior.
+- README.md is the user contract: "Output contract", "Exit codes", "When a command is denied", "Work sessions". Change it with the behavior. `REVIEW.md` lists what review flags, including the release-workflow rules (actions pinned by commit SHA).
 
 ## Commands
 
@@ -26,7 +26,7 @@ golangci-lint run ./...                        # CI lints the whole tree at the 
 Windows installer, on a Windows machine; PSScriptAnalyzer runs as in `.github/workflows/install-script-tests.yaml`:
 
 ```powershell
-# powershell is Windows PowerShell 5.1, pwsh is PowerShell 7; Bypass covers only the runner file
+# powershell is Windows PowerShell 5.1, pwsh is PowerShell 7; Bypass applies to the new process, so to install.ps1 too
 powershell -NoProfile -ExecutionPolicy Bypass -File .github/scripts/run-installer-tests.ps1
 pwsh -NoProfile -ExecutionPolicy Bypass -File .github/scripts/run-installer-tests.ps1
 ```
@@ -40,7 +40,7 @@ These rules fail CI when broken. Read the test before working around it; its com
 - Every credential-carrying HTTP client comes from `httpclient.New`: `TestNoOtherHTTPClient` (`pkg/httpclient/boundary_test.go`).
 - The access token is read and written only through `ac.AccessToken()` and `SetAccessToken()`: `TestAccessTokenFieldStaysBehindTheAccessors` (`client/token_boundary_test.go`).
 - `saveConfig` is called only inside `withConfigLock`: `TestSaveConfigIsOnlyUsedInsideWithConfigLock` (`config/lock_test.go`). The writer table in `TestEveryWriterWaitsForTheLockAndLeavesTheFileAlone` is kept by hand, so a new writer needs a row there.
-- A group command run without a subcommand (except `workspace` and its groups, which do real work) prints its help and exits 2 with an error that names no subcommand; an unknown word exits 2 (except under `exec`, `websh` and `completion`): `cmd/group_guidance_test.go`.
+- A group command run without a subcommand (except `workspace` and its groups, which do real work, and Cobra's `completion`, which prints help and exits 0) prints its help and exits 2 with an error that names no subcommand; an unknown word exits 2 (except under `exec`, `websh` and `completion`): `cmd/group_guidance_test.go`.
 - Every exit code constant is listed once in the catalog: `TestCatalogListsEveryExitCodeConstantOnce` (`cmd/commands_test.go`).
 
 ## Architecture rules
@@ -52,12 +52,12 @@ Nothing enforces these except review.
 - **Leaf commands**: `RunE: utils.WithExitError(...)`, and the failure is returned as a `utils.ExitError` (`NewExitError`, `NewUsageExitError`, `NewExitErrorWithCode`, the `Envelope` variants, `NewSilentExitError`). Nothing below `RunE` prints the failure or exits; `cmd.Execute()` prints it once and exits. To reword, return a new `ExitError`, not a `fmt.Errorf` wrap.
 - **Process exit**: only `cmd.Execute()` ends the process, through `utils.Exit`, which waits for a token refresh to save before `os.Exit`. The two exceptions are `kube`'s second-Ctrl+C callbacks and `utils.reraise` while `$EDITOR` is open; a new exception needs a reason of the same kind added here.
 - **Streams**: under `cmd/`, write through `ios` (`ios.PrintTable`, `ios.PrintJson`, `ios.Info`, `fmt.Fprintln(ios.Out, ...)`), never `os.Stdout`, `fmt.Println` or `utils.OutputFormat`. Only `cmd.Execute()` names `utils.Stdio`. Three leaf commands take no streams: `api` writes through Cobra's `cmd.OutOrStdout()`, and `websh join`/`watch` hand the terminal to a live session. Stdout is data; every message goes to stderr.
-- **Output**: root `--output table|json`, no short form (`-o` belongs to subcommand `--out` flags). JSON is pretty-printed with 2-space indent and an empty list prints `[]`. Precedence: the explicit flag, then a nonempty `ALPACON_OUTPUT`, then JSON for a detected agent and table for everyone else. An agent in JSON gets no color, spinners or prompts; a table override changes presentation only.
+- **Output**: root `--output table|json`, no short form (`-o` belongs to subcommand `--out` flags). JSON is pretty-printed with 2-space indent and an empty list prints `[]`, except where a line is the unit: `event wait`/`watch` write one compacted line per event, and a JSON error envelope on stderr is one line. Precedence: the explicit flag, then a nonempty `ALPACON_OUTPUT`, then JSON for a detected agent and table for everyone else. An agent in JSON gets no color, spinners or prompts; a table override changes presentation only.
 - **Custom parsing**: `websh` and `exec` set `DisableFlagParsing` and parse their own flags, because every word after the server is the remote command. A refusal from their parser returns `ios.NewParseExitError` with the `--output` it read.
 - **Retries after a refusal**: tag only the operation's side-effecting request with `utils.MarkSubmission`; `utils.HandleCommonErrors` retries nothing else. Build callbacks with `mfa.ErrorCallbacks(ac, retry)`, or `mfa.WorkspaceErrorCallbacks(ac, retry)` for anything workspace-wide (role bindings, workspace settings, kube sessions, `alpacon api`). A command whose callbacks genuinely differ, such as `server`, which needs no username handling, builds `utils.ErrorHandlerCallbacks` itself. A work-session offer goes through `worksession.Selection.Offer`.
 - **Wait loops**: pace them with `utils/poll.go` (`NextPollTick`, `NextPollBackoff`, `ThrottleBudget`, `MaxConsecutivePollFailures`), not a fixed tick. Two waits keep a fixed interval on purpose: the MFA waits, a person waiting on a browser, and the poll beside a connected event stream (`finDeliverablePollTick`, 10s).
 - **Name lookups**: a `GetXIDByName` backed by a server-side exact-match filter goes through `api.ResolveByName[T]`, which refuses a blank name before any request.
-- **Pagination**: `cmd/` never sees pages. Use `api.FetchAllPages[T]` / `FetchAllCursorPages[T]` for whole lists and `FetchPagesUpTo[T]` / `FetchCursorPages[T]` under `--tail`. `--tail N` means the newest N entries.
+- **Pagination**: `cmd/` never sees pages. Use `api.FetchAllPages[T]` / `FetchAllCursorPages[T]` for whole lists and `FetchPagesUpTo[T]` / `FetchCursorPages[T]` under `--tail`; an audit list whose envelope carries `reach` uses `FetchPagesUpToWithReach[T]`, which keeps the first page's value and reports a later page that disagrees. `--tail N` means the newest N entries.
 - **Server refusal fields**: a call site that words a failure itself wraps it with `utils.Reword` so the server's `hint` survives. A server hint replaces the CLI's own sentence for that code; check `utils.RefusalHint` before printing local guidance.
 - **Hidden target counts**: counts such as `servers_hidden` are `*int` with `omitempty`, so an older server's missing field never becomes `0`. Render names plus count with `utils.JoinReached`; test for a cluster session with `worksession.IsClusterSession`.
 - **Deployment type**: guard a Cloud-only or self-hosted-only command with `config.IsSaaS()` before building the client. The refusal reads "This command is only available on Alpacon Cloud workspaces." or "This command is only available for self-hosted workspaces.", plus what to run instead when there is one.
@@ -71,7 +71,7 @@ Scripts, CI and agents branch on these; keep them stable. README "Exit codes" ha
 `0` success · `1` the command line was valid and something else failed (not logged in, missing permission, lookup miss, server refusal, network) · `2` usage error: a flag or argument the command rejected · `3` WorkSession gate denied · `4` pending approval, outcome still open · `5` server busy · `6` approval not granted · `7` purpose required · `8` newer release exists (`update --check` only) · `9` MFA required (`kube mfa`).
 
 - Exit 2 comes from Cobra's own parse errors, the usage constructors (`NewUsageExitError`, `NewUsageEnvelopeExitError`, `NewParseExitError`), and an error carrying the local mark `utils.MarkUsageError`, which every exit-1 constructor promotes to 2. A server answer coded `usage_error` still exits 1.
-- A prompt that checks for a terminal exits 2 in a non-interactive run and names the flag that answers it; in agent mode a prompt guarded by `AgentInputError` exits 2 and names the input that answers it, or sends a person to table mode.
+- These prompts check for a terminal and exit 2 in a non-interactive run, naming the flag that answers them: `--yes` (`error_code` `confirmation_required`), `server create`'s `--platform` and `--token`, `user invite`'s email, `login`'s HOST, the `work-session create` and `extend` flags, `kube login`'s `--purpose`, `--scope` and `--duration` when it creates a WorkSession, `revoke create`'s `--certificate` and `--reason`, and `edit`'s `--force`. Any other prompt reads stdin and exits 1 on no input; a missing username exits 1 with `user_username_required` and names `alpacon username set <name>`; in agent mode a prompt guarded by `AgentInputError` exits 2 and names the input that answers it, or sends a person to table mode.
 
 ## Code style
 
