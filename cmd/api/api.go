@@ -45,6 +45,8 @@ type httpStatusError struct {
 	body       []byte
 	retryAfter time.Duration
 	cause      error // a response read error or the MFA handling that ended on this response
+
+	outcomeUnknown bool
 }
 
 // mfaRequiredError is a response refused for MFA; status and retryAfter let a 429 among them be
@@ -90,6 +92,8 @@ func newHTTPStatusError(response *client.RawResponse) *httpStatusError {
 		status:     response.StatusCode,
 		body:       response.Body,
 		retryAfter: utils.RetryAfterFromHeader(response.Header),
+
+		outcomeUnknown: response.OutcomeUnknown,
 	}
 	if response.StatusCode >= http.StatusMultipleChoices && response.StatusCode < http.StatusBadRequest {
 		statusErr.location = response.Header.Get("Location")
@@ -99,6 +103,14 @@ func newHTTPStatusError(response *client.RawResponse) *httpStatusError {
 
 func (e *httpStatusError) Error() string { return fmt.Sprintf("HTTP %d", e.status) }
 func (e *httpStatusError) Unwrap() error { return e.cause }
+
+// report is the failure as the caller reads it, marked when the write may have landed.
+func (e *httpStatusError) report(message string) error {
+	if e.outcomeUnknown {
+		return utils.MarkOutcomeUnknown(errors.New(message))
+	}
+	return errors.New(message)
+}
 
 func (e *httpStatusError) exitError() error {
 	return utils.NewFailureExitErrorFunc(utils.ExitCodeGeneralError, e.failure, e.printTable)
@@ -121,9 +133,11 @@ func (e *httpStatusError) failure() utils.Failure {
 	if e.cause != nil {
 		message = e.cause.Error()
 	}
+	report := e.report(message)
 	return utils.Failure{
 		ErrorCode:   e.errorCode(),
-		Message:     message,
+		Err:         report,
+		Message:     report.Error(),
 		Operation:   "api",
 		HTTPStatus:  e.status,
 		RetryAfter:  e.retryAfter,
@@ -132,7 +146,7 @@ func (e *httpStatusError) failure() utils.Failure {
 }
 
 func (e *httpStatusError) printTable(w io.Writer, s *utils.IOStreams) {
-	_, _ = fmt.Fprintf(w, "HTTP %d\n", e.status)
+	_, _ = fmt.Fprintln(w, e.report(e.Error()))
 	if e.location != "" {
 		_, _ = fmt.Fprintf(w, "redirect to %s not followed\n", safeTerminal(e.location))
 	}
@@ -308,7 +322,7 @@ func runAPI(ac *client.AlpaconClient, opts options, request preparedRequest, std
 		return utils.ExitCodeGeneralError, err
 	}
 
-	if mfaRequired, _ := refusalForMFA(response); mfaRequired && request.Headers.Get("Authorization") == "" {
+	if mfaRequired, _ := refusalForMFA(response); mfaRequired && !response.OutcomeUnknown && request.Headers.Get("Authorization") == "" {
 		// The MFA wait retries the request once a second for minutes. Under -v only
 		// the attempt that ends it is shown: the refused ones in between repeat the
 		// first exchange, which is already on stderr.
@@ -324,6 +338,9 @@ func runAPI(ac *client.AlpaconClient, opts options, request preparedRequest, std
 				return utils.MarkSubmission(sendErr)
 			}
 			response = retried
+			if response.OutcomeUnknown {
+				return newHTTPStatusError(response)
+			}
 			mfaRequired, issuedStep := refusalForMFA(response)
 			// A complete 429 or 503 arrives without an error. Tag the status so the wait can ride
 			// through it; an agent has no wait, so its MFA refusal stays one and keeps its hint.

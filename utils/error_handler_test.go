@@ -315,6 +315,7 @@ func TestHandleCommonErrors_AgentMFAKeepsOrSuppliesGuidance(t *testing.T) {
 		{name: "server hint is kept", err: &hintedError{code: AuthMFARequired, hint: serverHint}, wantHint: serverHint},
 		{name: "issued step needs no hint", err: outcomeTestError(AuthMFARequired, http.StatusForbidden)},
 		{name: "unrelated refusal needs no hint", err: codedTestError{code: UsernameRequired}},
+		{name: "write that may have landed gets no rerun hint", err: MarkOutcomeUnknown(typedMFARefusal())},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

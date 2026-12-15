@@ -1212,6 +1212,50 @@ func TestRunAPI_MFAWaitStopsOnIssuedStepAndPreservesResponseFields(t *testing.T)
 	}
 }
 
+func TestAPICommandDoesNotResendAWriteWhoseRedirectTargetRequiresMFA(t *testing.T) {
+	const refusal = `{"code":"auth_mfa_required"}`
+	tests := []struct {
+		name         string
+		refusedPosts int32
+		wantPosts    int32
+	}{
+		{name: "first_attempt_redirected", wantPosts: 1},
+		{name: "attempt_after_mfa_redirected", refusedPosts: 1, wantPosts: 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("ALPACON_NO_BROWSER", "1")
+			synctest.Test(t, func(t *testing.T) {
+				var posts atomic.Int32
+				ts := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					switch {
+					case r.URL.Path == "/api/auth0/mfa/":
+						_, _ = io.WriteString(w, `{"mfa_url":"https://example.com/mfa"}`)
+					case r.Method == http.MethodPost && posts.Add(1) > tt.refusedPosts:
+						http.Redirect(w, r, "/x/result/", http.StatusSeeOther)
+					default:
+						w.WriteHeader(http.StatusForbidden)
+						_, _ = io.WriteString(w, refusal)
+					}
+				}))
+				ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL, WorkspaceName: "my-workspace"}
+				ac.SetAccessToken("token")
+				build := func(_ *utils.IOStreams) *cobra.Command {
+					return NewAPICmd(func() (*client.AlpaconClient, error) { return ac, nil })
+				}
+
+				stdout, stderr, code := cmdtest.RunJSON(build, "-X", "POST", "/x")
+
+				assert.Equal(t, 1, code)
+				assert.JSONEq(t, refusal, stdout)
+				assert.JSONEq(t, `{"ok":false,"exit_code":1,"error_code":"auth_mfa_required","outcome_unknown":true,"message":"HTTP 403; the request was not resent: the server may already have acted on it","context":{"operation":"api"},"http_status":403}`, stderr)
+				assert.Equal(t, tt.wantPosts, posts.Load())
+			})
+		})
+	}
+}
+
 func TestAPICommandReportsTheLastTruncatedThrottle(t *testing.T) {
 	ac, calls := mfaTestServer(t, func(n int) (int, string, string) {
 		if n == 1 {

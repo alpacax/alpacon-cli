@@ -7,10 +7,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/alpacax/alpacon-cli/pkg/httpclient"
+	"github.com/alpacax/alpacon-cli/pkg/testutil"
 	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -20,18 +23,6 @@ func TestRequestFailureCarriesOutcomeUnknownOnlyWhenAWriteMayHaveLandedWithItsRe
 	t.Parallel()
 	post := func(ac *AlpaconClient) error {
 		_, err := ac.SendPostRequest("/api/notes/", map[string]string{"content": "hello"})
-		return err
-	}
-	postWithin := func(ac *AlpaconClient) error {
-		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-		defer cancel()
-		_, err := ac.SendPostRequestWithContext(ctx, "/api/notes/", map[string]string{"content": "hello"})
-		return err
-	}
-	getWithin := func(ac *AlpaconClient) error {
-		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-		defer cancel()
-		_, err := ac.SendGetRequestWithContext(ctx, "/api/notes/")
 		return err
 	}
 	patch := func(ac *AlpaconClient) error {
@@ -52,14 +43,13 @@ func TestRequestFailureCarriesOutcomeUnknownOnlyWhenAWriteMayHaveLandedWithItsRe
 		send        func(*AlpaconClient) error
 		wantUnknown bool
 	}{
-		{name: "post_timing_out_after_sending", handler: stallAfterReading, send: postWithin, wantUnknown: true},
 		{name: "patch_whose_connection_drops_before_the_response", handler: dropAfterReading, send: patch, wantUnknown: true},
 		{name: "raw_post_whose_connection_drops_before_the_response", handler: dropAfterReading, send: rawPost, wantUnknown: true},
 		{name: "post_whose_2xx_body_is_cut_off", handler: cutBodyAfterReading(http.StatusCreated), send: post, wantUnknown: true},
 		{name: "get_marked_as_changing_state_whose_connection_drops", handler: dropAfterReading, send: stateChangingGet, wantUnknown: true},
 		{name: "post_whose_4xx_body_is_cut_off", handler: cutBodyAfterReading(http.StatusBadRequest), send: post},
 		{name: "post_answered_with_a_gateway_timeout", handler: gatewayTimeoutAfterReading, send: post},
-		{name: "get_timing_out_after_sending", handler: stallAfterReading, send: getWithin},
+		{name: "post_answered_in_full_with_an_unexpected_content_type", handler: htmlAfterReading, send: post},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -72,6 +62,51 @@ func TestRequestFailureCarriesOutcomeUnknownOnlyWhenAWriteMayHaveLandedWithItsRe
 
 			require.Error(t, err)
 			assert.Equal(t, tt.wantUnknown, utils.IsOutcomeUnknown(err), "error: %v", err)
+		})
+	}
+}
+
+func TestRequestTimingOutAfterSendingCarriesOutcomeUnknownOnlyForAWrite(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name        string
+		send        func(context.Context, *AlpaconClient) error
+		wantUnknown bool
+	}{
+		{
+			name: "post",
+			send: func(ctx context.Context, ac *AlpaconClient) error {
+				_, err := ac.SendPostRequestWithContext(ctx, "/api/notes/", map[string]string{"content": "hello"})
+				return err
+			},
+			wantUnknown: true,
+		},
+		{
+			name: "get",
+			send: func(ctx context.Context, ac *AlpaconClient) error {
+				_, err := ac.SendGetRequestWithContext(ctx, "/api/notes/")
+				return err
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				var received atomic.Bool
+				ts := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					stallAfterReading(w, r, &received)
+				}))
+				ac := &AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+				defer cancel()
+
+				err := tt.send(ctx, ac)
+
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+				assert.True(t, received.Load(), "the server must read the request before the deadline")
+				assert.Equal(t, tt.wantUnknown, utils.IsOutcomeUnknown(err), "error: %v", err)
+			})
 		})
 	}
 }
@@ -111,14 +146,16 @@ func TestPostWhoseCrossOriginRedirectIsRefusedCarriesOutcomeUnknown(t *testing.T
 	assert.True(t, utils.IsOutcomeUnknown(err), "error: %v", err)
 }
 
-func TestStateChangingGetReplayedByTheTransportOntoAnUnreachableAddressCarriesOutcomeUnknown(t *testing.T) {
+func TestStateChangingGetDroppedOnAReusedConnectionIsSentOnce(t *testing.T) {
 	t.Parallel()
-	var ts *httptest.Server
-	ts = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	var triggers atomic.Int32
+	var transferEncoding atomic.Value
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/status/" {
 			return
 		}
-		_ = ts.Listener.Close() // the transport's replay of this GET can only fail to dial
+		triggers.Add(1)
+		transferEncoding.Store(len(r.TransferEncoding))
 		dropAfterReading(w, r)
 	}))
 	defer ts.Close()
@@ -129,10 +166,9 @@ func TestStateChangingGetReplayedByTheTransportOntoAnUnreachableAddressCarriesOu
 	_, err = ac.SendGetRequestWithContext(ChangesState(context.Background()), "/api/webftp/uploads/550e8400-e29b-41d4-a716-446655440000/upload/")
 
 	require.Error(t, err)
-	var dialErr *net.OpError
-	require.ErrorAs(t, err, &dialErr)
-	assert.Equal(t, "dial", dialErr.Op)
 	assert.True(t, utils.IsOutcomeUnknown(err), "error: %v", err)
+	assert.Equal(t, int32(1), triggers.Load())
+	assert.Equal(t, 0, transferEncoding.Load(), "the GET must go out without a body")
 }
 
 func TestPostRefusedBeforeSendingDoesNotCarryOutcomeUnknown(t *testing.T) {
@@ -145,8 +181,9 @@ func TestPostRefusedBeforeSendingDoesNotCarryOutcomeUnknown(t *testing.T) {
 	assert.False(t, utils.IsOutcomeUnknown(err), "error: %v", err)
 }
 
-func stallAfterReading(w http.ResponseWriter, r *http.Request) {
+func stallAfterReading(_ http.ResponseWriter, r *http.Request, received *atomic.Bool) {
 	_, _ = io.ReadAll(r.Body)
+	received.Store(true)
 	<-r.Context().Done()
 }
 
@@ -168,6 +205,13 @@ func cutBodyAfterReading(status int) http.HandlerFunc {
 		w.WriteHeader(status)
 		_, _ = w.Write([]byte(`[{"id":`))
 	}
+}
+
+func htmlAfterReading(w http.ResponseWriter, r *http.Request) {
+	_, _ = io.ReadAll(r.Body)
+	w.Header().Set("Content-Type", "text/html")
+	w.WriteHeader(http.StatusCreated)
+	_, _ = w.Write([]byte("<html></html>"))
 }
 
 func gatewayTimeoutAfterReading(w http.ResponseWriter, r *http.Request) {

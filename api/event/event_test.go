@@ -1354,6 +1354,28 @@ func TestSubmitCommandWhoseResponseIsLostIsNotResentAndNamesTheListingToCheck(t 
 	assert.Equal(t, []utils.NextAction{{Command: "alpacon exec ls --server my-server", Description: "Check whether the command was submitted before running it again"}}, utils.RefusalNextActions(err))
 }
 
+func TestPostCommandWhoseCreatedBodyIsCutShortCarriesOutcomeUnknownAndTheCheck(t *testing.T) {
+	t.Parallel()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		_, _ = io.WriteString(conn, "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n[{\"id\":")
+		_ = conn.Close()
+	}))
+	defer ts.Close()
+	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+
+	_, err := postCommand(ac, "my-server", &CommandRequest{})
+
+	require.Error(t, err)
+	assert.True(t, utils.IsOutcomeUnknown(err), "error: %v", err)
+	assert.Equal(t, []utils.NextAction{{Command: "alpacon exec ls --server my-server", Description: "Check whether the command was submitted before running it again"}}, utils.RefusalNextActions(err))
+}
+
 func TestEventDetails_DecodesHeld(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

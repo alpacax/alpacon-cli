@@ -112,13 +112,14 @@ func (e mfaRecoveryRequired) ErrorHint() string {
 }
 
 // HandleCommonErrors settles a tagged submission refusal (MarkSubmission) through callbacks and retries, returning nil on success.
-// Any other error came after the operation took effect and is returned as is; the returned error carries no tag.
+// An untagged error came after the operation took effect and an outcome-unknown one may have: both are returned
+// without a retry. The returned error carries no tag.
 func HandleCommonErrors(err error, serverName string, callbacks ErrorHandlerCallbacks) error {
 	if !IsSubmissionError(err) {
 		return err
 	}
 	result := endSubmission(handleSubmissionError(err, serverName, callbacks, nil))
-	if Stdio.AgentMode() && StructuredErrorCode(result) == AuthMFARequired && !HasIssuedRefusalStep(result) {
+	if Stdio.AgentMode() && !IsOutcomeUnknown(result) && StructuredErrorCode(result) == AuthMFARequired && !HasIssuedRefusalStep(result) {
 		return agentMFARecovery(result, serverName, callbacks)
 	}
 	return result
@@ -222,8 +223,8 @@ func handleSubmissionError(err error, serverName string, callbacks ErrorHandlerC
 // auth_mfa_required, or an unprocessed attempt (IsUnprocessedRequestError) up to
 // MaxConsecutivePollFailures in a row, its Retry-After setting the next gap within the poll backoff
 // cap; unprocessed attempts are ridden through so a brief outage while the user is in the browser
-// does not end the wait. Any other answer ends the wait, as does a gap that would pass the
-// deadline.
+// does not end the wait. Any other answer ends the wait, an outcome-unknown one included whatever
+// its code, as does a gap that would pass the deadline.
 func retryUntilMFAAccepted(retry func() error) error {
 	spinner := NewSpinner(mfaWaitMessage)
 	spinner.Start()
@@ -250,7 +251,7 @@ func retryUntilMFAAccepted(retry func() error) error {
 			return nil
 		}
 		switch {
-		case !IsSubmissionError(err):
+		case !IsSubmissionError(err) || IsOutcomeUnknown(err):
 			return err
 		case HTTPStatusCode(err) != http.StatusTooManyRequests && !HasIssuedRefusalStep(err) && StructuredErrorCode(err) == AuthMFARequired:
 			failures = 0

@@ -408,7 +408,8 @@ func endSubmission(err error) error {
 
 // IsUnprocessedRequestError reports whether a MarkSubmission-tagged request can be
 // safely resent. A 429 qualifies even when it carries an issued step. A failed
-// dial or a 503 qualifies only without an issued step. A write can land despite a lost response or a 502 or 504.
+// dial or a 503 qualifies only when there is no issued step. An outcome-unknown
+// error never does, and a 502 or 504 can follow a request that ran.
 func IsUnprocessedRequestError(err error) bool {
 	if !IsSubmissionError(err) || IsOutcomeUnknown(err) {
 		return false

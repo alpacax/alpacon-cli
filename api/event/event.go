@@ -337,7 +337,8 @@ func postCommand(ac *client.AlpaconClient, serverName string, commandRequest *Co
 	}
 	var cmdResponse []CommandResponse
 	if err = json.Unmarshal(respBody, &cmdResponse); err != nil {
-		return CommandResponse{}, err
+		// A close-delimited body cut short arrives without a read error.
+		return CommandResponse{}, utils.OutcomeCheck(utils.MarkOutcomeUnknown(err), submittedCommandCheck(serverName))
 	}
 	if len(cmdResponse) == 0 {
 		return CommandResponse{}, fmt.Errorf("server returned empty command list")

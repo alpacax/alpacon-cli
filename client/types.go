@@ -48,7 +48,8 @@ type RawResponse struct {
 	Header     http.Header
 	Body       []byte
 
-	writeMayHaveLanded bool // a renewal must not replay the write
+	// OutcomeUnknown is set when a write was redirected and this non-2xx response came from its target.
+	OutcomeUnknown bool
 }
 
 type CurrentUserResponse struct {

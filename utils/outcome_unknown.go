@@ -12,7 +12,7 @@ type (
 	}
 )
 
-// MarkOutcomeUnknown marks a write that may have taken effect before its response was lost.
+// MarkOutcomeUnknown marks the error of a sent write that may have taken effect without an answer of its own.
 func MarkOutcomeUnknown(err error) error {
 	if err == nil || IsOutcomeUnknown(err) {
 		return err
@@ -20,7 +20,7 @@ func MarkOutcomeUnknown(err error) error {
 	return &outcomeUnknownError{err: err}
 }
 
-// OutcomeCheck attaches a read-only verification action to an ambiguous write error.
+// OutcomeCheck attaches check, a read that shows whether the write landed, to an outcome-unknown err only.
 func OutcomeCheck(err error, check NextAction) error {
 	if !IsOutcomeUnknown(err) {
 		return err
@@ -28,7 +28,7 @@ func OutcomeCheck(err error, check NextAction) error {
 	return &outcomeCheckError{error: err, check: check}
 }
 
-// IsOutcomeUnknown detects a possibly applied write, even through wrapping.
+// IsOutcomeUnknown reports whether err carries the MarkOutcomeUnknown mark, even through wrapping.
 func IsOutcomeUnknown(err error) bool {
 	_, ok := errors.AsType[*outcomeUnknownError](err)
 	return ok

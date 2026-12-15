@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/url"
 	"testing"
+	"testing/synctest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -80,7 +81,7 @@ func TestLostSubmissionIsNeverTakenForAnUnprocessedOneEvenOverAFailedDial(t *tes
 
 func TestLostSubmissionCarryingARefusalCodeIsNotResentAfterRecovery(t *testing.T) {
 	t.Parallel()
-	refusedAfterRedirect := MarkSubmission(MarkOutcomeUnknown(&codedTestError{code: AuthMFARequired}))
+	refusedAfterRedirect := MarkSubmission(MarkOutcomeUnknown(typedMFARefusal()))
 	prompts, sends := 0, 0
 
 	result := HandleCommonErrors(refusedAfterRedirect, "my-server", ErrorHandlerCallbacks{
@@ -92,6 +93,23 @@ func TestLostSubmissionCarryingARefusalCodeIsNotResentAfterRecovery(t *testing.T
 	assert.True(t, IsOutcomeUnknown(result))
 	assert.Equal(t, 0, prompts)
 	assert.Equal(t, 0, sends)
+}
+
+func TestMFAWaitStopsAtARetriedSubmissionThatMayHaveLanded(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		refusedAfterRedirect := MarkSubmission(MarkOutcomeUnknown(typedMFARefusal()))
+		sends := 0
+
+		result := HandleCommonErrors(MarkSubmission(typedMFARefusal()), "my-server", ErrorHandlerCallbacks{
+			OnMFARequired:  func(string) error { return nil },
+			RetryOperation: func() error { sends++; return refusedAfterRedirect },
+		})
+
+		require.Error(t, result)
+		assert.True(t, IsOutcomeUnknown(result))
+		assert.Equal(t, 1, sends)
+	})
 }
 
 func asExitError(t *testing.T, err error) *ExitError {

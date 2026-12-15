@@ -2,8 +2,10 @@ package client
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptrace"
+	"strings"
 	"sync/atomic"
 
 	"github.com/alpacax/alpacon-cli/utils"
@@ -15,11 +17,12 @@ type (
 	// writeTrace follows a state-changing request through its redirects and transport retries.
 	writeTrace struct {
 		changesState bool
-		written      atomic.Bool // any attempt counts: Go replays a GET whose first attempt may have landed
+		written      atomic.Bool
 	}
 )
 
-// ChangesState marks requests using ctx as writes even for methods such as GET.
+// ChangesState marks requests using ctx as writes, even a GET, and keeps net/http from
+// resending one that was already sent.
 func ChangesState(ctx context.Context) context.Context {
 	return context.WithValue(ctx, stateChangeKey{}, true)
 }
@@ -29,29 +32,39 @@ func traceWrites(req *http.Request) (*http.Request, *writeTrace) {
 	if !t.changesState {
 		return req, t
 	}
-	return req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
+	traced := req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
 		WroteRequest: func(info httptrace.WroteRequestInfo) {
 			if info.Err == nil {
 				t.written.Store(true)
 			}
 		},
-	})), t
+	}))
+	if isSafeMethod(req.Method) && req.Body == nil {
+		traced.Body = io.NopCloser(strings.NewReader("")) // net/http resends a GET dropped on a reused connection unless its body cannot rewind
+	}
+	return traced, t
 }
 
-// markLost marks err outcome-unknown when a sent write got no answer of its own: none at all,
-// a truncated 2xx body, or a 3xx whose next hop failed, was refused or answered with an error.
+// markLost marks a transport or body-read err outcome-unknown when a sent write got no response,
+// a truncated one below 400, or a redirect that failed or was refused.
 func (t *writeTrace) markLost(err error, resp *http.Response) error {
-	if !t.lost(resp) {
+	if t.changesState && t.written.Load() && (resp == nil || resp.StatusCode < http.StatusBadRequest) {
+		return utils.MarkOutcomeUnknown(err)
+	}
+	return t.markHopAnswer(err, resp)
+}
+
+// markHopAnswer marks err outcome-unknown when resp came from the address a sent write was
+// redirected to, since that answers the follow-up, not the write.
+func (t *writeTrace) markHopAnswer(err error, resp *http.Response) error {
+	if !t.answeredByHop(resp) {
 		return err
 	}
 	return utils.MarkOutcomeUnknown(err)
 }
 
-func (t *writeTrace) lost(resp *http.Response) bool {
-	if !t.changesState || !t.written.Load() {
-		return false
-	}
-	return resp == nil || resp.StatusCode < http.StatusBadRequest || (resp.Request != nil && resp.Request.Response != nil)
+func (t *writeTrace) answeredByHop(resp *http.Response) bool {
+	return t.changesState && t.written.Load() && resp != nil && resp.Request != nil && resp.Request.Response != nil
 }
 
 func isSafeMethod(method string) bool {
