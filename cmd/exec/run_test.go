@@ -1541,7 +1541,7 @@ func TestCommandResultFailureReportsRemoteStatus(t *testing.T) {
 		{name: "remote failure", reportedExit: new(23), wantCode: 23, wantJSON: `{"ok":false,"exit_code":23,"error_code":"remote_command_failed","message":"the remote command exited with status 23","context":{"operation":"command"},"remote_exit_code":23}`},
 		{name: "failure reported with exit code zero", reportedExit: new(0), wantCode: 1, wantJSON: `{"ok":false,"exit_code":1,"error_code":"remote_command_failed","message":"the remote command failed","context":{"operation":"command"},"remote_exit_code":0}`},
 		{name: "sanitized phase", reportedExit: new(23), wantCode: 23, phase: "bad\x1b[31mphase", wantJSON: `{"ok":false,"exit_code":23,"error_code":"remote_command_failed","message":"[badphase] badphase","context":{"operation":"command"},"remote_exit_code":23}`},
-		{name: "phase hint precedes sudo guidance", reportedExit: new(23), wantCode: 23, phase: "system_home_conflict", output: "Alpacon denied this sudo command (SUDO_NO_WORKSESSION_POLICY).", wantJSON: `{"ok":false,"exit_code":23,"error_code":"remote_command_failed","message":"[system_home_conflict] the account could not be created because its home directory already belongs to another account","context":{"operation":"command"},"remote_exit_code":23,"next_actions":[{"description":"Ask a server administrator to archive or clean up that directory."},{"description":"sudo was denied: this command is not covered by a session-authorized sudo policy in your work session. Add it and re-run (omit SESSION_ID to use the active session): alpacon work-session update [SESSION_ID] --sudo \"<command without sudo>\" The addition may require approval before it takes effect."}]}`},
+		{name: "phase hint precedes sudo guidance", reportedExit: new(23), wantCode: 23, phase: "system_home_conflict", output: "Alpacon denied this sudo command (SUDO_NO_WORKSESSION_POLICY).", wantJSON: `{"ok":false,"exit_code":23,"error_code":"remote_command_failed","message":"[system_home_conflict] the account could not be created because its home directory already belongs to another account","context":{"operation":"command"},"remote_exit_code":23,"next_actions":[{"description":"Ask a server administrator to archive or clean up that directory."},{"description":"sudo was denied: this command is not covered by a session-authorized sudo policy in your work session. Add it and re-run (omit SESSION_ID to use the active session): alpacon work-session update [SESSION_ID] --sudo \"<command without sudo>\" The addition may require approval before it takes effect."}],"sudo_denial":{"category":"SUDO_NO_WORKSESSION_POLICY"}}`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1725,4 +1725,37 @@ func TestMergePendingApprovalMetadataKeepsAnEndedSession(t *testing.T) {
 	mergePendingApprovalMetadata(latest, &event.PendingApprovalError{WorkSessionStatus: "expired"})
 
 	assert.Equal(t, "expired", latest.WorkSessionStatus, "an ended session never becomes active again")
+}
+
+// Serial: the wait reads through the getCommandByID seam.
+func TestApprovalWaitSettledWithoutAGrantReportsItInJSON(t *testing.T) {
+	for _, status := range []string{"rejected", "expired"} {
+		t.Run(status, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				denial := stubApprovalWaitSeams(t, 10*time.Millisecond, "SUDO_APPROVAL_REQUIRED")
+				runPresenceStepUp = func(*utils.IOStreams, *client.AlpaconClient, string, string, string, string, map[string]string, *worksession.Selection, string, io.Writer) error {
+					return denial
+				}
+				getCommandByID = func(context.Context, *client.AlpaconClient, string) (event.EventDetails, error) {
+					return event.EventDetails{
+						Status:          "completed",
+						SudoGrantStatus: new(status),
+						SudoGrant:       event.SudoGrantWire{Status: json.RawMessage(`"` + status + `"`), Held: json.RawMessage(`null`)},
+					}, nil
+				}
+				waitErr := RunExecWithApprovalWait(utils.Stdio, nil, "srv", "sudo whoami", "", "", nil, worksession.Fixed(""), "", time.Second, io.Discard)
+				ios, out, errOut := utils.TestIOStreams()
+				require.NoError(t, ios.SetOutputFormat(utils.OutputFormatJSON))
+
+				err := commandResultFailure(ios, errOut, waitErr, ExecInvocation)
+
+				var exitErr *utils.ExitError
+				require.ErrorAs(t, err, &exitErr)
+				assert.Equal(t, utils.ExitCodeNotApproved, exitErr.Code)
+				ios.FprintExitError(errOut, exitErr)
+				assert.Empty(t, out.String())
+				assert.JSONEq(t, `{"sudo_grant_status":"`+status+`","held":null,"sudo_denial":{"category":"SUDO_APPROVAL_REQUIRED"}}`, sudoKeys(t, errOut.String()))
+			})
+		})
+	}
 }

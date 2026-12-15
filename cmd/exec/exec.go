@@ -455,6 +455,9 @@ func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 	if buf != nil {
 		_, _ = stdout.Write(buf.Bytes())
 	}
+	if err == nil && buf != nil {
+		utils.FprintSudoGrantNotice(stderr, out.settledGrant(buf.Bytes()))
+	}
 	// A file-lane refusal names the server in its guidance, which
 	// commandResultFailure does not know; it answers only its own codes.
 	if failure := submitFailure(ios, stderr, err, parsed, file != nil); failure != nil {
@@ -489,11 +492,39 @@ func keepUploadedScript(err error, uploaded []utils.CreatedStep) error {
 
 type commandIDWriter struct {
 	io.Writer
-	stderr io.Writer
+	stderr   io.Writer
+	settled  *event.EventDetails // the detail the last run finished on
+	written  int
+	runStart int // where the last submitted run's output begins
+}
+
+var (
+	_ event.SubmissionObserver = (*commandIDWriter)(nil)
+	_ event.SettlementObserver = (*commandIDWriter)(nil)
+)
+
+func (w *commandIDWriter) Write(p []byte) (int, error) {
+	n, err := w.Writer.Write(p)
+	w.written += n
+	return n, err
 }
 
 func (w *commandIDWriter) CommandSubmitted(commandID string) {
+	w.runStart, w.settled = w.written, nil
 	_, _ = fmt.Fprintf(w.stderr, "Command ID: %s\n", utils.SanitizeTerminalText(commandID))
+}
+
+func (w *commandIDWriter) CommandSettled(details event.EventDetails) {
+	w.settled = &details
+}
+
+// settledGrant reads the last run's output alone: a run after an approval no longer carries the
+// denial an earlier run printed.
+func (w *commandIDWriter) settledGrant(output []byte) *utils.SudoGrant {
+	if w.settled == nil {
+		return nil
+	}
+	return sudoGrantReport(w.settled.SudoGrant, string(output[w.runStart:]))
 }
 
 // submitFailure reports the refusals of a submission whose guidance needs the parsed command line,

@@ -1,6 +1,7 @@
 package event
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -67,6 +68,8 @@ type RemoteCommandError struct {
 	// Held is the open approval the command detail named, or the one the wait
 	// read last; nil when there is none or the server predates the field.
 	Held *utils.HeldRequest
+	// SudoGrant is the detail's sudo_grant_status and held as sent, or as the wait read them last.
+	SudoGrant SudoGrantWire
 }
 
 func (e *RemoteCommandError) ErrorHeld() *utils.HeldRequest { return e.Held }
@@ -256,6 +259,8 @@ type EventDetails struct {
 	// Held is the open approval deciding this command's sudo. Null, or absent on
 	// an older server, says nothing about whether a wait has ended.
 	Held *utils.HeldRequest `json:"held"`
+	// Only a decoded command detail fills SudoGrant.
+	SudoGrant SudoGrantWire `json:"-"`
 	// FileExecutionSuggestion is set on a held command line the server reads as
 	// a script on the target; absent otherwise and on older servers.
 	FileExecutionSuggestion *FileExecutionSuggestion `json:"file_execution_suggestion"`
@@ -291,6 +296,19 @@ type EventDetails struct {
 type CommandWorkSession struct {
 	ID     string `json:"id"`
 	Status string `json:"status,omitempty"`
+}
+
+// SudoGrantWire holds sudo_grant_status and held verbatim; a nil field is a key the server did not
+// send, which an explicit null is not.
+type SudoGrantWire struct {
+	Status json.RawMessage `json:"sudo_grant_status"`
+	Held   json.RawMessage `json:"held"`
+}
+
+// Equal reports whether both keys were sent alike with the same bytes.
+func (w SudoGrantWire) Equal(other SudoGrantWire) bool {
+	return (w.Status == nil) == (other.Status == nil) && bytes.Equal(w.Status, other.Status) &&
+		(w.Held == nil) == (other.Held == nil) && bytes.Equal(w.Held, other.Held)
 }
 
 type CommandRequest struct {

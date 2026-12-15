@@ -2,6 +2,7 @@ package utils
 
 import (
 	"bytes"
+	"io"
 	"sync"
 	"testing"
 	"time"
@@ -213,4 +214,15 @@ func TestAgentOutputSuppressesStaticSpinnerLine(t *testing.T) {
 			assert.Equal(t, tc.line, stderr)
 		})
 	}
+}
+
+func TestSpinner_StopWriterUnwrapsToTheWriterItWraps(t *testing.T) {
+	t.Parallel()
+	var out bytes.Buffer
+
+	w := NewSpinner("waiting").StopWriter(&out)
+
+	unwrapper, ok := w.(interface{ Unwrap() io.Writer })
+	require.True(t, ok, "an observer on the wrapped writer must stay reachable")
+	assert.Same(t, &out, unwrapper.Unwrap())
 }
