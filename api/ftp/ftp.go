@@ -1313,13 +1313,15 @@ func transferStepDone(kind transferKind, id api.PathID) utils.CompletedStep {
 // completes; the transfer is never created a second time. Any other result is
 // returned as is, untagged: a request after the create is never a submission
 // that may be resent. Refusals that arrive together share one MFA wait, and
-// when it fails each of them returns its error without prompting again.
+// when it fails each of them returns its error without prompting again. An agent
+// is never prompted: it gets the link as the error, or one resend when MFA is
+// already fresh.
 func transferStep(ac *client.AlpaconClient, serverID string, step func() error) error {
 	return transferStepProbed(ac, serverID, time.Time{}, step, nil)
 }
 
 // transferStepProbed is transferStep for a step that is a whole loop of
-// requests, a status poll: the MFA wait retries probe, one request, and the
+// requests, a status poll: a person's MFA wait retries probe, one request, and the
 // step runs again in full only after the wait, outside the gate, so the
 // refused steps of sibling transfers proceed in parallel. A nil probe is the
 // step itself.
@@ -1353,8 +1355,16 @@ func transferStepProbed(ac *client.AlpaconClient, serverID string, refusedAt tim
 		}
 
 		if resent {
-			// Fresh by the probe yet refused again: no second resend, as for a submission.
-			return utils.HandleCommonErrors(utils.MarkSubmission(err), "", utils.ErrorHandlerCallbacks{})
+			// No second resend, as for a submission, but a lapse since the first one has a new link.
+			return utils.HandleCommonErrors(utils.MarkSubmission(err), "", utils.ErrorHandlerCallbacks{
+				MFALink: func(serverName string) (string, error) {
+					link, linkErr := mfa.ServerIDLinkForAgent(ac, serverID)(serverName)
+					if linkErr == nil && link == "" {
+						return "", mfa.ErrNoMFALink
+					}
+					return link, linkErr
+				},
+			})
 		}
 
 		waited, werr := gateFor(ac, serverID).await(refusedAt, func() error {
@@ -1363,10 +1373,7 @@ func transferStepProbed(ac *client.AlpaconClient, serverID string, refusedAt tim
 				MFALink:       mfa.ServerIDLinkForAgent(ac, serverID),
 				RetryOperation: func() error {
 					if agent {
-						// Sent again below, outside the gate, so a stalled resend holds up no other
-						// request; a covered request takes the nil and is sent again as well.
-						resent = true
-						return nil
+						return nil // sent again below, outside the gate, so a stalled resend holds up no other request
 					}
 					return utils.MarkSubmission(retry())
 				},
@@ -1378,12 +1385,13 @@ func transferStepProbed(ac *client.AlpaconClient, serverID string, refusedAt tim
 		if waited {
 			waits++
 		}
+		resent = agent // a covered request's next send is its one resend too
 		if waited && probe == nil && !resent {
 			// The retried request was the step itself, and it went through.
 			return nil
 		}
-		// Only the probe proved MFA, or another request's wait covered this refusal. Run the step
-		// again: a refusal from a lapse since then postdates that wait and gets one of its own.
+		// Only the probe proved MFA, an agent's resend is due, or another request's wait covered this
+		// refusal. Run the step again: a person's later lapse postdates that wait and gets its own.
 		refusedAt = time.Now()
 	}
 }

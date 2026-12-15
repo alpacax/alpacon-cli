@@ -8,6 +8,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/alpacax/alpacon-cli/api"
 	"github.com/alpacax/alpacon-cli/client"
 	"github.com/alpacax/alpacon-cli/pkg/testutil"
 	"github.com/alpacax/alpacon-cli/utils"
@@ -264,8 +265,8 @@ func TestTransfer_AgentWithFreshMFAResendsOnlyTheRefusedRequest(t *testing.T) {
 	assert.Equal(t, int32(2), stub.refusedHits.Load(), "once refused, once resent")
 }
 
-// Requests refused together share one MFA wait, but not its retry's answer: once MFA went through,
-// a covered request is sent again, so one file's 404 is never reported for another.
+// An agent's requests refused together share one MFA wait, but not the resend's answer: a covered
+// request is sent again, so one file's 404 is never reported for another.
 func TestTransferStep_CoveredRefusalResendsItsOwnRequest(t *testing.T) {
 	useAgentStdio(t)
 	var aHits, bHits atomic.Int32
@@ -344,5 +345,68 @@ func TestTransferStep_AgentResendHoldsUpNoOtherRequest(t *testing.T) {
 		require.NoError(t, errB)
 		require.NoError(t, <-stalled)
 		assert.Equal(t, int32(2), bHits.Load())
+	})
+}
+
+// agentStepClient answers the MFA link request with each of links in turn, an empty one meaning MFA
+// is fresh, and any other request with answer.
+func agentStepClient(links []string, lookups *atomic.Int32, answer func(*http.Request) (int, string)) *client.AlpaconClient {
+	return &client.AlpaconClient{BaseURL: testutil.StubBaseURL, WorkspaceName: "my-workspace", HTTPClient: testutil.StubClient(func(r *http.Request) (int, string) {
+		switch r.URL.Path {
+		case "/api/auth0/mfa/":
+			link := links[min(int(lookups.Add(1)), len(links))-1]
+			if link == "" {
+				return http.StatusOK, `{}`
+			}
+			return http.StatusOK, `{"mfa_url": "` + link + `"}`
+		case "/api/auth0/mfa/completion/":
+			return http.StatusOK, `{"completed": true}`
+		}
+		return answer(r)
+	})}
+}
+
+func TestTransferStep_AgentCoveredRefusalIsResentOnlyOnce(t *testing.T) {
+	useAgentStdio(t)
+	var lookups, aHits, bHits atomic.Int32
+	ac := agentStepClient([]string{""}, &lookups, func(r *http.Request) (int, string) {
+		if r.URL.Path == "/api/webftp/uploads/t-1/status/" && aHits.Add(1) > 1 {
+			return http.StatusOK, `{}`
+		}
+		if r.URL.Path == "/api/webftp/uploads/t-2/status/" {
+			bHits.Add(1)
+		}
+		return http.StatusForbidden, mfaRefusal
+	})
+	refusedAt := time.Now()
+	step := func(url string) func() error {
+		return func() error { _, err := ac.SendGetRequest(url); return err }
+	}
+	require.NoError(t, transferStepProbed(ac, "srv-id", refusedAt, step("/api/webftp/uploads/t-1/status/"), nil))
+
+	err := transferStepProbed(ac, "srv-id", refusedAt, step("/api/webftp/uploads/t-2/status/"), nil)
+
+	assert.Equal(t, utils.AuthMFARequired, utils.StructuredErrorCode(err))
+	assert.Equal(t, int32(2), bHits.Load(), "once refused, once resent")
+}
+
+func TestPollTransfer_AgentMFALapseAfterTheResendGetsANewLink(t *testing.T) {
+	useAgentStdio(t)
+	synctest.Test(t, func(t *testing.T) {
+		var lookups, reads atomic.Int32
+		ac := agentStepClient([]string{"", "https://example.com/mfa"}, &lookups, func(*http.Request) (int, string) {
+			if reads.Add(1) == 2 {
+				return http.StatusOK, `{"success": null}`
+			}
+			return http.StatusForbidden, mfaRefusal
+		})
+		id, err := api.RequireResponseID("t-1", "upload")
+		require.NoError(t, err)
+
+		_, _, err = pollTransfer(ac, "srv-id", uploadTransfer, id, time.Minute, time.Time{})
+
+		assert.Equal(t, utils.AuthMFARequired, utils.StructuredErrorCode(err))
+		assert.Contains(t, utils.RefusalNextActions(err), utils.NextAction{URL: "https://example.com/mfa", Description: utils.MFALinkDescription})
+		assert.Equal(t, int32(3), reads.Load(), "a lapse after the resend must not be sent again")
 	})
 }
