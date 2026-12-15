@@ -518,8 +518,8 @@ func (w *commandIDWriter) CommandSettled(details event.EventDetails) {
 	w.settled = &details
 }
 
-// settledGrant reads the server's own result, in run order, and falls back to the last run's
-// streamed output, where a chunk recovered late lands out of order.
+// settledGrant reads the server's result, which is in run order. Only when that is empty does it
+// read the last run's streamed output, where a chunk recovered late lands out of order.
 func (w *commandIDWriter) settledGrant(output []byte) *utils.SudoGrant {
 	if w.settled == nil {
 		return nil

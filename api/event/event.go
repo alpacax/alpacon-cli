@@ -779,7 +779,7 @@ func notifySubmitted(out io.Writer, commandID string) {
 }
 
 // SettlementObserver is told the detail a finished command's run settled on. A writer that wraps
-// one implements Unwrap() io.Writer, or the observer goes unseen; so does a SubmissionObserver.
+// this or a SubmissionObserver must implement Unwrap() io.Writer, or the observer is not found.
 type SettlementObserver interface {
 	CommandSettled(details EventDetails)
 }

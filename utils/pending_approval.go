@@ -6,7 +6,7 @@ import (
 )
 
 // pendingApprovalCtx is the machine-readable context for a pending-approval signal. A field is
-// omitted when the surface has none, as an exec sudo denial carries only its code.
+// omitted when the surface has none.
 type pendingApprovalCtx struct {
 	RequestID     string `json:"request_id,omitempty"`
 	WorkSessionID string `json:"work_session_id,omitempty"`
