@@ -24,7 +24,7 @@ type ExitError struct {
 	cause     error
 	msg       string
 	args      []any
-	print     func(w io.Writer, s *IOStreams) // replaces the error line for a failure with its own layout
+	print     func(w io.Writer, s *IOStreams, completed []CompletedStep) // its own layout; completed is what KeepCompletedSteps kept
 }
 
 func (e *ExitError) Error() string {
@@ -93,10 +93,13 @@ func NewFailureExitError(f Failure, table func(w io.Writer, s *IOStreams)) error
 
 // NewFailureExitErrorFunc is NewFailureExitError for an envelope worth building only under --output json.
 func NewFailureExitErrorFunc(code int, failure func() Failure, table func(w io.Writer, s *IOStreams)) error {
-	return &ExitError{Code: code, print: func(w io.Writer, s *IOStreams) {
+	return &ExitError{Code: code, print: func(w io.Writer, s *IOStreams, completed []CompletedStep) {
 		if s.IsJSON() {
 			f := failure()
 			f.ExitCode = code
+			if len(f.Completed) == 0 {
+				f.Completed = completed
+			}
 			s.FprintFailureJSON(w, f)
 		} else if table != nil {
 			table(w, s)
@@ -185,7 +188,7 @@ func (s *IOStreams) FprintExitError(w io.Writer, e *ExitError) {
 		return
 	}
 	if e.print != nil {
-		e.print(w, s)
+		e.print(w, s, e.completed)
 		return
 	}
 	if s.IsJSON() {

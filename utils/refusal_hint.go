@@ -189,7 +189,11 @@ func legacyRefusalNextActions(err error) []NextAction {
 	actions = append(actions, heldNextActions(err)...)
 	for cause := range errorChain(err) {
 		if carrier, ok := cause.(nextActionCarrier); ok {
-			if action := carrier.ErrorNextAction(); !slices.ContainsFunc(actions, action.equal) {
+			action := carrier.ErrorNextAction()
+			if fresh, ok := carrier.(mfaFresh); ok {
+				action = MFAFreshAction(err, RetryAfter(fresh.error)) // err may name the rerun step outside it
+			}
+			if !slices.ContainsFunc(actions, action.equal) {
 				actions = append(actions, action)
 			}
 		}

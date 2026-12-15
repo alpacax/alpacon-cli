@@ -142,11 +142,13 @@ func workSessionExitError(err error, operation, target, authMethod, activeWS str
 		Code: ExitCodeWorkSessionDenied,
 		msg:  "%s: %s",
 		args: []any{workSessionText(operation, code, read).message, err},
-		print: func(w io.Writer, s *IOStreams) {
+		print: func(w io.Writer, s *IOStreams, completed []CompletedStep) {
 			if s.IsJSON() {
 				envelope := buildWorkSessionErrorEnvelope(code, operation, target, authMethod, activeWS, hint, read)
 				envelope.NextActions = guidance(code, hint)
-				envelope.Context.Completed = CompletedSteps(err)
+				if envelope.Context.Completed = CompletedSteps(err); len(envelope.Context.Completed) == 0 {
+					envelope.Context.Completed = completed
+				}
 				if HasRefusalOutcome(err) {
 					envelope.Server = serverErrorFields(err)
 					envelope.HTTPStatus = HTTPStatusCode(err)

@@ -513,9 +513,10 @@ type sudoPresenceLink struct {
 
 func (e *sudoPresenceLink) Unwrap() error { return e.error }
 
-func (e *sudoPresenceLink) nextAction() utils.NextAction {
+// nextAction reads err, the failure that carries e, for how to run the command again.
+func (e *sudoPresenceLink) nextAction(err error) utils.NextAction {
 	if e.url == "" {
-		return utils.NextAction{Description: utils.MFAFreshDescription}
+		return utils.MFAFreshAction(err, 0)
 	}
 	return utils.NextAction{URL: e.url, Description: utils.MFALinkDescription}
 }
@@ -1091,7 +1092,7 @@ func commandResultFailure(ios *utils.IOStreams, stderr io.Writer, err error, inv
 					stepUp := strings.Join(strings.Fields(sudoPresenceGuidance), " ")
 					result.NextActions = slices.DeleteFunc(result.NextActions, func(a utils.NextAction) bool { return a.Description == stepUp })
 				}
-				result.NextActions = append(result.NextActions, link.nextAction())
+				result.NextActions = append(result.NextActions, link.nextAction(err))
 			}
 			return result
 		}

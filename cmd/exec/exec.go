@@ -301,7 +301,8 @@ This is client guidance; personal-token enforcement depends on the server versio
 // the failure as a utils.ExitError. Requires Server, Command or File, and the parsed --output applied.
 func RemoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io.Writer, parsed RemoteExecArgs) error {
 	var uploaded []utils.CompletedStep
-	return keepUploadedScript(remoteExec(ios, newClient, stdout, stderr, parsed, &uploaded), uploaded)
+	err := remoteExec(ios, newClient, stdout, stderr, parsed, &uploaded)
+	return keepUploadedScript(err, uploaded)
 }
 
 // remoteExec is RemoteExec, adding the upload --upload made to uploaded.
@@ -344,7 +345,7 @@ func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 			return err
 		}
 		*uploaded = append(*uploaded, created)
-		selection.ResumeWith("re-run this command without --upload and --overwrite, since the script is already on the server")
+		selection.ResumeWith(uploadedRerun)
 	}
 	if parsed.File != nil && parsed.File.FromServer {
 		loaded, err := downloadFile(ios, stderr, alpaconClient, parsed, selection, authMethod)
@@ -371,6 +372,7 @@ func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 			})))
 		}
 		if err != nil {
+			err = uploadedBefore(err, *uploaded)
 			if exitErr, ok := errors.AsType[*utils.ExitError](err); ok {
 				return exitErr
 			}
@@ -416,6 +418,7 @@ func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 	} else {
 		err = RunExecWithApprovalWait(ios, alpaconClient, parsed.Server, parsed.Command, parsed.Username, parsed.Groupname, env, selection, parsed.Purpose, parsed.WaitTimeout(), out)
 	}
+	err = uploadedBefore(err, *uploaded)
 	if parsed.File != nil && parsed.File.Upload && errors.Is(err, errLateSudoApproval) {
 		return utils.NewEnvelopeExitErrorWithCode(utils.ExitCodeGeneralError, "command", errLateSudoApproval,
 			"%s Re-run the command without --upload and --overwrite to use the script already on the server.", lateSudoApprovalMessage)
@@ -458,6 +461,17 @@ func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 		return failure
 	}
 	return commandResultFailure(ios, stderr, err, parsed.InvokedAs)
+}
+
+const uploadedRerun = "re-run this command without --upload and --overwrite, since the script is already on the server"
+
+// uploadedBefore records the uploaded script on a submission failure before any report prints it,
+// and words a fresh-MFA rerun so it does not upload the script again.
+func uploadedBefore(err error, uploaded []utils.CompletedStep) error {
+	if err == nil || len(uploaded) == 0 {
+		return err
+	}
+	return utils.WithRerun(utils.WithCompletedSteps(err, uploaded...), uploadedRerun)
 }
 
 // keepUploadedScript names the script --upload wrote in a later failure's envelope, so a re-run

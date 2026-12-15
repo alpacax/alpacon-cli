@@ -16,7 +16,7 @@ func NewMFARequiredExitError(operation, message string, next []NextAction) error
 		errorCode: ErrorCodeMFARequired,
 		msg:       "%s",
 		args:      []any{message},
-		print: func(w io.Writer, s *IOStreams) {
+		print: func(w io.Writer, s *IOStreams, _ []CompletedStep) {
 			if s.IsJSON() {
 				envelope := newFailureEnvelope(ExitCodeMFARequired, ErrorCodeMFARequired, operation, nil, message)
 				envelope.NextActions = next

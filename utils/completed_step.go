@@ -1,5 +1,7 @@
 package utils
 
+import "slices"
+
 // CompletedStep names what a failed operation already created on the server, such as an
 // upload; it says nothing of how far that got, so check it before running the operation again.
 type CompletedStep struct {
@@ -23,12 +25,16 @@ func WithCompletedSteps(err error, steps ...CompletedStep) error {
 
 func (e *completedStepsError) Unwrap() error { return e.error }
 
-// CompletedSteps returns every step err's chain records as taken effect, in chain order.
+// CompletedSteps returns every distinct step err's chain records as taken effect, in chain order.
 func CompletedSteps(err error) []CompletedStep {
 	var steps []CompletedStep
 	for e := range errorChain(err) {
 		if carrier, ok := e.(*completedStepsError); ok {
-			steps = append(steps, carrier.steps...)
+			for _, step := range carrier.steps {
+				if !slices.Contains(steps, step) { // a step recorded again further down the chain
+					steps = append(steps, step)
+				}
+			}
 		}
 	}
 	return steps

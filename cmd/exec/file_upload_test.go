@@ -98,7 +98,7 @@ type fileUploadServer struct {
 	// createRefusals is how many leading upload creates are refused with 403
 	// auth_mfa_required before one is accepted.
 	createRefusals int
-	refuseSubmit   bool
+	submitRefusal  string // the submission's 403 body when set
 }
 
 func (s *fileUploadServer) record(step string) {
@@ -154,9 +154,9 @@ func fileUploadHandler(s *fileUploadServer, status string) http.Handler {
 			s.commandBody = body
 			s.mu.Unlock()
 			s.record("command-submit")
-			if s.refuseSubmit {
+			if s.submitRefusal != "" {
 				w.WriteHeader(http.StatusForbidden)
-				_, _ = w.Write([]byte(`{"code":"auth_mfa_required","source":"command"}`))
+				_, _ = w.Write([]byte(s.submitRefusal))
 				return
 			}
 			_, _ = w.Write([]byte(`[{"id":"cmd-file-1","shell":"file"}]`))
@@ -234,33 +234,45 @@ func TestExecFileUploadRetriesTheCreateAfterMFA(t *testing.T) {
 }
 
 // An agent whose script upload went through but whose submission was refused learns the upload is
-// done, so a re-run can drop --upload instead of writing the script again.
+// done, so a re-run can drop --upload instead of writing the script again. A refusal the submission
+// path prints itself names it too.
 func TestExecFileUploadThenRefusedSubmissionNamesTheUpload(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("ALPACON_WORK_SESSION", "")
-	script := filepath.Join(home, "deploy.sh")
-	require.NoError(t, os.WriteFile(script, []byte("echo deploy\n"), 0o600))
-	s := fileUploadServer{refuseSubmit: true}
-	ts := newFileUploadServer(&s, `{"success":true}`)
-	defer ts.Close()
-	writeExecCommandTestConfig(t, home, ts.URL)
-	original := utils.Stdio
-	t.Cleanup(func() { utils.Stdio = original })
-	ios, stdout, stderr := utils.TestIOStreams()
-	ios.SetOutputDefaults("", true)
-	utils.Stdio = ios
-	parsed := ParseRemoteExecArgs(ios, []string{"--detach", "--upload", "--file", "/opt/deploy.sh", "--file-from", script, "prod"})
-	require.Empty(t, parsed.Err)
+	cases := []struct {
+		name    string
+		refusal string
+		want    string
+	}{
+		{name: "mfa refusal", refusal: `{"code":"auth_mfa_required","source":"command"}`, want: `"url":"https://example.com/mfa"`},
+		{name: "refusal printed by the submission path", refusal: `{"code":"file_exec_unsupported_agent","source":"command"}`, want: `"error_code":"file_exec_unsupported_agent"`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("ALPACON_WORK_SESSION", "")
+			script := filepath.Join(home, "deploy.sh")
+			require.NoError(t, os.WriteFile(script, []byte("echo deploy\n"), 0o600))
+			s := fileUploadServer{submitRefusal: tc.refusal}
+			ts := newFileUploadServer(&s, `{"success":true}`)
+			defer ts.Close()
+			writeExecCommandTestConfig(t, home, ts.URL)
+			original := utils.Stdio
+			t.Cleanup(func() { utils.Stdio = original })
+			ios, stdout, stderr := utils.TestIOStreams()
+			ios.SetOutputDefaults("", true)
+			utils.Stdio = ios
+			parsed := ParseRemoteExecArgs(ios, []string{"--detach", "--upload", "--file", "/opt/deploy.sh", "--file-from", script, "prod"})
+			require.Empty(t, parsed.Err)
 
-	err := RemoteExec(ios, testClientFactory(ts.URL), stdout, stderr, parsed)
+			err := RemoteExec(ios, testClientFactory(ts.URL), stdout, stderr, parsed)
 
-	var exitErr *utils.ExitError
-	require.ErrorAs(t, err, &exitErr)
-	ios.PrintExitError(exitErr)
-	assert.Contains(t, stderr.String(), `"error_code":"auth_mfa_required"`)
-	assert.Contains(t, stderr.String(), `"completed":[{"step":"upload","id":"upload-1"}]`)
-	assert.Contains(t, stderr.String(), `"url":"https://example.com/mfa"`)
+			var exitErr *utils.ExitError
+			require.ErrorAs(t, err, &exitErr)
+			ios.PrintExitError(exitErr)
+			assert.Contains(t, stderr.String(), tc.want)
+			assert.Equal(t, 1, strings.Count(stderr.String(), `"completed":[{"step":"upload","id":"upload-1"}]`), stderr.String())
+		})
+	}
 }
 
 // TestExecFileUploadRefusedExistingFileNeverSubmits pins that a failed write

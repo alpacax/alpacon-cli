@@ -1054,11 +1054,13 @@ func TestAgentSudoPresenceDenialReportsOneEnvelope(t *testing.T) {
 		linkErr   error
 		wantLink  bool
 		wantFresh bool
+		uploaded  bool
 	}{
 		{name: "link available", link: "https://example.com/mfa", wantLink: true},
 		{name: "lookup fails", linkErr: errors.New("MFA link unavailable")},
 		{name: "non-https link is withheld", link: "javascript:alert(1)"},
 		{name: "MFA already fresh says to run again", linkErr: mfa.ErrNoMFALink, wantFresh: true},
+		{name: "MFA already fresh after an upload says to run again without it", linkErr: mfa.ErrNoMFALink, wantFresh: true, uploaded: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			lookups := 0
@@ -1084,14 +1086,24 @@ func TestAgentSudoPresenceDenialReportsOneEnvelope(t *testing.T) {
 			assert.Empty(t, stdout.String())
 			assert.Empty(t, stderr.String())
 
-			exitErr := ios.CommandExitError(nil, nil, commandResultFailure(ios, stderr, err, ExecInvocation))
+			var uploaded []utils.CompletedStep
+			if tc.uploaded {
+				uploaded = []utils.CompletedStep{{Step: "upload", ID: "upload-1"}}
+			}
+			failure := commandResultFailure(ios, stderr, uploadedBefore(err, uploaded), ExecInvocation)
+			exitErr := ios.CommandExitError(nil, nil, keepUploadedScript(failure, uploaded))
 			ios.PrintExitError(exitErr)
 			assert.Equal(t, utils.ExitCodeGeneralError, exitErr.Code)
 			assert.Contains(t, stderr.String(), `"next_actions":[`)
-			if tc.wantFresh {
+			switch {
+			case tc.uploaded:
+				assert.Contains(t, stderr.String(), `{"description":"MFA is already complete: `+uploadedRerun+`"}`)
+				assert.Contains(t, stderr.String(), `"completed":[{"step":"upload","id":"upload-1"}]`)
+				assert.NotContains(t, stderr.String(), "complete a step-up")
+			case tc.wantFresh:
 				assert.Contains(t, stderr.String(), `{"description":"`+utils.MFAFreshDescription+`"}`)
 				assert.NotContains(t, stderr.String(), "complete a step-up")
-			} else {
+			default:
 				assert.Contains(t, stderr.String(), "complete a step-up")
 			}
 			if tc.wantLink {

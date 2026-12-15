@@ -10,7 +10,8 @@ const (
 	// MFALinkDescription describes a next action whose URL is an MFA step-up link.
 	MFALinkDescription = "Ask a person to complete MFA at this link"
 	// MFAFreshDescription is the next action for a refusal whose MFA the server already holds as fresh.
-	MFAFreshDescription = "MFA is already complete: run the command again"
+	MFAFreshDescription = mfaFreshPrefix + "run the command again"
+	mfaFreshPrefix      = "MFA is already complete: "
 	mfaWaitMessage      = "Waiting for MFA authentication..."
 )
 
@@ -54,10 +55,40 @@ type mfaFresh struct{ error }
 func (e mfaFresh) Unwrap() error { return e.error }
 
 func (e mfaFresh) ErrorNextAction() NextAction {
-	if wait := RetryAfter(e.error); wait > 0 {
-		return NextAction{Description: fmt.Sprintf("%s after %ds", MFAFreshDescription, retryAfterSeconds(wait))}
+	return MFAFreshAction(e.error, RetryAfter(e.error))
+}
+
+// rerunError names how to run a command again when running it as typed would repeat a step that
+// already took effect.
+type rerunError struct {
+	error
+	step string
+}
+
+func (e *rerunError) Unwrap() error { return e.error }
+
+// WithRerun returns err naming step as the way to run its command again once MFA is fresh.
+func WithRerun(err error, step string) error {
+	if err == nil {
+		return nil
 	}
-	return NextAction{Description: MFAFreshDescription}
+	return &rerunError{error: err, step: step}
+}
+
+// MFAFreshAction is the next action for a refusal whose MFA is already fresh: run again, as err's
+// WithRerun step says when it has one, and after wait when a 429 asked for one.
+func MFAFreshAction(err error, wait time.Duration) NextAction {
+	description := MFAFreshDescription
+	for cause := range errorChain(err) {
+		if rerun, ok := cause.(*rerunError); ok {
+			description = mfaFreshPrefix + rerun.step
+			break
+		}
+	}
+	if wait > 0 {
+		description = fmt.Sprintf("%s after %ds", description, retryAfterSeconds(wait))
+	}
+	return NextAction{Description: description}
 }
 
 // mfaRecoveryRequired carries a local action while preserving the typed refusal.
