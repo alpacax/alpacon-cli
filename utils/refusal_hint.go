@@ -22,6 +22,9 @@ type hintCarrier interface {
 	ErrorHint() string
 }
 
+// nextActionCarrier is an error that names its own next step, such as an MFA link.
+type nextActionCarrier interface{ ErrorNextAction() NextAction }
+
 // SanitizeServerHint makes a server hint safe to print on one terminal line:
 // escape sequences, format characters and control characters (newlines
 // included) are removed, surrounding space is trimmed, and the result is cut
@@ -193,9 +196,6 @@ func legacyRefusalNextActions(err error) []NextAction {
 	}
 	return actions
 }
-
-// nextActionCarrier is an error that names its own next step, such as an MFA link.
-type nextActionCarrier interface{ ErrorNextAction() NextAction }
 
 // CarriesNextAction reports whether any error in err's chain, a joined one's included, names its
 // own next step, which a caller rewording the failure would drop.

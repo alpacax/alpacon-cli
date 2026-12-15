@@ -37,6 +37,38 @@ type ErrorHandlerCallbacks struct {
 	RetryOperation func() error
 }
 
+type mfaStepUp struct {
+	error
+	link string
+}
+
+func (e mfaStepUp) Unwrap() error { return e.error }
+
+func (e mfaStepUp) ErrorNextAction() NextAction {
+	return NextAction{URL: e.link, Description: MFALinkDescription}
+}
+
+// mfaFresh is a refusal whose MFA the server already holds as fresh, so running again is the step.
+type mfaFresh struct{ error }
+
+func (e mfaFresh) Unwrap() error { return e.error }
+
+func (e mfaFresh) ErrorNextAction() NextAction {
+	if wait := RetryAfter(e.error); wait > 0 {
+		return NextAction{Description: fmt.Sprintf("%s after %ds", MFAFreshDescription, retryAfterSeconds(wait))}
+	}
+	return NextAction{Description: MFAFreshDescription}
+}
+
+// mfaRecoveryRequired carries a local action while preserving the typed refusal.
+type mfaRecoveryRequired struct{ error }
+
+func (e mfaRecoveryRequired) Unwrap() error { return e.error }
+
+func (mfaRecoveryRequired) ErrorHint() string {
+	return "Ask a person to run the command with --output table and complete MFA in a browser."
+}
+
 // HandleCommonErrors settles a tagged submission refusal (MarkSubmission) through callbacks and retries, returning nil on success.
 // Any other error came after the operation took effect and is returned as is; the returned error carries no tag.
 func HandleCommonErrors(err error, serverName string, callbacks ErrorHandlerCallbacks) error {
@@ -72,45 +104,11 @@ func agentMFARecovery(err error, serverName string, callbacks ErrorHandlerCallba
 	return retried
 }
 
-// withoutMFALink keeps a server hint as the refusal's guidance and adds the local one otherwise.
 func withoutMFALink(err error) error {
 	if RefusalHint(err) != "" {
 		return err
 	}
 	return mfaRecoveryRequired{err}
-}
-
-// mfaStepUp carries the step-up link a person opens.
-type mfaStepUp struct {
-	error
-	link string
-}
-
-func (e mfaStepUp) Unwrap() error { return e.error }
-
-func (e mfaStepUp) ErrorNextAction() NextAction {
-	return NextAction{URL: e.link, Description: MFALinkDescription}
-}
-
-// mfaFresh is a refusal whose MFA the server already holds as fresh, so running again is the step.
-type mfaFresh struct{ error }
-
-func (e mfaFresh) Unwrap() error { return e.error }
-
-func (e mfaFresh) ErrorNextAction() NextAction {
-	if wait := RetryAfter(e.error); wait > 0 {
-		return NextAction{Description: fmt.Sprintf("%s after %ds", MFAFreshDescription, retryAfterSeconds(wait))}
-	}
-	return NextAction{Description: MFAFreshDescription}
-}
-
-// mfaRecoveryRequired carries a local action while preserving the typed refusal.
-type mfaRecoveryRequired struct{ error }
-
-func (e mfaRecoveryRequired) Unwrap() error { return e.error }
-
-func (mfaRecoveryRequired) ErrorHint() string {
-	return "Ask a person to run the command with --output table and complete MFA in a browser."
 }
 
 func handleSubmissionError(err error, serverName string, callbacks ErrorHandlerCallbacks, restoreMFA func(string) error) error {

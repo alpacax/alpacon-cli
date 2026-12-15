@@ -523,11 +523,8 @@ func UploadLocalFileAs(ac *client.AlpaconClient, localPath, serverName, remotePa
 	return err
 }
 
-// UploadContentAs writes content to the exact remote file path as username and
-// groupname. It sends the bytes it is given rather than reopening a local file,
-// so a caller that hashes or submits the same bytes knows they are what landed
-// on the server. Without allowOverwrite the agent refuses an existing file. It returns the upload
-// the server created, for a caller whose later step can still fail.
+// UploadContentAs uploads content itself, not a reopened file, to the exact remote path as username and
+// groupname, refusing an existing file unless allowOverwrite, and returns the upload it created.
 func UploadContentAs(ac *client.AlpaconClient, serverName, remotePath string, content []byte, username, groupname, workSessionID string, allowOverwrite bool) (utils.CompletedStep, error) {
 	srv, err := server.GetServerByName(ac, serverName)
 	if err != nil {
@@ -918,8 +915,7 @@ func createSingleDownload(ac *client.AlpaconClient, src remoteFile, serverID, us
 	return postBody, nil
 }
 
-// downloadIDs checks the transfer and command IDs a download create returned, before any reaches
-// a path; a bad command ID still names the usable download as created.
+// downloadIDs checks a download create's IDs before either reaches a path.
 func downloadIDs(transferID, commandID string) (api.PathID, api.PathID, error) {
 	transferPathID, err := api.RequireResponseID(transferID, "download")
 	if err != nil {
@@ -1294,10 +1290,8 @@ func gateFor(ac *client.AlpaconClient, serverID string) *mfaGate {
 	return gate.(*mfaGate)
 }
 
-// await runs wait unless one ended after refusedAt, in which case it returns
-// that wait's shared outcome. wait returns its own result and the outcome a
-// covered request takes; nil sends that request again. waited reports whether
-// this call ran the wait.
+// await runs wait unless one ended after refusedAt, then returning that wait's shared outcome. wait
+// returns its own error and the one a covered request takes, nil meaning resend; waited says it ran.
 func (g *mfaGate) await(refusedAt time.Time, wait func() (own, shared error)) (waited bool, err error) {
 	g.lock <- struct{}{}
 	defer func() { <-g.lock }()

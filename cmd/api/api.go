@@ -139,7 +139,7 @@ func (mfaRequiredError) Error() string       { return "MFA required" }
 func (mfaRequiredError) ErrorCode() string   { return utils.AuthMFARequired }
 func (mfaRequiredError) ErrorSource() string { return "" }
 
-// ErrorHint is the server's own guidance, which takes the place of the MFA link.
+// ErrorHint is the server's own guidance; an agent gets the MFA link after it.
 func (e mfaRequiredError) ErrorHint() string { return e.hint }
 
 func (f *fieldFlag) String() string { return "" }

@@ -304,19 +304,6 @@ func RemoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 	return keepUploadedScript(remoteExec(ios, newClient, stdout, stderr, parsed, &uploaded), uploaded)
 }
 
-// keepUploadedScript names the script --upload wrote in a later failure's envelope, so a re-run
-// knows the script is already on the server.
-func keepUploadedScript(err error, uploaded []utils.CompletedStep) error {
-	if err == nil || len(uploaded) == 0 {
-		return err
-	}
-	marked := utils.WithCompletedSteps(err, uploaded...)
-	if exitErr, ok := errors.AsType[*utils.ExitError](err); ok {
-		return exitErr.KeepCompletedSteps(marked)
-	}
-	return marked
-}
-
 // remoteExec is RemoteExec, adding the upload --upload made to uploaded.
 func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io.Writer, parsed RemoteExecArgs, uploaded *[]utils.CompletedStep) error {
 	// A local script is read before any network call, so a missing or oversized file fails here;
@@ -471,6 +458,19 @@ func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 		return failure
 	}
 	return commandResultFailure(ios, stderr, err, parsed.InvokedAs)
+}
+
+// keepUploadedScript names the script --upload wrote in a later failure's envelope, so a re-run
+// knows the script is already on the server.
+func keepUploadedScript(err error, uploaded []utils.CompletedStep) error {
+	if err == nil || len(uploaded) == 0 {
+		return err
+	}
+	marked := utils.WithCompletedSteps(err, uploaded...)
+	if exitErr, ok := errors.AsType[*utils.ExitError](err); ok {
+		return exitErr.KeepCompletedSteps(marked)
+	}
+	return marked
 }
 
 type commandIDWriter struct {

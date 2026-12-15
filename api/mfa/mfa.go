@@ -195,15 +195,6 @@ func linkForAgent(ctx context.Context, ac *client.AlpaconClient, fetch func(cont
 	return "", nil
 }
 
-// isAgentLink reports whether link is safe to hand an agent as a page a person opens.
-func isAgentLink(link string) bool {
-	if len(link) > maxAgentLinkBytes {
-		return false
-	}
-	parsed, err := url.Parse(link)
-	return err == nil && parsed.Scheme == "https" && parsed.Hostname() != ""
-}
-
 // GetMFALinkByServerName is GetMFALink for a caller holding a server name. The link
 // names the client's workspace, not the config's, which can change in the minutes an
 // editor session or a long transfer puts between building the client and the prompt.
@@ -447,4 +438,12 @@ func fetchMFALink(ctx context.Context, ac *client.AlpaconClient, params map[stri
 	}
 
 	return mfaResp.MfaURL, nil
+}
+
+func isAgentLink(link string) bool {
+	if len(link) > maxAgentLinkBytes {
+		return false
+	}
+	parsed, err := url.Parse(link)
+	return err == nil && parsed.Scheme == "https" && parsed.Hostname() != ""
 }
