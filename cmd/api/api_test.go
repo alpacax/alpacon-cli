@@ -866,6 +866,58 @@ func TestRunAPI_AgentMFARefusalCarriesTheLinkInTheEnvelope(t *testing.T) {
 	}
 }
 
+// A 429 refused for MFA is the caller's to wait out: an agent gets the link, or with MFA already
+// fresh the rerun after Retry-After, and the request is never sent again.
+func TestRunAPI_AgentThrottledMFARefusalNamesItsStepWithoutResending(t *testing.T) {
+	tests := []struct {
+		name     string
+		fresh    bool
+		wantNext string
+	}{
+		{name: "link", wantNext: `"next_actions":[{"url":"https://example.com/mfa","description":"Ask a person to complete MFA at this link"}]`},
+		{name: "MFA already fresh", fresh: true, wantNext: `"next_actions":[{"description":"` + utils.MFAFreshDescription + ` after 7s"}]`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ac, calls := mfaTestServer(t, func(int) (int, string, string) {
+				return http.StatusTooManyRequests, "application/json", `{"code":"auth_mfa_required"}`
+			})
+			inner := ac.HTTPClient.Transport
+			ac.HTTPClient.Transport = apiRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+				switch {
+				case tt.fresh && r.URL.Path == "/api/auth0/mfa/":
+					return apiTestResponse(http.StatusOK, "application/json", `{}`), nil
+				case r.URL.Path == "/api/auth0/mfa/completion/":
+					return apiTestResponse(http.StatusOK, "application/json", `{"completed":true}`), nil
+				}
+				resp, err := inner.RoundTrip(r)
+				if err == nil && resp.StatusCode == http.StatusTooManyRequests {
+					resp.Header.Set("Retry-After", "7")
+				}
+				return resp, err
+			})
+			original := utils.Stdio
+			t.Cleanup(func() { utils.Stdio = original })
+			utils.Stdio, _, _ = utils.TestIOStreams()
+			utils.Stdio.SetOutputDefaults("", true)
+			var stdout, stderr bytes.Buffer
+
+			_, err := runAPITest(ac, options{Endpoint: "/x"}, &stdout, &stderr, strings.NewReader(""))
+
+			statusErr, ok := errors.AsType[*httpStatusError](err)
+			require.True(t, ok, "want an HTTP status failure, got %v", err)
+			exitErr, ok := statusErr.exitError().(*utils.ExitError)
+			require.True(t, ok, "want *utils.ExitError, got %T", statusErr.exitError())
+			ios, _, errOut := utils.TestIOStreams()
+			ios.SetOutputDefaults("", true)
+			ios.FprintExitError(errOut, exitErr)
+			assert.Contains(t, errOut.String(), `"http_status":429`)
+			assert.Contains(t, errOut.String(), tt.wantNext)
+			assert.Equal(t, int32(1), calls.Load(), "a throttled request must not be resent")
+		})
+	}
+}
+
 // The MFA wait is the retried request itself: it keeps going while the endpoint
 // still refuses for MFA and ends on the first answer that is not that refusal.
 // mfaTestServer fails any completion probe as an unexpected request.
