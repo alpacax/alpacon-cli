@@ -32,14 +32,14 @@ const (
 // ErrNoMFALink is what a link request returns when the server answers 200 with no link, as it
 // does once this client's MFA is already fresh. The error still reads as a missing link, so a
 // caller that needs the link fails as before. An empty answer is not proof of a fresh MFA on its
-// own, so a caller that needs only the MFA (kube mfa) confirms it with CheckMFACompletion.
+// own, so a caller that needs only the MFA (kube mfa, LinkForAgent) confirms it with a completion check.
 var ErrNoMFALink = errors.New("the server issued no MFA link")
 
 const (
-	// agentLinkTimeout bounds the link lookup an agent's refusal waits on: the refusal is
+	// agentLinkTimeout bounds the link lookup and completion probe together: the refusal is
 	// already in hand, so a stalled server must not keep it from being reported.
 	agentLinkTimeout  = 15 * time.Second
-	maxAgentLinkBytes = 2048 // caps a link an agent hands on, as server hints are capped
+	maxAgentLinkBytes = 2048 // a longer link is refused, not cut
 )
 
 var (
@@ -164,9 +164,8 @@ func ServerIDLinkForAgent(ac *client.AlpaconClient, serverID string) func(string
 	}
 }
 
-// LinkForAgent returns the link fetch gets, printing and opening nothing, within agentLinkTimeout,
-// which cancels the lookup and the probe in flight. A 200 with no link returns "" only once one
-// completion probe confirms MFA is fresh.
+// LinkForAgent returns the https link fetch gets, printing and opening nothing, and cancels the lookup
+// or probe in flight at agentLinkTimeout. "" with no error means one probe confirmed MFA is fresh.
 func LinkForAgent(ac *client.AlpaconClient, fetch func(context.Context) (string, error)) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), agentLinkTimeout)
 	defer cancel()
@@ -224,8 +223,8 @@ func GetMFALinkByServerNameWithContext(ctx context.Context, ac *client.AlpaconCl
 //
 // Enter never gates progress: the poll runs regardless, so a link opened by hand
 // still completes and an absent user ends at the timeout. Callers should still
-// gate this on an interactive terminal; scripts, CI, and AI agents never receive
-// a presence denial.
+// gate this on an interactive terminal; scripts, CI, and AI agents are handed the
+// link instead.
 func StepUpForSudo(ac *client.AlpaconClient, serverName string) error {
 	return stepUpForSudo(ac, serverName, stepUpPollInterval, stepUpTimeout)
 }
@@ -412,8 +411,8 @@ func requireWorkspace(ac *client.AlpaconClient) error {
 	return nil
 }
 
-// fetchMFALink rejects an empty URL as an error: every caller prints the link to
-// the user. The workspace is checked first, or the link would name none.
+// fetchMFALink rejects an empty URL with ErrNoMFALink, so no caller shows or hands
+// on a blank link. The workspace is checked first, or the link would name none.
 func fetchMFALink(ctx context.Context, ac *client.AlpaconClient, params map[string]string) (string, error) {
 	if err := requireWorkspace(ac); err != nil {
 		return "", err

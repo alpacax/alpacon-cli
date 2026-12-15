@@ -169,7 +169,7 @@ func newFileExecution(spec FileExecArgs, content string) event.FileExecution {
 }
 
 // uploadFile writes file.Content to its --file path as the run-as account and group, so what lands is
-// what the reviewer saw; a failure returns its exit, since an unwritten script must not be submitted.
+// what the reviewer sees; a failure returns its exit, since an unwritten script must not be submitted.
 func uploadFile(ios *utils.IOStreams, stderr io.Writer, ac *client.AlpaconClient, parsed RemoteExecArgs, file event.FileExecution, selection *worksession.Selection, authMethod string) (utils.CompletedStep, error) {
 	var created utils.CompletedStep
 	upload := func() (err error) {

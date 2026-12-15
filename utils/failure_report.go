@@ -19,7 +19,7 @@ type Failure struct {
 	Partial        *PartialInfo
 	NextActions    []NextAction
 	FollowUps      []NextAction    // appended after whichever next actions the envelope keeps
-	Completed      []CompletedStep // used when Err records none, as for an ExitError found inside it
+	Completed      []CompletedStep // used when Err records none: the steps an ExitError kept
 	HTTPStatus     int
 	RetryAfter     time.Duration
 	Server         map[string]any

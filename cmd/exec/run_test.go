@@ -1021,8 +1021,8 @@ func TestPrintPresenceStepUpLink(t *testing.T) {
 	original := mfaLinkByServerName
 	t.Cleanup(func() { mfaLinkByServerName = original })
 
-	// The link is printed unconditionally: api/mfa never hands back an empty URL
-	// with a nil error, so there is nothing left for this caller to filter.
+	// The link is printed unconditionally: GetMFALinkByServerNameWithContext never returns an
+	// empty URL with a nil error, so there is nothing left for this caller to filter.
 	t.Run("prints the link", func(t *testing.T) {
 		mfaLinkByServerName = func(context.Context, *client.AlpaconClient, string) (string, error) {
 			return "https://example.com/mfa", nil

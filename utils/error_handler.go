@@ -76,7 +76,7 @@ func WithRerun(err error, step string) error {
 }
 
 // MFAFreshAction is the next action for a refusal whose MFA is already fresh: run again, as err's
-// WithRerun step says when it has one, and after wait when a 429 asked for one.
+// WithRerun step says when it has one, and after wait when it is positive.
 func MFAFreshAction(err error, wait time.Duration) NextAction {
 	description := MFAFreshDescription
 	for cause := range errorChain(err) {
@@ -114,7 +114,7 @@ func HandleCommonErrors(err error, serverName string, callbacks ErrorHandlerCall
 }
 
 // agentMFARecovery hands an agent's MFA refusal the step-up link beside any server hint. When MFA
-// is already fresh it resends the refused request once, unless a 429 asked the caller to wait.
+// is already fresh it resends the refused request once, or on a 429 or with no retry says to run again.
 func agentMFARecovery(err error, serverName string, callbacks ErrorHandlerCallbacks) error {
 	if callbacks.MFALink == nil {
 		return withoutMFALink(err)

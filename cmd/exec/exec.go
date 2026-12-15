@@ -465,7 +465,7 @@ func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 
 const uploadedRerun = "re-run this command without --upload and --overwrite, since the script is already on the server"
 
-// uploadedBefore records the uploaded script on a submission failure before any report prints it,
+// uploadedBefore records the uploaded script on a submission or run failure before any report prints it,
 // and words a fresh-MFA rerun so it does not upload the script again.
 func uploadedBefore(err error, uploaded []utils.CompletedStep) error {
 	if err == nil || len(uploaded) == 0 {
