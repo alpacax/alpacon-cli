@@ -920,6 +920,10 @@ func newRefusingTunnelServer(t *testing.T, proxyStatus int, detail http.HandlerF
 	return ac, session, &lookups
 }
 
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
 func TestDialTunnelExplainsARefusedDialFromTheSessionDetail(t *testing.T) {
 	t.Parallel()
 	ac, session, lookups := newRefusingTunnelServer(t, http.StatusServiceUnavailable, func(w http.ResponseWriter, _ *http.Request) {
@@ -965,15 +969,21 @@ func TestDialTunnelPrintsTheLookupFailureOnlyWithTheDebugSwitch(t *testing.T) {
 
 func TestDialTunnelReportsTheDialErrorWhenTheLookupHangs(t *testing.T) {
 	t.Parallel()
-	ac, session, lookups := newRefusingTunnelServer(t, http.StatusServiceUnavailable, func(_ http.ResponseWriter, r *http.Request) {
+	ac, session, _ := newRefusingTunnelServer(t, http.StatusServiceUnavailable, func(http.ResponseWriter, *http.Request) {})
+	var lookups atomic.Int32
+	// The lookup hangs in the transport, so it is counted however late the timeout lets it start.
+	ac.HTTPClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		lookups.Add(1)
 		select {
 		case <-r.Context().Done():
+			return nil, r.Context().Err()
 		case <-time.After(5 * time.Second): // a lookup that ignores the timeout fails the elapsed check, not the run
+			return nil, errors.New("lookup was not cancelled")
 		}
-	})
+	})}
 
 	start := time.Now()
-	conn, err := dialTunnel(ac, session, "db-1", config.GetSmuxConfig().MaxFrameSize, 500*time.Millisecond) // room for the lookup to reach a loaded test server
+	conn, err := dialTunnel(ac, session, "db-1", config.GetSmuxConfig().MaxFrameSize, 50*time.Millisecond)
 
 	assert.Less(t, time.Since(start), 2*time.Second)
 	assert.Nil(t, conn)
