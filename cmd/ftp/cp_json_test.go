@@ -451,7 +451,7 @@ func TestCpJSONRetriesOnlyTheFailedBulkUploadInItsOriginalDirectory(t *testing.T
 
 			assert.Equal(t, utils.ExitCodeGeneralError, code)
 			envelope := readCpErrorEnvelope(t, stderr)
-			assert.Contains(t, envelope.Message, tt.want+second+" my-server:/tmp/")
+			assert.Contains(t, envelope.Message, tt.want+"'"+second+"' 'my-server:/tmp/'")
 			assert.NotContains(t, envelope.Message, first)
 		})
 	}
@@ -655,5 +655,81 @@ func TestCpJSONKeepsRecursiveInTheDownloadRetry(t *testing.T) {
 		_, stderr, _ = runCpJSON(newClient, "-r", "my-server:/var/log", home)
 	})
 
-	assert.Contains(t, stderr, "alpacon cp -u root -r my-server:/var/log ")
+	assert.Contains(t, stderr, "alpacon cp -u root -r 'my-server:/var/log' '"+home+"'")
+}
+
+// Serial: cpJSONScene sets HOME.
+func TestCpJSONKeepsEachPathOneWordInAnUploadRetry(t *testing.T) {
+	denied := reply(http.StatusOK, `{"success": false, "message": "permission denied"}`)
+	tests := []struct {
+		name    string
+		file    string
+		want    string
+		notWant string
+	}{
+		{name: "space", file: "src assets", want: "/src assets' 'my-server:/opt/'"},
+		{name: "a name no shell quoting keeps everywhere", file: "it's", want: "Upload again with -u root", notWant: "alpacon cp -u root"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			newClient, home := cpJSONScene(t, singleUploadRoutes(denied))
+			source := writeSource(t, home, tt.file)
+
+			_, stderr, code := runCpJSON(newClient, source, "my-server:/opt/")
+
+			assert.Equal(t, utils.ExitCodeGeneralError, code)
+			message := readCpErrorEnvelope(t, stderr).Message
+			assert.Contains(t, message, tt.want)
+			if tt.notWant != "" {
+				assert.NotContains(t, message, tt.notWant)
+			}
+		})
+	}
+}
+
+// Serial: cpJSONScene sets HOME.
+func TestCpJSONSeparatesTheSourcesOfADownloadRetry(t *testing.T) {
+	routes := downloadRoutes(reply(http.StatusOK, pendingStatus))
+	routes["POST /api/webftp/downloads/bulk/"] = routes["POST /api/webftp/downloads/"]
+	routes["GET /api/events/commands/"+downloadCmdID+"/"] = reply(http.StatusOK, `{"status": "failed", "success": false, "result": "permission denied"}`)
+	newClient, home := cpJSONScene(t, routes)
+
+	var stderr string
+	synctest.Test(t, func(t *testing.T) {
+		_, stderr, _ = runCpJSON(newClient, "my-server:/a.log", "my-server:/b.log", home)
+	})
+
+	assert.Contains(t, readCpErrorEnvelope(t, stderr).Message, "alpacon cp -u root 'my-server:/a.log' 'my-server:/b.log' '"+home+"'")
+}
+
+// Serial: cpJSONScene sets HOME.
+func TestCpJSONKeepsTheAccountWhenTheRemotePathIsItsHome(t *testing.T) {
+	denied := reply(http.StatusOK, `{"success": false, "message": "permission denied"}`)
+	t.Run("partial upload", func(t *testing.T) {
+		for _, dest := range []string{"my-server:~", "my-server:~/dir"} {
+			newClient, home := cpJSONScene(t, bulkUploadRoutes(reply(http.StatusOK, completeStatus), denied))
+			first, second := writeSource(t, home, "a.sh"), writeSource(t, home, "b.sh")
+
+			_, stderr, code := runCpJSON(newClient, "-u", "alice", first, second, dest)
+
+			assert.Equal(t, utils.ExitCodeGeneralError, code, dest)
+			message := readCpErrorEnvelope(t, stderr).Message
+			assert.Contains(t, message, "Permission denied uploading", dest)
+			assert.NotContains(t, message, "-u root", dest)
+		}
+	})
+	t.Run("download", func(t *testing.T) {
+		routes := downloadRoutes(reply(http.StatusOK, pendingStatus))
+		routes["GET /api/events/commands/"+downloadCmdID+"/"] = reply(http.StatusOK, `{"status": "failed", "success": false, "result": "permission denied"}`)
+		newClient, home := cpJSONScene(t, routes)
+
+		var stderr string
+		synctest.Test(t, func(t *testing.T) {
+			_, stderr, _ = runCpJSON(newClient, "my-server:~/app.log", home)
+		})
+
+		message := readCpErrorEnvelope(t, stderr).Message
+		assert.Contains(t, message, "Permission denied downloading")
+		assert.NotContains(t, message, "alpacon cp -u")
+	})
 }

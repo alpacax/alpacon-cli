@@ -2,12 +2,13 @@ package ftp
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	pathpkg "path"
 	"path/filepath"
@@ -15,7 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
+	"sync/atomic"
 	"time"
 
 	"github.com/alpacax/alpacon-cli/api"
@@ -50,23 +51,28 @@ type unconfirmedError struct{ error }
 
 func (e *unconfirmedError) Unwrap() error { return e.error }
 
-func unconfirmedIfAccepted(err error) error {
+// sendTrigger runs send, the request that starts an upload the server already created, and marks
+// its error unconfirmed when the server may have acted on it.
+func sendTrigger(send func(ctx context.Context) ([]byte, error)) error {
+	var connected atomic.Bool // nothing is sent before the dial and the TLS handshake end
+	ctx := httptrace.WithClientTrace(context.Background(), &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
+	})
+	_, err := send(ctx)
+	return unconfirmedIfAccepted(err, connected.Load())
+}
+
+func unconfirmedIfAccepted(err error, connected bool) error {
+	if err == nil {
+		return nil
+	}
 	status := utils.HTTPStatusCode(err)
 	switch {
 	case status >= 200 && status < 300, status == http.StatusBadGateway, status == http.StatusGatewayTimeout, // a gateway error can arrive after the server acts
-		status == 0 && lostAnswer(err):
+		status == 0 && connected:
 		return &unconfirmedError{err}
 	}
 	return err
-}
-
-func lostAnswer(err error) bool {
-	if opErr, ok := errors.AsType[*net.OpError](err); ok && opErr.Op == "dial" { // a failed dial never sent the request
-		return false
-	}
-	netErr, isNetErr := errors.AsType[net.Error](err)
-	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) ||
-		(isNetErr && netErr.Timeout())
 }
 
 const (
@@ -293,8 +299,9 @@ func sendSingleUpload(ac *client.AlpaconClient, serverID string, response Upload
 
 	triggerURL := api.IDURL(uploadAPIURL, pathID, "upload", nil)
 	if err := transferStep(ac, serverID, func() error {
-		_, err := ac.SendGetRequest(triggerURL)
-		return unconfirmedIfAccepted(err)
+		return sendTrigger(func(ctx context.Context) ([]byte, error) {
+			return ac.SendGetRequestWithContext(ctx, triggerURL)
+		})
 	}); err != nil {
 		return err
 	}
@@ -402,8 +409,9 @@ func completeBulkUpload(ac *client.AlpaconClient, serverID string, respBody []by
 
 	triggerRequest := &BulkUploadTriggerRequest{IDs: ids}
 	if err := transferStep(ac, serverID, func() error {
-		_, err := ac.SendPostRequest(uploadBulkTriggerURL, triggerRequest)
-		return unconfirmedIfAccepted(err)
+		return sendTrigger(func(ctx context.Context) ([]byte, error) {
+			return ac.SendPostRequestWithContext(ctx, uploadBulkTriggerURL, triggerRequest)
+		})
 	}); err != nil {
 		return failAll(err)
 	}

@@ -346,14 +346,18 @@ func uploadObject(client *client.AlpaconClient, src []string, dest, username, gr
 			if len(failed) < len(src) && !strings.HasSuffix(dest, "/") {
 				retryDest = dest + "/" // retrying one source must preserve the bulk destination directory
 			}
-			retry := copyFlags(recursive, !allowOverwrite) + strings.Join(failed, " ")
+			flags := copyFlags(recursive, !allowOverwrite)
+			var asRoot string
+			if !inAccountHome(dest) {
+				asRoot = "  • " + copyAdvice("Upload as root", "Upload again with -u root", "-u root "+flags, failed, retryDest) + "\n"
+			}
 			return serverName, results, utils.NewExitError("Permission denied uploading to '%s' on server '%s'.\n\n"+
-				"Try these solutions:\n"+
-				"  • Upload as root: alpacon cp -u root %s %s\n"+
-				"  • Upload to writable location: alpacon cp %s %s:/tmp/\n"+
+				"Try these solutions:\n%s"+
+				"  • %s\n"+
 				"  • Check destination directory permissions\n"+
 				"  • Ensure destination directory exists",
-				remotePath, serverName, retry, retryDest, retry, serverName)
+				remotePath, serverName, asRoot,
+				copyAdvice("Upload to writable location", "Upload to a writable location such as /tmp/", flags, failed, serverName+":/tmp/"))
 		} else if strings.Contains(errStr, "server not found") || strings.Contains(errStr, "unknown host") {
 			return serverName, results, utils.NewExitError("Server '%s' not found.\n\n"+
 				"Please check:\n"+
@@ -381,8 +385,6 @@ func downloadObject(client *client.AlpaconClient, sources []string, dest, userna
 		return "", nil, err
 	}
 
-	srcDisplay := strings.Join(sources, ", ")
-
 	results, err := ftp.DownloadFile(client, sources, dest, username, groupname, recursive, workSessionID)
 	var rejected *event.CommandRejectedError
 	if errors.As(err, &rejected) {
@@ -405,16 +407,20 @@ func downloadObject(client *client.AlpaconClient, sources []string, dest, userna
 				"  • File path is correct: %s\n"+
 				"  • File exists: alpacon exec %s 'ls -la %s'\n"+
 				"  • You have read permissions for the file\n"+
-				"  • For folders, use -r flag: alpacon cp -r %s %s",
-				remotePath, serverName, remotePath, serverName, remoteDirHint(client, serverName, remotePath), srcDisplay, dest)
+				"  • %s",
+				remotePath, serverName, remotePath, serverName, remoteDirHint(client, serverName, remotePath),
+				copyAdvice("For folders, use -r flag", "For folders, use -r flag", "-r ", sources, dest))
 		} else if permissionAdviceFits(err, results) {
-			retry := copyFlags(recursive, false) + srcDisplay
+			flags := copyFlags(recursive, false)
+			var asOther string
+			if !slices.ContainsFunc(sources, inAccountHome) {
+				asOther = "  • " + copyAdvice("Download as root", "Download again with -u root", "-u root "+flags, sources, dest) + "\n" +
+					"  • " + copyAdvice("Download as file owner", "Download again with -u OWNER", "-u OWNER "+flags, sources, dest) + "\n"
+			}
 			return serverName, results, utils.NewExitError("Permission denied downloading '%s' from server '%s'.\n\n"+
-				"Try these solutions:\n"+
-				"  • Download as root: alpacon cp -u root %s %s\n"+
-				"  • Download as file owner: alpacon cp -u OWNER %s %s\n"+
+				"Try these solutions:\n%s"+
 				"  • Check file permissions: alpacon exec %s 'ls -la %s'",
-				remotePath, serverName, retry, dest, retry, dest, serverName, remotePath)
+				remotePath, serverName, asOther, serverName, remotePath)
 		} else if strings.Contains(errStr, "server not found") || strings.Contains(errStr, "unknown host") {
 			return serverName, results, utils.NewExitError("Server '%s' not found.\n\n"+
 				"Please check:\n"+
@@ -508,6 +514,27 @@ func copyFlags(recursive, noOverwrite bool) string {
 		flags += "--no-overwrite "
 	}
 	return flags
+}
+
+// copyAdvice renders label with a cp command that keeps every path one shell word, or returns
+// fallback when a path has no spelling that every shell reads alike.
+func copyAdvice(label, fallback, flags string, sources []string, dest string) string {
+	paths := append(slices.Clone(sources), dest)
+	for i, path := range paths {
+		word, ok := utils.ShellWord(path)
+		if !ok {
+			return fallback
+		}
+		paths[i] = word
+	}
+	return label + ": alpacon cp " + flags + strings.Join(paths, " ")
+}
+
+// inAccountHome reports whether remote names a path the server resolves in the account's home,
+// so running the copy as another account would reach another directory.
+func inAccountHome(remote string) bool {
+	_, path, err := utils.SplitPath(remote)
+	return err == nil && (path == "~" || strings.HasPrefix(path, "~/"))
 }
 
 func failedSources(results []ftp.TransferResult, src []string) []string {

@@ -3,6 +3,7 @@ package ftp
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,7 +11,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -2106,9 +2106,10 @@ func (e statusErr) HTTPStatusCode() int { return int(e) }
 func TestUnconfirmedIfAcceptedLeavesPendingAnAnswerTheServerMayHaveActedOn(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
-		name   string
-		err    error
-		status string
+		name      string
+		err       error
+		connected bool
+		status    string
 	}{
 		{name: "ok whose body was lost", err: statusErr(http.StatusOK), status: TransferPending},
 		{name: "accepted whose body was lost", err: statusErr(http.StatusAccepted), status: TransferPending},
@@ -2116,17 +2117,66 @@ func TestUnconfirmedIfAcceptedLeavesPendingAnAnswerTheServerMayHaveActedOn(t *te
 		{name: "bad gateway", err: statusErr(http.StatusBadGateway), status: TransferPending},
 		{name: "unavailable never processed", err: statusErr(http.StatusServiceUnavailable), status: TransferFailed},
 		{name: "refused", err: statusErr(http.StatusForbidden), status: TransferFailed},
-		{name: "no response", err: errors.New("connection refused"), status: TransferFailed},
-		{name: "connection lost before the answer", err: &url.Error{Op: "Get", URL: "https://x", Err: io.ErrUnexpectedEOF}, status: TransferPending},
-		{name: "dial refused", err: &url.Error{Op: "Get", URL: "https://x", Err: &net.OpError{Op: "dial", Err: errors.New("connection refused")}}, status: TransferFailed},
+		{name: "no connection", err: errors.New("connection refused"), status: TransferFailed},
+		{name: "connection lost before the answer", err: errors.New("wsarecv: connection reset"), connected: true, status: TransferPending},
+		{name: "refused over a connection", err: statusErr(http.StatusForbidden), connected: true, status: TransferFailed},
+		{name: "accepted", connected: true, status: TransferCompleted},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			result := settledResult(uploadTransfer, "t-1", unconfirmedIfAccepted(tt.err))
+			result := settledResult(uploadTransfer, "t-1", unconfirmedIfAccepted(tt.err, tt.connected))
 
 			assert.Equal(t, tt.status, result.Status)
 		})
+	}
+}
+
+func TestUploadTriggerIsPendingOnlyOnceItCouldHaveLeft(t *testing.T) {
+	t.Parallel()
+	hangUp := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Errorf("hijack: %v", err)
+			return
+		}
+		_ = conn.Close()
+	})
+	answerLost := httptest.NewServer(hangUp)
+	t.Cleanup(answerLost.Close)
+
+	silent, err := net.Listen("tcp", "127.0.0.1:0") // accepts in the backlog and never answers the handshake
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = silent.Close() })
+
+	tests := []struct {
+		name   string
+		url    string
+		status string
+	}{
+		{name: "answer lost after the request", url: answerLost.URL, status: TransferPending},
+		{name: "TLS handshake timeout", url: "https://" + silent.Addr().String(), status: TransferFailed},
+	}
+	sends := map[string]func(context.Context, *client.AlpaconClient) ([]byte, error){
+		"single": func(ctx context.Context, ac *client.AlpaconClient) ([]byte, error) {
+			return ac.SendGetRequestWithContext(ctx, uploadAPIURL)
+		},
+		"bulk": func(ctx context.Context, ac *client.AlpaconClient) ([]byte, error) {
+			return ac.SendPostRequestWithContext(ctx, uploadBulkTriggerURL, &BulkUploadTriggerRequest{})
+		},
+	}
+	for _, tt := range tests {
+		for kind, send := range sends {
+			t.Run(tt.name+" "+kind, func(t *testing.T) {
+				t.Parallel()
+				ac := &client.AlpaconClient{HTTPClient: &http.Client{Transport: &http.Transport{TLSHandshakeTimeout: 50 * time.Millisecond}}, BaseURL: tt.url}
+
+				err := sendTrigger(func(ctx context.Context) ([]byte, error) { return send(ctx, ac) })
+
+				require.Error(t, err)
+				assert.Equal(t, tt.status, settledResult(uploadTransfer, "t-1", err).Status)
+			})
+		}
 	}
 }
