@@ -319,3 +319,39 @@ func TestExecLogsWaitDoesNotSayAnApprovedCommandWillStartInAnEndedSession(t *tes
 	assert.Equal(t, utils.ExitCodePendingApproval, exitCode, "stderr: %s", stderr)
 	assert.NotContains(t, stderr, "Waiting for the approved command to start")
 }
+
+func TestExecLogsWaitNamesTheSessionAnEarlierReadGaveInTheFileExecutionSteps(t *testing.T) {
+	ts, _ := newJobServer(t,
+		ok(`{"id":"`+logsWaitJobID+`","status":"awaiting_approval","work_session":{"id":"550e8400-e29b-41d4-a716-446655440000","status":"active"}}`),
+		ok(`{"id":"`+logsWaitJobID+`","status":"rejected","rejection_cause":"use_file_execution","rejection_gate":"approval","server":{"name":"my-server"},"username":"alice"}`))
+
+	_, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatTable, "--wait", "--timeout", "10s", logsWaitJobID)
+
+	assert.Equal(t, utils.ExitCodeNotApproved, exitCode, "stderr: %s", stderr)
+	assert.Contains(t, stderr, "--work-session 550e8400-e29b-41d4-a716-446655440000")
+}
+
+func TestExecLogsWaitDoesNotCallACommandApprovedAfterItsVerificationWasSkipped(t *testing.T) {
+	const session = `,"work_session":{"id":"550e8400-e29b-41d4-a716-446655440000","status":`
+	ts, _ := newJobServer(t, ok(`{"id":"`+logsWaitJobID+`","status":"awaiting_approval"`+session+`"active"}}`),
+		ok(`{"id":"`+logsWaitJobID+`","status":"delivered"`+session+`"active"}}`),
+		ok(`{"id":"`+logsWaitJobID+`","status":"queued","verification_status":"skipped"`+session+`"active"}}`),
+		ok(`{"id":"`+logsWaitJobID+`","status":"queued"`+session+`"expired"}}`))
+
+	_, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatTable, "--wait", "--timeout", "10s", logsWaitJobID)
+
+	assert.Equal(t, utils.ExitCodePendingApproval, exitCode, "stderr: %s", stderr)
+	assert.NotContains(t, stderr, "was approved")
+}
+
+func TestExecLogsWaitSaysWhenAHeldCommandStartsRunning(t *testing.T) {
+	t.Setenv("ALPACON_EXEC_TIMEOUT", "300ms")
+	const active = `,"work_session":{"id":"550e8400-e29b-41d4-a716-446655440000","status":"active"}`
+	running := ok(`{"id":"` + logsWaitJobID + `","status":"running","verification_status":"approved"` + active + `}`)
+	handler, _ := jobReadHandler(ok(`{"id":"`+logsWaitJobID+`","status":"awaiting_approval"`+active+`}`), running, running)
+
+	_, stderr, exitCode, _ := runExecCommandInBubble(t, handler, "logs", utils.OutputFormatTable, "--wait", "--timeout", "10s", logsWaitJobID)
+
+	assert.Equal(t, utils.ExitCodeGeneralError, exitCode, "stderr: %s", stderr)
+	assert.Contains(t, stderr, "Waiting for the command to finish...")
+}

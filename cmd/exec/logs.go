@@ -153,7 +153,7 @@ whenever the server reported an exit status.`,
 					}
 					return true
 				}
-				shown, approvedShown := noteResume(details), event.IsApprovedHandoff(details)
+				shown, approvedShown, runShown := noteResume(details), event.IsApprovedHandoff(details), false
 				ios.Progress("%s", logsWaitMessage(details, !shown, pausedEarlier))
 				waited, ran, werr := event.WaitCommand(alpaconClient, jobID, details, readStarted, timeout, // the first read counts against both deadlines
 					apiworksession.IsEndedStatus, func(d event.EventDetails, readHeld bool) {
@@ -174,6 +174,10 @@ whenever the server reported an exit status.`,
 							signalPause(d)
 						}
 						if !readHeld {
+							if !runShown && (held || sawHold) && event.IsRunningStatus(d.Status) && !event.IsUndispatchedStatus(d.Status) {
+								runShown = true // the hold is over and the command runs
+								ios.Progress("%s", logsWaitMessage(d, true, pausedEarlier))
+							}
 							if noteResume(guide) { // a pause first read while the command waits for dispatch
 								ios.Progress("%s", logsWaitMessage(guide, false, pausedEarlier))
 							}
@@ -487,9 +491,9 @@ func heldCommandMessage(assignee bool, requestID, status string) string {
 func logsAccountFlags(details event.EventDetails) (flags []string, note string, runnable bool) {
 	runnable = true
 	flags = runAsFlags(RemoteExecArgs{Username: details.Username, Groupname: details.Groupname})
-	if details.WorkSession != nil && details.WorkSession.ID != "" {
+	if details.WorkSessionID() != "" { // an earlier read's session counts when this one names none
 		// ShellWord, not argvQuote, which is POSIX-only.
-		quoted, ok := utils.ShellWord(details.WorkSession.ID)
+		quoted, ok := utils.ShellWord(details.WorkSessionID())
 		if !ok {
 			quoted, runnable = "WORK_SESSION", false
 			note = "replace WORK_SESSION with the work session's ID, which the command detail names but no shell word can carry"

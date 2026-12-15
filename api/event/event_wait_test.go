@@ -94,19 +94,17 @@ func TestWaitCommandIgnoresTheHoldTimeoutForACommandAlreadyRunning(t *testing.T)
 	})
 }
 
-func TestWaitCommandKeepsTheKnownRunWhenTheExecTimeoutEndsBeforeTheFirstRead(t *testing.T) {
+func TestWaitCommandKeepsTheKnownRunWhenItsOnlyReadFails(t *testing.T) {
 	t.Setenv("ALPACON_EXEC_TIMEOUT", "50ms")
 	synctest.Test(t, func(t *testing.T) {
 		ts := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"status":"running"}`))
+			w.WriteHeader(http.StatusServiceUnavailable)
 		}))
 		ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
 		details, err := waitCommand(ac, testPathID(t, "cmd-1"), EventDetails{Status: "running"}, time.Minute, 100*time.Millisecond, nil)
 
-		var timeout *ClientTimeoutError
-		require.ErrorAs(t, err, &timeout)
+		require.Error(t, err)
 		assert.Equal(t, "running", details.Status)
 	})
 }

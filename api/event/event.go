@@ -429,7 +429,9 @@ func waitCommandObserved(ac *client.AlpaconClient, pathID api.PathID, known Even
 			approved = approved || (leftHold && d.VerificationStatus == "")
 			holdOpen = false
 		}
-		approved = approved || d.VerificationStatus == "approved"
+		if d.VerificationStatus != "" { // a stated verification outcome replaces what earlier reads implied
+			approved = d.VerificationStatus == "approved"
+		}
 		if d.VerificationStatus == "" {
 			switch d.Status {
 			case "queued", "scheduled":
