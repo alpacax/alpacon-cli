@@ -210,7 +210,8 @@ after approval and any required WorkSession resume, and never runs in a
 WorkSession that has ended: check it with 'alpacon exec logs JOB_ID' instead
 of running it again, which would submit it a second time. A sudo command
 denied pending approval does not run on approval: approve it in the Alpacon
-console (web), then re-run—or use 'alpacon exec --wait' to block.
+console (web), then re-run. To block until it is approved, run it with
+'alpacon exec --wait' the first time.
 Exit code 7 indicates the verification gate held the command and is asking what
 it is for. websh command mode has no --purpose, so it cannot state one up front:
 answer with 'alpacon exec purpose JOB_ID "..."', or submit through

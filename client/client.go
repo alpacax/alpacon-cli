@@ -278,12 +278,10 @@ func authStatusMessage(statusCode int, code, detail string, hasDetail bool, gate
 		// TestSendRequest_403CodeWithoutDetailKeepsCodeSource pins.
 		return "request denied by server"
 	}
-	// A coded 403 with no detail: the token-scope gate names its missing scopes,
-	// any other named gate gets refusalMessage's line, a gateless "missing" is named as is.
 	if gate == serverGateTokenScope && len(missing) > 0 {
 		return fmt.Sprintf("permission denied: missing scope %s", strings.Join(missing, ", "))
 	}
-	if gate != "" {
+	if gate != "" || isCommandTokenACLCode(code) {
 		return refusalMessage(statusCode, code, gate, missing)
 	}
 	if len(missing) > 0 {
@@ -293,6 +291,14 @@ func authStatusMessage(statusCode int, code, detail string, hasDetail bool, gate
 		return refusalMessage(statusCode, code, "", nil)
 	}
 	return "permission denied: you do not have the required privileges for this action"
+}
+
+func isCommandTokenACLCode(code string) bool {
+	switch code {
+	case utils.APITokenServerACLNotAllowed, utils.APITokenDependencyACLNotAllowed, utils.APITokenUpstreamCommandACLNotAllowed:
+		return true
+	}
+	return false
 }
 
 // refusalMessage is the one line for a refusal the CLI has no sentence for:

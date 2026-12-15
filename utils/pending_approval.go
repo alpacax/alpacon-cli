@@ -4,10 +4,11 @@ import (
 	"fmt"
 )
 
-// pendingApprovalCtx is the machine-readable context for a pending-approval signal. RequestID is
+// pendingApprovalCtx is the machine-readable context for a pending-approval signal. A field is
 // omitted when the surface has none, as an exec sudo denial carries only its code.
 type pendingApprovalCtx struct {
-	RequestID string `json:"request_id,omitempty"`
+	RequestID     string `json:"request_id,omitempty"`
+	WorkSessionID string `json:"work_session_id,omitempty"`
 }
 
 // pendingApprovalJSON is the JSON envelope printed under --output json for a
@@ -34,7 +35,7 @@ func pendingApprovalNextActions(wait, retry NextAction, sessionStatus string, tr
 	}
 	guidance := "Approve it out of band in the Alpacon console (web/Slack)."
 	if wait.isZero() {
-		guidance += " Where supported, pass --wait (or --wait-approval DURATION for a longer timeout) on the original command to block until approval."
+		guidance += " Where supported, --wait (or --wait-approval DURATION for a longer timeout) blocks until approval only when passed on the first run."
 	}
 	if sessionStatus == "paused" {
 		guidance = "Approve or confirm it in the Alpacon web console. An authorized person must also use Resume on the paused work session before the command can run."
@@ -65,23 +66,23 @@ func (s *IOStreams) PrintPendingApproval(message, requestID string, retry NextAc
 	s.PrintPendingApprovalWithError(message, requestID, nil, retry, extra...)
 }
 
-// PrintPendingApprovalAwaiting is PrintPendingApproval with wait leading the next actions;
-// a wait in hand drops the generic --wait sentence from the console pointer.
-func (s *IOStreams) PrintPendingApprovalAwaiting(message, requestID string, wait, retry NextAction, extra ...NextAction) {
-	s.printPendingApproval(message, requestID, nil, wait, retry, extra...)
+// PrintPendingApprovalAwaiting is PrintPendingApproval with wait leading the next actions and sessionID
+// in the context; a wait in hand drops the generic --wait sentence from the console pointer.
+func (s *IOStreams) PrintPendingApprovalAwaiting(message, requestID, sessionID string, wait, retry NextAction, extra ...NextAction) {
+	s.printPendingApproval(message, pendingApprovalCtx{RequestID: requestID, WorkSessionID: sessionID}, nil, wait, retry, extra...)
 }
 
 // PrintPendingApprovalAwaitingWithError is PrintPendingApprovalAwaiting that keeps the cause's server fields.
 func (s *IOStreams) PrintPendingApprovalAwaitingWithError(message, requestID string, cause error, wait, retry NextAction, extra ...NextAction) {
-	s.printPendingApproval(message, requestID, cause, wait, retry, extra...)
+	s.printPendingApproval(message, pendingApprovalCtx{RequestID: requestID}, cause, wait, retry, extra...)
 }
 
 // PrintPendingApprovalWithError preserves the cause's server fields in the pending envelope.
 func (s *IOStreams) PrintPendingApprovalWithError(message, requestID string, cause error, retry NextAction, extra ...NextAction) {
-	s.printPendingApproval(message, requestID, cause, NextAction{}, retry, extra...)
+	s.printPendingApproval(message, pendingApprovalCtx{RequestID: requestID}, cause, NextAction{}, retry, extra...)
 }
 
-func (s *IOStreams) printPendingApproval(message, requestID string, cause error, wait, retry NextAction, extra ...NextAction) {
+func (s *IOStreams) printPendingApproval(message string, ctx pendingApprovalCtx, cause error, wait, retry NextAction, extra ...NextAction) {
 	fields := serverErrorFields(cause)
 	sessionStatus := ""
 	for err := range errorChain(cause) {
@@ -90,24 +91,24 @@ func (s *IOStreams) printPendingApproval(message, requestID string, cause error,
 			break
 		}
 	}
-	s.printPending(message, requestID, fields, pendingApprovalNextActions(wait, retry, sessionStatus, fields["work_session_paused"] == true, extra...))
+	s.printPending(message, ctx, fields, pendingApprovalNextActions(wait, retry, sessionStatus, fields["work_session_paused"] == true, extra...))
 }
 
 // PrintPendingOutcome is the pending envelope with the caller's actions alone, for an open outcome
 // that may wait on no approval at all, so no console pointer is added.
 func (s *IOStreams) PrintPendingOutcome(message string, actions ...NextAction) {
-	s.printPending(message, "", nil, actions)
+	s.printPending(message, pendingApprovalCtx{}, nil, actions)
 }
 
-func (s *IOStreams) printPending(message, requestID string, fields map[string]any, actions []NextAction) {
+func (s *IOStreams) printPending(message string, ctx pendingApprovalCtx, fields map[string]any, actions []NextAction) {
 	if s.IsJSON() {
 		envelope := pendingApprovalJSON{
 			OK:          false,
 			Status:      PendingApprovalStatus,
 			ExitCode:    ExitCodePendingApproval,
 			Message:     message,
-			RequestID:   requestID,
-			Context:     pendingApprovalCtx{RequestID: requestID},
+			RequestID:   ctx.RequestID,
+			Context:     ctx,
 			Server:      fields,
 			NextActions: actions,
 		}

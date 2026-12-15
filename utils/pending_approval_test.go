@@ -114,7 +114,7 @@ func TestPrintPendingApprovalAwaiting_LeadsWithTheWaitAndDropsTheRerunAdvice(t *
 			ios, out, errOut := TestIOStreams()
 			require.NoError(t, ios.SetOutputFormat(format))
 
-			ios.PrintPendingApprovalAwaiting("needs approval", "apr-1", wait, retry, extra)
+			ios.PrintPendingApprovalAwaiting("needs approval", "apr-1", "", wait, retry, extra)
 
 			want := []NextAction{wait, retry, {Description: "Approve it out of band in the Alpacon console (web/Slack)."}, extra}
 			if format == OutputFormatJSON {
@@ -130,7 +130,40 @@ func TestPrintPendingApprovalAwaiting_LeadsWithTheWaitAndDropsTheRerunAdvice(t *
 				lines.WriteString("  " + action.PlainText() + "\n")
 			}
 			assert.Contains(t, errOut.String(), lines.String())
-			assert.NotContains(t, errOut.String(), "on the original command")
+			assert.NotContains(t, errOut.String(), "only when passed on the first run")
+		})
+	}
+}
+
+func TestPrintPendingApprovalAwaitingNamesTheSessionInContext(t *testing.T) {
+	t.Parallel()
+	wait := NextAction{Command: "alpacon event wait --type work_session --target 550e8400-e29b-41d4-a716-446655440000 --timeout 10m"}
+	cases := []struct {
+		name      string
+		sessionID string
+		want      string
+	}{
+		{name: "session", sessionID: "550e8400-e29b-41d4-a716-446655440000",
+			want: `{"request_id": "apr-1", "work_session_id": "550e8400-e29b-41d4-a716-446655440000"}`},
+		{name: "no_session", want: `{"request_id": "apr-1"}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ios, out, _ := TestIOStreams()
+			require.NoError(t, ios.SetOutputFormat(OutputFormatJSON))
+
+			ios.PrintPendingApprovalAwaiting("needs approval", "apr-1", tc.sessionID, wait, NextAction{})
+
+			var got struct {
+				RequestID   string          `json:"request_id"`
+				Context     json.RawMessage `json:"context"`
+				NextActions []NextAction    `json:"next_actions"`
+			}
+			require.NoError(t, json.Unmarshal(out.Bytes(), &got), "output: %s", out)
+			assert.JSONEq(t, tc.want, string(got.Context))
+			assert.Equal(t, "apr-1", got.RequestID)
+			assert.Equal(t, []NextAction{wait, {Description: "Approve it out of band in the Alpacon console (web/Slack)."}}, got.NextActions)
 		})
 	}
 }

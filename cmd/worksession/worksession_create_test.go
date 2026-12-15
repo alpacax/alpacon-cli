@@ -984,7 +984,7 @@ func TestWorkSessionCreateUseOnAPendingSessionReportsPendingApproval(t *testing.
 				assert.Contains(t, stderr, "--use requires the session to be active, and work session ses-x is pending. A human must approve it in the Alpacon console (web).")
 				assert.Contains(t, stderr, "alpacon work-session use ses-x")
 				assert.Contains(t, stderr, "alpacon work-session update ses-x --server <server,...>")
-				assert.NotContains(t, stderr, "on the original command", "re-running create with --wait would file a second session")
+				assert.NotContains(t, stderr, "only when passed on the first run", "re-running create with --wait would file a second session")
 				return
 			}
 			var envelope struct {
@@ -1404,6 +1404,41 @@ func TestWorkSessionCreateWaitNamesTheCreatedSessionWhenItsStatusCannotBeRead(t 
 			assert.Empty(t, stdout)
 			tc.want(t, stderr)
 			assert.Equal(t, 1, ts.Hits("POST /api/work-sessions/sessions/"))
+		})
+	}
+}
+
+func TestWorkSessionCreatePendingEnvelopeNamesTheCreatedSession(t *testing.T) {
+	cases := []struct {
+		name        string
+		extra       []string
+		wantMessage string
+	}{
+		{name: "without_wait", wantMessage: "Approval required—work session ses-x is pending."},
+		{name: "use_on_a_pending_session", extra: []string{"--use"}, wantMessage: "--use requires the session to be active"},
+		{name: "wait_timed_out", extra: []string{"--wait-approval", "1ms"}, wantMessage: "The outcome is still open."},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ts := newCreateServerAnswering(t, "pending", "pending")
+
+			stdout, stderr, exitCode := runWorkSessionHelperWithEnv(t, agentHelperEnv(), utils.OutputFormatJSON, ts.URL,
+				createArgs(tc.extra...)...)
+
+			require.Equal(t, utils.ExitCodePendingApproval, exitCode, "stdout: %s\nstderr: %s", stdout, stderr)
+			var envelope struct {
+				Status  string `json:"status"`
+				Message string `json:"message"`
+				Context struct {
+					RequestID     string `json:"request_id"`
+					WorkSessionID string `json:"work_session_id"`
+				} `json:"context"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(stdout), &envelope), "stdout: %s", stdout)
+			assert.Equal(t, utils.PendingApprovalStatus, envelope.Status)
+			assert.Contains(t, envelope.Message, tc.wantMessage)
+			assert.Equal(t, "apr-1", envelope.Context.RequestID)
+			assert.Equal(t, "ses-x", envelope.Context.WorkSessionID)
 		})
 	}
 }
