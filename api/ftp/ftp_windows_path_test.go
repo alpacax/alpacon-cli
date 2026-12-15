@@ -1,6 +1,8 @@
 package ftp
 
 import (
+	"archive/zip"
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/alpacax/alpacon-cli/api"
+	"github.com/alpacax/alpacon-cli/api/event"
 	"github.com/alpacax/alpacon-cli/api/server"
 	"github.com/alpacax/alpacon-cli/client"
 	"github.com/alpacax/alpacon-cli/utils"
@@ -462,6 +465,74 @@ func TestReadingOneWindowsFileRefusesADriveWithoutItsRoot(t *testing.T) {
 			require.ErrorContains(t, err, "drive's root")
 			assert.True(t, utils.IsUsageError(err), "error must exit 2: %v", err)
 			assert.Empty(t, got)
+		})
+	}
+}
+
+func TestDownloadFolderSendsAnArchiveNameForARoot(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name     string
+		platform string
+		source   string
+		wantPath string
+		wantName string
+	}{
+		{name: "windows drive root", platform: "windows", source: "/C:/", wantPath: "/C:/", wantName: "root"},
+		{name: "windows drive root with a backslash", platform: "windows", source: `C:\`, wantPath: "/C:/", wantName: "root"},
+		{name: "linux root", platform: "debian", source: "/", wantPath: "/", wantName: "root"},
+		{name: "windows folder", platform: "windows", source: `C:\logs`, wantPath: "/C:/logs", wantName: "logs"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var archive bytes.Buffer
+			zw := zip.NewWriter(&archive)
+			f, err := zw.Create("a.txt")
+			require.NoError(t, err)
+			_, err = f.Write([]byte("hello"))
+			require.NoError(t, err)
+			require.NoError(t, zw.Close())
+			var got DownloadRequest
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case strings.Contains(r.URL.Path, "/api/servers/servers"):
+					_ = json.NewEncoder(w).Encode(api.ListResponse[server.ServerDetails]{
+						Count:   1,
+						Results: []server.ServerDetails{{ID: "srv-123", Name: "my-server", Platform: tt.platform}},
+					})
+				case r.Method == http.MethodPost && r.URL.Path == "/api/webftp/downloads/":
+					_ = json.NewDecoder(r.Body).Decode(&got)
+					if strings.Contains(got.Name, "/") || refusedTransferPath.MatchString(got.Path) || unsupportedTransferPath.MatchString(got.Path) {
+						w.WriteHeader(http.StatusBadRequest)
+						_, _ = w.Write([]byte(`{"code":"webftp_invalid_path"}`))
+						return
+					}
+					w.WriteHeader(http.StatusCreated)
+					_ = json.NewEncoder(w).Encode(DownloadResponse{ID: "download-1", Command: "command-1", Name: got.Name, DownloadURL: "http://" + r.Host + "/s3/archive"})
+				case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/api/events/commands/"):
+					_ = json.NewEncoder(w).Encode(event.EventDetails{ID: "command-1", Status: "completed", Success: new(true)})
+				case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/status/"):
+					_ = json.NewEncoder(w).Encode(TransferStatusResponse{Success: new(true)})
+				case r.Method == http.MethodGet && r.URL.Path == "/s3/archive":
+					_, _ = w.Write(archive.Bytes())
+				default:
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+					w.WriteHeader(http.StatusInternalServerError)
+				}
+			}))
+			t.Cleanup(ts.Close)
+			ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+			dest := t.TempDir()
+
+			err = DownloadFile(ac, []string{"my-server:" + tt.source}, dest, "alice", "", true, "")
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantPath, got.Path)
+			assert.Equal(t, tt.wantName, got.Name)
+			assert.Equal(t, "folder", got.ResourceType)
+			assert.FileExists(t, filepath.Join(dest, "a.txt"))
 		})
 	}
 }

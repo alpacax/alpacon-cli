@@ -882,9 +882,13 @@ func downloadSingleFileWithResult(ac *client.AlpaconClient, src remoteFile, dest
 // createSingleDownload asks the server to start downloading one remote path.
 // Its refusal is tagged as the submission, the one request a retry may resend.
 func createSingleDownload(ac *client.AlpaconClient, src remoteFile, serverID, username, groupname, resourceType, workSessionID string) ([]byte, error) {
+	name := src.name
+	if resourceType == "folder" && (name == "/" || name == `\`) { // a root has no name of its own, and the server refuses a separator here
+		name = "root"
+	}
 	downloadRequest := &DownloadRequest{
 		Path:         src.path,
-		Name:         src.name,
+		Name:         name,
 		Server:       serverID,
 		Username:     username,
 		Groupname:    groupname,
