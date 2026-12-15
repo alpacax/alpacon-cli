@@ -251,21 +251,10 @@ func TestExecuteBulkUpload_UploadsConcurrently(t *testing.T) {
 	files := []io.Reader{bytes.NewReader([]byte("content1")), bytes.NewReader([]byte("content2"))}
 	sizes := []int64{int64(len("content1")), int64(len("content2"))}
 
-	errCh := make(chan error, 1)
-	go func() {
-		errCh <- func() error { _, err := executeBulkUpload(ac, request, files, sizes); return err }()
-	}()
-	for range 2 {
-		select {
-		case <-uploadsEntered:
-		case <-time.After(2 * time.Second):
-			release()
-			t.Fatal("timed out waiting for concurrent uploads to enter handler")
-		}
-	}
-	release()
-	err := <-errCh
-	require.NoError(t, err)
+	awaitConcurrentBulkRequests(t, uploadsEntered, release, "uploads", func() error {
+		_, err := executeBulkUpload(ac, request, files, sizes)
+		return err
+	})
 }
 
 func TestExecuteBulkUpload_PollsConcurrently(t *testing.T) {
@@ -312,119 +301,91 @@ func TestExecuteBulkUpload_PollsConcurrently(t *testing.T) {
 	files := []io.Reader{bytes.NewReader([]byte("content1")), bytes.NewReader([]byte("content2"))}
 	sizes := []int64{int64(len("content1")), int64(len("content2"))}
 
+	awaitConcurrentBulkRequests(t, pollsEntered, release, "polls", func() error {
+		_, err := executeBulkUpload(ac, request, files, sizes)
+		return err
+	})
+}
+
+func awaitConcurrentBulkRequests(t *testing.T, entered <-chan struct{}, release func(), stage string, execute func() error) {
+	t.Helper()
 	errCh := make(chan error, 1)
-	go func() {
-		errCh <- func() error { _, err := executeBulkUpload(ac, request, files, sizes); return err }()
-	}()
+	go func() { errCh <- execute() }()
 	for range 2 {
 		select {
-		case <-pollsEntered:
+		case <-entered:
 		case <-time.After(2 * time.Second):
 			release()
-			t.Fatal("timed out waiting for concurrent polls to enter handler")
+			t.Fatalf("timed out waiting for concurrent %s to enter handler", stage)
 		}
 	}
 	release()
-	err := <-errCh
-	require.NoError(t, err)
+	require.NoError(t, <-errCh)
 }
 
-func TestExecuteBulkUpload_NoOverwrite(t *testing.T) {
+func TestExecuteBulkUpload_SendsOverwriteAndUnzipOptions(t *testing.T) {
 	t.Parallel()
-	var bulkReq BulkUploadRequest
-
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-
-		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/api/webftp/uploads/bulk/":
-			_ = json.NewDecoder(r.Body).Decode(&bulkReq)
-			responses := []UploadResponse{
-				{ID: "id-1", Name: "file1.txt", UploadURL: "http://" + r.Host + "/s3/file1"},
+	tests := []struct {
+		name, file, storagePath, content string
+		overwrite, unzip                 bool
+	}{
+		{name: "without overwrite", file: "file1.txt", storagePath: "/s3/file1", content: "content"},
+		{name: "with unzip", file: "folder.zip", storagePath: "/s3/folder", content: "zipdata", overwrite: true, unzip: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var body map[string]any
+			ac := newUploadTestClient(t, "/api/webftp/uploads/bulk/", func(host string) any {
+				return []UploadResponse{{ID: "id-1", Name: tt.file, UploadURL: "http://" + host + tt.storagePath}}
+			}, TransferStatusResponse{Success: new(true)}, &body)
+			request := &BulkUploadRequest{
+				Names:          []string{tt.file},
+				Path:           "/remote/path",
+				Server:         "server-id",
+				AllowOverwrite: tt.overwrite,
+				AllowUnzip:     tt.unzip,
 			}
-			w.WriteHeader(http.StatusCreated)
-			_ = json.NewEncoder(w).Encode(responses)
+			files := []io.Reader{strings.NewReader(tt.content)}
+			sizes := []int64{int64(len(tt.content))}
 
-		case r.Method == http.MethodPut:
-			w.WriteHeader(http.StatusOK)
+			_, err := executeBulkUpload(ac, request, files, sizes)
 
-		case r.Method == http.MethodPost && r.URL.Path == "/api/webftp/uploads/bulk-upload/":
-			w.WriteHeader(http.StatusCreated)
-
-		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/status/"):
-			_ = json.NewEncoder(w).Encode(TransferStatusResponse{
-				Success: new(true),
-			})
-		}
-	}))
-	defer ts.Close()
-
-	ac := &client.AlpaconClient{
-		HTTPClient: ts.Client(),
-		BaseURL:    ts.URL,
+			require.NoError(t, err)
+			assert.Equal(t, tt.overwrite, body["allow_overwrite"])
+			if tt.unzip {
+				assert.Equal(t, true, body["allow_unzip"])
+			}
+		})
 	}
-
-	request := &BulkUploadRequest{
-		Names:          []string{"file1.txt"},
-		Path:           "/remote/path",
-		Server:         "server-id",
-		AllowOverwrite: false,
-	}
-
-	files := []io.Reader{bytes.NewReader([]byte("content"))}
-	sizes := []int64{int64(len("content"))}
-	_, err := executeBulkUpload(ac, request, files, sizes)
-	require.NoError(t, err)
-	assert.False(t, bulkReq.AllowOverwrite)
 }
 
-func TestExecuteBulkUpload_WithUnzip(t *testing.T) {
-	t.Parallel()
-	var bulkReq BulkUploadRequest
-
+func newUploadTestClient(t *testing.T, createPath string, response func(string) any, status TransferStatusResponse, body *map[string]any) *client.AlpaconClient {
+	t.Helper()
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-
 		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/api/webftp/uploads/bulk/":
-			_ = json.NewDecoder(r.Body).Decode(&bulkReq)
-			responses := []UploadResponse{
-				{ID: "id-1", Name: "folder.zip", UploadURL: "http://" + r.Host + "/s3/folder"},
+		case r.Method == http.MethodPost && r.URL.Path == createPath:
+			if body != nil && !assert.NoError(t, json.NewDecoder(r.Body).Decode(body)) {
+				w.WriteHeader(http.StatusBadRequest)
+				return
 			}
 			w.WriteHeader(http.StatusCreated)
-			_ = json.NewEncoder(w).Encode(responses)
-
-		case r.Method == http.MethodPut:
+			_ = json.NewEncoder(w).Encode(response(r.Host))
+		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/s3/"):
 			w.WriteHeader(http.StatusOK)
-
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/status/"):
+			_ = json.NewEncoder(w).Encode(status)
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/upload/"):
+			w.WriteHeader(http.StatusOK)
 		case r.Method == http.MethodPost && r.URL.Path == "/api/webftp/uploads/bulk-upload/":
 			w.WriteHeader(http.StatusCreated)
-
-		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/status/"):
-			_ = json.NewEncoder(w).Encode(TransferStatusResponse{Success: new(true)})
+		default:
+			http.NotFound(w, r)
 		}
 	}))
-	defer ts.Close()
-
-	ac := &client.AlpaconClient{
-		HTTPClient: ts.Client(),
-		BaseURL:    ts.URL,
-	}
-
-	request := &BulkUploadRequest{
-		Names:          []string{"folder.zip"},
-		Path:           "/remote/path",
-		Server:         "server-id",
-		AllowOverwrite: true,
-		AllowUnzip:     true,
-	}
-
-	files := []io.Reader{bytes.NewReader([]byte("zipdata"))}
-	sizes := []int64{int64(len("zipdata"))}
-	_, err := executeBulkUpload(ac, request, files, sizes)
-	require.NoError(t, err)
-	assert.True(t, bulkReq.AllowUnzip)
-	assert.True(t, bulkReq.AllowOverwrite)
+	t.Cleanup(ts.Close)
+	return &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 }
 
 func TestDownloadBulk(t *testing.T) {
@@ -436,39 +397,7 @@ func TestDownloadBulk(t *testing.T) {
 		"file2.txt": "world",
 	})
 
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-
-		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/api/webftp/downloads/bulk/":
-			_ = json.NewDecoder(r.Body).Decode(&bulkReq)
-			w.WriteHeader(http.StatusCreated)
-			_ = json.NewEncoder(w).Encode(BulkDownloadResponse{
-				ID:          "dl-1",
-				Name:        "archive.zip",
-				Command:     "cmd-1",
-				DownloadURL: "http://" + r.Host + "/download/archive.zip",
-			})
-
-		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/commands/"):
-			_ = json.NewEncoder(w).Encode(map[string]string{
-				"id":     "cmd-1",
-				"status": "completed",
-				"result": "done",
-			})
-
-		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/download/"):
-			w.Header().Set("Content-Type", "application/zip")
-			_, _ = w.Write(zipContent)
-
-		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/status/"):
-			_ = json.NewEncoder(w).Encode(TransferStatusResponse{
-				Success: new(true),
-				Message: "completed",
-			})
-		}
-	})
-	ac := &client.AlpaconClient{HTTPClient: testutil.HandlerClient(handler), BaseURL: testutil.StubBaseURL}
+	ac := newBulkDownloadTestClient(t, zipContent, "completed", &bulkReq)
 	dest := t.TempDir()
 
 	var err error
@@ -500,34 +429,7 @@ func TestDownloadBulk_PreservesExistingArchiveName(t *testing.T) {
 		"file.txt": "downloaded",
 	})
 
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-
-		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/api/webftp/downloads/bulk/":
-			w.WriteHeader(http.StatusCreated)
-			_ = json.NewEncoder(w).Encode(BulkDownloadResponse{
-				ID:          "dl-1",
-				Name:        "archive.zip",
-				Command:     "cmd-1",
-				DownloadURL: "http://" + r.Host + "/download/archive.zip",
-			})
-		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/commands/"):
-			_ = json.NewEncoder(w).Encode(map[string]string{
-				"id":     "cmd-1",
-				"status": "completed",
-				"result": "done",
-			})
-		case r.Method == http.MethodGet && r.URL.Path == "/download/archive.zip":
-			w.Header().Set("Content-Type", "application/zip")
-			_, _ = w.Write(zipContent)
-		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/status/"):
-			_ = json.NewEncoder(w).Encode(TransferStatusResponse{Success: new(true)})
-		default:
-			http.NotFound(w, r)
-		}
-	})
-	ac := &client.AlpaconClient{HTTPClient: testutil.HandlerClient(handler), BaseURL: testutil.StubBaseURL}
+	ac := newBulkDownloadTestClient(t, zipContent, "", nil)
 
 	dest := t.TempDir()
 	archivePath := filepath.Join(dest, "archive.zip")
@@ -546,6 +448,48 @@ func TestDownloadBulk_PreservesExistingArchiveName(t *testing.T) {
 	matches, globErr := filepath.Glob(filepath.Join(dest, ".alpacon-download-*.zip"))
 	require.NoError(t, globErr)
 	assert.Empty(t, matches)
+}
+
+func newBulkDownloadTestClient(t *testing.T, zipContent []byte, statusMessage string, body *BulkDownloadRequest) *client.AlpaconClient {
+	t.Helper()
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/webftp/downloads/bulk/":
+			if body != nil && !assert.NoError(t, json.NewDecoder(r.Body).Decode(body)) {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(BulkDownloadResponse{
+				ID:          "dl-1",
+				Name:        "archive.zip",
+				Command:     "cmd-1",
+				DownloadURL: "http://" + r.Host + "/download/archive.zip",
+			})
+
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/commands/"):
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"id":     "cmd-1",
+				"status": "completed",
+				"result": "done",
+			})
+
+		case r.Method == http.MethodGet && r.URL.Path == "/download/archive.zip":
+			w.Header().Set("Content-Type", "application/zip")
+			_, _ = w.Write(zipContent)
+
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/status/"):
+			_ = json.NewEncoder(w).Encode(TransferStatusResponse{
+				Success: new(true),
+				Message: statusMessage,
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	return &client.AlpaconClient{HTTPClient: testutil.HandlerClient(handler), BaseURL: testutil.StubBaseURL}
 }
 
 func TestExecuteSingleUpload(t *testing.T) {
@@ -614,37 +558,9 @@ func TestExecuteSingleUpload(t *testing.T) {
 
 func TestExecuteSingleUpload_TransferFailure(t *testing.T) {
 	t.Parallel()
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-
-		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/api/webftp/uploads/":
-			w.WriteHeader(http.StatusCreated)
-			_ = json.NewEncoder(w).Encode(UploadResponse{
-				ID:        "single-id-1",
-				Name:      "file1.txt",
-				UploadURL: "http://" + r.Host + "/s3/file1",
-			})
-
-		case r.Method == http.MethodPut:
-			w.WriteHeader(http.StatusOK)
-
-		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/status/"):
-			_ = json.NewEncoder(w).Encode(TransferStatusResponse{
-				Success: new(false),
-				Message: "permission denied",
-			})
-
-		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/upload"):
-			w.WriteHeader(http.StatusOK)
-		}
-	}))
-	defer ts.Close()
-
-	ac := &client.AlpaconClient{
-		HTTPClient: ts.Client(),
-		BaseURL:    ts.URL,
-	}
+	ac := newUploadTestClient(t, "/api/webftp/uploads/", func(host string) any {
+		return UploadResponse{ID: "single-id-1", Name: "file1.txt", UploadURL: "http://" + host + "/s3/file1"}
+	}, TransferStatusResponse{Success: new(false), Message: "permission denied"}, nil)
 
 	request := &UploadRequest{
 		Name:   "file1.txt",
@@ -658,37 +574,11 @@ func TestExecuteSingleUpload_TransferFailure(t *testing.T) {
 
 func TestExecuteSingleUpload_WithUnzip(t *testing.T) {
 	t.Parallel()
-	var uploadReq UploadRequest
+	var uploadReq map[string]any
 
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-
-		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/api/webftp/uploads/":
-			_ = json.NewDecoder(r.Body).Decode(&uploadReq)
-			w.WriteHeader(http.StatusCreated)
-			_ = json.NewEncoder(w).Encode(UploadResponse{
-				ID:        "single-id-1",
-				Name:      "folder.zip",
-				UploadURL: "http://" + r.Host + "/s3/folder",
-			})
-
-		case r.Method == http.MethodPut:
-			w.WriteHeader(http.StatusOK)
-
-		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/status/"):
-			_ = json.NewEncoder(w).Encode(TransferStatusResponse{Success: new(true)})
-
-		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/upload"):
-			w.WriteHeader(http.StatusOK)
-		}
-	}))
-	defer ts.Close()
-
-	ac := &client.AlpaconClient{
-		HTTPClient: ts.Client(),
-		BaseURL:    ts.URL,
-	}
+	ac := newUploadTestClient(t, "/api/webftp/uploads/", func(host string) any {
+		return UploadResponse{ID: "single-id-1", Name: "folder.zip", UploadURL: "http://" + host + "/s3/folder"}
+	}, TransferStatusResponse{Success: new(true)}, &uploadReq)
 
 	request := &UploadRequest{
 		Name:           "folder.zip",
@@ -700,41 +590,15 @@ func TestExecuteSingleUpload_WithUnzip(t *testing.T) {
 
 	_, err := executeSingleUpload(ac, request, bytes.NewReader([]byte("zipdata")), int64(len("zipdata")))
 	require.NoError(t, err)
-	assert.True(t, uploadReq.AllowUnzip)
-	assert.True(t, uploadReq.AllowOverwrite)
+	assert.Equal(t, true, uploadReq["allow_unzip"])
+	assert.Equal(t, true, uploadReq["allow_overwrite"])
 }
 
 func TestExecuteBulkUpload_TransferFailure(t *testing.T) {
 	t.Parallel()
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-
-		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/api/webftp/uploads/bulk/":
-			w.WriteHeader(http.StatusCreated)
-			_ = json.NewEncoder(w).Encode([]UploadResponse{
-				{ID: "id-1", Name: "file1.txt", UploadURL: "http://" + r.Host + "/s3/file1"},
-			})
-
-		case r.Method == http.MethodPut:
-			w.WriteHeader(http.StatusOK)
-
-		case r.Method == http.MethodPost && r.URL.Path == "/api/webftp/uploads/bulk-upload/":
-			w.WriteHeader(http.StatusCreated)
-
-		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/status/"):
-			_ = json.NewEncoder(w).Encode(TransferStatusResponse{
-				Success: new(false),
-				Message: "disk full",
-			})
-		}
-	}))
-	defer ts.Close()
-
-	ac := &client.AlpaconClient{
-		HTTPClient: ts.Client(),
-		BaseURL:    ts.URL,
-	}
+	ac := newUploadTestClient(t, "/api/webftp/uploads/bulk/", func(host string) any {
+		return []UploadResponse{{ID: "id-1", Name: "file1.txt", UploadURL: "http://" + host + "/s3/file1"}}
+	}, TransferStatusResponse{Success: new(false), Message: "disk full"}, nil)
 
 	request := &BulkUploadRequest{
 		Names:  []string{"file1.txt"},
@@ -1005,6 +869,24 @@ func TestSaveDownloadedURL_RefusesARemoteNameThatLeavesDest(t *testing.T) {
 	}
 }
 
+func newDownloadLookupTestClient(t *testing.T, platform string, download http.HandlerFunc) *client.AlpaconClient {
+	t.Helper()
+	serverResp := api.ListResponse[server.ServerDetails]{
+		Count:   1,
+		Results: []server.ServerDetails{{ID: "srv-123", Name: "my-server", Platform: platform}},
+	}
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/api/servers/servers") {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(serverResp)
+			return
+		}
+		download(w, r)
+	}))
+	t.Cleanup(ts.Close)
+	return &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+}
+
 func TestDownloadFile_SendsTheLastRemoteElementByTheServersRules(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -1024,16 +906,9 @@ func TestDownloadFile_SendsTheLastRemoteElementByTheServersRules(t *testing.T) {
 			if tt.unixOnly && runtime.GOOS == "windows" {
 				t.Skip("a Windows client cannot keep a backslash or a drive in a file name")
 			}
-			serverResp := api.ListResponse[server.ServerDetails]{
-				Count:   1,
-				Results: []server.ServerDetails{{ID: "srv-123", Name: "my-server", Platform: tt.platform}},
-			}
 			var gotName atomic.Value
-			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ac := newDownloadLookupTestClient(t, tt.platform, func(w http.ResponseWriter, r *http.Request) {
 				switch {
-				case strings.Contains(r.URL.Path, "/api/servers/servers"):
-					w.Header().Set("Content-Type", "application/json")
-					_ = json.NewEncoder(w).Encode(serverResp)
 				case r.URL.Path == "/api/webftp/downloads/" && r.Method == http.MethodPost:
 					var req DownloadRequest
 					if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -1044,9 +919,7 @@ func TestDownloadFile_SendsTheLastRemoteElementByTheServersRules(t *testing.T) {
 				default:
 					w.WriteHeader(http.StatusNotFound)
 				}
-			}))
-			defer ts.Close()
-			ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+			})
 
 			_, _ = DownloadFile(ac, []string{"my-server:" + tt.remotePath}, t.TempDir(), "", "", false, "") // the mock refuses the create
 
@@ -1069,25 +942,16 @@ func TestDownloadFile_RefusesANameThatLeavesDestBeforeAskingTheServer(t *testing
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			serverResp := api.ListResponse[server.ServerDetails]{
-				Count:   1,
-				Results: []server.ServerDetails{{ID: "srv-123", Name: "my-server", Platform: tt.platform}},
-			}
 			var downloads atomic.Int32
-			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ac := newDownloadLookupTestClient(t, tt.platform, func(w http.ResponseWriter, r *http.Request) {
 				switch {
-				case strings.Contains(r.URL.Path, "/api/servers/servers"):
-					w.Header().Set("Content-Type", "application/json")
-					_ = json.NewEncoder(w).Encode(serverResp)
 				case strings.HasPrefix(r.URL.Path, "/api/webftp/downloads/"):
 					downloads.Add(1)
 					w.WriteHeader(http.StatusBadRequest)
 				default:
 					w.WriteHeader(http.StatusNotFound)
 				}
-			}))
-			defer ts.Close()
-			ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+			})
 
 			_, err := DownloadFile(ac, []string{"my-server:" + tt.remotePath}, t.TempDir(), "", "", false, "")
 
@@ -1119,16 +983,9 @@ func TestDownloadFile_InputValidation(t *testing.T) {
 func TestDownloadFile_SpaceInPath(t *testing.T) {
 	t.Parallel()
 	// A path with spaces stays one path, not split on whitespace.
-	serverResp := api.ListResponse[server.ServerDetails]{
-		Count:   1,
-		Results: []server.ServerDetails{{ID: "srv-123", Name: "my-server"}},
-	}
 
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ac := newDownloadLookupTestClient(t, "", func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case strings.Contains(r.URL.Path, "/api/servers/servers"):
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(serverResp)
 		case r.URL.Path == "/api/webftp/downloads/" && r.Method == http.MethodPost:
 			var req DownloadRequest
 			body, _ := io.ReadAll(r.Body)
@@ -1138,13 +995,7 @@ func TestDownloadFile_SpaceInPath(t *testing.T) {
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
-	}))
-	defer ts.Close()
-
-	ac := &client.AlpaconClient{
-		HTTPClient: ts.Client(),
-		BaseURL:    ts.URL,
-	}
+	})
 
 	sources := []string{"my-server:/path/my file.txt"}
 	// The mock ends the flow early, so the error is expected.
@@ -1153,10 +1004,6 @@ func TestDownloadFile_SpaceInPath(t *testing.T) {
 
 func TestDownloadFile_SingleVsBulkRouting(t *testing.T) {
 	t.Parallel()
-	serverResp := api.ListResponse[server.ServerDetails]{
-		Count:   1,
-		Results: []server.ServerDetails{{ID: "srv-123", Name: "my-server"}},
-	}
 
 	tests := []struct {
 		name       string
@@ -1179,11 +1026,8 @@ func TestDownloadFile_SingleVsBulkRouting(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			var hitSingle, hitBulk bool
 
-			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ac := newDownloadLookupTestClient(t, "", func(w http.ResponseWriter, r *http.Request) {
 				switch {
-				case strings.Contains(r.URL.Path, "/api/servers/servers"):
-					w.Header().Set("Content-Type", "application/json")
-					_ = json.NewEncoder(w).Encode(serverResp)
 				case r.URL.Path == "/api/webftp/downloads/bulk/" && r.Method == http.MethodPost:
 					hitBulk = true
 					w.WriteHeader(http.StatusBadRequest)
@@ -1193,13 +1037,7 @@ func TestDownloadFile_SingleVsBulkRouting(t *testing.T) {
 				default:
 					w.WriteHeader(http.StatusNotFound)
 				}
-			}))
-			defer ts.Close()
-
-			ac := &client.AlpaconClient{
-				HTTPClient: ts.Client(),
-				BaseURL:    ts.URL,
-			}
+			})
 
 			// Error expected since mock doesn't complete the flow
 			_, _ = DownloadFile(ac, tt.sources, "/tmp/dest", "", "", false, "")
@@ -1215,64 +1053,65 @@ func TestDownloadFile_SingleVsBulkRouting(t *testing.T) {
 	}
 }
 
-// TestExecuteSingleUpload_WorkSession verifies the WorkSession field is sent
-// when present and omitted when empty, on the single upload create-request.
-func TestExecuteSingleUpload_WorkSession(t *testing.T) {
+func TestExecuteUpload_SendsWorkSessionWhenSet(t *testing.T) {
 	t.Parallel()
-	tests := []struct {
-		name            string
-		workSessionID   string
-		wantKeyPresent  bool
-		wantWorkSession string
+	uploads := []struct {
+		name, path, sessionID string
+		response              func(string) any
+		execute               func(*client.AlpaconClient, string) error
 	}{
-		{"empty work-session is omitted from body", "", false, ""},
-		{"work-session ID is sent on POST body", "ws-uuid-123", true, "ws-uuid-123"},
+		{
+			name: "single upload", path: "/api/webftp/uploads/", sessionID: "ws-uuid-123",
+			response: func(host string) any {
+				return UploadResponse{ID: "single-id-1", Name: "file1.txt", UploadURL: "http://" + host + "/s3/file1"}
+			},
+			execute: func(ac *client.AlpaconClient, sessionID string) error {
+				request := &UploadRequest{Name: "file1.txt", Path: "/remote/path", Server: "server-id", WorkSession: sessionID}
+				_, err := executeSingleUpload(ac, request, strings.NewReader("content"), int64(len("content")))
+				return err
+			},
+		},
+		{
+			name: "bulk upload", path: "/api/webftp/uploads/bulk/", sessionID: "ws-uuid-789",
+			response: func(host string) any {
+				return []UploadResponse{{ID: "id-1", Name: "file1.txt", UploadURL: "http://" + host + "/s3/file1"}}
+			},
+			execute: func(ac *client.AlpaconClient, sessionID string) error {
+				request := &BulkUploadRequest{Names: []string{"file1.txt"}, Path: "/remote/path", Server: "server-id", WorkSession: sessionID}
+				_, err := executeBulkUpload(ac, request, []io.Reader{strings.NewReader("content")}, []int64{int64(len("content"))})
+				return err
+			},
+		},
 	}
+	for _, upload := range uploads {
+		t.Run(upload.name, func(t *testing.T) {
+			t.Parallel()
+			for _, tt := range []struct {
+				name, sessionID string
+			}{
+				{name: "empty work session"},
+				{name: "explicit work session", sessionID: upload.sessionID},
+			} {
+				t.Run(tt.name, func(t *testing.T) {
+					var body map[string]any
+					ac := newUploadTestClient(t, upload.path, upload.response, TransferStatusResponse{Success: new(true)}, &body)
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var rawBody map[string]any
+					err := upload.execute(ac, tt.sessionID)
 
-			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				switch {
-				case r.Method == http.MethodPost && r.URL.Path == "/api/webftp/uploads/":
-					body, _ := io.ReadAll(r.Body)
-					_ = json.Unmarshal(body, &rawBody)
-					w.WriteHeader(http.StatusCreated)
-					_ = json.NewEncoder(w).Encode(UploadResponse{
-						ID:        "single-id-1",
-						Name:      "file1.txt",
-						UploadURL: "http://" + r.Host + "/s3/file1",
-					})
-				case r.Method == http.MethodPut:
-					w.WriteHeader(http.StatusOK)
-				case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/status/"):
-					_ = json.NewEncoder(w).Encode(TransferStatusResponse{Success: new(true)})
-				case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/upload"):
-					w.WriteHeader(http.StatusOK)
-				}
-			}))
-			defer ts.Close()
-
-			ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
-
-			request := &UploadRequest{
-				Name:        "file1.txt",
-				Path:        "/remote/path",
-				Server:      "server-id",
-				WorkSession: tt.workSessionID,
-			}
-
-			_, err := executeSingleUpload(ac, request, bytes.NewReader([]byte("content")), int64(len("content")))
-			require.NoError(t, err)
-
-			v, present := rawBody["work_session"]
-			assert.Equal(t, tt.wantKeyPresent, present)
-			if tt.wantKeyPresent {
-				assert.Equal(t, tt.wantWorkSession, v)
+					require.NoError(t, err)
+					assertWorkSessionField(t, body, tt.sessionID != "", tt.sessionID)
+				})
 			}
 		})
+	}
+}
+
+func assertWorkSessionField(t *testing.T, body map[string]any, wantPresent bool, want string) {
+	t.Helper()
+	value, present := body["work_session"]
+	assert.Equal(t, wantPresent, present)
+	if wantPresent {
+		assert.Equal(t, want, value)
 	}
 }
 
@@ -1325,75 +1164,10 @@ func TestUploadLocalFileAsUsesRemoteBasenameAndDirectory(t *testing.T) {
 	assert.Equal(t, "ws-1", uploadReq.WorkSession)
 }
 
-// TestExecuteBulkUpload_WorkSession verifies the WorkSession field is sent
-// when present and omitted when empty, on the bulk upload create-request.
-func TestExecuteBulkUpload_WorkSession(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name            string
-		workSessionID   string
-		wantKeyPresent  bool
-		wantWorkSession string
-	}{
-		{"empty work-session is omitted from body", "", false, ""},
-		{"work-session ID is sent on POST body", "ws-uuid-789", true, "ws-uuid-789"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var rawBody map[string]any
-
-			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				switch {
-				case r.Method == http.MethodPost && r.URL.Path == "/api/webftp/uploads/bulk/":
-					body, _ := io.ReadAll(r.Body)
-					_ = json.Unmarshal(body, &rawBody)
-					w.WriteHeader(http.StatusCreated)
-					_ = json.NewEncoder(w).Encode([]UploadResponse{
-						{ID: "id-1", Name: "file1.txt", UploadURL: "http://" + r.Host + "/s3/file1"},
-					})
-				case r.Method == http.MethodPut:
-					w.WriteHeader(http.StatusOK)
-				case r.Method == http.MethodPost && r.URL.Path == "/api/webftp/uploads/bulk-upload/":
-					w.WriteHeader(http.StatusCreated)
-				case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/status/"):
-					_ = json.NewEncoder(w).Encode(TransferStatusResponse{Success: new(true)})
-				}
-			}))
-			defer ts.Close()
-
-			ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
-
-			request := &BulkUploadRequest{
-				Names:       []string{"file1.txt"},
-				Path:        "/remote/path",
-				Server:      "server-id",
-				WorkSession: tt.workSessionID,
-			}
-			files := []io.Reader{bytes.NewReader([]byte("content"))}
-			sizes := []int64{int64(len("content"))}
-
-			_, err := executeBulkUpload(ac, request, files, sizes)
-			require.NoError(t, err)
-
-			v, present := rawBody["work_session"]
-			assert.Equal(t, tt.wantKeyPresent, present)
-			if tt.wantKeyPresent {
-				assert.Equal(t, tt.wantWorkSession, v)
-			}
-		})
-	}
-}
-
 // TestDownloadFile_WorkSession verifies the WorkSession field is sent on single and bulk
 // download create requests when set, and omitted when empty.
 func TestDownloadFile_WorkSession(t *testing.T) {
 	t.Parallel()
-	serverResp := api.ListResponse[server.ServerDetails]{
-		Count:   1,
-		Results: []server.ServerDetails{{ID: "srv-123", Name: "my-server"}},
-	}
 
 	tests := []struct {
 		name            string
@@ -1439,11 +1213,8 @@ func TestDownloadFile_WorkSession(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			var rawBody map[string]any
 
-			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ac := newDownloadLookupTestClient(t, "", func(w http.ResponseWriter, r *http.Request) {
 				switch {
-				case strings.Contains(r.URL.Path, "/api/servers/servers"):
-					w.Header().Set("Content-Type", "application/json")
-					_ = json.NewEncoder(w).Encode(serverResp)
 				case r.URL.Path == tt.downloadPath && r.Method == http.MethodPost:
 					body, _ := io.ReadAll(r.Body)
 					_ = json.Unmarshal(body, &rawBody)
@@ -1452,18 +1223,11 @@ func TestDownloadFile_WorkSession(t *testing.T) {
 				default:
 					w.WriteHeader(http.StatusNotFound)
 				}
-			}))
-			defer ts.Close()
-
-			ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+			})
 
 			_, _ = DownloadFile(ac, tt.sources, "/tmp/dest", "", "", false, tt.workSessionID)
 
-			v, present := rawBody["work_session"]
-			assert.Equal(t, tt.wantKeyPresent, present)
-			if tt.wantKeyPresent {
-				assert.Equal(t, tt.wantWorkSession, v)
-			}
+			assertWorkSessionField(t, rawBody, tt.wantKeyPresent, tt.wantWorkSession)
 		})
 	}
 }
@@ -2281,31 +2045,44 @@ func TestUploadContentAsSendsTheGivenBytesToTheExactPath(t *testing.T) {
 	}
 }
 
-func TestSettledResultReportsADownloadCommandTimeoutAsFailed(t *testing.T) {
+func TestSettledResultClassifiesTransferErrors(t *testing.T) {
 	t.Parallel()
+	tests := []struct {
+		name        string
+		kind        transferKind
+		err         error
+		status      string
+		wantMessage bool
+	}{
+		{
+			name: "download command timeout", kind: downloadTransfer, err: &event.ClientTimeoutError{},
+			status: TransferFailed, wantMessage: true,
+		},
+		{
+			name: "upload status wait timeout", kind: uploadTransfer,
+			err:    fmt.Errorf("upload transfer status check failed: %w", &transferPendingError{errors.New("timed out")}),
+			status: TransferPending,
+		},
+		{
+			name: "unread upload status", kind: uploadTransfer,
+			err:    fmt.Errorf("upload transfer status check failed: %w", &unconfirmedError{errors.New("failed to check transfer status: 404")}),
+			status: TransferPending,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	result := settledResult(downloadTransfer, "t-1", &event.ClientTimeoutError{})
+			result := settledResult(tt.kind, "t-1", tt.err)
 
-	assert.Equal(t, TransferFailed, result.Status)
-	assert.NotEmpty(t, result.Message)
-}
-
-func TestSettledResultReportsAStatusWaitTimeoutAsPending(t *testing.T) {
-	t.Parallel()
-
-	result := settledResult(uploadTransfer, "t-1", fmt.Errorf("upload transfer status check failed: %w", &transferPendingError{errors.New("timed out")}))
-
-	assert.Equal(t, TransferPending, result.Status)
-	assert.Empty(t, result.Message)
-}
-
-func TestSettledResultReportsAnUnreadStatusAsPending(t *testing.T) {
-	t.Parallel()
-
-	result := settledResult(uploadTransfer, "t-1", fmt.Errorf("upload transfer status check failed: %w", &unconfirmedError{errors.New("failed to check transfer status: 404")}))
-
-	assert.Equal(t, TransferPending, result.Status)
-	assert.Empty(t, result.Message)
+			assert.Equal(t, tt.status, result.Status)
+			if tt.wantMessage {
+				assert.NotEmpty(t, result.Message)
+			} else {
+				assert.Empty(t, result.Message)
+			}
+		})
+	}
 }
 
 func TestUploadResultsKeepsSlotsThatDoNotPairWithTheSources(t *testing.T) {
@@ -2321,7 +2098,6 @@ func TestUploadResultsKeepsSlotsThatDoNotPairWithTheSources(t *testing.T) {
 	}, named)
 }
 
-// statusErr is an error that carries the HTTP status its response had.
 type statusErr int
 
 func (e statusErr) Error() string       { return "response body cut short" }

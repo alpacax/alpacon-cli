@@ -340,7 +340,7 @@ func uploadObject(client *client.AlpaconClient, src []string, dest, username, gr
 		} else if wantsPermissionAdvice(err) && copyAgainFits(results) {
 			failed, retryDest := failedSources(results, src), dest
 			if len(failed) < len(src) && !strings.HasSuffix(dest, "/") {
-				retryDest = dest + "/" // a single source keeps the directory a bulk upload sent it to
+				retryDest = dest + "/" // retrying one source must preserve the bulk destination directory
 			}
 			retry := strings.Join(failed, " ")
 			return serverName, results, utils.NewExitError("Permission denied uploading to '%s' on server '%s'.\n\n"+
@@ -382,7 +382,7 @@ func downloadObject(client *client.AlpaconClient, sources []string, dest, userna
 	results, err := ftp.DownloadFile(client, sources, dest, username, groupname, recursive, workSessionID)
 	var rejected *event.CommandRejectedError
 	if errors.As(err, &rejected) {
-		return serverName, results, err // its reason is server text the checklists below would misread
+		return serverName, results, err // server rejection text can resemble a local file error
 	}
 	if err != nil {
 		if exitErr, ok := errors.AsType[*utils.ExitError](err); ok {
@@ -453,14 +453,11 @@ func transferAccountCheck(username, groupname, entry string) string {
 	return fmt.Sprintf("The account the transfer ran as (%s) exists on the server and can read the %s", strings.Join(account, ", "), entry)
 }
 
-// copyAgainFits reports whether advice to copy again fits results: none were created, or one
-// failed. When every transfer completed or may still finish, a second copy could repeat it.
+// Retrying a completed or still-running transfer can duplicate it.
 func copyAgainFits(results []ftp.TransferResult) bool {
 	return len(results) == 0 || slices.ContainsFunc(results, func(r ftp.TransferResult) bool { return r.Status == ftp.TransferFailed })
 }
 
-// failedSources names the sources whose transfer failed, so advice to copy again leaves out the
-// ones that completed or may still finish; it falls back to src when no result names a source.
 func failedSources(results []ftp.TransferResult, src []string) []string {
 	var failed []string
 	for _, r := range results {

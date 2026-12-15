@@ -47,8 +47,8 @@ func (e *ExitError) Unwrap() []error {
 	return causes
 }
 
-// AppendFollowUps adds next after e's own next actions in both output formats, and reports
-// false, adding nothing, when e prints no follow-ups: a usage error, or its own layout.
+// AppendFollowUps appends actions for both output formats.
+// It returns false for usage, silent, or custom-rendered errors.
 func (e *ExitError) AppendFollowUps(next []NextAction) bool {
 	if e.usage || e.silent || e.print != nil {
 		return false

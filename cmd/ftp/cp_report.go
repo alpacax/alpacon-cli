@@ -9,8 +9,7 @@ import (
 	"github.com/alpacax/alpacon-cli/utils"
 )
 
-// copyReport is cp's --output json result: one entry per source of a transfer the server created.
-// Several sources can share an archive's transfer, and so its file_id.
+// Results are per source, so archive entries can share a file_id.
 type copyReport struct {
 	OK          bool                 `json:"ok"`
 	Direction   string               `json:"direction"`
@@ -18,8 +17,6 @@ type copyReport struct {
 	NextActions []utils.NextAction   `json:"next_actions,omitempty"`
 }
 
-// reportCopy prints each created transfer's outcome as JSON on stdout and returns the error cp
-// exits with, which carries the status check of every transfer still pending.
 func reportCopy(ios *utils.IOStreams, direction string, results []ftp.TransferResult, failure error) error {
 	if len(results) == 0 {
 		return failure
@@ -50,7 +47,6 @@ func reportCopy(ios *utils.IOStreams, direction string, results []ftp.TransferRe
 	return failure
 }
 
-// pendingActions names, once per transfer, how to read again a status cp stopped waiting on.
 func pendingActions(direction string, results []ftp.TransferResult) []utils.NextAction {
 	var actions []utils.NextAction
 	var seen []string
@@ -65,13 +61,11 @@ func pendingActions(direction string, results []ftp.TransferResult) []utils.Next
 			actions = append(actions, utils.NextAction{Description: description + " (check transfer " + r.FileID + " in the Alpacon web console)"})
 			continue
 		}
-		actions = append(actions, utils.NextAction{Command: "alpacon api " + path, Description: description}) // a UUID is one bare word in every shell
+		actions = append(actions, utils.NextAction{Command: "alpacon api " + path, Description: description}) // UUIDs need no shell quoting
 	}
 	return actions
 }
 
-// pendingFailure is exit 1 for a copy cp could not confirm: actions point at its status rather
-// than at a second copy, and cause keeps a hint the last status read carried.
 func pendingFailure(direction string, actions []utils.NextAction, cause error) error {
 	err := utils.NewEnvelopeExitErrorWithCode(utils.ExitCodeGeneralError, direction, cause,
 		"the %s had not finished when cp stopped waiting; it may still complete", direction)
@@ -81,8 +75,6 @@ func pendingFailure(direction string, actions []utils.NextAction, cause error) e
 	return err
 }
 
-// pendingHints lists what cause, why the pending transfers are pending, advises that failure
-// does not already say, such as a rate limit's hint to wait.
 func pendingHints(failure, cause error) []utils.NextAction {
 	said := utils.RefusalNextActions(failure)
 	var hints []utils.NextAction
@@ -94,7 +86,6 @@ func pendingHints(failure, cause error) []utils.NextAction {
 	return hints
 }
 
-// warnPending prints actions as table-mode warnings, for a failure that cannot carry them.
 func warnPending(ios *utils.IOStreams, actions []utils.NextAction) {
 	if ios.IsJSON() {
 		return

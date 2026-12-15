@@ -26,6 +26,49 @@ import (
 	"github.com/alpacax/alpacon-cli/utils"
 )
 
+type transferPendingError struct{ error }
+
+func (e *transferPendingError) Unwrap() error { return e.error }
+
+// isTransferPending reports whether err only says the final status wait ended before the
+// transfer settled. A download whose command timed out has fetched nothing, so it is a failure.
+func isTransferPending(err error) bool {
+	_, pending := errors.AsType[*transferPendingError](err)
+	return pending
+}
+
+func unlessPending(err error) error {
+	if isTransferPending(err) {
+		return nil
+	}
+	return err
+}
+
+// unconfirmedError is a step after the server accepted the transfer whose answer was lost, so
+// the transfer may have run either way; unlike a timeout, its error still ends the command.
+type unconfirmedError struct{ error }
+
+func (e *unconfirmedError) Unwrap() error { return e.error }
+
+func unconfirmedIfAccepted(err error) error {
+	status := utils.HTTPStatusCode(err)
+	switch {
+	case status >= 200 && status < 300, status == http.StatusBadGateway, status == http.StatusGatewayTimeout, // a gateway error can arrive after the server acts
+		status == 0 && lostAnswer(err):
+		return &unconfirmedError{err}
+	}
+	return err
+}
+
+func lostAnswer(err error) bool {
+	if opErr, ok := errors.AsType[*net.OpError](err); ok && opErr.Op == "dial" { // a failed dial never sent the request
+		return false
+	}
+	netErr, isNetErr := errors.AsType[net.Error](err)
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) ||
+		(isNetErr && netErr.Timeout())
+}
+
 const (
 	uploadAPIURL         = "/api/webftp/uploads/"
 	uploadBulkAPIURL     = "/api/webftp/uploads/bulk/"
@@ -146,72 +189,10 @@ func pollTransferStatus(ac *client.AlpaconClient, kind transferKind, id api.Path
 	return false, "", &transferPendingError{utils.HintOnly(timedOut, lastThrottle)}
 }
 
-// transferPendingError is a status wait that ended while the transfer had not settled.
-type transferPendingError struct{ error }
-
-func (e *transferPendingError) Unwrap() error { return e.error }
-
-// isTransferPending reports whether err only says the final status wait ended before the
-// transfer settled. A download whose command timed out has fetched nothing, so it is a failure.
-func isTransferPending(err error) bool {
-	_, pending := errors.AsType[*transferPendingError](err)
-	return pending
-}
-
-// unlessPending drops err when it only says the transfer was still running.
-func unlessPending(err error) error {
-	if isTransferPending(err) {
-		return nil
-	}
-	return err
-}
-
-// unconfirmedError is a step after the server accepted the transfer whose answer was lost, so
-// the transfer may have run either way; unlike a timeout, its error still ends the command.
-type unconfirmedError struct{ error }
-
-func (e *unconfirmedError) Unwrap() error { return e.error }
-
-// unconfirmedIfAccepted marks err unconfirmed when the server may have acted on the request: a
-// lost 2xx answer, a gateway that gave up on the server (502, 504), or a connection that broke.
-func unconfirmedIfAccepted(err error) error {
-	status := utils.HTTPStatusCode(err)
-	switch {
-	case status >= 200 && status < 300, status == http.StatusBadGateway, status == http.StatusGatewayTimeout,
-		status == 0 && lostAnswer(err):
-		return &unconfirmedError{err}
-	}
-	return err
-}
-
-// lostAnswer reports whether err is a connection that ended or timed out once it was open; a
-// refused or failed dial never carried the request.
-func lostAnswer(err error) bool {
-	if opErr, ok := errors.AsType[*net.OpError](err); ok && opErr.Op == "dial" {
-		return false
-	}
-	netErr, isNetErr := errors.AsType[net.Error](err)
-	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) ||
-		(isNetErr && netErr.Timeout())
-}
-
-func settledResult(kind transferKind, fileID string, err error) TransferResult {
-	result := TransferResult{FileID: fileID, Status: TransferCompleted, kind: kind}
-	_, unconfirmed := errors.AsType[*unconfirmedError](err)
-	switch {
-	case err == nil:
-	case isTransferPending(err) || unconfirmed:
-		result.Status, result.cause = TransferPending, err
-	default:
-		result.Status, result.Message = TransferFailed, err.Error()
-	}
-	return result
-}
-
 func uploadToS3(httpClient *http.Client, uploadURL string, file io.Reader, size int64) error {
 	req, err := http.NewRequest(http.MethodPut, uploadURL, file)
 	if err != nil {
-		return utils.RedactURLErrorHostOnly(err) // a URL that does not parse is quoted whole, signature included
+		return utils.RedactURLErrorHostOnly(err) // parse errors quote the entire presigned URL
 	}
 	req.ContentLength = size
 
@@ -252,37 +233,6 @@ func uploadResponseLabel(resp UploadResponse) string {
 		return resp.Name
 	}
 	return resp.ID
-}
-
-// runConcurrent runs fn for each index, at most limit at once, and returns each index's error.
-func runConcurrent(count, limit int, fn func(int) error) []error {
-	if count == 0 {
-		return nil
-	}
-	limit = min(max(limit, 1), count)
-
-	errs := make([]error, count)
-	sem := make(chan struct{}, limit)
-	var wg sync.WaitGroup
-	for i := range count {
-		sem <- struct{}{}
-		wg.Go(func() {
-			defer func() { <-sem }()
-			errs[i] = fn(i)
-		})
-	}
-	wg.Wait()
-	return errs
-}
-
-func nonNil(errs []error) []error {
-	var failures []error
-	for _, err := range errs {
-		if err != nil {
-			failures = append(failures, err)
-		}
-	}
-	return failures
 }
 
 func executeSingleUpload(ac *client.AlpaconClient, request *UploadRequest, file io.Reader, size int64) (TransferResult, error) {
@@ -396,7 +346,6 @@ func completeBulkUpload(ac *client.AlpaconClient, serverID string, respBody []by
 		responses[i].ID = pathID.String()
 	}
 	results := make([]TransferResult, len(responses))
-	// failAll marks every slot failed by err, which ended the batch before its polls.
 	failAll := func(err error) ([]TransferResult, error) {
 		for i := range results {
 			if results[i].Status == "" {
@@ -405,7 +354,7 @@ func completeBulkUpload(ac *client.AlpaconClient, serverID string, respBody []by
 		}
 		return results, err
 	}
-	if unusable != nil { // the usable slots stay reported, though none of the batch starts
+	if unusable != nil {
 		for i := range results {
 			if responses[i].ID != "" {
 				results[i] = settledResult(uploadTransfer, responses[i].ID, errors.New("not started: the server returned an unusable ID for another file in the batch"))
@@ -503,6 +452,36 @@ func completeBulkUpload(ac *client.AlpaconClient, serverID string, respBody []by
 	}
 
 	return results, nil
+}
+
+func runConcurrent(count, limit int, fn func(int) error) []error {
+	if count == 0 {
+		return nil
+	}
+	limit = min(max(limit, 1), count)
+
+	errs := make([]error, count)
+	sem := make(chan struct{}, limit)
+	var wg sync.WaitGroup
+	for i := range count {
+		sem <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-sem }()
+			errs[i] = fn(i)
+		})
+	}
+	wg.Wait()
+	return errs
+}
+
+func nonNil(errs []error) []error {
+	var failures []error
+	for _, err := range errs {
+		if err != nil {
+			failures = append(failures, err)
+		}
+	}
+	return failures
 }
 
 // UploadFile uploads local files to a remote server.
@@ -855,10 +834,8 @@ func UploadFolder(ac *client.AlpaconClient, src []string, dest, username, groupn
 	return uploadResults(results, src, serverName, remotePath, folders), err
 }
 
-// uploadResults names each result by its source and remote path, dropping one the server never
-// named; slots that do not pair with the sources keep no source and the destination as given.
 func uploadResults(results []TransferResult, src []string, serverName, remotePath string, names []string) []TransferResult {
-	paired := len(results) == len(src)
+	paired := len(results) == len(src) // mismatched counts make positional attribution unsafe
 	var named []TransferResult
 	for i, result := range results {
 		if result.FileID == "" {
@@ -1309,7 +1286,7 @@ func DownloadFile(ac *client.AlpaconClient, sources []string, dest, username, gr
 		return nil, err
 	}
 	result.Source, result.Destination = sources[0], file.Path
-	if file.Path == "" { // a failed or pending download returns no path; name where it lands
+	if file.Path == "" {
 		result.Destination = dest
 		if localPath, pathErr := downloadedFilePath(dest, src); !recursive && pathErr == nil {
 			result.Destination = localPath
@@ -1583,4 +1560,17 @@ func pollTransfer(ac *client.AlpaconClient, serverID string, kind transferKind, 
 		err = &unconfirmedError{err}
 	}
 	return success, message, err
+}
+
+func settledResult(kind transferKind, fileID string, err error) TransferResult {
+	result := TransferResult{FileID: fileID, Status: TransferCompleted, kind: kind}
+	_, unconfirmed := errors.AsType[*unconfirmedError](err)
+	switch {
+	case err == nil:
+	case isTransferPending(err) || unconfirmed:
+		result.Status, result.cause = TransferPending, err
+	default:
+		result.Status, result.Message = TransferFailed, err.Error()
+	}
+	return result
 }

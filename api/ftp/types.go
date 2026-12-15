@@ -14,6 +14,34 @@ import (
 // http.NewRequest does not close the underlying file handle.
 type readOnly struct{ io.Reader }
 
+// TransferCompleted, TransferFailed, and TransferPending are transfer result statuses.
+const (
+	TransferCompleted = "completed"
+	TransferFailed    = "failed"
+	TransferPending   = "pending" // completion is unconfirmed
+)
+
+// TransferResult records a created transfer's last known outcome.
+type TransferResult struct {
+	Source      string `json:"source"`
+	Destination string `json:"destination"`
+	FileID      string `json:"file_id"`
+	Status      string `json:"status"`
+	Message     string `json:"message,omitempty"`
+	DownloadURL string `json:"download_url,omitempty"`
+	kind        transferKind
+	cause       error
+}
+
+// StatusPath returns the transfer's status API path, or an empty string for an unusable FileID.
+func (r TransferResult) StatusPath() string {
+	id, err := api.RequireResponseID(r.FileID, r.kind.name)
+	if err != nil {
+		return ""
+	}
+	return transferStatusURL(r.kind, id)
+}
+
 type DownloadRequest struct {
 	Path         string `json:"path"`
 	Name         string `json:"name"`
@@ -126,35 +154,7 @@ func newRemoteFile(remotePath string, srv server.ServerRef) remoteFile {
 	return remoteFile{path: path, name: utils.RemotePathBase(path, srv.Windows())}
 }
 
-// Transfer statuses a TransferResult reports.
-const (
-	TransferCompleted = "completed"
-	TransferFailed    = "failed"
-	TransferPending   = "pending" // the wait ended before the transfer settled, or on a status it could not read
-)
-
-// TransferResult is how one transfer the server created stood when the CLI stopped watching it.
-type TransferResult struct {
-	Source      string `json:"source"`
-	Destination string `json:"destination"`
-	FileID      string `json:"file_id"`
-	Status      string `json:"status"`
-	Message     string `json:"message,omitempty"`
-	DownloadURL string `json:"download_url,omitempty"`
-	kind        transferKind
-	cause       error // why a pending transfer is pending, for the hint it may carry
-}
-
-// StatusPath is the route that reads the transfer's status again.
-func (r TransferResult) StatusPath() string {
-	id, err := api.RequireResponseID(r.FileID, r.kind.name)
-	if err != nil {
-		return ""
-	}
-	return transferStatusURL(r.kind, id)
-}
-
-// PendingCause joins why each pending result is pending, for the hints those errors carry.
+// PendingCause joins pending transfer errors so callers can recover their refusal hints.
 func PendingCause(results []TransferResult) error {
 	var causes []error
 	for _, r := range results {
