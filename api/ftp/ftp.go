@@ -11,6 +11,7 @@ import (
 	pathpkg "path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -389,12 +390,19 @@ func UploadFile(ac *client.AlpaconClient, src []string, dest, username, groupnam
 		return err
 	}
 
-	serverID, err := server.GetServerIDByName(ac, serverName)
+	srv, err := server.GetServerByName(ac, serverName)
 	if err != nil {
 		return utils.MarkSubmission(err)
 	}
+	if err := refuseDriveRelative(srv, remotePath); err != nil {
+		return err
+	}
+	serverID := srv.ID
 
 	if len(src) == 1 {
+		if srv.Windows() {
+			remotePath = utils.WindowsWirePath(remotePath)
+		}
 		f, err := os.Open(src[0])
 		if err != nil {
 			return err
@@ -422,9 +430,7 @@ func UploadFile(ac *client.AlpaconClient, src []string, dest, username, groupnam
 		return executeSingleUpload(ac, request, readOnly{f}, stat.Size())
 	}
 
-	if !strings.HasSuffix(remotePath, "/") {
-		remotePath += "/"
-	}
+	remotePath = remoteDirPath(remotePath, srv.Windows())
 
 	names := make([]string, len(src))
 	files := make([]io.ReadCloser, len(src))
@@ -481,8 +487,13 @@ func UploadFile(ac *client.AlpaconClient, src []string, dest, username, groupnam
 // UploadLocalFileAs uploads one local file to the exact remote file path, whatever the local
 // file is named.
 func UploadLocalFileAs(ac *client.AlpaconClient, localPath, serverName, remotePath, username, groupname, workSessionID string) error {
+	srv, err := server.GetServerByName(ac, serverName)
+	if err != nil {
+		return utils.MarkSubmission(err)
+	}
 	// A bad remote path is the caller's to fix whatever the local file holds.
-	if _, _, err := splitRemoteFilePath(remotePath); err != nil {
+	remoteName, remoteDir, err := splitRemoteFilePath(remotePath, srv.Windows())
+	if err != nil {
 		return err
 	}
 	f, err := os.Open(localPath)
@@ -495,7 +506,7 @@ func UploadLocalFileAs(ac *client.AlpaconClient, localPath, serverName, remotePa
 	if err != nil {
 		return err
 	}
-	return uploadToExactPath(ac, serverName, remotePath, readOnly{f}, stat.Size(), username, groupname, workSessionID, true)
+	return uploadToExactPath(ac, srv.ID, remoteName, remoteDir, readOnly{f}, stat.Size(), username, groupname, workSessionID, true)
 }
 
 // UploadContentAs writes content to the exact remote file path as username and
@@ -503,24 +514,19 @@ func UploadLocalFileAs(ac *client.AlpaconClient, localPath, serverName, remotePa
 // so a caller that hashes or submits the same bytes knows they are what landed
 // on the server. Without allowOverwrite the agent refuses an existing file.
 func UploadContentAs(ac *client.AlpaconClient, serverName, remotePath string, content []byte, username, groupname, workSessionID string, allowOverwrite bool) error {
-	// A bytes.Reader lets net/http replay the body on a redirect.
-	return uploadToExactPath(ac, serverName, remotePath, bytes.NewReader(content), int64(len(content)), username, groupname, workSessionID, allowOverwrite)
-}
-
-// uploadToExactPath uploads body to the exact remote file path. The server
-// lookup and the upload create are tagged as the submission, so an MFA retry
-// resends them and nothing after the create.
-func uploadToExactPath(ac *client.AlpaconClient, serverName, remotePath string, body io.Reader, size int64, username, groupname, workSessionID string, allowOverwrite bool) error {
-	remoteName, remoteDir, err := splitRemoteFilePath(remotePath)
-	if err != nil {
-		return err
-	}
-
-	serverID, err := server.GetServerIDByName(ac, serverName)
+	srv, err := server.GetServerByName(ac, serverName)
 	if err != nil {
 		return utils.MarkSubmission(err)
 	}
+	remoteName, remoteDir, err := splitRemoteFilePath(remotePath, srv.Windows())
+	if err != nil {
+		return err
+	}
+	// A bytes.Reader lets net/http replay the body on a redirect.
+	return uploadToExactPath(ac, srv.ID, remoteName, remoteDir, bytes.NewReader(content), int64(len(content)), username, groupname, workSessionID, allowOverwrite)
+}
 
+func uploadToExactPath(ac *client.AlpaconClient, serverID, remoteName, remoteDir string, body io.Reader, size int64, username, groupname, workSessionID string, allowOverwrite bool) error {
 	request := &UploadRequest{
 		Name:           remoteName,
 		Path:           remoteDir,
@@ -535,18 +541,66 @@ func uploadToExactPath(ac *client.AlpaconClient, serverName, remotePath string, 
 
 // splitRemoteFilePath splits an exact remote file path into the name and the directory an
 // upload request carries: empty for a bare name, otherwise ending in a slash.
-func splitRemoteFilePath(remotePath string) (name, dir string, err error) {
-	name, err = utils.RemoteFileName(remotePath)
+func splitRemoteFilePath(remotePath string, windows bool) (name, dir string, err error) {
+	name, err = utils.RemoteFileName(remotePath, windows)
 	if err != nil {
 		return "", "", err
 	}
-	dir = pathpkg.Dir(remotePath)
-	if dir == "." {
-		dir = ""
-	} else if !strings.HasSuffix(dir, "/") {
-		dir += "/"
+	prefix := strings.TrimSuffix(remotePath, name)
+	if windows {
+		prefix = utils.WindowsWirePath(prefix)
 	}
-	return name, dir, nil
+	uncRoot := windows && strings.HasPrefix(prefix, "//")
+	aboveHome := strings.HasPrefix(prefix, "~/") && slices.Contains(strings.Split(prefix, "/"), "..")
+	if !uncRoot && !aboveHome { // cleaning would drop a UNC root or fold what ".." climbs out of into the home
+		prefix = cleanDir(prefix, windows)
+	}
+	if namesCurrentDir(prefix) {
+		return name, "", nil
+	}
+	return name, remoteDirPath(prefix, false), nil
+}
+
+// refuseDriveRelative refuses, on a Windows server, a path that names a drive without its root.
+func refuseDriveRelative(srv server.ServerRef, remotePaths ...string) error {
+	if !srv.Windows() {
+		return nil
+	}
+	for _, p := range remotePaths {
+		if err := utils.RefuseWindowsDriveRelative(p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func cleanDir(dir string, windows bool) string {
+	if windows && len(dir) >= 4 && dir[0] == '/' && dir[2] == ':' && dir[3] == '/' { // a ".." at a drive's root stays there
+		return dir[:3] + pathpkg.Clean(dir[3:])
+	}
+	return pathpkg.Clean(dir)
+}
+
+func namesCurrentDir(prefix string) bool {
+	if strings.HasPrefix(prefix, "/") {
+		return false
+	}
+	for seg := range strings.SplitSeq(prefix, "/") {
+		if seg != "" && seg != "." {
+			return false
+		}
+	}
+	return true
+}
+
+func remoteDirPath(remotePath string, windows bool) string {
+	if windows {
+		remotePath = utils.WindowsWirePath(remotePath)
+	}
+	if strings.HasSuffix(remotePath, "/") {
+		return remotePath
+	}
+	return remotePath + "/"
 }
 
 func createFolderZipTempFile(folderPath string) (*os.File, int64, error) {
@@ -579,15 +633,15 @@ func UploadFolder(ac *client.AlpaconClient, src []string, dest, username, groupn
 		return err
 	}
 
-	// The server reads the path as a directory only with a trailing slash.
-	if !strings.HasSuffix(remotePath, "/") {
-		remotePath += "/"
-	}
-
-	serverID, err := server.GetServerIDByName(ac, serverName)
+	srv, err := server.GetServerByName(ac, serverName)
 	if err != nil {
 		return utils.MarkSubmission(err)
 	}
+	if err := refuseDriveRelative(srv, remotePath); err != nil {
+		return err
+	}
+	serverID := srv.ID
+	remotePath = remoteDirPath(remotePath, srv.Windows())
 
 	// A folder that is missing or cannot be listed fails here, before the server
 	// is asked for an upload slot it would then leave orphaned.
@@ -828,9 +882,13 @@ func downloadSingleFileWithResult(ac *client.AlpaconClient, src remoteFile, dest
 // createSingleDownload asks the server to start downloading one remote path.
 // Its refusal is tagged as the submission, the one request a retry may resend.
 func createSingleDownload(ac *client.AlpaconClient, src remoteFile, serverID, username, groupname, resourceType, workSessionID string) ([]byte, error) {
+	name := src.name
+	if resourceType == "folder" && (name == "/" || name == `\`) { // a root has no name of its own, and the server refuses a separator here
+		name = "root"
+	}
 	downloadRequest := &DownloadRequest{
 		Path:         src.path,
-		Name:         src.name,
+		Name:         name,
 		Server:       serverID,
 		Username:     username,
 		Groupname:    groupname,
@@ -1057,7 +1115,15 @@ func DownloadFile(ac *client.AlpaconClient, sources []string, dest, username, gr
 		return utils.MarkSubmission(err)
 	}
 
+	if err := refuseDriveRelative(srv, remotePaths...); err != nil {
+		return err
+	}
 	if len(remotePaths) > 1 {
+		if srv.Windows() {
+			for i, p := range remotePaths {
+				remotePaths[i] = utils.WindowsWirePath(p)
+			}
+		}
 		return downloadBulk(ac, remotePaths, dest, srv.ID, username, groupname, workSessionID)
 	}
 
@@ -1075,6 +1141,9 @@ func DownloadFileToPath(ac *client.AlpaconClient, serverName, remotePath, localP
 	if err != nil {
 		return DownloadedFile{}, utils.MarkSubmission(err)
 	}
+	if err := refuseDriveRelative(srv, remotePath); err != nil {
+		return DownloadedFile{}, err
+	}
 	return downloadSingleFileWithResult(ac, newRemoteFile(remotePath, srv), localPath, srv.ID, username, groupname, "file", workSessionID, false)
 }
 
@@ -1085,6 +1154,9 @@ func DownloadFileContent(ac *client.AlpaconClient, serverName, remotePath, usern
 	srv, err := server.GetServerByName(ac, serverName)
 	if err != nil {
 		return nil, utils.MarkSubmission(err)
+	}
+	if err := refuseDriveRelative(srv, remotePath); err != nil {
+		return nil, err
 	}
 	serverID := srv.ID
 	src := newRemoteFile(remotePath, srv)

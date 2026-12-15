@@ -213,7 +213,32 @@ func projectTimelineAttributes(item *wsapi.TimelineItem, serverMap map[string]st
 		Details:           formatDetails(item),
 		CommandRejection:  item.CommandRejection,
 		SudoRefusalReason: item.SudoRefusalReason,
+		Sudo:              timelineSudo(item),
 	}
+}
+
+// timelineSudo carries a sudo item's flow into JSON output; nil for other
+// items and for a server that sends none of it.
+func timelineSudo(item *wsapi.TimelineItem) *wsapi.TimelineSudo {
+	if item.Type != "sudo_grant" {
+		return nil
+	}
+	sudo := wsapi.TimelineSudo{
+		GrantID:       item.SudoGrantID,
+		EntryKind:     item.EntryKind,
+		EntryOutcome:  item.EntryOutcome,
+		Decision:      item.Decision,
+		DecidedAt:     item.DecidedAt,
+		RequestEntry:  item.RequestEntry,
+		RefusalReason: item.RefusalReason,
+		RequiresMFA:   item.RequiresMFA,
+	}
+	if sudo == (wsapi.TimelineSudo{}) {
+		return nil
+	}
+	// Every grant has a status, so an older server's row stays without a flow.
+	sudo.GrantStatus = item.Status
+	return &sudo
 }
 
 func formatTimestamp(ts string) string {
@@ -285,7 +310,20 @@ func formatDetails(item *wsapi.TimelineItem) utils.TruncatedText {
 		return whole(fmt.Sprintf("↓ %s (%s)", utils.SanitizeTerminalText(item.Name), formatSize(item.Size)))
 
 	case "sudo_grant":
-		detail := fmt.Sprintf("%s: %s", item.GrantType, sudoEntryState(item))
+		state := sudoEntryState(item)
+		detail := fmt.Sprintf("%s: %s", item.GrantType, state)
+		if item.RequestEntry != nil {
+			// A later sudo names its request; what became of it is told once,
+			// on the row of the sudo that filed it.
+			if link := sudoRequestLink(item); link != "" {
+				detail += ", " + link
+			}
+		} else if state == "not allowed" {
+			detail += sudoRequestOutcome(item)
+		} else if decision := requestDecision(item); state == "allowed" && decision != "" {
+			// A filing that ran says when it was decided; what the grant met after is not its own.
+			detail += ", " + decision
+		}
 		if item.Command != nil && *item.Command != "" {
 			return truncatedAfter(detail+" — ", utils.SanitizeTerminalText(*item.Command), 40)
 		}
@@ -296,36 +334,135 @@ func formatDetails(item *wsapi.TimelineItem) utils.TruncatedText {
 	}
 }
 
-// grantSpeaksForWait lists the grant states that say more than "waiting": a
-// decision still pending, or one that ended the wait.
-var grantSpeaksForWait = map[string]bool{
-	"pending_mfa":      true,
-	"pending_approval": true,
-	"expired":          true,
-	"rejected":         true,
-}
-
-// sudoEntryState says what became of this sudo, falling back to the grant's
-// status, which every sudo that used the grant shares.
+// sudoEntryState says what became of this sudo: a sudo held for an approval,
+// and a wait a refusal or an expiry ended, read not allowed. Without an outcome
+// it falls back to the grant's status, which every sudo of the grant shares.
 func sudoEntryState(item *wsapi.TimelineItem) string {
+	// An older server sends no outcome; its row reads the kept approval.
+	if item.EntryOutcome == "" && approvalEnding(item) == "kept for the next run" {
+		return "kept for the next run"
+	}
 	switch item.EntryOutcome {
 	case "allowed":
 		return "allowed"
-	case "not_allowed":
+	case "not_allowed", "held_for_approval":
+		// A held attempt was refused immediately. Its request can still be approved later.
 		return "not allowed"
 	case "waiting":
-		// An approval can land before this sudo's wait settles; it is still waiting.
-		if !grantSpeaksForWait[item.Status] {
+		switch item.Status {
+		case "pending_approval", "pending_mfa":
+			// The grant names what the sudo waits for.
+		case "rejected", "expired":
+			// A session end or an expiry ends the wait without settling it.
+			return "not allowed"
+		default:
+			// An approval can land before this sudo's wait settles; it is still waiting.
 			return "waiting"
-		}
-	case "held_for_approval":
-		// A later approval leaves this entry held. The timestamp preserves
-		// that decision after the grant expires or the session ends.
-		if item.AuthorizedAt != nil {
-			return "held"
 		}
 	}
 	return item.Status
+}
+
+// refusalReason is the server's refusal code for the sudo; "" when it gave none.
+func refusalReason(item *wsapi.TimelineItem) string {
+	if item.RefusalReason == nil {
+		return ""
+	}
+	return *item.RefusalReason
+}
+
+// approvedRefusals lists codes that do not establish that a check
+// blocked the request after approval.
+var approvedRefusals = map[string]bool{
+	"sudo_approval_required":  true,
+	"sudo_approval_rejected":  true,
+	"work_session_terminated": true,
+	"approval_expired":        true,
+	"approval_cancelled":      true,
+}
+
+// approvalEnding says what became of an approval after it was given: kept
+// because the terminal waiting on it had closed, or blocked by a check before
+// it ran. Several sudos can wait on one grant in turn, and the response does
+// not say which was waiting then, so this belongs to the request, not to a sudo.
+func approvalEnding(item *wsapi.TimelineItem) string {
+	if item.GrantType != "approval" {
+		return ""
+	}
+	reason := refusalReason(item)
+	switch {
+	case item.Status == "authorized" && reason == "sudo_session_missing":
+		return "kept for the next run"
+	case item.Status == "rejected" && reason != "" && !approvedRefusals[reason]:
+		return "then blocked (" + utils.SanitizeTerminalText(reason) + ")"
+	case item.Status == "expired" && item.Decision != nil && *item.Decision == "approved":
+		// The response does not say why; only that the approval can no longer be used.
+		return "expired after approval"
+	}
+	return ""
+}
+
+// sudoRequestOutcome tells, on the row of a sudo that filed the request and
+// did not run, what became of the request: its decision and when, then what
+// became of an approval after, or else the server's refusal code. Several
+// sudos can wait on one request in turn, and the response does not say whose
+// wait the code ended, so it is told here once.
+func sudoRequestOutcome(item *wsapi.TimelineItem) string {
+	text := ""
+	if decision := requestDecision(item); decision != "" {
+		text += ", " + decision
+	}
+	if ending := approvalEnding(item); ending != "" {
+		return text + ", " + ending
+	}
+	if reason := refusalReason(item); reason != "" {
+		text += " (" + utils.SanitizeTerminalText(reason) + ")"
+	}
+	return text
+}
+
+// requestDecision is the request's decision and when it was made; "" when the
+// server sent none.
+func requestDecision(item *wsapi.TimelineItem) string {
+	if item.Decision == nil || *item.Decision == "" {
+		return ""
+	}
+	// A session end settles a request nobody decided, as the web console reads it.
+	if refusalReason(item) == "work_session_terminated" && *item.Decision != "approved" && *item.Decision != "rejected" {
+		return ""
+	}
+	text := "request " + utils.SanitizeTerminalText(*item.Decision)
+	if item.DecidedAt != nil && *item.DecidedAt != "" {
+		text += " at " + formatTimestamp(*item.DecidedAt)
+	}
+	return text
+}
+
+// sudoRequestLink names the request a later sudo rode on; "" for the sudo
+// that filed it and for an older server.
+func sudoRequestLink(item *wsapi.TimelineItem) string {
+	if item.RequestEntry == nil || item.EntryKind == nil {
+		return ""
+	}
+	var verb string
+	switch *item.EntryKind {
+	case "adopted":
+		verb = "took over the request"
+	case "redeemed":
+		// A retry can end without using the approval, even if the approval itself expires.
+		verb = "used the approval"
+		if item.EntryOutcome != "allowed" {
+			verb = "retried with the approval"
+		}
+	case "repeated":
+		verb = "repeated the request"
+	default:
+		return ""
+	}
+	if item.RequestEntry.EnteredAt == nil {
+		return verb + " from another work session"
+	}
+	return verb + " of " + formatTimestamp(*item.RequestEntry.EnteredAt)
 }
 
 func truncatedAfter(prefix, text string, width int) utils.TruncatedText {

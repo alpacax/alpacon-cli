@@ -234,21 +234,192 @@ func TestFormatDetails_SudoGrant(t *testing.T) {
 	}
 }
 
-// The held branch reads approval from authorized_at, not the grant's status,
-// which an expiry moves on after the approval.
-func TestFormatDetails_SudoHeldThenExpiredFromWire(t *testing.T) {
+func TestFormatDetails_SudoRequestLink(t *testing.T) {
 	t.Parallel()
-	wire := `{"type":"sudo_grant","grant_type":"approval","status":"expired","entry_outcome":"held_for_approval","authorized_at":"2026-12-07T10:00:00Z"}`
+	const filedAt = "2026-12-10T01:00:00Z"
+	const decidedAt = "2026-12-10T01:20:00Z"
+	cases := []struct {
+		name string
+		wire string
+		want string
+	}{
+		{
+			name: "a re-run names the approval it used",
+			wire: `{"type":"sudo_grant","grant_type":"approval","status":"used","entry_outcome":"allowed","entry_kind":"redeemed","request_entry":{"entry_id":"e-1","entry_kind":"filed","entered_at":"` + filedAt + `"}}`,
+			want: "approval: allowed, used the approval of " + formatTimestamp(filedAt),
+		},
+		{
+			name: "a wait taken over names the request",
+			wire: `{"type":"sudo_grant","grant_type":"approval","status":"used","entry_outcome":"allowed","entry_kind":"adopted","request_entry":{"entry_id":"e-1","entry_kind":"filed","entered_at":"` + filedAt + `"}}`,
+			want: "approval: allowed, took over the request of " + formatTimestamp(filedAt),
+		},
+		{
+			name: "a repeat while the request waits",
+			wire: `{"type":"sudo_grant","grant_type":"approval","status":"pending_approval","entry_outcome":"held_for_approval","entry_kind":"repeated","request_entry":{"entry_id":"e-1","entry_kind":"filed","entered_at":"` + filedAt + `"}}`,
+			want: "approval: not allowed, repeated the request of " + formatTimestamp(filedAt),
+		},
+		{
+			name: "a request from another work session",
+			wire: `{"type":"sudo_grant","grant_type":"approval","status":"used","entry_outcome":"allowed","entry_kind":"redeemed","request_entry":{"entry_id":null,"entry_kind":"filed","entered_at":null}}`,
+			want: "approval: allowed, used the approval from another work session",
+		},
+		{
+			name: "a held filing says its request is still pending",
+			wire: `{"type":"sudo_grant","grant_type":"approval","status":"pending_approval","entry_outcome":"held_for_approval","entry_kind":"filed","decision":"pending","decided_at":null,"request_entry":null}`,
+			want: "approval: not allowed, request pending",
+		},
+		{
+			name: "a held filing from an older server says only its outcome",
+			wire: `{"type":"sudo_grant","grant_type":"approval","status":"authorized","entry_outcome":"held_for_approval"}`,
+			want: "approval: not allowed",
+		},
+		{
+			name: "a filing that ran says when it was approved",
+			wire: `{"type":"sudo_grant","grant_type":"approval","status":"used","entry_outcome":"allowed","entry_kind":"filed","decision":"approved","decided_at":"` + decidedAt + `","request_entry":null}`,
+			want: "approval: allowed, request approved at " + formatTimestamp(decidedAt),
+		},
+		{
+			name: "a filing that ran keeps a later expiry off its row",
+			wire: `{"type":"sudo_grant","grant_type":"approval","status":"expired","entry_outcome":"allowed","entry_kind":"filed","decision":"approved","decided_at":"` + decidedAt + `","refusal_reason":"approval_expired","request_entry":null}`,
+			want: "approval: allowed, request approved at " + formatTimestamp(decidedAt),
+		},
+		{
+			name: "a retry still on its MFA step has not used the approval",
+			wire: `{"type":"sudo_grant","grant_type":"approval","status":"pending_mfa","entry_outcome":"waiting","entry_kind":"redeemed","request_entry":{"entry_id":"e-1","entry_kind":"filed","entered_at":"` + filedAt + `"}}`,
+			want: "approval: pending_mfa, retried with the approval of " + formatTimestamp(filedAt),
+		},
+		{
+			name: "a retry whose MFA timed out has not used the approval",
+			wire: `{"type":"sudo_grant","grant_type":"approval","status":"authorized","entry_outcome":"not_allowed","entry_kind":"redeemed","request_entry":{"entry_id":"e-1","entry_kind":"filed","entered_at":"` + filedAt + `"}}`,
+			want: "approval: not allowed, retried with the approval of " + formatTimestamp(filedAt),
+		},
+		{
+			name: "a filing whose wait ended says the approval was kept",
+			wire: `{"type":"sudo_grant","grant_type":"approval","status":"authorized","entry_outcome":"not_allowed","entry_kind":"filed","decision":"approved","decided_at":"` + decidedAt + `","refusal_reason":"sudo_session_missing","request_entry":null}`,
+			want: "approval: not allowed, request approved at " + formatTimestamp(decidedAt) + ", kept for the next run",
+		},
+		{
+			name: "a filing says a check blocked the approval, its code cleaned",
+			wire: `{"type":"sudo_grant","grant_type":"approval","status":"rejected","entry_outcome":"held_for_approval","entry_kind":"filed","decision":"approved","decided_at":"` + decidedAt + `","refusal_reason":"new\u001b[31mcode","request_entry":null}`,
+			want: "approval: not allowed, request approved at " + formatTimestamp(decidedAt) + ", then blocked (newcode)",
+		},
+		{
+			name: "a held filing whose approval still stands",
+			wire: `{"type":"sudo_grant","grant_type":"approval","status":"authorized","entry_outcome":"held_for_approval","entry_kind":"filed","decision":"approved","decided_at":"` + decidedAt + `","request_entry":null}`,
+			want: "approval: not allowed, request approved at " + formatTimestamp(decidedAt),
+		},
+		{
+			name: "a held filing whose approval expired unused",
+			wire: `{"type":"sudo_grant","grant_type":"approval","status":"expired","entry_outcome":"held_for_approval","entry_kind":"filed","decision":"approved","decided_at":"` + decidedAt + `","request_entry":null}`,
+			want: "approval: not allowed, request approved at " + formatTimestamp(decidedAt) + ", expired after approval",
+		},
+		{
+			name: "a request that expired undecided is not an expired approval",
+			wire: `{"type":"sudo_grant","grant_type":"approval","status":"expired","entry_outcome":"held_for_approval","entry_kind":"filed","decision":"expired","decided_at":"` + decidedAt + `","request_entry":null}`,
+			want: "approval: not allowed, request expired at " + formatTimestamp(decidedAt),
+		},
+		{
+			name: "a session end names its code, not an undecided request",
+			wire: `{"type":"sudo_grant","grant_type":"approval","status":"rejected","entry_outcome":"held_for_approval","entry_kind":"filed","decision":"pending","refusal_reason":"work_session_terminated","request_entry":null}`,
+			want: "approval: not allowed (work_session_terminated)",
+		},
+		{
+			name: "a rejected request says so, with its code",
+			wire: `{"type":"sudo_grant","grant_type":"approval","status":"rejected","entry_outcome":"not_allowed","entry_kind":"filed","decision":"rejected","decided_at":"` + decidedAt + `","refusal_reason":"sudo_approval_rejected","request_entry":null}`,
+			want: "approval: not allowed, request rejected at " + formatTimestamp(decidedAt) + " (sudo_approval_rejected)",
+		},
+		{
+			name: "the sudo that filed the request names none",
+			wire: `{"type":"sudo_grant","grant_type":"approval","status":"used","entry_outcome":"allowed","entry_kind":"filed","request_entry":null}`,
+			want: "approval: allowed",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var item wsapi.TimelineItem
+			require.NoError(t, json.Unmarshal([]byte(tc.wire), &item))
+			assert.Equal(t, tc.want, formatDetails(&item).String())
+		})
+	}
+}
+
+// TestFormatDetails_TwoWaitersOnOneGrant covers approval after both terminals closed.
+func TestFormatDetails_TwoWaitersOnOneGrant(t *testing.T) {
+	t.Parallel()
+	const filedAt = "2026-12-10T01:05:00Z"
+	const decidedAt = "2026-12-10T01:20:00Z"
+	rows := []string{
+		`{"type":"sudo_grant","grant_type":"approval","sudo_grant_id":"g-1","status":"authorized","entry_outcome":"not_allowed","entry_kind":"filed","decision":"approved","decided_at":"` + decidedAt + `","refusal_reason":"sudo_session_missing","request_entry":null}`,
+		`{"type":"sudo_grant","grant_type":"approval","sudo_grant_id":"g-1","status":"authorized","entry_outcome":"not_allowed","entry_kind":"adopted","decision":null,"refusal_reason":"sudo_session_missing","request_entry":{"entry_id":"e-1","entry_kind":"filed","entered_at":"` + filedAt + `"}}`,
+	}
+	want := []string{
+		"approval: not allowed, request approved at " + formatTimestamp(decidedAt) + ", kept for the next run",
+		"approval: not allowed, took over the request of " + formatTimestamp(filedAt),
+	}
+	for i, wire := range rows {
+		var item wsapi.TimelineItem
+		require.NoError(t, json.Unmarshal([]byte(wire), &item))
+		assert.Equal(t, want[i], formatDetails(&item).String())
+	}
+}
+
+// TestFormatDetails_TwoWaitersOnARejectedGrant covers a rejection after the
+// first terminal had stopped waiting and a second took over.
+func TestFormatDetails_TwoWaitersOnARejectedGrant(t *testing.T) {
+	t.Parallel()
+	const filedAt = "2026-12-10T01:05:00Z"
+	const decidedAt = "2026-12-10T01:20:00Z"
+	rows := []string{
+		`{"type":"sudo_grant","grant_type":"approval","sudo_grant_id":"g-1","status":"rejected","entry_outcome":"not_allowed","entry_kind":"filed","decision":"rejected","decided_at":"` + decidedAt + `","refusal_reason":"sudo_approval_rejected","request_entry":null}`,
+		`{"type":"sudo_grant","grant_type":"approval","sudo_grant_id":"g-1","status":"rejected","entry_outcome":"not_allowed","entry_kind":"adopted","decision":null,"refusal_reason":"sudo_approval_rejected","request_entry":{"entry_id":"e-1","entry_kind":"filed","entered_at":"` + filedAt + `"}}`,
+	}
+	want := []string{
+		"approval: not allowed, request rejected at " + formatTimestamp(decidedAt) + " (sudo_approval_rejected)",
+		"approval: not allowed, took over the request of " + formatTimestamp(filedAt),
+	}
+	for i, wire := range rows {
+		var item wsapi.TimelineItem
+		require.NoError(t, json.Unmarshal([]byte(wire), &item))
+		assert.Equal(t, want[i], formatDetails(&item).String())
+	}
+}
+
+func TestTimelineJSONCarriesSudoFlow(t *testing.T) {
+	t.Parallel()
+	wire := `{"type":"sudo_grant","grant_type":"approval","status":"rejected","sudo_grant_id":"g-1","entry_kind":"filed","entry_outcome":"not_allowed","decision":"pending","decided_at":null,"request_entry":null,"refusal_reason":"work_session_terminated","requires_mfa":true}`
 	var item wsapi.TimelineItem
 	require.NoError(t, json.Unmarshal([]byte(wire), &item))
-	assert.Equal(t, "approval: held", formatDetails(&item).String())
+
+	raw, err := json.Marshal(projectTimelineAttributes(&item, nil))
+
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"id":"","timestamp":null,"type":"sudo grant","server":"","user":"","details":"approval: not allowed (work_session_terminated)","sudo":{"sudo_grant_id":"g-1","entry_kind":"filed","entry_outcome":"not_allowed","decision":"pending","refusal_reason":"work_session_terminated","requires_mfa":true,"grant_status":"rejected"}}`, string(raw))
+}
+
+func TestTimelineJSONKeepsFalseAndEmptySudoValues(t *testing.T) {
+	t.Parallel()
+	wire := `{"type":"sudo_grant","grant_type":"approval","status":"used","entry_outcome":"allowed","refusal_reason":"","requires_mfa":false}`
+	var item wsapi.TimelineItem
+	require.NoError(t, json.Unmarshal([]byte(wire), &item))
+
+	raw, err := json.Marshal(projectTimelineAttributes(&item, nil))
+
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"id":"","timestamp":null,"type":"sudo grant","server":"","user":"","details":"approval: allowed","sudo":{"entry_outcome":"allowed","refusal_reason":"","requires_mfa":false,"grant_status":"used"}}`, string(raw))
+}
+
+func TestTimelineJSONOmitsSudoFlowForOtherItems(t *testing.T) {
+	t.Parallel()
+	raw, err := json.Marshal(projectTimelineAttributes(&wsapi.TimelineItem{Type: "file_upload", Name: "a", Size: 1}, nil))
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"id":"","timestamp":null,"type":"upload","server":"","user":"","details":"↑ a (1 B)"}`, string(raw))
 }
 
 func TestFormatDetails_SudoEntryOutcome(t *testing.T) {
 	t.Parallel()
-	approvedAt := "2026-12-07T10:00:00Z"
-	sudo := func(status, outcome string, authorizedAt *string) wsapi.TimelineItem {
-		return wsapi.TimelineItem{Type: "sudo_grant", GrantType: "approval", Status: status, EntryOutcome: outcome, AuthorizedAt: authorizedAt}
+	sudo := func(status, outcome string) wsapi.TimelineItem {
+		return wsapi.TimelineItem{Type: "sudo_grant", GrantType: "approval", Status: status, EntryOutcome: outcome}
 	}
 
 	tests := []struct {
@@ -256,18 +427,59 @@ func TestFormatDetails_SudoEntryOutcome(t *testing.T) {
 		item wsapi.TimelineItem
 		want string
 	}{
-		{"no outcome from an older server", sudo("used", "", nil), "approval: used"},
-		{"allowed", sudo("used", "allowed", &approvedAt), "approval: allowed"},
-		{"not allowed", sudo("rejected", "not_allowed", nil), "approval: not allowed"},
-		{"held, then approved", sudo("used", "held_for_approval", &approvedAt), "approval: held"},
-		{"held, not yet decided", sudo("pending_approval", "held_for_approval", nil), "approval: pending_approval"},
-		{"held, then refused", sudo("rejected", "held_for_approval", nil), "approval: rejected"},
-		{"waiting after the approval landed", sudo("authorized", "waiting", &approvedAt), "approval: waiting"},
-		{"waiting on a decision", sudo("pending_approval", "waiting", nil), "approval: pending_approval"},
-		{"waiting on MFA", sudo("pending_mfa", "waiting", nil), "approval: pending_mfa"},
-		{"waiting ended by expiry", sudo("expired", "waiting", nil), "approval: expired"},
-		{"waiting ended by refusal", sudo("rejected", "waiting", nil), "approval: rejected"},
-		{"unknown outcome", sudo("used", "something_new", nil), "approval: used"},
+		{"no outcome from an older server", sudo("used", ""), "approval: used"},
+		{"allowed", sudo("used", "allowed"), "approval: allowed"},
+		{"not allowed", sudo("rejected", "not_allowed"), "approval: not allowed"},
+		{"held, then approved", sudo("used", "held_for_approval"), "approval: not allowed"},
+		{"held, then expired", sudo("expired", "held_for_approval"), "approval: not allowed"},
+		{"held, not yet decided", sudo("pending_approval", "held_for_approval"), "approval: not allowed"},
+		{"held, then refused", sudo("rejected", "held_for_approval"), "approval: not allowed"},
+		{"waiting after the approval landed", sudo("authorized", "waiting"), "approval: waiting"},
+		{"waiting on a decision", sudo("pending_approval", "waiting"), "approval: pending_approval"},
+		{"waiting on MFA", sudo("pending_mfa", "waiting"), "approval: pending_mfa"},
+		{"waiting ended by expiry", sudo("expired", "waiting"), "approval: not allowed"},
+		{"waiting ended by refusal", sudo("rejected", "waiting"), "approval: not allowed"},
+		{"unknown outcome", sudo("used", "something_new"), "approval: used"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, formatDetails(&tc.item).String())
+		})
+	}
+}
+
+func TestFormatDetails_SudoRefusalReason(t *testing.T) {
+	t.Parallel()
+	sudo := func(status, outcome string, reason *string) wsapi.TimelineItem {
+		return wsapi.TimelineItem{Type: "sudo_grant", GrantType: "approval", Status: status, EntryOutcome: outcome, RefusalReason: reason}
+	}
+	reason := func(s string) *string { return &s }
+	repeat := func(item wsapi.TimelineItem) wsapi.TimelineItem {
+		kind := "repeated"
+		item.EntryKind = &kind
+		item.RequestEntry = &wsapi.SudoEntryLink{EntryKind: "filed"}
+		return item
+	}
+
+	tests := []struct {
+		name string
+		item wsapi.TimelineItem
+		want string
+	}{
+		{"refused with a code", sudo("rejected", "not_allowed", reason("sudo_approval_rejected")), "approval: not allowed (sudo_approval_rejected)"},
+		{"refused with no code", sudo("expired", "not_allowed", reason("")), "approval: not allowed"},
+		{"an older server", sudo("rejected", "not_allowed", nil), "approval: not allowed"},
+		{"allowed rows name no code", sudo("used", "allowed", reason("sudo_approval_rejected")), "approval: allowed"},
+		{"a filing's kept approval is the request's", sudo("authorized", "not_allowed", reason("sudo_session_missing")), "approval: not allowed, kept for the next run"},
+		{"an older server's row reads the kept approval", sudo("authorized", "", reason("sudo_session_missing")), "approval: kept for the next run"},
+		{"a repeat held before another terminal's close kept the approval", repeat(sudo("authorized", "held_for_approval", reason("sudo_session_missing"))), "approval: not allowed, repeated the request from another work session"},
+		{"a repeat held before a check refused the approval", repeat(sudo("rejected", "held_for_approval", reason("sudo_target_other_person"))), "approval: not allowed, repeated the request from another work session"},
+		{"a repeat held for the approval it waits on", repeat(sudo("pending_approval", "held_for_approval", reason("sudo_approval_required"))), "approval: not allowed, repeated the request from another work session"},
+		{"held for the approval it needed", sudo("pending_approval", "held_for_approval", reason("sudo_approval_required")), "approval: not allowed (sudo_approval_required)"},
+		{"ran before the approval was kept", sudo("authorized", "allowed", reason("sudo_session_missing")), "approval: allowed"},
+		{"a code from a later server, cleaned", sudo("expired", "not_allowed", reason("new\x1b[31mcode")), "approval: not allowed (newcode)"},
+		{"a check after the approval is told as the request's", sudo("rejected", "not_allowed", reason("sudo_session_missing")), "approval: not allowed, then blocked (sudo_session_missing)"},
+		{"a session end is every waiting attempt's", sudo("rejected", "not_allowed", reason("work_session_terminated")), "approval: not allowed (work_session_terminated)"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

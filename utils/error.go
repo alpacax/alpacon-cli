@@ -107,10 +107,14 @@ const (
 	// --env stays the only path.
 	CommandInlineCredential = "command_inline_credential"
 
-	// APITokenACLNotAllowed means the token's access control rules do not cover the command, server
-	// or file path, so a retry fails the same way; widen them with 'alpacon token acl'. It rides a
-	// 403 with no detail, so authStatusCodeMessage in client/client.go renders the message.
+	// APITokenACLNotAllowed covers file transfers and refusals from older servers.
 	APITokenACLNotAllowed = "api_token_acl_not_allowed"
+
+	// Token ACL refusals at command submission. The client names the code
+	// even when the 403 omits the gate.
+	APITokenServerACLNotAllowed          = "api_token_server_acl_not_allowed"
+	APITokenDependencyACLNotAllowed      = "api_token_dependency_acl_not_allowed"
+	APITokenUpstreamCommandACLNotAllowed = "api_token_upstream_command_acl_not_allowed"
 
 	// CommandACLMoved rides a 405 on a command-ACL write once command ACLs live on
 	// the command pre-approval ledger; codeOnlyMessage in client/client.go renders it.
