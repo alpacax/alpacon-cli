@@ -209,6 +209,58 @@ func stubApprovalWaitSeams(t *testing.T, interval time.Duration, code string) *e
 }
 
 // Serial: the wait reads through the getCommandByID seam.
+func TestApprovalWaitSettlesOnARefusalReadPastTheDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		denial := stubApprovalWaitSeams(t, 10*time.Millisecond, "SUDO_APPROVAL_REQUIRED")
+		runPresenceStepUp = func(*utils.IOStreams, *client.AlpaconClient, string, string, string, string, map[string]string, *worksession.Selection, string, io.Writer) error {
+			return denial
+		}
+		getCommandByID = func(context.Context, *client.AlpaconClient, string) (event.EventDetails, error) {
+			time.Sleep(2 * time.Second) // answers after the wait's one-second deadline
+			return event.EventDetails{Status: "completed", SudoGrantStatus: new("rejected")}, nil
+		}
+
+		err := RunExecWithApprovalWait(utils.Stdio, nil, "srv", "sudo whoami", "", "", nil, worksession.Fixed(""), "", time.Second, io.Discard)
+
+		_, rejected := errors.AsType[*event.CommandRejectedError](err)
+		assert.True(t, rejected, "a refusal read at the deadline is the answer, not a timeout: %v", err)
+	})
+}
+
+// Serial: the wait reads through the getCommandByID seam.
+func TestApprovalWaitStopsWhenAnotherSubmissionUsedTheGrant(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		denial := stubApprovalWaitSeams(t, 10*time.Millisecond, "SUDO_APPROVAL_REQUIRED")
+		submits := 0
+		runPresenceStepUp = func(*utils.IOStreams, *client.AlpaconClient, string, string, string, string, map[string]string, *worksession.Selection, string, io.Writer) error {
+			submits++
+			return denial
+		}
+		getCommandByID = func(context.Context, *client.AlpaconClient, string) (event.EventDetails, error) {
+			return event.EventDetails{
+				Status:          "completed",
+				SudoGrantStatus: new("used"),
+				SudoGrant:       event.SudoGrantWire{Status: json.RawMessage(`"used"`), Held: json.RawMessage(`null`)},
+			}, nil
+		}
+		started := time.Now()
+
+		err := RunExecWithApprovalWait(utils.Stdio, nil, "srv", "sudo whoami", "", "", nil, worksession.Fixed(""), "", time.Minute, io.Discard)
+
+		var exitErr *utils.ExitError
+		require.ErrorAs(t, err, &exitErr)
+		assert.Equal(t, utils.ExitCodeNotApproved, exitErr.Code)
+		assert.Less(t, time.Since(started), time.Second, "used is an answer, so the wait must not run out its timeout")
+		assert.Equal(t, 1, submits, "the grant is gone, so the command is not run again")
+		ios, _, errOut := utils.TestIOStreams()
+		require.NoError(t, ios.SetOutputFormat(utils.OutputFormatJSON))
+		ios.FprintExitError(errOut, exitErr)
+		assert.JSONEq(t, `{"sudo_grant_status":"used","held":null,"sudo_denial":{"category":"SUDO_APPROVAL_REQUIRED"}}`, sudoKeys(t, errOut.String()))
+		assert.NotContains(t, errOut.String(), `"command":"alpacon exec`, "a re-run would file a new approval without asking the user")
+	})
+}
+
+// Serial: the wait reads through the getCommandByID seam.
 func TestApprovalWaitTimeoutKeepsTheReadThatCrossedTheDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		denial := stubApprovalWaitSeams(t, 10*time.Millisecond, "SUDO_APPROVAL_REQUIRED")
@@ -742,7 +794,7 @@ func TestRunExecWithApprovalWait_FatalClientErrorEndsTheWaitOnThePendingContract
 
 	// The status read says nothing about the approval request, which is still open,
 	// so the wait ends on the pending denial the way the timeout does—not on an
-	// exit 1 an agent answers by filing a second request for the same command.
+	// exit 1 an agent answers with a re-run, which never sees the open request's status.
 	var remoteErr *event.RemoteCommandError
 	require.ErrorAs(t, err, &remoteErr)
 	assert.Contains(t, stderr, "server said 401")
@@ -915,7 +967,7 @@ func TestApprovalOutcomeOf(t *testing.T) {
 		{"expired settles as a lapsed window", str("expired"), outcomeExpired},
 		{"pending_approval keeps waiting", str("pending_approval"), outcomePending},
 		{"pending_mfa keeps waiting", str("pending_mfa"), outcomePending},
-		{"used keeps waiting", str("used"), outcomePending},
+		{"used settles as a spent grant", str("used"), outcomeUsed},
 		{"empty keeps waiting", str(""), outcomePending},
 		{"absent keeps waiting", nil, outcomePending},
 	}
