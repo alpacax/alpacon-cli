@@ -71,6 +71,21 @@ type WorkSession struct {
 
 	// TargetAccountUsername is the account the session declares; empty when it declares none.
 	TargetAccountUsername string `json:"target_account_username,omitempty"`
+
+	// AdmissionState says who let the session in, who turned it down, or what it waits for, in one of
+	// the Admission values. UnmarshalJSON derives it; the server sends no such key.
+	AdmissionState string `json:"admission_state,omitempty"`
+
+	// RiskBandPending is true while a pending session's approvers wait for its AI risk rating; nil
+	// from a server that does not send it.
+	RiskBandPending *bool `json:"risk_band_pending,omitempty"`
+
+	// RejectionGate and NextStep are set when a rule rejected the session.
+	RejectionGate string    `json:"rejection_gate,omitempty"`
+	NextStep      *NextStep `json:"next_step,omitempty"`
+
+	// AISuggestion holds the rating, nil until admission is decided; see RiskRating.
+	AISuggestion *AISuggestion `json:"ai_suggestion,omitempty"`
 }
 
 // PendingModificationRequest is a change to the session waiting on approval. Changes stays raw
@@ -146,6 +161,7 @@ type WorkSessionAttributes struct {
 	Description    utils.TruncatedText `json:"description"               table:"Description"`
 	ServersHidden  *int                `json:"servers_hidden,omitempty"  table:"-"`
 	ClustersHidden *int                `json:"clusters_hidden,omitempty" table:"-"`
+	AdmissionState string              `json:"admission_state,omitempty" table:"-"`
 }
 
 // WorkSessionCreateRequest targets either Servers or Clusters, never both.

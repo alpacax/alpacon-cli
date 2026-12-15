@@ -449,6 +449,18 @@ ALPACON_OUTPUT=json alpacon work-session create --requester-type agent \
 
 On exit `0`, read `work_session_id` from the create result and pass it to `ALPACON_OUTPUT=json alpacon exec --work-session SESSION_ID my-server -- uptime`. On exit `4`, the session already exists: read its ID from `context.work_session_id` of the pending result, follow its `next_actions`, and wait for approval before running the command.
 
+`admission_state` says who let a session in, who turned it down, or what it waits for. `create`, `describe`, `current` and `ls` carry it in JSON on the session, and `create` puts it under `context` when it exits `4` or `6`. In table output, `create` says it in its messages and `describe` in the `Admission` row.
+
+| `admission_state` | The session |
+|---|---|
+| `risk_band_pending` | waits for its AI risk rating; a rule may then open or reject it, and otherwise it goes to an approver |
+| `approval_pending` | waits for an approver |
+| `opened_by_rule` | was opened by a rule, without an approver |
+| `approved_by_person` | was approved by a person |
+| `rejected_by_rule` | was rejected by a rule once it was rated; `rejection_gate` names the gate and `next_step.kind` says what to do next |
+
+The key is absent when the server does not settle the question: an older server, a session a person rejected, or one a rule opened and a person later extended. The risk rating is `ai_suggestion.risk_level`, printed as `Risk rating` in table output. Table output and the `create` result show it once admission is decided, and never on a session a rule rejected; `describe` and `current` print the server's own JSON, rating included where the server sends it.
+
 When an agent is detected, `work-session create` opens an agent session. `--requester-type agent` opens one without naming an agent, and `--requester-type user` is refused with exit code `2` and a message naming every variable found—unset them, or run the command from your own terminal.
 
 `extend` reads the session's `expires_at` back from the server rather than echoing the `--expires-in`/`--expires-at` value it sent, so the printed result is always what was actually applied.

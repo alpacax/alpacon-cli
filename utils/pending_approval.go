@@ -9,6 +9,8 @@ import (
 type pendingApprovalCtx struct {
 	RequestID     string `json:"request_id,omitempty"`
 	WorkSessionID string `json:"work_session_id,omitempty"`
+	// AdmissionState is what the work session waits for, empty when the server does not say.
+	AdmissionState string `json:"admission_state,omitempty"`
 }
 
 // pendingApprovalJSON is the JSON envelope printed under --output json for a
@@ -69,7 +71,21 @@ func (s *IOStreams) PrintPendingApproval(message, requestID string, retry NextAc
 // PrintPendingApprovalAwaiting is PrintPendingApproval with wait leading the next actions and sessionID
 // in the context; a wait in hand drops the generic --wait sentence from the console pointer.
 func (s *IOStreams) PrintPendingApprovalAwaiting(message, requestID, sessionID string, wait, retry NextAction, extra ...NextAction) {
-	s.printPendingApproval(message, pendingApprovalCtx{RequestID: requestID, WorkSessionID: sessionID}, nil, wait, retry, extra...)
+	s.PrintPendingSession(message, PendingSession{ID: sessionID, ApprovalRequestID: requestID}, wait, retry, extra...)
+}
+
+// PendingSession is a work session that is not open yet.
+type PendingSession struct {
+	ID                string
+	ApprovalRequestID string
+	AdmissionState    string
+}
+
+// PrintPendingSession is PrintPendingApprovalAwaiting for a work session, with what it waits for in
+// the context.
+func (s *IOStreams) PrintPendingSession(message string, session PendingSession, wait, retry NextAction, extra ...NextAction) {
+	ctx := pendingApprovalCtx{RequestID: session.ApprovalRequestID, WorkSessionID: session.ID, AdmissionState: session.AdmissionState}
+	s.printPendingApproval(message, ctx, nil, wait, retry, extra...)
 }
 
 // PrintPendingApprovalAwaitingWithError is PrintPendingApprovalAwaiting that keeps the cause's server fields.
