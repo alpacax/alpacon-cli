@@ -44,7 +44,7 @@ type httpStatusError struct {
 	location   string
 	body       []byte
 	retryAfter time.Duration
-	cause      error // a response read error or an MFA wait that ended on this response
+	cause      error // a response read error or the MFA handling that ended on this response
 }
 
 // mfaRequiredError is a response refused for MFA; status and retryAfter let a 429 among them be
@@ -324,12 +324,13 @@ func runAPI(ac *client.AlpaconClient, opts options, request preparedRequest, std
 				return utils.MarkSubmission(sendErr)
 			}
 			response = retried
-			// A complete 429 or 503 arrives without an error. Tag the status so
-			// the wait can ride through it.
-			if response.StatusCode == http.StatusTooManyRequests || response.StatusCode == http.StatusServiceUnavailable {
+			mfaRequired, issuedStep := refusalForMFA(response)
+			// A complete 429 or 503 arrives without an error. Tag the status so the wait can ride
+			// through it; an agent has no wait, so its MFA refusal stays one and keeps its hint.
+			unprocessed := response.StatusCode == http.StatusTooManyRequests || response.StatusCode == http.StatusServiceUnavailable
+			if unprocessed && (!mfaRequired || !utils.Stdio.AgentMode()) {
 				return utils.MarkSubmission(unprocessedResponseError{status: response.StatusCode, retryAfter: utils.RetryAfterFromHeader(response.Header)})
 			}
-			mfaRequired, issuedStep := refusalForMFA(response)
 			if issuedStep {
 				return newHTTPStatusError(response)
 			}
