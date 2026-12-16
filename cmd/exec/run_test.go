@@ -261,6 +261,67 @@ func TestApprovalWaitStopsWhenAnotherSubmissionUsedTheGrant(t *testing.T) {
 }
 
 // Serial: the wait reads through the getCommandByID seam.
+func TestApprovalDenialAlreadySettledExitsNotApproved(t *testing.T) {
+	for _, status := range []string{"used", "rejected", "expired"} {
+		for name, wait := range map[string]time.Duration{"without a wait": 0, "with a wait shorter than the first poll": time.Second} {
+			t.Run(status+" "+name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					denial := stubApprovalWaitSeams(t, 5*time.Second, "SUDO_APPROVAL_REQUIRED")
+					denial.SudoGrant = event.SudoGrantWire{Status: json.RawMessage(`"` + status + `"`), Held: json.RawMessage(`null`)}
+					submits := 0
+					run := func() error {
+						submits++
+						return denial
+					}
+					ios, _, errOut := utils.TestIOStreams()
+					require.NoError(t, ios.SetOutputFormat(utils.OutputFormatJSON))
+					started := time.Now()
+
+					err := runWithApprovalWait(ios, nil, run, wait, io.Discard)
+
+					require.NoError(t, pendingApprovalFailure(ios, errOut, err, RemoteExecArgs{}), "a settled grant is not pending")
+					var exitErr *utils.ExitError
+					require.ErrorAs(t, commandResultFailure(ios, errOut, err, ExecInvocation), &exitErr)
+					assert.Equal(t, utils.ExitCodeNotApproved, exitErr.Code)
+					assert.Zero(t, time.Since(started), "the answer is already known, so nothing is waited for")
+					assert.Equal(t, 1, submits)
+					ios.FprintExitError(errOut, exitErr)
+					assert.JSONEq(t, `{"sudo_grant_status":"`+status+`","held":null,"sudo_denial":{"category":"SUDO_APPROVAL_REQUIRED"}}`, sudoKeys(t, errOut.String()))
+					assert.NotContains(t, errOut.String(), "next_actions")
+				})
+			})
+		}
+	}
+}
+
+// Serial: the wait reads through the getCommandByID seam.
+func TestApprovalWaitReportsAReRunWhoseGrantIsAlreadyUsed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		denial := stubApprovalWaitSeams(t, 10*time.Millisecond, "SUDO_APPROVAL_REQUIRED")
+		spent := *denial
+		spent.SudoGrant = event.SudoGrantWire{Status: json.RawMessage(`"used"`), Held: json.RawMessage(`null`)}
+		submits := 0
+		run := func() error {
+			submits++
+			if submits == 1 {
+				return denial
+			}
+			return &spent
+		}
+		getCommandByID = func(context.Context, *client.AlpaconClient, string) (event.EventDetails, error) {
+			return event.EventDetails{Status: "completed", SudoGrantStatus: new("authorized")}, nil
+		}
+		ios, _, errOut := utils.TestIOStreams()
+
+		err := runWithApprovalWait(ios, nil, run, time.Minute, io.Discard)
+
+		require.ErrorIs(t, err, errSudoGrantUsed)
+		assert.Equal(t, 2, submits)
+		assert.NotContains(t, errOut.String(), "Re-run the command", "the error says to ask the user first")
+	})
+}
+
+// Serial: the wait reads through the getCommandByID seam.
 func TestApprovalWaitTimeoutKeepsTheReadThatCrossedTheDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		denial := stubApprovalWaitSeams(t, 10*time.Millisecond, "SUDO_APPROVAL_REQUIRED")

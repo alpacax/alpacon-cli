@@ -600,6 +600,40 @@ func isApprovalDenial(ios *utils.IOStreams, err error) bool {
 	return ok
 }
 
+// settledApprovalDenial turns a sudo denial whose own detail already reads rejected, expired or
+// used into the not-approved failure, and returns any other err unchanged.
+func settledApprovalDenial(ios *utils.IOStreams, err error) error {
+	remoteErr, ok := errors.AsType[*event.RemoteCommandError](err)
+	if !ok || !isApprovalDenial(ios, err) {
+		return err
+	}
+	var status *string
+	if json.Unmarshal(remoteErr.SudoGrant.Status, &status) != nil {
+		return err // absent, or a shape this CLI cannot read as an answer
+	}
+	report := sudoGrantReport(remoteErr.SudoGrant, remoteErr.Output)
+	switch outcome := approvalOutcomeOf(status); outcome {
+	case outcomeRejected, outcomeExpired:
+		return utils.WithSudoGrant(&event.CommandRejectedError{
+			Username:      remoteErr.Username,
+			ConsoleURL:    remoteErr.ConsoleURL,
+			WorkSessionID: remoteErr.WorkSessionID,
+			CommandID:     remoteErr.CommandID,
+			SudoGrant:     true,
+			Expired:       outcome == outcomeExpired,
+		}, report)
+	case outcomeUsed:
+		return sudoGrantUsedFailure(report)
+	default:
+		return err
+	}
+}
+
+func sudoGrantUsedFailure(report *utils.SudoGrant) error {
+	return utils.NewEnvelopeExitErrorWithCode(utils.ExitCodeNotApproved, "command",
+		utils.WithSudoGrant(errSudoGrantUsed, report), "%s", sudoGrantUsedMessage)
+}
+
 // pollApprovalOnce reads the grant the denial left behind. The command it names
 // already ran and was blocked, so this is a status read, not a re-attempt.
 func pollApprovalOnce(ctx context.Context, ac *client.AlpaconClient, cmdID string) (approvalPoll, error) {
@@ -627,7 +661,8 @@ func pollApprovalOnce(ctx context.Context, ac *client.AlpaconClient, cmdID strin
 // an approval request in flight and waitTimeout is positive, polls the command's detail until the
 // request is granted, refused, expired or used by another submission, or the timeout elapses. A
 // job the server parked at awaiting_approval is instead streamed once approved. With no positive
-// waitTimeout, or on a terminal denial, it returns the first err unchanged.
+// waitTimeout, or on a terminal denial, it returns the first err unchanged, except that a denial whose
+// approval is already settled without a grant returns the not-approved failure in either case.
 //
 // A poll that never reached the server is not an answer: the loop backs off. A timeout, a run of
 // failed polls, or a fatal 4xx on the read returns the denial that opened the wait with the last
@@ -667,7 +702,7 @@ func runWithApprovalWait(ios *utils.IOStreams, ac *client.AlpaconClient, run com
 		err := run()
 		err = utils.WithSignalFields(err, utils.SignalFields(err), ac)
 		fields = utils.SignalFields(err)
-		return err
+		return settledApprovalDenial(ios, err)
 	}
 	err := runAttempt()
 	var announcedID string
@@ -852,8 +887,7 @@ func waitForSudoGrant(ios *utils.IOStreams, ac *client.AlpaconClient, run comman
 				return utils.WithSudoGrant(read.rejected, sudoGrantReport(read.grant, denialErr.Output))
 			case outcomeUsed:
 				spinner.Stop()
-				return utils.NewEnvelopeExitErrorWithCode(utils.ExitCodeNotApproved, "command",
-					utils.WithSudoGrant(errSudoGrantUsed, sudoGrantReport(read.grant, denialErr.Output)), "%s", sudoGrantUsedMessage)
+				return sudoGrantUsedFailure(sudoGrantReport(read.grant, denialErr.Output))
 			}
 			// A fixed gap over a 30m wait outspends the server's service-token
 			// throttle, so the gap widens as the wait ages.
