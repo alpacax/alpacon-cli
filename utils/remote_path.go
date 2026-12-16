@@ -50,6 +50,12 @@ func WindowsPathFromRoot(remotePath string) bool {
 	return len(vol) == 2 && strings.HasPrefix(rest, "/")
 }
 
+// HomeRelative reports whether a remote path is the account's home or under it, in POSIX or
+// Windows spelling, so the server resolves it differently for each account.
+func HomeRelative(remotePath string) bool {
+	return remotePath == "~" || strings.HasPrefix(remotePath, "~/") || strings.HasPrefix(remotePath, `~\`)
+}
+
 // WindowsWirePath spells a Windows remote path the way the transfer API takes it: forward slashes and a
 // drive behind a leading slash (C:\a\b becomes /C:/a/b). It validates nothing.
 func WindowsWirePath(remotePath string) string {

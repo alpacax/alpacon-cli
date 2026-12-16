@@ -534,7 +534,7 @@ func copyAdvice(label, fallback, flags string, sources []string, dest string) st
 // so running the copy as another account would reach another directory.
 func inAccountHome(remote string) bool {
 	_, path, err := utils.SplitPath(remote)
-	return err == nil && (path == "~" || strings.HasPrefix(path, "~/"))
+	return err == nil && utils.HomeRelative(path)
 }
 
 func failedSources(results []ftp.TransferResult, src []string) []string {

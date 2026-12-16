@@ -924,3 +924,24 @@ func TestCopyFlagsKeepTheOptionsARetryNeeds(t *testing.T) {
 		})
 	}
 }
+
+func TestInAccountHome(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		remote string
+		want   bool
+	}{
+		{name: "home", remote: "my-server:~", want: true},
+		{name: "under home", remote: "my-server:~/dir", want: true},
+		{name: "windows home", remote: `my-server:~\Documents\`, want: true},
+		{name: "absolute", remote: "my-server:/tmp"},
+		{name: "tilde in a name", remote: "my-server:~backup"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, inAccountHome(tt.remote))
+		})
+	}
+}

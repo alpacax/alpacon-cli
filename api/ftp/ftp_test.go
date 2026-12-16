@@ -2230,3 +2230,46 @@ func TestUploadTriggerForgetsAnAttemptTheServerAnswered(t *testing.T) {
 		})
 	}
 }
+
+func TestUploadTriggerStaysPendingWhenAReplayFollowsAnUnansweredAttempt(t *testing.T) {
+	t.Parallel()
+	var hits atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		switch hits.Add(1) {
+		case 1: // warms the connection the trigger reuses
+		case 2:
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Errorf("hijack: %v", err)
+				return
+			}
+			_ = conn.Close()
+		default:
+			w.WriteHeader(http.StatusTooManyRequests)
+		}
+	}))
+	t.Cleanup(ts.Close)
+	httpClient := &http.Client{Transport: &http.Transport{}}
+	get := func(ctx context.Context) ([]byte, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL, nil)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := httpClient.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode >= http.StatusBadRequest {
+			return nil, statusErr(resp.StatusCode)
+		}
+		return nil, nil
+	}
+	_, err := get(context.Background())
+	require.NoError(t, err)
+
+	err = sendTrigger(get)
+
+	require.Equal(t, int32(3), hits.Load(), "the transport must replay the unanswered GET")
+	assert.Equal(t, TransferPending, settledResult(uploadTransfer, "t-1", err).Status)
+}

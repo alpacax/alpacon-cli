@@ -747,8 +747,8 @@ func TestCpJSONReportsEachPathTheServerResolvedForABulkUpload(t *testing.T) {
 		want          []string
 	}{
 		{name: "home directory", first: "/home/alice/a.sh", second: "/home/alice/b.sh", want: []string{"my-server:/home/alice/a.sh", "my-server:/home/alice/b.sh"}},
-		{name: "directory echoed as sent", first: "~/", second: "~/", want: []string{"my-server:~/a.sh", "my-server:~/b.sh"}},
-		{name: "one path missing", first: "/home/alice/a.sh", want: []string{"my-server:/home/alice/a.sh", "my-server:~/b.sh"}},
+		{name: "directory echoed as sent", first: "~/", second: "~/", want: []string{"alice@my-server:~/a.sh", "alice@my-server:~/b.sh"}},
+		{name: "one path missing", first: "/home/alice/a.sh", want: []string{"my-server:/home/alice/a.sh", "alice@my-server:~/b.sh"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -795,4 +795,52 @@ func TestCopyAdviceNamesNoCommandForABackslashPath(t *testing.T) {
 	got := copyAdvice("Upload as root", "Upload again with -u root", "-u root ", []string{`C:\tmp\b.sh`}, "my-server:/tmp/")
 
 	assert.Equal(t, "Upload again with -u root", got)
+}
+
+// Serial: cpJSONScene sets HOME.
+func TestCpJSONNamesTheAccountOfAHomeRelativePath(t *testing.T) {
+	t.Run("single download", func(t *testing.T) {
+		newClient, home := cpJSONScene(t, downloadRoutes(reply(http.StatusOK, completeStatus)))
+
+		var stdout string
+		synctest.Test(t, func(t *testing.T) {
+			stdout, _, _ = runCpJSON(newClient, "alice@my-server:~/app.log", home)
+		})
+
+		assert.Equal(t, []string{"alice@my-server:~/app.log"}, reportSources(t, stdout))
+	})
+	t.Run("archive download with -u over the inline user", func(t *testing.T) {
+		routes := downloadRoutes(reply(http.StatusOK, completeStatus))
+		routes["POST /api/webftp/downloads/bulk/"] = routes["POST /api/webftp/downloads/"]
+		newClient, home := cpJSONScene(t, routes)
+
+		var stdout string
+		synctest.Test(t, func(t *testing.T) {
+			stdout, _, _ = runCpJSON(newClient, "-u", "bob", "alice@my-server:~/a.log", "alice@my-server:/var/b.log", home)
+		})
+
+		assert.Equal(t, []string{"bob@my-server:~/a.log", "my-server:/var/b.log"}, reportSources(t, stdout))
+	})
+	t.Run("upload whose path the server did not report", func(t *testing.T) {
+		newClient, home := cpJSONScene(t, singleUploadRoutes(reply(http.StatusOK, completeStatus)))
+
+		stdout, stderr, code := runCpJSON(newClient, writeSource(t, home, "a.sh"), "alice@my-server:~/")
+
+		require.Zero(t, code, stderr)
+		var report copyReport
+		require.NoError(t, json.Unmarshal([]byte(stdout), &report))
+		require.Len(t, report.Results, 1)
+		assert.Equal(t, "alice@my-server:~/a.sh", report.Results[0].Destination)
+	})
+}
+
+func reportSources(t *testing.T, stdout string) []string {
+	t.Helper()
+	var report copyReport
+	require.NoError(t, json.Unmarshal([]byte(stdout), &report), stdout)
+	sources := make([]string, len(report.Results))
+	for i, result := range report.Results {
+		sources[i] = result.Source
+	}
+	return sources
 }
