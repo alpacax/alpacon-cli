@@ -118,11 +118,11 @@ func (a NextAction) equal(b NextAction) bool {
 	return a.Command == b.Command && a.URL == b.URL && a.Description == b.Description && slices.Equal(a.Argv, b.Argv)
 }
 
-// PlainText renders "command  # description", a URL standing in for a missing command, sanitized
-// since server-returned ids and links reach the terminal outside the Cli* helpers.
+// PlainText renders "command  # description", sanitized since callers print it outside the Cli*
+// helpers; a URL stands in for a missing command unless the description already holds it.
 func (a NextAction) PlainText() string {
 	command := SanitizeTerminalText(a.Command)
-	if command == "" {
+	if command == "" && !strings.Contains(a.Description, a.URL) {
 		command = SanitizeTerminalText(a.URL)
 	}
 	description := SanitizeTerminalText(a.Description)
