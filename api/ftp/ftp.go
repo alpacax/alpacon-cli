@@ -214,7 +214,7 @@ func collectConcurrentFailures(count, limit int, fn func(int) error) []error {
 	return failures
 }
 
-func executeSingleUpload(ac *client.AlpaconClient, request *UploadRequest, file io.Reader, size int64) error {
+func executeSingleUpload(ac *client.AlpaconClient, request *UploadRequest, file io.Reader, size int64) (utils.CreatedStep, error) {
 	return executeSingleUploadFrom(ac, request, func() (io.Reader, int64, func(), error) {
 		return file, size, func() {}, nil
 	})
@@ -228,10 +228,10 @@ type uploadSource func() (file io.Reader, size int64, cleanup func(), err error)
 // bulkUploadSource is uploadSource for several files.
 type bulkUploadSource func() (files []io.Reader, sizes []int64, cleanup func(), err error)
 
-func executeSingleUploadFrom(ac *client.AlpaconClient, request *UploadRequest, open uploadSource) error {
+func executeSingleUploadFrom(ac *client.AlpaconClient, request *UploadRequest, open uploadSource) (utils.CreatedStep, error) {
 	respBody, err := ac.SendPostRequest(uploadAPIURL, request)
 	if err != nil {
-		return utils.MarkSubmission(err)
+		return utils.CreatedStep{}, utils.MarkSubmission(err)
 	}
 	// The server accepted the upload; what fails after it is returned untagged,
 	// so it never uploads again.
@@ -241,25 +241,27 @@ func executeSingleUploadFrom(ac *client.AlpaconClient, request *UploadRequest, o
 // completeSingleUpload sends the file to the slot the server created, starts
 // the transfer and waits for it. Each request after the create is its own retry
 // unit (transferStep): an MFA refusal of one is retried alone.
-func completeSingleUpload(ac *client.AlpaconClient, serverID string, respBody []byte, open uploadSource) error {
+func completeSingleUpload(ac *client.AlpaconClient, serverID string, respBody []byte, open uploadSource) (step utils.CreatedStep, err error) {
 	var response UploadResponse
 	if err := json.Unmarshal(respBody, &response); err != nil {
-		return err
+		return step, err
 	}
 	pathID, err := api.RequireResponseID(response.ID, "upload")
 	if err != nil {
-		return err
+		return step, err
 	}
+	step = transferStepDone(uploadTransfer, pathID)
+	defer func() { err = utils.WithCreatedSteps(err, step) }()
 
 	file, size, cleanup, err := open()
 	if err != nil {
-		return err
+		return step, err
 	}
 	defer cleanup()
 
 	if response.UploadURL != "" {
 		if err := uploadToS3(ac.HTTPClient, response.UploadURL, file, size); err != nil {
-			return err
+			return step, err
 		}
 	}
 
@@ -268,19 +270,19 @@ func completeSingleUpload(ac *client.AlpaconClient, serverID string, respBody []
 		_, err := ac.SendGetRequest(triggerURL)
 		return err
 	}); err != nil {
-		return err
+		return step, err
 	}
 
 	timeout := calcPollTimeout(1, size)
 	success, message, err := pollTransfer(ac, serverID, uploadTransfer, pathID, timeout, time.Time{})
 	if err != nil {
-		return fmt.Errorf("upload transfer status check failed: %w", err)
+		return step, fmt.Errorf("upload transfer status check failed: %w", err)
 	}
 	if !success {
-		return fmt.Errorf("%s", message)
+		return step, fmt.Errorf("%s", message)
 	}
 
-	return nil
+	return step, nil
 }
 
 func executeBulkUpload(ac *client.AlpaconClient, request *BulkUploadRequest, files []io.Reader, sizes []int64) error {
@@ -302,19 +304,29 @@ func executeBulkUploadFrom(ac *client.AlpaconClient, request *BulkUploadRequest,
 // completeBulkUpload sends each file to the slot the server created for it,
 // starts the transfers and waits for them. Each request after the create is its
 // own retry unit (transferStep).
-func completeBulkUpload(ac *client.AlpaconClient, serverID string, respBody []byte, open bulkUploadSource) error {
+func completeBulkUpload(ac *client.AlpaconClient, serverID string, respBody []byte, open bulkUploadSource) (err error) {
 	var responses []UploadResponse
 	if err := json.Unmarshal(respBody, &responses); err != nil {
 		return err
 	}
+	var done []utils.CreatedStep
+	defer func() { err = utils.WithCreatedSteps(err, done...) }()
 	pathIDs := make([]api.PathID, len(responses))
+	var badID error
 	for i := range responses {
 		pathID, err := api.RequireResponseID(responses[i].ID, "upload")
 		if err != nil {
-			return err
+			if badID == nil {
+				badID = err
+			}
+			continue // every usable ID still names an upload the server made
 		}
 		pathIDs[i] = pathID
 		responses[i].ID = pathID.String()
+		done = append(done, transferStepDone(uploadTransfer, pathID))
+	}
+	if badID != nil {
+		return badID
 	}
 
 	files, sizes, cleanup, err := open()
@@ -427,7 +439,8 @@ func UploadFile(ac *client.AlpaconClient, src []string, dest, username, groupnam
 			AllowOverwrite: allowOverwrite,
 			WorkSession:    workSessionID,
 		}
-		return executeSingleUpload(ac, request, readOnly{f}, stat.Size())
+		_, err = executeSingleUpload(ac, request, readOnly{f}, stat.Size())
+		return err
 	}
 
 	remotePath = remoteDirPath(remotePath, srv.Windows())
@@ -506,27 +519,26 @@ func UploadLocalFileAs(ac *client.AlpaconClient, localPath, serverName, remotePa
 	if err != nil {
 		return err
 	}
-	return uploadToExactPath(ac, srv.ID, remoteName, remoteDir, readOnly{f}, stat.Size(), username, groupname, workSessionID, true)
+	_, err = uploadToExactPath(ac, srv.ID, remoteName, remoteDir, readOnly{f}, stat.Size(), username, groupname, workSessionID, true)
+	return err
 }
 
-// UploadContentAs writes content to the exact remote file path as username and
-// groupname. It sends the bytes it is given rather than reopening a local file,
-// so a caller that hashes or submits the same bytes knows they are what landed
-// on the server. Without allowOverwrite the agent refuses an existing file.
-func UploadContentAs(ac *client.AlpaconClient, serverName, remotePath string, content []byte, username, groupname, workSessionID string, allowOverwrite bool) error {
+// UploadContentAs uploads content itself, not a reopened file, to the exact remote path as username and
+// groupname, refusing an existing file unless allowOverwrite, and returns the upload it created.
+func UploadContentAs(ac *client.AlpaconClient, serverName, remotePath string, content []byte, username, groupname, workSessionID string, allowOverwrite bool) (utils.CreatedStep, error) {
 	srv, err := server.GetServerByName(ac, serverName)
 	if err != nil {
-		return utils.MarkSubmission(err)
+		return utils.CreatedStep{}, utils.MarkSubmission(err)
 	}
 	remoteName, remoteDir, err := splitRemoteFilePath(remotePath, srv.Windows())
 	if err != nil {
-		return err
+		return utils.CreatedStep{}, err
 	}
 	// A bytes.Reader lets net/http replay the body on a redirect.
 	return uploadToExactPath(ac, srv.ID, remoteName, remoteDir, bytes.NewReader(content), int64(len(content)), username, groupname, workSessionID, allowOverwrite)
 }
 
-func uploadToExactPath(ac *client.AlpaconClient, serverID, remoteName, remoteDir string, body io.Reader, size int64, username, groupname, workSessionID string, allowOverwrite bool) error {
+func uploadToExactPath(ac *client.AlpaconClient, serverID, remoteName, remoteDir string, body io.Reader, size int64, username, groupname, workSessionID string, allowOverwrite bool) (utils.CreatedStep, error) {
 	request := &UploadRequest{
 		Name:           remoteName,
 		Path:           remoteDir,
@@ -668,13 +680,14 @@ func UploadFolder(ac *client.AlpaconClient, src []string, dest, username, groupn
 			AllowUnzip:     true,
 			WorkSession:    workSessionID,
 		}
-		return executeSingleUploadFrom(ac, request, func() (io.Reader, int64, func(), error) {
+		_, err := executeSingleUploadFrom(ac, request, func() (io.Reader, int64, func(), error) {
 			zipFile, size, err := createFolderZipTempFile(src[0])
 			if err != nil {
 				return nil, 0, nil, err
 			}
 			return readOnly{zipFile}, size, func() { utils.CleanupTempFile(zipFile) }, nil
 		})
+		return err
 	}
 
 	names := make([]string, len(src))
@@ -902,8 +915,7 @@ func createSingleDownload(ac *client.AlpaconClient, src remoteFile, serverID, us
 	return postBody, nil
 }
 
-// downloadIDs checks the transfer and command IDs a download create returned,
-// before any of them reaches a path.
+// downloadIDs checks a download create's IDs before either reaches a path.
 func downloadIDs(transferID, commandID string) (api.PathID, api.PathID, error) {
 	transferPathID, err := api.RequireResponseID(transferID, "download")
 	if err != nil {
@@ -911,7 +923,7 @@ func downloadIDs(transferID, commandID string) (api.PathID, api.PathID, error) {
 	}
 	commandPathID, err := api.RequireResponseID(commandID, "command")
 	if err != nil {
-		return api.PathID{}, api.PathID{}, err
+		return api.PathID{}, api.PathID{}, utils.WithCreatedSteps(err, transferStepDone(downloadTransfer, transferPathID))
 	}
 	return transferPathID, commandPathID, nil
 }
@@ -935,7 +947,7 @@ func completeSingleDownload(ac *client.AlpaconClient, serverID string, postBody 
 // completeSingleDownloadWith waits for the download the server started, hands
 // its URL to fetch and confirms the transfer, returning the bytes fetch read.
 // Each request after the create is its own retry unit (transferStep).
-func completeSingleDownloadWith(ac *client.AlpaconClient, serverID string, postBody []byte, fetch func(url string) (int64, error)) (int64, error) {
+func completeSingleDownloadWith(ac *client.AlpaconClient, serverID string, postBody []byte, fetch func(url string) (int64, error)) (_ int64, err error) {
 	var downloadResponse DownloadResponse
 	if err := json.Unmarshal(postBody, &downloadResponse); err != nil {
 		return 0, err
@@ -944,6 +956,7 @@ func completeSingleDownloadWith(ac *client.AlpaconClient, serverID string, postB
 	if err != nil {
 		return 0, err
 	}
+	defer func() { err = utils.WithCreatedSteps(err, transferStepDone(downloadTransfer, transferID)) }()
 
 	var status event.EventDetails
 	if err := transferStep(ac, serverID, func() (err error) {
@@ -1001,7 +1014,7 @@ func downloadBulk(ac *client.AlpaconClient, remotePaths []string, dest, serverID
 // completeBulkDownload waits for the archive the server builds, fetches and
 // extracts it, and confirms the transfer. Each request after the create is its
 // own retry unit (transferStep).
-func completeBulkDownload(ac *client.AlpaconClient, serverID string, respBody []byte, remotePaths []string, dest string) error {
+func completeBulkDownload(ac *client.AlpaconClient, serverID string, respBody []byte, remotePaths []string, dest string) (err error) {
 	var response BulkDownloadResponse
 	if err := json.Unmarshal(respBody, &response); err != nil {
 		return err
@@ -1010,6 +1023,7 @@ func completeBulkDownload(ac *client.AlpaconClient, serverID string, respBody []
 	if err != nil {
 		return err
 	}
+	defer func() { err = utils.WithCreatedSteps(err, transferStepDone(downloadTransfer, transferID)) }()
 
 	var status event.EventDetails
 	if err := transferStep(ac, serverID, func() (err error) {
@@ -1289,19 +1303,25 @@ func (g *mfaGate) await(refusedAt time.Time, wait func() error) (waited bool, er
 	return true, err
 }
 
+func transferStepDone(kind transferKind, id api.PathID) utils.CreatedStep {
+	return utils.CreatedStep{Step: kind.name, ID: id.String()}
+}
+
 // transferStep sends one request of a transfer the server already created, as
 // its own retry unit. If MFA freshness lapsed and the server refuses it for
 // MFA, the user is prompted and only that request is sent again once MFA
 // completes; the transfer is never created a second time. Any other result is
 // returned as is, untagged: a request after the create is never a submission
 // that may be resent. Refusals that arrive together share one MFA wait, and
-// when it fails each of them returns its error without prompting again.
+// when it fails each of them returns its error without prompting again. An agent
+// is never prompted: it gets the link as the error, or one resend when MFA is
+// already fresh.
 func transferStep(ac *client.AlpaconClient, serverID string, step func() error) error {
 	return transferStepProbed(ac, serverID, time.Time{}, step, nil)
 }
 
 // transferStepProbed is transferStep for a step that is a whole loop of
-// requests, a status poll: the MFA wait retries probe, one request, and the
+// requests, a status poll: a person's MFA wait retries probe, one request, and the
 // step runs again in full only after the wait, outside the gate, so the
 // refused steps of sibling transfers proceed in parallel. A nil probe is the
 // step itself.
@@ -1321,6 +1341,7 @@ func transferStepProbed(ac *client.AlpaconClient, serverID string, refusedAt tim
 		retry = step
 	}
 	waits := 0
+	agent, resent := utils.Stdio.AgentMode(), false
 	for {
 		err := step()
 		if utils.HTTPStatusCode(err) == http.StatusTooManyRequests || utils.StructuredErrorCode(err) != utils.AuthMFARequired || utils.HasIssuedRefusalStep(err) {
@@ -1333,10 +1354,27 @@ func transferStepProbed(ac *client.AlpaconClient, serverID string, refusedAt tim
 			return err
 		}
 
+		if resent {
+			// No second resend, as for a submission, but a lapse since the first one has a new link.
+			return utils.HandleCommonErrors(utils.MarkSubmission(err), "", utils.ErrorHandlerCallbacks{
+				MFALink: func(serverName string) (string, error) {
+					link, linkErr := mfa.ServerIDLinkForAgent(ac, serverID)(serverName)
+					if linkErr == nil && link == "" {
+						return "", mfa.ErrNoMFALink
+					}
+					return link, linkErr
+				},
+			})
+		}
+
 		waited, werr := gateFor(ac, serverID).await(refusedAt, func() error {
 			return utils.HandleCommonErrors(utils.MarkSubmission(err), "", utils.ErrorHandlerCallbacks{
 				OnMFARequired: func(string) error { return mfa.HandleMFAErrorForServerID(ac, serverID) },
+				MFALink:       mfa.ServerIDLinkForAgent(ac, serverID),
 				RetryOperation: func() error {
+					if agent {
+						return nil // sent again below, outside the gate, so a stalled resend holds up no other request
+					}
 					return utils.MarkSubmission(retry())
 				},
 			})
@@ -1347,12 +1385,13 @@ func transferStepProbed(ac *client.AlpaconClient, serverID string, refusedAt tim
 		if waited {
 			waits++
 		}
-		if waited && probe == nil {
+		resent = agent // a covered request's next send is its one resend too
+		if waited && probe == nil && !resent {
 			// The retried request was the step itself, and it went through.
 			return nil
 		}
-		// Only the probe proved MFA, or another request's wait covered this refusal. Run the step
-		// again: a refusal from a lapse since then postdates that wait and gets one of its own.
+		// Only the probe proved MFA, an agent's resend is due, or another request's wait covered this
+		// refusal. Run the step again: a person's later lapse postdates that wait and gets its own.
 		refusedAt = time.Now()
 	}
 }

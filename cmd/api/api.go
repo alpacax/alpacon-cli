@@ -44,10 +44,24 @@ type httpStatusError struct {
 	location   string
 	body       []byte
 	retryAfter time.Duration
-	cause      error // a response read error or an MFA wait that ended on this response
+	cause      error // a response read error or the MFA handling that ended on this response
 }
 
-type mfaRequiredError struct{}
+// mfaRequiredError is a response refused for MFA; status and retryAfter let a 429 among them be
+// waited out rather than resent.
+type mfaRequiredError struct {
+	hint       string
+	status     int
+	retryAfter time.Duration
+}
+
+func newMFARequiredError(response *client.RawResponse) mfaRequiredError {
+	return mfaRequiredError{
+		hint:       utils.ParseRefusalHint(response.Body, response.StatusCode),
+		status:     response.StatusCode,
+		retryAfter: utils.RetryAfterFromHeader(response.Header),
+	}
+}
 
 // unprocessedResponseError marks a retried response the server did not act on
 // (429 or 503), so the MFA wait rides through it.
@@ -108,11 +122,12 @@ func (e *httpStatusError) failure() utils.Failure {
 		message = e.cause.Error()
 	}
 	return utils.Failure{
-		ErrorCode:  e.errorCode(),
-		Message:    message,
-		Operation:  "api",
-		HTTPStatus: e.status,
-		RetryAfter: e.retryAfter,
+		ErrorCode:   e.errorCode(),
+		Message:     message,
+		Operation:   "api",
+		HTTPStatus:  e.status,
+		RetryAfter:  e.retryAfter,
+		NextActions: utils.RefusalNextActions(e.cause),
 	}
 }
 
@@ -137,6 +152,13 @@ func (e unprocessedResponseError) RetryAfter() time.Duration { return e.retryAft
 func (mfaRequiredError) Error() string       { return "MFA required" }
 func (mfaRequiredError) ErrorCode() string   { return utils.AuthMFARequired }
 func (mfaRequiredError) ErrorSource() string { return "" }
+
+// ErrorHint is the server's own guidance; an agent gets the MFA link after it.
+func (e mfaRequiredError) ErrorHint() string { return e.hint }
+
+func (e mfaRequiredError) HTTPStatusCode() int { return e.status }
+
+func (e mfaRequiredError) RetryAfter() time.Duration { return e.retryAfter }
 
 func (f *fieldFlag) String() string { return "" }
 func (f *fieldFlag) Type() string   { return "field" }
@@ -303,20 +325,22 @@ func runAPI(ac *client.AlpaconClient, opts options, request preparedRequest, std
 			}
 			response = retried
 			mfaRequired, issuedStep := refusalForMFA(response)
+			// A complete 429 or 503 arrives without an error. Tag the status so the wait can ride
+			// through it; an agent has no wait, so its MFA refusal stays one and keeps its hint.
+			unprocessed := response.StatusCode == http.StatusTooManyRequests || response.StatusCode == http.StatusServiceUnavailable
+			if unprocessed && (!mfaRequired || !utils.Stdio.AgentMode()) {
+				return utils.MarkSubmission(unprocessedResponseError{status: response.StatusCode, retryAfter: utils.RetryAfterFromHeader(response.Header)})
+			}
 			if issuedStep {
 				return newHTTPStatusError(response)
 			}
 			if mfaRequired {
-				return utils.MarkSubmission(mfaRequiredError{})
-			}
-			// A complete 429 or 503 arrives without an error. Tag the status so
-			// the wait can ride through it.
-			if response.StatusCode == http.StatusTooManyRequests || response.StatusCode == http.StatusServiceUnavailable {
-				return utils.MarkSubmission(unprocessedResponseError{status: response.StatusCode, retryAfter: utils.RetryAfterFromHeader(response.Header)})
+				return utils.MarkSubmission(newMFARequiredError(response))
 			}
 			return nil
 		}
-		handleErr := utils.HandleCommonErrors(utils.MarkSubmission(mfaRequiredError{}), "", mfa.WorkspaceErrorCallbacks(ac, retry))
+		refusal := newMFARequiredError(response)
+		handleErr := utils.HandleCommonErrors(utils.MarkSubmission(refusal), "", mfa.WorkspaceErrorCallbacks(ac, retry))
 		if exitErr, ok := errors.AsType[*utils.ExitError](handleErr); ok {
 			return exitErr.Code, exitErr
 		}
@@ -379,8 +403,7 @@ func sendAPIRequest(ac *client.AlpaconClient, opts options, request preparedRequ
 }
 
 func refusalForMFA(response *client.RawResponse) (required, issuedStep bool) {
-	if response.StatusCode == http.StatusTooManyRequests ||
-		response.StatusCode >= http.StatusOK && response.StatusCode < http.StatusMultipleChoices {
+	if response.StatusCode >= http.StatusOK && response.StatusCode < http.StatusMultipleChoices {
 		return false, false
 	}
 	parsed, ok := utils.DecodeErrorObject(response.Body)

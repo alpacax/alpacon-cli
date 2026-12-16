@@ -20,10 +20,11 @@ type ExitError struct {
 	errorCode string       // the json error_code when the failure names one instead of classifying it
 	sessionID string       // a work session the failure left behind, named in the json context
 	next      []NextAction // follow-ups printed after the refusal's own next actions
+	created   []CreatedStep
 	cause     error
 	msg       string
 	args      []any
-	print     func(w io.Writer, s *IOStreams) // replaces the error line for a failure with its own layout
+	print     func(w io.Writer, s *IOStreams, created []CreatedStep) // its own layout; created is what KeepCreatedSteps kept
 }
 
 func (e *ExitError) Error() string {
@@ -45,6 +46,18 @@ func (e *ExitError) Unwrap() []error {
 		}
 	}
 	return causes
+}
+
+// KeepCreatedSteps returns e naming the created steps err records, for a caller that
+// returns the ExitError it found inside err rather than err itself.
+func (e *ExitError) KeepCreatedSteps(err error) *ExitError {
+	steps := CreatedSteps(err)
+	if len(steps) == 0 {
+		return e
+	}
+	kept := *e
+	kept.created = steps
+	return &kept
 }
 
 // NewExitError is the failure CliErrorWithExit reports: exit 1 with the issue footer, or 2 when an
@@ -80,10 +93,13 @@ func NewFailureExitError(f Failure, table func(w io.Writer, s *IOStreams)) error
 
 // NewFailureExitErrorFunc is NewFailureExitError for an envelope worth building only under --output json.
 func NewFailureExitErrorFunc(code int, failure func() Failure, table func(w io.Writer, s *IOStreams)) error {
-	return &ExitError{Code: code, print: func(w io.Writer, s *IOStreams) {
+	return &ExitError{Code: code, print: func(w io.Writer, s *IOStreams, created []CreatedStep) {
 		if s.IsJSON() {
 			f := failure()
 			f.ExitCode = code
+			if len(f.Created) == 0 {
+				f.Created = created
+			}
 			s.FprintFailureJSON(w, f)
 		} else if table != nil {
 			table(w, s)
@@ -172,7 +188,7 @@ func (s *IOStreams) FprintExitError(w io.Writer, e *ExitError) {
 		return
 	}
 	if e.print != nil {
-		e.print(w, s)
+		e.print(w, s, e.created)
 		return
 	}
 	if s.IsJSON() {
@@ -183,6 +199,7 @@ func (s *IOStreams) FprintExitError(w io.Writer, e *ExitError) {
 		case e.envelope:
 			failure = Failure{ExitCode: e.Code, Operation: e.operation, WorkSessionID: e.sessionID, Err: e.cause, Message: failure.Message, NextActions: RefusalNextActions(refusalGuidance(e.cause, e.args)), FollowUps: e.next}
 		}
+		failure.Created = e.created
 		s.FprintFailureJSON(w, failure)
 		return
 	}

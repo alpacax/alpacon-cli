@@ -22,6 +22,9 @@ type hintCarrier interface {
 	ErrorHint() string
 }
 
+// nextActionCarrier is an error that names its own next step, such as an MFA link.
+type nextActionCarrier interface{ ErrorNextAction() NextAction }
+
 // SanitizeServerHint makes a server hint safe to print on one terminal line:
 // escape sequences, format characters and control characters (newlines
 // included) are removed, surrounding space is trimmed, and the result is cut
@@ -185,13 +188,28 @@ func legacyRefusalNextActions(err error) []NextAction {
 	}
 	actions = append(actions, heldNextActions(err)...)
 	for cause := range errorChain(err) {
-		if carrier, ok := cause.(interface{ ErrorNextAction() NextAction }); ok {
-			if action := carrier.ErrorNextAction(); !slices.ContainsFunc(actions, action.equal) {
+		if carrier, ok := cause.(nextActionCarrier); ok {
+			action := carrier.ErrorNextAction()
+			if fresh, ok := carrier.(mfaFresh); ok {
+				action = MFAFreshAction(err, RetryAfter(fresh.error)) // err may name the rerun step outside it
+			}
+			if !slices.ContainsFunc(actions, action.equal) {
 				actions = append(actions, action)
 			}
 		}
 	}
 	return actions
+}
+
+// CarriesNextAction reports whether any error in err's chain, a joined one's included, names its
+// own next step, which a caller rewording the failure would drop.
+func CarriesNextAction(err error) bool {
+	for cause := range errorChain(err) {
+		if _, ok := cause.(nextActionCarrier); ok {
+			return true
+		}
+	}
+	return false
 }
 
 // Reword returns an error that reads as message and keeps err in its chain,

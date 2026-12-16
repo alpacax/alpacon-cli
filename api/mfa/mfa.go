@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"time"
 
@@ -31,8 +32,20 @@ const (
 // ErrNoMFALink is what a link request returns when the server answers 200 with no link, as it
 // does once this client's MFA is already fresh. The error still reads as a missing link, so a
 // caller that needs the link fails as before. An empty answer is not proof of a fresh MFA on its
-// own, so a caller that needs only the MFA (kube mfa) confirms it with CheckMFACompletion.
+// own, so a caller that needs only the MFA (kube mfa, LinkForAgent) confirms it with a completion check.
 var ErrNoMFALink = errors.New("the server issued no MFA link")
+
+const (
+	// agentLinkTimeout bounds the link lookup and completion probe together: the refusal is
+	// already in hand, so a stalled server must not keep it from being reported.
+	agentLinkTimeout  = 15 * time.Second
+	maxAgentLinkBytes = 2048 // a longer link is refused, not cut
+)
+
+var (
+	errAgentLinkTimeout = errors.New("the MFA link lookup timed out")
+	errUnusableMFALink  = errors.New("the server issued an MFA link that is not an https URL")
+)
 
 type mfaResponse struct {
 	MfaURL string `json:"mfa_url"`
@@ -103,6 +116,7 @@ func ErrorCallbacks(ac *client.AlpaconClient, retry func() error) utils.ErrorHan
 		OnMFARequired: func(serverName string) error {
 			return HandleMFAError(ac, serverName)
 		},
+		MFALink: ServerLinkForAgent(ac),
 		OnUsernameRequired: func() error {
 			_, err := iam.HandleUsernameRequired(ac)
 			return err
@@ -127,25 +141,79 @@ func WorkspaceErrorCallbacks(ac *client.AlpaconClient, retry func() error) utils
 			utils.OpenBrowser(mfaURL)
 			return nil
 		},
+		MFALink: func(string) (string, error) {
+			return LinkForAgent(ac, func(ctx context.Context) (string, error) { return workspaceSecurityMFALink(ctx, ac) })
+		},
 		RetryOperation: retry,
 	}
+}
+
+// ServerLinkForAgent is the utils.ErrorHandlerCallbacks MFALink for a server-scoped refusal.
+func ServerLinkForAgent(ac *client.AlpaconClient) func(serverName string) (string, error) {
+	return func(serverName string) (string, error) {
+		return LinkForAgent(ac, func(ctx context.Context) (string, error) {
+			return GetMFALinkByServerNameWithContext(ctx, ac, serverName)
+		})
+	}
+}
+
+// ServerIDLinkForAgent is ServerLinkForAgent for a caller holding the server's ID.
+func ServerIDLinkForAgent(ac *client.AlpaconClient, serverID string) func(string) (string, error) {
+	return func(string) (string, error) {
+		return LinkForAgent(ac, func(ctx context.Context) (string, error) { return mfaLink(ctx, ac, serverID) })
+	}
+}
+
+// LinkForAgent returns the https link fetch gets, printing and opening nothing, and cancels the lookup
+// or probe in flight at agentLinkTimeout. "" with no error means one probe confirmed MFA is fresh.
+func LinkForAgent(ac *client.AlpaconClient, fetch func(context.Context) (string, error)) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), agentLinkTimeout)
+	defer cancel()
+	link, err := linkForAgent(ctx, ac, fetch)
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return "", errAgentLinkTimeout
+	}
+	return link, err
+}
+
+func linkForAgent(ctx context.Context, ac *client.AlpaconClient, fetch func(context.Context) (string, error)) (string, error) {
+	link, err := fetch(ctx)
+	if err == nil {
+		if !isAgentLink(link) {
+			return "", errUnusableMFALink
+		}
+		return link, nil
+	}
+	if !errors.Is(err, ErrNoMFALink) {
+		return "", err
+	}
+	completed, checkErr := checkMFACompletion(ctx, ac)
+	if checkErr != nil || !completed {
+		return "", err
+	}
+	return "", nil
 }
 
 // GetMFALinkByServerName is GetMFALink for a caller holding a server name. The link
 // names the client's workspace, not the config's, which can change in the minutes an
 // editor session or a long transfer puts between building the client and the prompt.
 func GetMFALinkByServerName(ac *client.AlpaconClient, serverName string) (string, error) {
+	return GetMFALinkByServerNameWithContext(context.Background(), ac, serverName)
+}
+
+// GetMFALinkByServerNameWithContext is GetMFALinkByServerName ended early by ctx.
+func GetMFALinkByServerNameWithContext(ctx context.Context, ac *client.AlpaconClient, serverName string) (string, error) {
 	// Checked before the lookup so a missing workspace fails without a round trip.
 	if err := requireWorkspace(ac); err != nil {
 		return "", err
 	}
 
-	serverID, err := server.GetServerIDByName(ac, serverName)
+	serverID, err := server.GetServerIDByNameWithContext(ctx, ac, serverName)
 	if err != nil {
 		return "", fmt.Errorf("failed to resolve server: %w", err)
 	}
 
-	return GetMFALink(ac, serverID)
+	return mfaLink(ctx, ac, serverID)
 }
 
 // StepUpForSudo runs an interactive MFA step-up for an exec-sudo presence denial
@@ -155,8 +223,8 @@ func GetMFALinkByServerName(ac *client.AlpaconClient, serverName string) (string
 //
 // Enter never gates progress: the poll runs regardless, so a link opened by hand
 // still completes and an absent user ends at the timeout. Callers should still
-// gate this on an interactive terminal; scripts, CI, and AI agents never receive
-// a presence denial.
+// gate this on an interactive terminal; scripts, CI, and AI agents are handed the
+// link instead.
 func StepUpForSudo(ac *client.AlpaconClient, serverName string) error {
 	return stepUpForSudo(ac, serverName, stepUpPollInterval, stepUpTimeout)
 }
@@ -311,7 +379,11 @@ func AwaitMFACompletion(ac *client.AlpaconClient, tick, timeout time.Duration) e
 // GetWorkspaceSecurityMFALink uses location "cli" so the mfa-success page credits
 // the MFA to this client, which is what the retried request is then checked against.
 func GetWorkspaceSecurityMFALink(ac *client.AlpaconClient) (string, error) {
-	return fetchMFALink(ac, map[string]string{
+	return workspaceSecurityMFALink(context.Background(), ac)
+}
+
+func workspaceSecurityMFALink(ctx context.Context, ac *client.AlpaconClient) (string, error) {
+	return fetchMFALink(ctx, ac, map[string]string{
 		"location":  "cli",
 		"workspace": ac.WorkspaceName,
 	})
@@ -320,7 +392,11 @@ func GetWorkspaceSecurityMFALink(ac *client.AlpaconClient) (string, error) {
 // GetMFALink scopes the link to one server. The workspace is the client's own,
 // never caller-supplied: no link may name a workspace the request is not going to.
 func GetMFALink(ac *client.AlpaconClient, serverID string) (string, error) {
-	return fetchMFALink(ac, map[string]string{
+	return mfaLink(context.Background(), ac, serverID)
+}
+
+func mfaLink(ctx context.Context, ac *client.AlpaconClient, serverID string) (string, error) {
+	return fetchMFALink(ctx, ac, map[string]string{
 		"location":  "cli",
 		"server":    serverID,
 		"workspace": ac.WorkspaceName,
@@ -335,9 +411,9 @@ func requireWorkspace(ac *client.AlpaconClient) error {
 	return nil
 }
 
-// fetchMFALink rejects an empty URL as an error: every caller prints the link to
-// the user. The workspace is checked first, or the link would name none.
-func fetchMFALink(ac *client.AlpaconClient, params map[string]string) (string, error) {
+// fetchMFALink rejects an empty URL with ErrNoMFALink, so no caller shows or hands
+// on a blank link. The workspace is checked first, or the link would name none.
+func fetchMFALink(ctx context.Context, ac *client.AlpaconClient, params map[string]string) (string, error) {
 	if err := requireWorkspace(ac); err != nil {
 		return "", err
 	}
@@ -346,7 +422,7 @@ func fetchMFALink(ac *client.AlpaconClient, params map[string]string) (string, e
 	if err != nil {
 		return "", err
 	}
-	responseBody, err := ac.SendGetRequest(linkURL)
+	responseBody, err := ac.SendGetRequestWithContext(ctx, linkURL)
 	if err != nil {
 		return "", fmt.Errorf("failed to get the MFA URL: %w", err)
 	}
@@ -361,4 +437,12 @@ func fetchMFALink(ac *client.AlpaconClient, params map[string]string) (string, e
 	}
 
 	return mfaResp.MfaURL, nil
+}
+
+func isAgentLink(link string) bool {
+	if len(link) > maxAgentLinkBytes {
+		return false
+	}
+	parsed, err := url.Parse(link)
+	return err == nil && parsed.Scheme == "https" && parsed.Hostname() != ""
 }

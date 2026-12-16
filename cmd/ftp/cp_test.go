@@ -477,6 +477,26 @@ func TestWantsPermissionAdvice(t *testing.T) {
 	}
 }
 
+func TestDownloadObject_RewordedFailureStillNamesTheDownload(t *testing.T) {
+	t.Parallel()
+	ac, _ := downloadClientAnswering(t, "/api/webftp/downloads/t-1/status/", http.StatusForbidden, `{"detail": "permission denied"}`)
+	dest := t.TempDir()
+
+	var err error
+	synctest.Test(t, func(t *testing.T) {
+		_, err = downloadObject(ac, []string{"my-server:/tmp/a.txt"}, dest, "", "", false, "")
+	})
+
+	var exitErr *utils.ExitError
+	require.ErrorAs(t, err, &exitErr)
+	ios, _, _ := utils.TestIOStreams()
+	require.NoError(t, ios.SetOutputFormat(utils.OutputFormatJSON))
+	var output bytes.Buffer
+	ios.FprintExitError(&output, exitErr)
+	assert.Contains(t, output.String(), "Permission denied downloading '/tmp/a.txt' from server 'my-server'")
+	assert.Contains(t, output.String(), `"created":[{"step":"download","id":"t-1"}]`)
+}
+
 // downloadClient serves a single-file download from my-server whose command
 // detail is detail and whose final fetch is answered with blobStatus and blobBody.
 func downloadClient(detail string, blobStatus int, blobBody string) *client.AlpaconClient {
@@ -691,6 +711,9 @@ func TestDownloadObject_FetchNotFoundKeepsItsStatusInTheJSONEnvelope(t *testing.
 	assert.Equal(t, "http_404", envelope["error_code"])
 	assert.InDelta(t, http.StatusNotFound, envelope["http_status"], 0)
 	assert.Contains(t, envelope["message"], "'/tmp/no-such-file.txt' was not found on server 'my-server'")
+	context, ok := envelope["context"].(map[string]any)
+	require.True(t, ok, "output: %s", output.String())
+	assert.Equal(t, []any{map[string]any{"step": "download", "id": "t-1"}}, context["created"], "the reworded failure still names the download the server made")
 }
 
 func TestDownloadObject_NotFoundFromAnotherRequestIsNotReportedAsAMissingFile(t *testing.T) {
@@ -898,6 +921,41 @@ func TestCopyKeepsADriveRefusalWhoseTextReadsLikeAnotherFailure(t *testing.T) {
 
 			require.ErrorContains(t, err, "drive's root")
 			assert.True(t, utils.IsUsageError(err), "error must exit 2: %v", err)
+		})
+	}
+}
+
+type mfaRefusal struct{}
+
+func (mfaRefusal) Error() string       { return "MFA required" }
+func (mfaRefusal) ErrorCode() string   { return utils.AuthMFARequired }
+func (mfaRefusal) ErrorSource() string { return "" }
+
+// A batch hides its items' codes, so an agent's MFA refusal beside a missing file is told apart
+// by its recovery hint, which cp's missing-file wording would drop. Serial: it swaps utils.Stdio.
+func TestNamesItsOwnFixKeepsAnMFARefusalInABatch(t *testing.T) {
+	original := utils.Stdio
+	t.Cleanup(func() { utils.Stdio = original })
+	utils.Stdio, _, _ = utils.TestIOStreams()
+	utils.Stdio.SetOutputDefaults("", true)
+	refusal := utils.HandleCommonErrors(utils.MarkSubmission(mfaRefusal{}), "", utils.ErrorHandlerCallbacks{
+		MFALink: func(string) (string, error) { return "", errors.New("link lookup failed") },
+	})
+	missing := errors.New("open /tmp/app.conf: no such file or directory")
+
+	tests := []struct {
+		name     string
+		failures []error
+		want     bool
+	}{
+		{name: "MFA refusal beside a missing file", failures: []error{refusal, missing}, want: true},
+		{name: "missing file alone", failures: []error{missing}, want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			batch := &utils.BatchError{Header: "uploads failed", Failures: tt.failures}
+
+			assert.Equal(t, tt.want, namesItsOwnFix(batch))
 		})
 	}
 }
