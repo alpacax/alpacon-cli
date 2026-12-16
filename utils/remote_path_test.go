@@ -207,7 +207,7 @@ func TestRefuseWindowsDriveRelativeLeavesAUNCRootToTheServer(t *testing.T) {
 	}
 }
 
-func TestWithAccount(t *testing.T) {
+func TestWithAccountNamesTheAccountOnlyForHomeRelativeRemotePaths(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name, target, account, want string

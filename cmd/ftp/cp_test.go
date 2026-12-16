@@ -904,28 +904,39 @@ func TestCopyKeepsADriveRefusalWhoseTextReadsLikeAnotherFailure(t *testing.T) {
 	}
 }
 
-func TestCopyFlagsKeepTheOptionsARetryNeeds(t *testing.T) {
+func TestCopyAdviceRepeatsTheOptionsOfTheFailedCopy(t *testing.T) {
 	t.Parallel()
+	const session = "550e8400-e29b-41d4-a716-446655440000"
 	tests := []struct {
-		name        string
-		recursive   bool
-		noOverwrite bool
-		want        string
+		name string
+		opts copyOptions
+		want string
 	}{
-		{name: "none", want: ""},
-		{name: "recursive", recursive: true, want: "-r "},
-		{name: "no overwrite", noOverwrite: true, want: "--no-overwrite "},
-		{name: "both", recursive: true, noOverwrite: true, want: "-r --no-overwrite "},
+		{name: "none", want: "Retry: alpacon cp a.sh 'my-server:/tmp/'"},
+		{name: "recursive", opts: copyOptions{recursive: true}, want: "Retry: alpacon cp -r a.sh 'my-server:/tmp/'"},
+		{name: "no overwrite", opts: copyOptions{noOverwrite: true}, want: "Retry: alpacon cp --no-overwrite a.sh 'my-server:/tmp/'"},
+		{
+			name: "account group and session",
+			opts: copyOptions{user: "alice", group: "ops", session: session, recursive: true, noOverwrite: true},
+			want: "Retry: alpacon cp -u alice -g ops -r --no-overwrite --work-session " + session + " a.sh 'my-server:/tmp/'",
+		},
+		{
+			name: "another account drops the group",
+			opts: copyOptions{user: "alice", group: "ops", session: session}.as("root"),
+			want: "Retry: alpacon cp -u root --work-session " + session + " a.sh 'my-server:/tmp/'",
+		},
+		{name: "account no shell reads alike", opts: copyOptions{user: `a\b`}, want: "Retry with the same options"},
+		{name: "group no shell reads alike", opts: copyOptions{group: `a\b`}, want: "Retry with the same options"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, tt.want, copyFlags(tt.recursive, tt.noOverwrite))
+			assert.Equal(t, tt.want, copyAdvice("Retry", "Retry with the same options", tt.opts, []string{"a.sh"}, "my-server:/tmp/"))
 		})
 	}
 }
 
-func TestInAccountHome(t *testing.T) {
+func TestInAccountHomeTellsAPathTheServerResolvesInTheAccountsHome(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name   string

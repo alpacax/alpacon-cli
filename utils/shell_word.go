@@ -2,7 +2,8 @@ package utils
 
 import "strings"
 
-const bareShellChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.@-"
+// BareShellChars are the characters every shell reads literally in an unquoted word.
+const BareShellChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.@-"
 
 // PrintableASCII reports whether value is printable ASCII, which every terminal shows as written.
 func PrintableASCII(value string) bool {
@@ -15,7 +16,7 @@ func ShellWord(value string) (quoted string, ok bool) {
 	if value == "" || value[0] == '-' || !PrintableASCII(value) || strings.ContainsAny(value, `'"\`) {
 		return "", false
 	}
-	if value[0] != '@' && strings.Trim(value, bareShellChars) == "" { // a leading @ splats in PowerShell
+	if value[0] != '@' && strings.Trim(value, BareShellChars) == "" { // a leading @ splats in PowerShell
 		return value, true
 	}
 	return "'" + value + "'", true

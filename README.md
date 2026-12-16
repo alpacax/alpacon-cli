@@ -406,7 +406,7 @@ $ alpacon cp --output json a.sh b.sh my-server:/opt/app/ 2>/dev/null; echo "exit
 exit 1
 ```
 
- A transfer the server had not settled when `cp` stopped waiting, or whose status `cp` could not read, stays `pending` and the command exits `1`, since the copy was not confirmed: a CI step stops there instead of going on without the file. It did not fail either and may still finish, so the error on stderr names the `alpacon api` call that reads its status again, once per transfer, under `next_actions` with `--output json` as in the stdout object, also when another error ends the command. Run that call rather than `cp` again.
+ A transfer the server had not settled when `cp` stopped waiting, or whose status `cp` could not read, stays `pending` and the command exits `1`, since the copy was not confirmed: a CI step stops there instead of going on with an upload that may not have landed, or with a downloaded file the server has not recorded as complete. It did not fail either and may still finish, so the error on stderr names the `alpacon api` call that reads its status again, once per transfer, under `next_actions` with `--output json` as in the stdout object, also when another error ends the command. Run that call rather than `cp` again.
 
 `alpacon cp` requires Alpacon Server 2.36.0 or later, both for Alpacon Cloud workspaces and self-hosted workspaces. Below that version, it fails on its first transfer-status poll instead of waiting for the transfer to finish. A path on a Windows server, such as `C:\Users\alice\report.txt`, is sent as `/C:/Users/alice/report.txt`, which needs Alpacon Server 2.51.0 or later.
 

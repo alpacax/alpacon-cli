@@ -56,12 +56,11 @@ func pendingActions(direction string, results []ftp.TransferResult) []utils.Next
 		}
 		seen = append(seen, r.FileID)
 		description := fmt.Sprintf("cp could not confirm the %s of %s. Check its status before copying again", direction, r.Source)
-		path := r.StatusPath()
-		if path == "" || !utils.IsUUID(r.FileID) {
+		if !utils.IsUUID(r.FileID) {
 			actions = append(actions, utils.NextAction{Description: description + " (check transfer " + r.FileID + " in the Alpacon web console)"})
 			continue
 		}
-		actions = append(actions, utils.NextAction{Command: "alpacon api " + path, Description: description}) // UUIDs need no shell quoting
+		actions = append(actions, utils.NextAction{Command: "alpacon api " + r.StatusPath(), Description: description}) // UUIDs need no shell quoting
 	}
 	return actions
 }

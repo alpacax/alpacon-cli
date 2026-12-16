@@ -5,7 +5,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -14,6 +16,7 @@ import (
 	"testing"
 	"testing/synctest"
 
+	"github.com/alpacax/alpacon-cli/api/ftp"
 	"github.com/alpacax/alpacon-cli/client"
 	"github.com/alpacax/alpacon-cli/pkg/cmdtest"
 	"github.com/alpacax/alpacon-cli/pkg/testutil"
@@ -62,7 +65,6 @@ func TestCpJSONReportsEachFileWhenOneOfSeveralUploadsFails(t *testing.T) {
 	assert.Contains(t, stderr, "No space left on device")
 }
 
-// Serial: cpJSONScene sets HOME.
 func cpJSONScene(t *testing.T, routes map[string]func() (int, string)) (func() (*client.AlpaconClient, error), string) {
 	t.Helper()
 	home := t.TempDir()
@@ -233,7 +235,6 @@ func TestCpTableFailsAPendingTransferAndNamesItsStatusCheck(t *testing.T) {
 // Serial: cpJSONScene sets HOME.
 func TestCpJSONPrintsNoResultsWhenTheServerRefusesTheCreate(t *testing.T) {
 	newClient, home := cpJSONScene(t, map[string]func() (int, string){
-
 		"POST /api/webftp/uploads/": reply(http.StatusForbidden, `{"code": "permission_denied", "detail": "denied"}`),
 	})
 	source := writeSource(t, home, "a.sh")
@@ -248,7 +249,6 @@ func TestCpJSONPrintsNoResultsWhenTheServerRefusesTheCreate(t *testing.T) {
 // Serial: cpJSONScene sets HOME.
 func TestCpJSONMarksTheUntriggeredFilesWhenOneStorageUploadFails(t *testing.T) {
 	newClient, home := cpJSONScene(t, map[string]func() (int, string){
-
 		"POST /api/webftp/uploads/bulk/": reply(http.StatusCreated, `[
 			{"id": "`+uploadID+`", "name": "a.sh", "upload_url": "`+testutil.StubBaseURL+`/storage/a.sh"},
 			{"id": "`+secondUploadID+`", "name": "b.sh", "upload_url": "`+testutil.StubBaseURL+`/storage/b.sh"}]`),
@@ -290,7 +290,6 @@ func TestCpJSONFailsWhenOneFileIsPendingBesideACompletedOne(t *testing.T) {
 // Serial: cpJSONScene sets HOME.
 func TestCpJSONGivesEverySourceOfABulkDownloadItsSharedTransfer(t *testing.T) {
 	newClient, home := cpJSONScene(t, map[string]func() (int, string){
-
 		"POST /api/webftp/downloads/bulk/":                     reply(http.StatusCreated, downloadCreate),
 		"GET /api/events/commands/" + downloadCmdID + "/":      reply(http.StatusOK, `{"status": "completed", "success": true}`),
 		"GET /storage/app.log":                                 reply(http.StatusOK, emptyZip(t)),
@@ -374,7 +373,6 @@ func TestCpJSONGivesAFailedTransferAMessageWhenTheServerSendsNone(t *testing.T) 
 // Serial: cpJSONScene sets HOME.
 func TestCpJSONReportsADownloadWhoseCommandIDIsUnusable(t *testing.T) {
 	newClient, home := cpJSONScene(t, map[string]func() (int, string){
-
 		"POST /api/webftp/downloads/": reply(http.StatusCreated,
 			`{"id": "`+downloadID+`", "command": "../x", "download_url": "`+downloadURL+`"}`),
 	})
@@ -640,10 +638,12 @@ func TestCpJSONDoesNotCallTheServerMissingForAnUnreadUploadStatus(t *testing.T) 
 	source := writeSource(t, home, "a.sh")
 
 	var stderr string
+	var code int
 	synctest.Test(t, func(t *testing.T) {
-		_, stderr, _ = runCpJSON(newClient, source, "my-server:/tmp/")
+		_, stderr, code = runCpJSON(newClient, source, "my-server:/tmp/")
 	})
 
+	assert.Equal(t, utils.ExitCodeGeneralError, code)
 	assert.Contains(t, stderr, "Could not confirm the upload to")
 	assert.NotContains(t, stderr, "Server is registered")
 }
@@ -656,10 +656,12 @@ func TestCpJSONKeepsRecursiveInTheDownloadRetry(t *testing.T) {
 	t.Chdir(home)
 
 	var stderr string
+	var code int
 	synctest.Test(t, func(t *testing.T) {
-		_, stderr, _ = runCpJSON(newClient, "-r", "my-server:/var/log", ".")
+		_, stderr, code = runCpJSON(newClient, "-r", "my-server:/var/log", ".")
 	})
 
+	assert.Equal(t, utils.ExitCodeGeneralError, code)
 	assert.Contains(t, readCpErrorEnvelope(t, stderr).Message, "alpacon cp -u root -r 'my-server:/var/log' .")
 }
 
@@ -702,10 +704,12 @@ func TestCpJSONSeparatesTheSourcesOfADownloadRetry(t *testing.T) {
 	t.Chdir(home)
 
 	var stderr string
+	var code int
 	synctest.Test(t, func(t *testing.T) {
-		_, stderr, _ = runCpJSON(newClient, "my-server:/a.log", "my-server:/b.log", ".")
+		_, stderr, code = runCpJSON(newClient, "my-server:/a.log", "my-server:/b.log", ".")
 	})
 
+	assert.Equal(t, utils.ExitCodeGeneralError, code)
 	assert.Contains(t, readCpErrorEnvelope(t, stderr).Message, "alpacon cp -u root 'my-server:/a.log' 'my-server:/b.log' .")
 }
 
@@ -732,10 +736,12 @@ func TestCpJSONKeepsTheAccountWhenTheRemotePathIsItsHome(t *testing.T) {
 			newClient, home := cpJSONScene(t, routes)
 
 			var stderr string
+			var code int
 			synctest.Test(t, func(t *testing.T) {
-				_, stderr, _ = runCpJSON(newClient, source, home)
+				_, stderr, code = runCpJSON(newClient, source, home)
 			})
 
+			assert.Equal(t, utils.ExitCodeGeneralError, code)
 			message := readCpErrorEnvelope(t, stderr).Message
 			assert.Contains(t, message, "Permission denied downloading", source)
 			assert.NotContains(t, message, "alpacon cp -u", source)
@@ -747,13 +753,15 @@ func TestCpJSONKeepsTheAccountWhenTheRemotePathIsItsHome(t *testing.T) {
 		newClient, _ := cpJSONScene(t, routes)
 
 		var stderr string
+		var code int
 		synctest.Test(t, func(t *testing.T) {
-			_, stderr, _ = runCpJSON(newClient, "alice@my-server:~/app.log", ".")
+			_, stderr, code = runCpJSON(newClient, "alice@my-server:~/app.log", ".")
 		})
 
+		assert.Equal(t, utils.ExitCodeGeneralError, code)
 		message := readCpErrorEnvelope(t, stderr).Message
-		assert.Contains(t, message, "alpacon exec alice@my-server 'ls -la ~'")
-		assert.Contains(t, message, "alpacon cp -r 'alice@my-server:~/app.log' .")
+		assert.Contains(t, message, "alpacon exec -u alice my-server 'ls -la ~'")
+		assert.Contains(t, message, "alpacon cp -u alice -r 'my-server:~/app.log' .")
 	})
 }
 
@@ -810,7 +818,7 @@ func TestCpJSONReadsNoPermissionErrorInAFileName(t *testing.T) {
 func TestCopyAdviceNamesNoCommandForABackslashPath(t *testing.T) {
 	t.Parallel()
 
-	got := copyAdvice("Upload as root", "Upload again with -u root", "-u root ", "", []string{`C:\tmp\b.sh`}, "my-server:/tmp/")
+	got := copyAdvice("Upload as root", "Upload again with -u root", copyOptions{}.as("root"), []string{`C:\tmp\b.sh`}, "my-server:/tmp/")
 
 	assert.Equal(t, "Upload again with -u root", got)
 }
@@ -826,6 +834,7 @@ func TestCpJSONNamesTheAccountOfEveryHomeRelativeRemotePath(t *testing.T) {
 	shapes := []struct {
 		name   string
 		upload bool
+		zip    bool // the storage serves an archive cp extracts
 		flags  []string
 		paths  []string // the remote paths as typed, without an account
 		local  func(t *testing.T, home string) []string
@@ -889,12 +898,12 @@ func TestCpJSONNamesTheAccountOfEveryHomeRelativeRemotePath(t *testing.T) {
 			want:   []string{"ACCOUNT@my-server:~/app.log"},
 		},
 		{
-			name: "archive download", paths: []string{"my-server:~/a.log", "my-server:/var/b.log"},
+			name: "archive download", zip: true, paths: []string{"my-server:~/a.log", "my-server:/var/b.log"},
 			routes: func(account string) map[string]func() (int, string) { return accountDownloadRoutes(account, "bulk/") },
 			want:   []string{"ACCOUNT@my-server:~/a.log", "my-server:/var/b.log"},
 		},
 		{
-			name: "folder download", flags: []string{"-r"}, paths: []string{"my-server:~/logs"},
+			name: "folder download", zip: true, flags: []string{"-r"}, paths: []string{"my-server:~/logs"},
 			routes: func(account string) map[string]func() (int, string) { return accountDownloadRoutes(account, "") },
 			want:   []string{"ACCOUNT@my-server:~/logs"},
 		},
@@ -911,7 +920,11 @@ func TestCpJSONNamesTheAccountOfEveryHomeRelativeRemotePath(t *testing.T) {
 	for _, shape := range shapes {
 		for _, account := range accounts {
 			t.Run(shape.name+" with "+account.name, func(t *testing.T) {
-				newClient, home := cpJSONScene(t, shape.routes(account.reported))
+				routes := shape.routes(account.reported)
+				if shape.zip {
+					routes["GET /storage/app.log"] = reply(http.StatusOK, emptyZip(t))
+				}
+				newClient, home := cpJSONScene(t, routes)
 				args := slices.Clone(shape.flags)
 				if account.flag != "" {
 					args = append(args, "-u", account.flag)
@@ -926,11 +939,13 @@ func TestCpJSONNamesTheAccountOfEveryHomeRelativeRemotePath(t *testing.T) {
 					args = append(append(args, remote...), home)
 				}
 
-				var stdout string
+				var stdout, stderr string
+				var code int
 				synctest.Test(t, func(t *testing.T) {
-					stdout, _, _ = runCpJSON(newClient, args...)
+					stdout, stderr, code = runCpJSON(newClient, args...)
 				})
 
+				require.Equal(t, 0, code, stderr)
 				var report copyReport
 				require.NoError(t, json.Unmarshal([]byte(stdout), &report), stdout)
 				got := make([]string, len(report.Results))
@@ -969,4 +984,210 @@ func sourceDir(t *testing.T, home, name string) string {
 	require.NoError(t, os.Mkdir(dir, 0o700))
 	writeSource(t, dir, "f")
 	return dir
+}
+
+// unansweredThenRefused plays a trigger whose first attempt got no answer and whose replay the
+// WorkSession gate refused, as the transport reports both to the request's trace.
+type unansweredThenRefused struct{ next http.RoundTripper }
+
+func (u unansweredThenRefused) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.Path != "/api/webftp/uploads/"+uploadID+"/upload/" {
+		return u.next.RoundTrip(req)
+	}
+	trace := httptrace.ContextClientTrace(req.Context())
+	trace.GetConn(req.URL.Host)
+	trace.GotConn(httptrace.GotConnInfo{Reused: true})
+	trace.GetConn(req.URL.Host)
+	trace.GotConn(httptrace.GotConnInfo{})
+	trace.GotFirstResponseByte()
+	return &http.Response{
+		StatusCode: http.StatusForbidden,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(`{"code": "work_session_expired"}`)),
+		Request:    req,
+	}, nil
+}
+
+// Serial: cpJSONScene sets HOME.
+func TestCpKeepsThePendingStatusCheckWhenTheWorkSessionGateRefusesTheReplay(t *testing.T) {
+	statusCheck := "alpacon api /api/webftp/uploads/" + uploadID + "/status/"
+	tests := []struct {
+		name string
+		run  func(cmdtest.Build, ...string) (string, string, int)
+		want func(t *testing.T, stderr string)
+	}{
+		{
+			name: "json",
+			run:  cmdtest.RunJSON,
+			want: func(t *testing.T, stderr string) {
+				t.Helper()
+				commands := []string{}
+				for _, action := range readCpErrorEnvelope(t, stderr).NextActions {
+					commands = append(commands, action.Command)
+				}
+				assert.Contains(t, commands, statusCheck)
+			},
+		},
+		{
+			name: "table",
+			run:  cmdtest.RunCaptured,
+			want: func(t *testing.T, stderr string) {
+				t.Helper()
+				assert.Equal(t, 1, strings.Count(stderr, statusCheck), stderr)
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			stubbed, home := cpJSONScene(t, singleUploadRoutes(reply(http.StatusOK, completeStatus)))
+			source := writeSource(t, home, "a.sh")
+			newClient := func() (*client.AlpaconClient, error) {
+				ac, err := stubbed()
+				if err != nil {
+					return nil, err
+				}
+				ac.HTTPClient = &http.Client{Transport: unansweredThenRefused{next: ac.HTTPClient.Transport}}
+				return ac, nil
+			}
+
+			_, stderr, code := tt.run(func(ios *utils.IOStreams) *cobra.Command { return NewCpCmd(newClient, ios) }, source, "my-server:/tmp/")
+
+			assert.Equal(t, utils.ExitCodeWorkSessionDenied, code, stderr)
+			tt.want(t, stderr)
+		})
+	}
+}
+
+// Serial: cpJSONScene sets HOME.
+func TestCpJSONPointsADownloadsChecksAtTheAccountTheServerRanItAs(t *testing.T) {
+	const session = "550e8400-e29b-41d4-a716-446655440000"
+	tests := []struct {
+		name, reported, result, want string
+	}{
+		{name: "missing file", reported: "carol", result: "file not found", want: "alpacon exec -u carol -g ops my-server 'ls -la ~'"},
+		{name: "permission denied", reported: "carol", result: "permission denied", want: "alpacon exec -u carol -g ops my-server 'ls -la ~/app.log'"},
+		{
+			name: "account no shell reads alike", reported: `EXAMPLE\\carol`, result: "file not found",
+			want: `File exists: run ls -la on "~" on server 'my-server' as user 'EXAMPLE\carol', group 'ops'`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			routes := accountDownloadRoutes(tt.reported, "")
+			routes["GET /api/events/commands/"+downloadCmdID+"/"] = reply(http.StatusOK, `{"status": "failed", "success": false, "result": "`+tt.result+`"}`)
+			newClient, home := cpJSONScene(t, routes)
+
+			var stderr string
+			var code int
+			synctest.Test(t, func(t *testing.T) {
+				_, stderr, code = runCpJSON(newClient, "-u", "bob", "-g", "ops", "--work-session", session, "my-server:~/app.log", home)
+			})
+
+			assert.Equal(t, utils.ExitCodeGeneralError, code)
+			message := readCpErrorEnvelope(t, stderr).Message
+			assert.Contains(t, message, tt.want)
+			assert.NotContains(t, message, "bob")
+		})
+	}
+}
+
+// Serial: cpJSONScene sets HOME.
+func TestCpJSONKeepsTheOptionsInTheFolderExampleForAMissingLocalSource(t *testing.T) {
+	newClient, home := cpJSONScene(t, map[string]func() (int, string){})
+	t.Chdir(home)
+
+	_, stderr, code := runCpJSON(newClient, "-u", "alice", "-g", "ops", "--work-session", "550e8400-e29b-41d4-a716-446655440000", "missing", "my-server:/opt/")
+
+	assert.Equal(t, utils.ExitCodeGeneralError, code)
+	assert.Contains(t, readCpErrorEnvelope(t, stderr).Message,
+		"For folders, use -r flag: alpacon cp -u alice -g ops -r --work-session 550e8400-e29b-41d4-a716-446655440000 '/local/folder' 'my-server:/opt/'")
+}
+
+// Serial: cpJSONScene sets HOME.
+func TestCpJSONKeepsTheAccountGroupAndSessionInARetryToAnotherDirectory(t *testing.T) {
+	newClient, home := cpJSONScene(t, bulkUploadRoutes(
+		reply(http.StatusOK, completeStatus),
+		reply(http.StatusOK, `{"success": false, "message": "permission denied"}`),
+	))
+	t.Chdir(home) // a bare name is one shell word on every platform
+	writeSource(t, home, "a.sh")
+	writeSource(t, home, "b.sh")
+
+	var stderr string
+	var code int
+	synctest.Test(t, func(t *testing.T) {
+		_, stderr, code = runCpJSON(newClient, "-u", "alice", "-g", "ops", "--work-session", "550e8400-e29b-41d4-a716-446655440000", "a.sh", "b.sh", "my-server:/opt/")
+	})
+
+	assert.Equal(t, utils.ExitCodeGeneralError, code)
+	message := readCpErrorEnvelope(t, stderr).Message
+	assert.Contains(t, message, "alpacon cp -u alice -g ops --work-session 550e8400-e29b-41d4-a716-446655440000 b.sh 'my-server:/tmp/'")
+	assert.Contains(t, message, "alpacon cp -u root --work-session 550e8400-e29b-41d4-a716-446655440000 b.sh 'my-server:/opt/'")
+}
+
+// Serial: cpJSONScene sets HOME.
+func TestCpJSONNamesNoCheckCommandForAPathTheRemoteShellWouldSplit(t *testing.T) {
+	tests := []struct {
+		name, source string
+		unixOnly     bool // a Windows client reads a backslash as a separator
+	}{
+		{name: "command separator", source: "my-server:/var/log/a;b.log"},
+		{name: "space", source: "my-server:/var/my logs/app.log"},
+		{name: "single quote", source: "my-server:/var/log/it's.log"},
+		{name: "backslash", source: `my-server:/var/log/a\b.log`, unixOnly: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.unixOnly && runtime.GOOS == "windows" {
+				t.Skip("a Windows client reads a backslash as a separator")
+			}
+			routes := downloadRoutes(reply(http.StatusOK, pendingStatus))
+			routes["GET /api/events/commands/"+downloadCmdID+"/"] = reply(http.StatusOK, `{"status": "failed", "success": false, "result": "permission denied"}`)
+			newClient, home := cpJSONScene(t, routes)
+
+			var stderr string
+			var code int
+			synctest.Test(t, func(t *testing.T) {
+				_, stderr, code = runCpJSON(newClient, tt.source, home)
+			})
+
+			assert.Equal(t, utils.ExitCodeGeneralError, code)
+			message := readCpErrorEnvelope(t, stderr).Message
+			assert.Contains(t, message, "Check file permissions: run ls -la on")
+			assert.NotContains(t, message, "alpacon exec")
+		})
+	}
+}
+
+// Serial: cpJSONScene sets HOME.
+func TestCpJSONPointsAPendingTransferWithoutAUUIDAtTheWebConsole(t *testing.T) {
+	newClient, home := cpJSONScene(t, map[string]func() (int, string){
+		"POST /api/webftp/uploads/":           reply(http.StatusCreated, `{"id": "t-1"}`),
+		"GET /api/webftp/uploads/t-1/upload/": reply(http.StatusOK, `{}`),
+		"GET /api/webftp/uploads/t-1/status/": reply(http.StatusOK, pendingStatus),
+	})
+	source := writeSource(t, home, "a.sh")
+
+	var stdout, stderr string
+	var code int
+	synctest.Test(t, func(t *testing.T) {
+		stdout, stderr, code = runCpJSON(newClient, source, "my-server:/tmp/")
+	})
+
+	assert.Equal(t, utils.ExitCodeGeneralError, code)
+	var report copyReport
+	require.NoError(t, json.Unmarshal([]byte(stdout), &report), stdout)
+	assert.Equal(t, []utils.NextAction{{Description: "cp could not confirm the upload of " + source + ". Check its status before copying again (check transfer t-1 in the Alpacon web console)"}}, report.NextActions)
+	assert.Equal(t, report.NextActions, readCpErrorEnvelope(t, stderr).NextActions)
+}
+
+func TestReportCopyWarnsOfAPendingTransferAFailureCannotCarry(t *testing.T) {
+	t.Parallel()
+	ios, _, stderr := utils.TestIOStreams()
+	results := []ftp.TransferResult{{Source: "a.sh", FileID: "t-1", Status: ftp.TransferPending}}
+
+	err := reportCopy(ios, "upload", results, utils.NewSilentExitError(utils.ExitCodeGeneralError))
+
+	require.Error(t, err)
+	assert.Contains(t, stderr.String(), "cp could not confirm the upload of a.sh. Check its status before copying again (check transfer t-1 in the Alpacon web console)")
 }
