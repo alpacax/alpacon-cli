@@ -24,6 +24,7 @@ type ExitError struct {
 	msg       string
 	args      []any
 	print     func(w io.Writer, s *IOStreams) // replaces the error line for a failure with its own layout
+	followUps bool                            // print renders next too
 }
 
 func (e *ExitError) Error() string {
@@ -48,9 +49,9 @@ func (e *ExitError) Unwrap() []error {
 }
 
 // AppendFollowUps appends actions for both output formats.
-// It returns false for usage, silent, or custom-rendered errors.
+// It returns false for usage, silent, or custom-rendered errors whose layout has no place for them.
 func (e *ExitError) AppendFollowUps(next []NextAction) bool {
-	if e.usage || e.silent || e.print != nil {
+	if e.usage || e.silent || (e.print != nil && !e.followUps) {
 		return false
 	}
 	e.next = append(e.next, next...)

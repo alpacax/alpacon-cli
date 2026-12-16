@@ -252,6 +252,57 @@ func TestWorkSessionExitError_PrintsTheGateDiagnosticAndExits3(t *testing.T) {
 	assert.Equal(t, buildWorkSessionDiagnostic(WorkSessionRequired, OperationWebsh, "my-server", "Browser login", "", "")+"\n", stderr.String())
 }
 
+func TestWorkSessionExitError_PrintsFollowUpsAfterItsOwnActions(t *testing.T) {
+	t.Parallel()
+	check := NextAction{Command: "alpacon api /api/webftp/uploads/550e8400-e29b-41d4-a716-446655440000/status/", Description: "Check its status"}
+	err := WorkSessionExitError(&fakeAPIError{code: WorkSessionExpired, status: 403}, OperationWebFTP, "my-server", "Browser login", "")
+	exitErr, ok := errors.AsType[*ExitError](err)
+	require.True(t, ok, "want an ExitError, got %v", err)
+	jsonIOS, _, _ := TestIOStreams()
+	require.NoError(t, jsonIOS.SetOutputFormat(OutputFormatJSON))
+	tableIOS, _, _ := TestIOStreams()
+	var jsonOut, tableOut bytes.Buffer
+
+	appended := exitErr.AppendFollowUps([]NextAction{check})
+	jsonIOS.FprintExitError(&jsonOut, exitErr)
+	tableIOS.FprintExitError(&tableOut, exitErr)
+
+	assert.True(t, appended)
+	var got struct {
+		NextActions []NextAction `json:"next_actions"`
+	}
+	require.NoError(t, json.Unmarshal(jsonOut.Bytes(), &got), "stderr: %s", jsonOut.String())
+	require.NotEmpty(t, got.NextActions)
+	assert.Equal(t, check, got.NextActions[len(got.NextActions)-1])
+	assert.Contains(t, tableOut.String(), "Also:\n  "+check.PlainText()+"\n")
+}
+
+func TestAppendFollowUps_RefusesAFailureWhoseLayoutHasNoPlaceForThem(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "plain failure", err: NewExitError("failed"), want: true},
+		{name: "usage error", err: NewUsageExitError("bad flag")},
+		{name: "silent failure", err: NewSilentExitError(ExitCodeGeneralError)},
+		{name: "custom layout", err: NewMFARequiredExitError("upload", "MFA required", nil)},
+		{name: "gate diagnostic", err: WorkSessionExitError(&fakeAPIError{code: WorkSessionRequired, status: 403}, OperationWebFTP, "my-server", "Browser login", ""), want: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			exitErr, ok := errors.AsType[*ExitError](tc.err)
+			require.True(t, ok, "want an ExitError, got %v", tc.err)
+
+			appended := exitErr.AppendFollowUps([]NextAction{{Command: "alpacon api /api/webftp/uploads/550e8400-e29b-41d4-a716-446655440000/status/"}})
+
+			assert.Equal(t, tc.want, appended)
+		})
+	}
+}
+
 func TestWorkSessionExitError_IsNilForAnyOtherError(t *testing.T) {
 	t.Parallel()
 	cases := []struct {

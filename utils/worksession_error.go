@@ -137,38 +137,41 @@ func workSessionExitError(err error, operation, target, authMethod, activeWS str
 	}
 	SignalPaused(WithSignalFields(err, fields))
 	hint := RefusalHint(err)
-	return &ExitError{
-		Code: ExitCodeWorkSessionDenied,
-		msg:  "%s: %s",
-		args: []any{workSessionText(operation, code, read).message, err},
-		print: func(w io.Writer, s *IOStreams) {
-			if s.IsJSON() {
-				envelope := buildWorkSessionErrorEnvelope(code, operation, target, authMethod, activeWS, hint, read)
-				envelope.NextActions = guidance(code, hint)
-				if HasRefusalOutcome(err) {
-					envelope.Server = serverErrorFields(err)
-					envelope.HTTPStatus = HTTPStatusCode(err)
-					envelope.RetryAfter = retryAfterSeconds(RetryAfter(err))
-					if outcome := refusalOutcome(err); outcome.executable() {
-						envelope.NextActions = []NextAction{outcome.action(s.outputFlag)}
-					}
-				}
-				if !then.isZero() {
-					envelope.NextActions = append(envelope.NextActions, then)
-				}
-				PrintJSONError(w, envelope)
-				return
-			}
-			_, _ = fmt.Fprintln(w, s.workSessionDiagnostic(code, operation, target, authMethod, activeWS, read, err, guidance(code, hint), then))
-		},
+	e := &ExitError{
+		Code:      ExitCodeWorkSessionDenied,
+		msg:       "%s: %s",
+		args:      []any{workSessionText(operation, code, read).message, err},
+		followUps: true,
 	}
+	e.print = func(w io.Writer, s *IOStreams) {
+		if s.IsJSON() {
+			envelope := buildWorkSessionErrorEnvelope(code, operation, target, authMethod, activeWS, hint, read)
+			envelope.NextActions = guidance(code, hint)
+			if HasRefusalOutcome(err) {
+				envelope.Server = serverErrorFields(err)
+				envelope.HTTPStatus = HTTPStatusCode(err)
+				envelope.RetryAfter = retryAfterSeconds(RetryAfter(err))
+				if outcome := refusalOutcome(err); outcome.executable() {
+					envelope.NextActions = []NextAction{outcome.action(s.outputFlag)}
+				}
+			}
+			if !then.isZero() {
+				envelope.NextActions = append(envelope.NextActions, then)
+			}
+			envelope.NextActions = append(envelope.NextActions, e.next...)
+			PrintJSONError(w, envelope)
+			return
+		}
+		_, _ = fmt.Fprintln(w, s.workSessionDiagnostic(code, operation, target, authMethod, activeWS, read, err, guidance(code, hint), then, e.next))
+	}
+	return e
 }
 
 func buildWorkSessionDiagnostic(code, operation, target, authMethod, activeWS, hint string) string {
-	return Stdio.workSessionDiagnostic(code, operation, target, authMethod, activeWS, false, nil, workSessionGuidance(code, operation, target, activeWS, hint), NextAction{})
+	return Stdio.workSessionDiagnostic(code, operation, target, authMethod, activeWS, false, nil, workSessionGuidance(code, operation, target, activeWS, hint), NextAction{}, nil)
 }
 
-func (s *IOStreams) workSessionDiagnostic(code, operation, target, authMethod, activeWS string, read bool, err error, next []NextAction, then NextAction) string {
+func (s *IOStreams) workSessionDiagnostic(code, operation, target, authMethod, activeWS string, read bool, err error, next []NextAction, then NextAction, also []NextAction) string {
 	text := workSessionText(operation, code, read)
 	reason := text.reason
 	authDisplay := authMethod
@@ -204,6 +207,12 @@ func (s *IOStreams) workSessionDiagnostic(code, operation, target, authMethod, a
 	}
 	if !then.isZero() {
 		fmt.Fprintf(&sb, "Then:\n  %s\n", then.PlainText())
+	}
+	if len(also) > 0 {
+		fmt.Fprintln(&sb, "Also:")
+		for _, action := range also {
+			fmt.Fprintf(&sb, "  %s\n", action.PlainText())
+		}
 	}
 	if read { // the session notes describe a request that carries one, which this read does not
 		return strings.TrimSuffix(sb.String(), "\n")
