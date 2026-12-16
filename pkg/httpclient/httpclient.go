@@ -14,6 +14,7 @@ package httpclient
 import (
 	"crypto/tls"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -35,6 +36,8 @@ const (
 )
 
 var dialer = &net.Dialer{Timeout: dialTimeout}
+
+type sendOnceTransport struct{ base http.RoundTripper }
 
 // New returns a client with Go's default proxy and connection-setup bounds, TLS 1.2
 // minimum and a same-origin redirect policy; insecure skips certificate verification.
@@ -81,6 +84,18 @@ func RecordingLastHop(c *http.Client, hop **http.Request) *http.Client {
 	return &recording
 }
 
+// SendOnce returns a copy of c that never resends a bodyless request dropped on a reused
+// connection, each redirect hop included. Redirects are followed as c follows them.
+func SendOnce(c *http.Client) *http.Client {
+	once := *c
+	base := c.Transport
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	once.Transport = sendOnceTransport{base: base}
+	return &once
+}
+
 // IsWorkspaceOrigin reports whether a response came from a request started
 // on the workspace's origin and followed only workspace redirects.
 func IsWorkspaceOrigin(workspaceURL string, req *http.Request) bool {
@@ -96,6 +111,20 @@ func IsWorkspaceOrigin(workspaceURL string, req *http.Request) bool {
 			return strings.EqualFold(base.Scheme, hop.URL.Scheme)
 		}
 	}
+}
+
+func (t sendOnceTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Body != nil && req.Body != http.NoBody {
+		return t.base.RoundTrip(req)
+	}
+	sent := *req
+	sent.Body = io.NopCloser(strings.NewReader("")) // net/http resends only a request whose body it can rewind
+	sent.GetBody = nil
+	resp, err := t.base.RoundTrip(&sent)
+	if resp != nil {
+		resp.Request = req
+	}
+	return resp, err
 }
 
 // sameOriginRedirect is an http.Client CheckRedirect policy. It compares each

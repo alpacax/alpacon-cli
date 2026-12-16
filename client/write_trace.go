@@ -2,12 +2,11 @@ package client
 
 import (
 	"context"
-	"io"
 	"net/http"
 	"net/http/httptrace"
-	"strings"
 	"sync/atomic"
 
+	"github.com/alpacax/alpacon-cli/pkg/httpclient"
 	"github.com/alpacax/alpacon-cli/utils"
 )
 
@@ -32,17 +31,22 @@ func traceWrites(req *http.Request) (*http.Request, *writeTrace) {
 	if !t.changesState {
 		return req, t
 	}
-	traced := req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
+	return req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
 		WroteRequest: func(info httptrace.WroteRequestInfo) {
 			if info.Err == nil {
 				t.written.Store(true)
 			}
 		},
-	}))
-	if isSafeMethod(req.Method) && req.Body == nil {
-		traced.Body = io.NopCloser(strings.NewReader("")) // net/http resends a GET dropped on a reused connection unless its body cannot rewind
+	})), t
+}
+
+// clientFor returns the client to send req with: net/http resends a dropped GET on its own,
+// so one that changes state goes through httpclient.SendOnce.
+func (t *writeTrace) clientFor(req *http.Request, c *http.Client) *http.Client {
+	if t.changesState && isSafeMethod(req.Method) {
+		return httpclient.SendOnce(c)
 	}
-	return traced, t
+	return c
 }
 
 // markLost marks a transport or body-read err outcome-unknown when a sent write got no response,

@@ -171,6 +171,32 @@ func TestStateChangingGetDroppedOnAReusedConnectionIsSentOnce(t *testing.T) {
 	assert.Equal(t, 0, transferEncoding.Load(), "the GET must go out without a body")
 }
 
+func TestStateChangingGetFollowsARedirectAndSendsEachHopOnce(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{http.StatusFound, http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			t.Parallel()
+			var hops atomic.Int32
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/upload/" {
+					http.Redirect(w, r, "/api/upload/moved/", status)
+					return
+				}
+				hops.Add(1)
+				dropAfterReading(w, r)
+			}))
+			defer ts.Close()
+			ac := &AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+
+			_, err := ac.SendGetRequestWithContext(ChangesState(context.Background()), "/api/upload/")
+
+			require.Error(t, err)
+			assert.True(t, utils.IsOutcomeUnknown(err), "error: %v", err)
+			assert.Equal(t, int32(1), hops.Load())
+		})
+	}
+}
+
 func TestPostRefusedBeforeSendingDoesNotCarryOutcomeUnknown(t *testing.T) {
 	t.Parallel()
 	ac := &AlpaconClient{HTTPClient: &http.Client{}, BaseURL: "http://" + closedListenerAddr(t)}

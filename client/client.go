@@ -624,7 +624,7 @@ func replayableClone(req *http.Request) (*http.Request, bool) {
 func (ac *AlpaconClient) roundTripWithStatus(req *http.Request, workspace bool) ([]byte, int, *http.Request, error) {
 	traced, trace := traceWrites(req)
 	hop := traced
-	resp, err := httpclient.RecordingLastHop(ac.HTTPClient, &hop).Do(traced)
+	resp, err := httpclient.RecordingLastHop(trace.clientFor(req, ac.HTTPClient), &hop).Do(traced)
 	if err != nil {
 		err = trace.markLost(utils.RedactURLError(err), resp) // marked after redaction, which rebuilds err
 		return nil, redirectRefusedStatus(resp), req, utils.WithRedirectStatus(err, resp)
@@ -941,7 +941,7 @@ func hasRawSpaceOrBadEscape(query string) bool {
 func (ac *AlpaconClient) rawRoundTrip(req *http.Request) (*RawResponse, *http.Request, error) {
 	traced, trace := traceWrites(req)
 	hop := traced
-	resp, err := httpclient.RecordingLastHop(httpclient.StopAtCrossOrigin(ac.HTTPClient), &hop).Do(traced)
+	resp, err := httpclient.RecordingLastHop(trace.clientFor(req, httpclient.StopAtCrossOrigin(ac.HTTPClient)), &hop).Do(traced)
 	if err != nil {
 		return nil, req, utils.WithRedirectStatus(trace.markLost(err, resp), resp)
 	}
