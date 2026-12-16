@@ -32,6 +32,12 @@ type TransferResult struct {
 	kind        transferKind
 	cause       error
 	serverPath  string // the target path the server recorded for an upload
+	account     string // the account the server reported running the transfer as
+}
+
+// Account returns the account the server reported running the transfer as, or "" when it named none.
+func (r TransferResult) Account() string {
+	return r.account
 }
 
 // Reason returns why the transfer failed, without the file name a batch puts before Message.

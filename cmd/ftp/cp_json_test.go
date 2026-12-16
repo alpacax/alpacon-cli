@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 
@@ -724,18 +726,34 @@ func TestCpJSONKeepsTheAccountWhenTheRemotePathIsItsHome(t *testing.T) {
 		}
 	})
 	t.Run("download", func(t *testing.T) {
+		for _, source := range []string{"my-server:~/app.log", `alice@my-server:"~/app.log"`} {
+			routes := downloadRoutes(reply(http.StatusOK, pendingStatus))
+			routes["GET /api/events/commands/"+downloadCmdID+"/"] = reply(http.StatusOK, `{"status": "failed", "success": false, "result": "permission denied"}`)
+			newClient, home := cpJSONScene(t, routes)
+
+			var stderr string
+			synctest.Test(t, func(t *testing.T) {
+				_, stderr, _ = runCpJSON(newClient, source, home)
+			})
+
+			message := readCpErrorEnvelope(t, stderr).Message
+			assert.Contains(t, message, "Permission denied downloading", source)
+			assert.NotContains(t, message, "alpacon cp -u", source)
+		}
+	})
+	t.Run("retry command", func(t *testing.T) {
 		routes := downloadRoutes(reply(http.StatusOK, pendingStatus))
-		routes["GET /api/events/commands/"+downloadCmdID+"/"] = reply(http.StatusOK, `{"status": "failed", "success": false, "result": "permission denied"}`)
-		newClient, home := cpJSONScene(t, routes)
+		routes["GET /api/events/commands/"+downloadCmdID+"/"] = reply(http.StatusOK, `{"status": "failed", "success": false, "result": "file not found"}`)
+		newClient, _ := cpJSONScene(t, routes)
 
 		var stderr string
 		synctest.Test(t, func(t *testing.T) {
-			_, stderr, _ = runCpJSON(newClient, "my-server:~/app.log", home)
+			_, stderr, _ = runCpJSON(newClient, "alice@my-server:~/app.log", ".")
 		})
 
 		message := readCpErrorEnvelope(t, stderr).Message
-		assert.Contains(t, message, "Permission denied downloading")
-		assert.NotContains(t, message, "alpacon cp -u")
+		assert.Contains(t, message, "alpacon exec alice@my-server 'ls -la ~'")
+		assert.Contains(t, message, "alpacon cp -r 'alice@my-server:~/app.log' .")
 	})
 }
 
@@ -792,55 +810,163 @@ func TestCpJSONReadsNoPermissionErrorInAFileName(t *testing.T) {
 func TestCopyAdviceNamesNoCommandForABackslashPath(t *testing.T) {
 	t.Parallel()
 
-	got := copyAdvice("Upload as root", "Upload again with -u root", "-u root ", []string{`C:\tmp\b.sh`}, "my-server:/tmp/")
+	got := copyAdvice("Upload as root", "Upload again with -u root", "-u root ", "", []string{`C:\tmp\b.sh`}, "my-server:/tmp/")
 
 	assert.Equal(t, "Upload again with -u root", got)
 }
 
-// Serial: cpJSONScene sets HOME.
-func TestCpJSONNamesTheAccountOfAHomeRelativePath(t *testing.T) {
-	t.Run("single download", func(t *testing.T) {
-		newClient, home := cpJSONScene(t, downloadRoutes(reply(http.StatusOK, completeStatus)))
+// Serial: cpJSONScene sets HOME. Every way cp builds a result meets every way the account is
+// chosen here, so a new transfer path that loses the account fails this table.
+func TestCpJSONNamesTheAccountOfEveryHomeRelativeRemotePath(t *testing.T) {
+	uploadCreate := func(account string) string { return `{"id": "` + uploadID + `", "username": "` + account + `"}` }
+	bulkCreate := func(account string) string {
+		return `[{"id": "` + uploadID + `", "name": "a", "username": "` + account + `"}, {"id": "` + secondUploadID + `", "name": "b", "username": "` + account + `"}]`
+	}
+	done := reply(http.StatusOK, completeStatus)
+	shapes := []struct {
+		name   string
+		upload bool
+		flags  []string
+		paths  []string // the remote paths as typed, without an account
+		local  func(t *testing.T, home string) []string
+		routes func(account string) map[string]func() (int, string)
+		want   []string // the remote side of each result, with ACCOUNT@ where the account belongs
+	}{
+		{
+			name: "file upload", upload: true, paths: []string{"my-server:~/dir/"},
+			local: func(t *testing.T, home string) []string { t.Helper(); return []string{writeSource(t, home, "a")} },
+			routes: func(account string) map[string]func() (int, string) {
+				routes := singleUploadRoutes(done)
+				routes["POST /api/webftp/uploads/"] = reply(http.StatusCreated, uploadCreate(account))
+				return routes
+			},
+			want: []string{"ACCOUNT@my-server:~/dir/a"},
+		},
+		{
+			name: "bulk upload", upload: true, paths: []string{"my-server:~/dir/"},
+			local: func(t *testing.T, home string) []string {
+				t.Helper()
+				return []string{writeSource(t, home, "a"), writeSource(t, home, "b")}
+			},
+			routes: func(account string) map[string]func() (int, string) {
+				routes := bulkUploadRoutes(done, done)
+				routes["POST /api/webftp/uploads/bulk/"] = reply(http.StatusCreated, bulkCreate(account))
+				return routes
+			},
+			want: []string{"ACCOUNT@my-server:~/dir/a", "ACCOUNT@my-server:~/dir/b"},
+		},
+		{
+			name: "folder upload", upload: true, flags: []string{"-r"}, paths: []string{"my-server:~/dir/"},
+			local: func(t *testing.T, home string) []string { t.Helper(); return []string{sourceDir(t, home, "a")} },
+			routes: func(account string) map[string]func() (int, string) {
+				routes := singleUploadRoutes(done)
+				routes["POST /api/webftp/uploads/"] = reply(http.StatusCreated, uploadCreate(account))
+				return routes
+			},
+			want: []string{"ACCOUNT@my-server:~/dir/a"},
+		},
+		{
+			name: "bulk folder upload", upload: true, flags: []string{"-r"}, paths: []string{"my-server:~/dir/"},
+			local: func(t *testing.T, home string) []string {
+				t.Helper()
+				return []string{sourceDir(t, home, "a"), sourceDir(t, home, "b")}
+			},
+			routes: func(account string) map[string]func() (int, string) {
+				routes := bulkUploadRoutes(done, done)
+				routes["POST /api/webftp/uploads/bulk/"] = reply(http.StatusCreated, bulkCreate(account))
+				return routes
+			},
+			want: []string{"ACCOUNT@my-server:~/dir/a", "ACCOUNT@my-server:~/dir/b"},
+		},
+		{
+			name: "file download", paths: []string{"my-server:~/app.log"},
+			routes: func(account string) map[string]func() (int, string) { return accountDownloadRoutes(account, "") },
+			want:   []string{"ACCOUNT@my-server:~/app.log"},
+		},
+		{
+			name: "quoted file download", paths: []string{`my-server:"~/app.log"`},
+			routes: func(account string) map[string]func() (int, string) { return accountDownloadRoutes(account, "") },
+			want:   []string{"ACCOUNT@my-server:~/app.log"},
+		},
+		{
+			name: "archive download", paths: []string{"my-server:~/a.log", "my-server:/var/b.log"},
+			routes: func(account string) map[string]func() (int, string) { return accountDownloadRoutes(account, "bulk/") },
+			want:   []string{"ACCOUNT@my-server:~/a.log", "my-server:/var/b.log"},
+		},
+		{
+			name: "folder download", flags: []string{"-r"}, paths: []string{"my-server:~/logs"},
+			routes: func(account string) map[string]func() (int, string) { return accountDownloadRoutes(account, "") },
+			want:   []string{"ACCOUNT@my-server:~/logs"},
+		},
+	}
+	accounts := []struct {
+		name, inline, flag, reported, want string
+	}{
+		{name: "inline user", inline: "alice@", want: "alice"},
+		{name: "-u over the inline user", inline: "alice@", flag: "bob", want: "bob"},
+		{name: "the server's account over the requested one", flag: "bob", reported: "carol", want: "carol"},
+		{name: "default account the server reports", reported: "carol", want: "carol"},
+		{name: "default account the server does not report"},
+	}
+	for _, shape := range shapes {
+		for _, account := range accounts {
+			t.Run(shape.name+" with "+account.name, func(t *testing.T) {
+				newClient, home := cpJSONScene(t, shape.routes(account.reported))
+				args := slices.Clone(shape.flags)
+				if account.flag != "" {
+					args = append(args, "-u", account.flag)
+				}
+				remote := make([]string, len(shape.paths))
+				for i, path := range shape.paths {
+					remote[i] = account.inline + path
+				}
+				if shape.upload {
+					args = append(append(args, shape.local(t, home)...), remote...)
+				} else {
+					args = append(append(args, remote...), home)
+				}
 
-		var stdout string
-		synctest.Test(t, func(t *testing.T) {
-			stdout, _, _ = runCpJSON(newClient, "alice@my-server:~/app.log", home)
-		})
+				var stdout string
+				synctest.Test(t, func(t *testing.T) {
+					stdout, _, _ = runCpJSON(newClient, args...)
+				})
 
-		assert.Equal(t, []string{"alice@my-server:~/app.log"}, reportSources(t, stdout))
-	})
-	t.Run("archive download with -u over the inline user", func(t *testing.T) {
-		routes := downloadRoutes(reply(http.StatusOK, completeStatus))
-		routes["POST /api/webftp/downloads/bulk/"] = routes["POST /api/webftp/downloads/"]
-		newClient, home := cpJSONScene(t, routes)
-
-		var stdout string
-		synctest.Test(t, func(t *testing.T) {
-			stdout, _, _ = runCpJSON(newClient, "-u", "bob", "alice@my-server:~/a.log", "alice@my-server:/var/b.log", home)
-		})
-
-		assert.Equal(t, []string{"bob@my-server:~/a.log", "my-server:/var/b.log"}, reportSources(t, stdout))
-	})
-	t.Run("upload whose path the server did not report", func(t *testing.T) {
-		newClient, home := cpJSONScene(t, singleUploadRoutes(reply(http.StatusOK, completeStatus)))
-
-		stdout, stderr, code := runCpJSON(newClient, writeSource(t, home, "a.sh"), "alice@my-server:~/")
-
-		require.Zero(t, code, stderr)
-		var report copyReport
-		require.NoError(t, json.Unmarshal([]byte(stdout), &report))
-		require.Len(t, report.Results, 1)
-		assert.Equal(t, "alice@my-server:~/a.sh", report.Results[0].Destination)
-	})
+				var report copyReport
+				require.NoError(t, json.Unmarshal([]byte(stdout), &report), stdout)
+				got := make([]string, len(report.Results))
+				for i, result := range report.Results {
+					got[i] = result.Source
+					if shape.upload {
+						got[i] = result.Destination
+					}
+				}
+				prefix := ""
+				if account.want != "" {
+					prefix = account.want + "@"
+				}
+				want := make([]string, len(shape.want))
+				for i, path := range shape.want {
+					want[i] = strings.Replace(path, "ACCOUNT@", prefix, 1)
+				}
+				assert.Equal(t, want, got)
+			})
+		}
+	}
 }
 
-func reportSources(t *testing.T, stdout string) []string {
+// accountDownloadRoutes serves a download whose create response names account, at the single
+// route or, with bulk "bulk/", the archive route.
+func accountDownloadRoutes(account, bulk string) map[string]func() (int, string) {
+	routes := downloadRoutes(reply(http.StatusOK, completeStatus))
+	delete(routes, "POST /api/webftp/downloads/")
+	routes["POST /api/webftp/downloads/"+bulk] = reply(http.StatusCreated, strings.Replace(downloadCreate, `{`, `{"username": "`+account+`", `, 1))
+	return routes
+}
+
+func sourceDir(t *testing.T, home, name string) string {
 	t.Helper()
-	var report copyReport
-	require.NoError(t, json.Unmarshal([]byte(stdout), &report), stdout)
-	sources := make([]string, len(report.Results))
-	for i, result := range report.Results {
-		sources[i] = result.Source
-	}
-	return sources
+	dir := filepath.Join(home, name)
+	require.NoError(t, os.Mkdir(dir, 0o700))
+	writeSource(t, dir, "f")
+	return dir
 }

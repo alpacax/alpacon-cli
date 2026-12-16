@@ -301,7 +301,7 @@ func completeSingleUpload(ac *client.AlpaconClient, serverID string, respBody []
 	}
 	err = sendSingleUpload(ac, serverID, response, pathID, open)
 	result := settledResult(uploadTransfer, pathID.String(), err)
-	result.serverPath = response.Path
+	result.serverPath, result.account = response.Path, response.Username
 	return result, err
 }
 
@@ -378,7 +378,7 @@ func completeBulkUpload(ac *client.AlpaconClient, serverID string, respBody []by
 	results := make([]TransferResult, len(responses))
 	settle := func(i int, err error) {
 		results[i] = settledResult(uploadTransfer, responses[i].ID, err)
-		results[i].serverPath = responses[i].Path
+		results[i].serverPath, results[i].account = responses[i].Path, responses[i].Username
 	}
 	failAll := func(err error) ([]TransferResult, error) {
 		for i := range results {
@@ -567,7 +567,7 @@ func UploadFile(ac *client.AlpaconClient, src []string, dest, username, groupnam
 			WorkSession:    workSessionID,
 		}
 		result, err := executeSingleUpload(ac, request, readOnly{f}, stat.Size())
-		return resolvedResults(uploadResults([]TransferResult{result}, src, serverName, remotePath, []string{request.Name}), serverName, username), unlessPending(err)
+		return resolvedResults(uploadResults([]TransferResult{result}, src, serverName, remotePath, []string{request.Name}), serverName), unlessPending(err)
 	}
 
 	remotePath = remoteDirPath(remotePath, srv.Windows())
@@ -622,7 +622,7 @@ func UploadFile(ac *client.AlpaconClient, src []string, dest, username, groupnam
 		readers[i] = readOnly{f}
 	}
 	results, err := executeBulkUpload(ac, request, readers, sizes)
-	return resolvedResults(uploadResults(results, src, serverName, remotePath, names), serverName, username), err
+	return resolvedResults(uploadResults(results, src, serverName, remotePath, names), serverName), err
 }
 
 // UploadLocalFileAs uploads one local file to the exact remote file path, whatever the local
@@ -876,25 +876,14 @@ func namesAFile(path string) bool {
 }
 
 // resolvedResults replaces each file's destination with the path the server resolved "~" or a
-// directory to, or names the account of a destination still relative to its home.
-func resolvedResults(results []TransferResult, serverName, username string) []TransferResult {
+// directory to.
+func resolvedResults(results []TransferResult, serverName string) []TransferResult {
 	for i, result := range results {
 		if result.Source != "" && namesAFile(result.serverPath) {
 			results[i].Destination = serverName + ":" + result.serverPath
-		} else {
-			results[i].Destination = withAccount(result.Destination, username)
 		}
 	}
 	return results
-}
-
-// withAccount prefixes a remote path in an account's home with that account, since the same
-// path names another file for another account. Other paths read the same for every account.
-func withAccount(remote, username string) string {
-	if _, path, err := utils.SplitPath(remote); err != nil || username == "" || !utils.HomeRelative(path) {
-		return remote
-	}
-	return username + "@" + remote
 }
 
 func uploadResults(results []TransferResult, src []string, serverName, remotePath string, names []string) []TransferResult {
@@ -1129,7 +1118,7 @@ func completeSingleDownloadWith(ac *client.AlpaconClient, serverID string, postB
 	}
 	defer func() {
 		result = settledResult(downloadTransfer, transferID.String(), err)
-		result.DownloadURL = downloadResponse.DownloadURL
+		result.DownloadURL, result.account = downloadResponse.DownloadURL, downloadResponse.Username
 	}()
 	commandID, err := api.RequireResponseID(downloadResponse.Command, "command")
 	if err != nil {
@@ -1204,7 +1193,7 @@ func completeBulkDownload(ac *client.AlpaconClient, serverID string, respBody []
 	}
 	defer func() {
 		result = settledResult(downloadTransfer, transferID.String(), err)
-		result.DownloadURL = response.DownloadURL
+		result.DownloadURL, result.account = response.DownloadURL, response.Username
 	}()
 	commandID, err := api.RequireResponseID(response.Command, "command")
 	if err != nil {
@@ -1333,7 +1322,7 @@ func DownloadFile(ac *client.AlpaconClient, sources []string, dest, username, gr
 		results := make([]TransferResult, len(sources))
 		for i, src := range sources {
 			results[i] = result
-			results[i].Source, results[i].Destination = withAccount(src, username), dest
+			results[i].Source, results[i].Destination = src, dest
 		}
 		return results, unlessPending(err)
 	}
@@ -1348,7 +1337,7 @@ func DownloadFile(ac *client.AlpaconClient, sources []string, dest, username, gr
 	if result.FileID == "" {
 		return nil, err
 	}
-	result.Source, result.Destination = withAccount(sources[0], username), file.Path
+	result.Source, result.Destination = sources[0], file.Path
 	if file.Path == "" {
 		result.Destination = dest
 		if localPath, pathErr := downloadedFilePath(dest, src); !recursive && pathErr == nil {

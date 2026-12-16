@@ -206,3 +206,23 @@ func TestRefuseWindowsDriveRelativeLeavesAUNCRootToTheServer(t *testing.T) {
 		assert.NoError(t, RefuseWindowsDriveRelative(remotePath), remotePath)
 	}
 }
+
+func TestWithAccount(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name, target, account, want string
+	}{
+		{name: "home", target: "my-server:~/app.log", account: "alice", want: "alice@my-server:~/app.log"},
+		{name: "windows home", target: `my-server:~\app.log`, account: "alice", want: `alice@my-server:~\app.log`},
+		{name: "absolute", target: "my-server:/var/app.log", account: "alice", want: "my-server:/var/app.log"},
+		{name: "local", target: "./a:~/b", account: "alice", want: "./a:~/b"},
+		{name: "no account", target: "my-server:~/app.log", want: "my-server:~/app.log"},
+		{name: "account with at sign", target: "my-server:~/app.log", account: "alice@example.com", want: "my-server:~/app.log"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, WithAccount(tt.target, tt.account))
+		})
+	}
+}
