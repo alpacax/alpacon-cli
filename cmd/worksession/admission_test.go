@@ -1,6 +1,7 @@
 package worksession
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -105,6 +106,20 @@ func TestWorkSessionDescribeNamesTheAdmissionState(t *testing.T) {
 	}
 }
 
+// admissionFields are the keys of a JSON object that tell the admission state or the rating, compacted.
+func admissionFields(t *testing.T, object map[string]json.RawMessage) map[string]string {
+	t.Helper()
+	fields := map[string]string{}
+	for _, key := range []string{"admission_state", "ai_suggestion", "admission_decision"} {
+		if raw, ok := object[key]; ok {
+			var compact bytes.Buffer
+			require.NoError(t, json.Compact(&compact, raw))
+			fields[key] = compact.String()
+		}
+	}
+	return fields
+}
+
 // createWith runs 'work-session create' against a server that answers the create with created and
 // every later read with read.
 func createWith(t *testing.T, run func(cmdtest.Build, ...string) (string, string, int), created, read recorded, extra ...string) (stdout, stderr string, code int) {
@@ -146,6 +161,12 @@ func TestWorkSessionCreateNamesTheAdmissionState(t *testing.T) {
 			wantState:  "approval_pending", wantPointer: true,
 		},
 		{
+			name: "waiting for an approver with a rating the server already shows", created: recorded{scenario: "created_waiting_for_approver", edits: []sessionEdit{testutil.WithRatingShown}},
+			wantCode:   utils.ExitCodePendingApproval,
+			wantStderr: []string{"Approval required—work session " + admissionID + " is waiting for an approver."},
+			wantState:  "approval_pending", wantPointer: true,
+		},
+		{
 			name: "opened by a rule at once", created: recorded{scenario: "opened_by_rule_at_create"},
 			wantStderr: []string{"(status: active, opened by a rule without an approver)"},
 			wantState:  "opened_by_rule",
@@ -182,28 +203,27 @@ func TestWorkSessionCreateNamesTheAdmissionState(t *testing.T) {
 			assert.Equal(t, tc.wantCode, code)
 			assert.Equal(t, tc.wantPointer, strings.Contains(stdout, approvePointer), "stdout: %s", stdout)
 			var got struct {
-				Context struct {
-					AdmissionState string `json:"admission_state"`
-				} `json:"context"`
-				WorkSession struct {
-					AdmissionState string `json:"admission_state"`
-					AISuggestion   struct {
-						RiskLevel string `json:"risk_level"`
-					} `json:"ai_suggestion"`
-				} `json:"work_session"`
-				NextActions []utils.NextAction `json:"next_actions"`
+				Context     map[string]json.RawMessage `json:"context"`
+				WorkSession map[string]json.RawMessage `json:"work_session"`
+				NextActions []utils.NextAction         `json:"next_actions"`
 			}
 			require.NoError(t, json.Unmarshal([]byte(stdout), &got), "stdout: %s", stdout)
-			assert.Equal(t, tc.wantRating, got.WorkSession.AISuggestion.RiskLevel)
+			carrier, other := got.WorkSession, got.Context
 			if tc.wantCode == utils.ExitCodePendingApproval {
-				assert.Equal(t, tc.wantState, got.Context.AdmissionState)
-				assert.Empty(t, got.WorkSession.AdmissionState)
+				carrier, other = got.Context, got.WorkSession
 				require.NotEmpty(t, got.NextActions)
 				assert.Equal(t, eventWaitAction(admissionID), got.NextActions[0])
-			} else {
-				assert.Equal(t, tc.wantState, got.WorkSession.AdmissionState)
-				assert.Empty(t, got.Context.AdmissionState)
 			}
+			require.NotEmpty(t, carrier, "stdout: %s", stdout)
+			assert.Empty(t, other)
+			want := map[string]string{}
+			if tc.wantState != "" {
+				want["admission_state"] = `"` + tc.wantState + `"`
+			}
+			if tc.wantRating != "" {
+				want["ai_suggestion"] = `{"risk_level":"` + tc.wantRating + `"}`
+			}
+			assert.Equal(t, want, admissionFields(t, carrier))
 		})
 	}
 }
@@ -285,7 +305,8 @@ func TestWorkSessionCreateOnAnOlderServer(t *testing.T) {
 		assert.Equal(t, utils.ExitCodePendingApproval, code)
 		assert.Contains(t, stderr, "Approval required—work session "+admissionID+" is pending. A human must approve it in the Alpacon console (web).\n")
 		assert.Contains(t, stderr, approvePointer)
-		stdout, _, _ := createWith(t, cmdtest.RunJSON, olderPending, recorded{})
+		stdout, _, code := createWith(t, cmdtest.RunJSON, olderPending, recorded{})
+		assert.Equal(t, utils.ExitCodePendingApproval, code)
 		assert.Contains(t, stdout, approvePointer)
 		assert.NotContains(t, stdout, "admission_state")
 	})
@@ -295,7 +316,8 @@ func TestWorkSessionCreateOnAnOlderServer(t *testing.T) {
 		assert.Equal(t, 0, code)
 		assert.Contains(t, stderr, "Work session created: "+admissionID+" (status: active)\n")
 		assert.NotContains(t, stderr, "Risk rating")
-		stdout, _, _ := createWith(t, cmdtest.RunJSON, olderActive, recorded{})
+		stdout, _, code := createWith(t, cmdtest.RunJSON, olderActive, recorded{})
+		assert.Equal(t, 0, code)
 		for _, key := range []string{"admission_state", "risk_band_pending", "ai_suggestion"} {
 			assert.NotContains(t, stdout, key)
 		}
@@ -329,28 +351,28 @@ func TestTimedOutWaitNamesWhatTheSessionWaitsFor(t *testing.T) {
 		wantRating   string
 		wantPointer  bool
 	}{
-		{name: "the rating", created: createdForRating, read: recorded{scenario: "waiting_for_rating"}, wantProgress: waitMsgRating, wantMessage: stillOpen + ": it is waiting for the AI risk rating.", wantState: "risk_band_pending"},
-		{name: "an approver", created: createdForRating, read: recorded{scenario: "rated_waiting_for_approver"}, wantProgress: waitMsgApproval, wantMessage: stillOpen + ": it is waiting for an approver.", wantState: "approval_pending", wantPointer: true},
+		{name: "the rating", created: createdForRating, read: recorded{scenario: "waiting_for_rating"}, wantProgress: "Waiting for the AI risk rating... (", wantMessage: "timed out waiting for the AI risk rating after 3s. The outcome is still open: it is waiting for the AI risk rating.", wantState: "risk_band_pending"},
+		{name: "an approver", created: createdForRating, read: recorded{scenario: "rated_waiting_for_approver"}, wantProgress: "Waiting for approval... (", wantMessage: stillOpen + ": it is waiting for an approver.", wantState: "approval_pending", wantPointer: true},
 		{
-			name: "the start of a session a rule opened", created: createdForRating, read: notStarted("opened_by_rule_after_rating"), wantProgress: waitMsgActivation,
+			name: "the start of a session a rule opened", created: createdForRating, read: notStarted("opened_by_rule_after_rating"), wantProgress: "Waiting for activation... (",
 			wantMessage: notActive + "It was opened by a rule without an approver but is not active yet. Risk rating: low.", wantState: "opened_by_rule", wantRating: "low",
 		},
 		{
-			name: "the start of a session a person approved", created: createdForRating, read: notStarted("approved_by_person"), wantProgress: waitMsgActivation,
+			name: "the start of a session a person approved", created: createdForRating, read: notStarted("approved_by_person"), wantProgress: "Waiting for activation... (",
 			wantMessage: notActive + "It was approved by a person but is not active yet. Risk rating: low.", wantState: "approved_by_person", wantRating: "low",
 		},
 		{
-			name: "the start of a session advisory mode let in", created: createdForRating, read: notStarted("opened_under_advisory"), wantProgress: waitMsgActivation,
+			name: "the start of a session advisory mode let in", created: createdForRating, read: notStarted("opened_under_advisory"), wantProgress: "Waiting for activation... (",
 			wantMessage: notActive + "It was opened but is not active yet.",
 		},
 		{
-			name: "a person to resume a paused session", created: createdForApprover, read: paused("approved_by_person"), wantProgress: waitMsgActivation,
+			name: "a person to resume a paused session", created: createdForApprover, read: paused("approved_by_person"), wantProgress: "Waiting for activation... (",
 			wantMessage: notActive + "It was approved by a person but is paused; a person must resume or end it in the Alpacon web console. Risk rating: low.",
 			wantState:   "approved_by_person", wantRating: "low",
 		},
-		{name: "an older server, pending", created: olderPending, read: olderPending, wantProgress: waitMsgApproval, wantMessage: stillOpen + ".", wantPointer: true},
-		{name: "an older server, approved", created: olderPending, read: notStarted("approved_by_person", testutil.FromOlderServer), wantProgress: waitMsgActivation, wantMessage: stillOpen + ".", wantPointer: true},
-		{name: "an older server, paused", created: olderPending, read: paused("approved_by_person", testutil.FromOlderServer), wantProgress: waitMsgApproval, wantMessage: stillOpen + ".", wantPointer: true},
+		{name: "an older server, pending", created: olderPending, read: olderPending, wantProgress: "Waiting for approval... (", wantMessage: stillOpen + ".", wantPointer: true},
+		{name: "an older server, approved", created: olderPending, read: notStarted("approved_by_person", testutil.FromOlderServer), wantProgress: "Waiting for activation... (", wantMessage: stillOpen + ".", wantPointer: true},
+		{name: "an older server, paused", created: olderPending, read: paused("approved_by_person", testutil.FromOlderServer), wantProgress: "Waiting for approval... (", wantMessage: stillOpen + ".", wantPointer: true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -501,4 +523,54 @@ func TestWorkSessionListJSONCarriesTheAdmissionState(t *testing.T) {
 	require.Len(t, rows, 2)
 	assert.Equal(t, "risk_band_pending", rows[0]["admission_state"])
 	assert.NotContains(t, rows[1], "admission_state")
+}
+
+// A session exists once the server created it, so a field the CLI cannot read must not fail the
+// create, which invites a second one, or hide the rest of the list.
+func TestUnreadableAdmissionFieldFailsNeitherCreateNorList(t *testing.T) {
+	t.Parallel()
+	for field, value := range map[string]string{
+		"admission_decision": `{"layer":"custom","lane":"auto_approve","clamps":"none"}`,
+		"ai_suggestion":      `"low risk"`,
+		"next_step":          `"stop"`,
+		"risk_band_pending":  `"no"`,
+		"rejection_gate":     `1`,
+	} {
+		t.Run(field, func(t *testing.T) {
+			t.Parallel()
+			odd := recorded{scenario: "created_waiting_for_approver", edits: []sessionEdit{func(session map[string]any) { session[field] = json.RawMessage(value) }}}
+
+			stdout, stderr, code := createWith(t, cmdtest.RunJSON, odd, recorded{})
+			assert.Equal(t, utils.ExitCodePendingApproval, code, "stderr: %s", stderr)
+			var created struct {
+				Context json.RawMessage `json:"context"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(stdout), &created), "stdout: %s", stdout)
+			assert.JSONEq(t, `{"request_id":"`+testutil.RecordedApprovalID+`","work_session_id":"`+admissionID+`"}`, string(created.Context))
+
+			ts := cmdtest.Server(t, map[string]cmdtest.Reply{
+				"GET /api/work-sessions/sessions/": {Status: http.StatusOK, Body: `{"count":2,"results":[` + odd.body(t) + `,` + createdForApprover.body(t) + `]}`},
+			})
+			build := func(ios *utils.IOStreams) *cobra.Command { return newWorkSessionListCmd(ts.Factory(), ios) }
+			stdout, stderr, code = cmdtest.RunJSON(build, "--user", "all", "--status", "pending")
+			require.Equal(t, 0, code, "stderr: %s", stderr)
+			var rows []map[string]any
+			require.NoError(t, json.Unmarshal([]byte(stdout), &rows))
+			require.Len(t, rows, 2)
+			assert.NotContains(t, rows[0], "admission_state")
+			assert.Equal(t, "approval_pending", rows[1]["admission_state"])
+		})
+	}
+}
+
+func TestCurrentJSONPrintsAnAnswerThatIsNoSession(t *testing.T) {
+	t.Parallel()
+	ac := &client.AlpaconClient{BaseURL: testutil.StubBaseURL, HTTPClient: testutil.StubClient(func(*http.Request) (int, string) {
+		return http.StatusOK, `[1]`
+	})}
+	ios, out, _ := utils.TestIOStreams()
+	require.NoError(t, ios.SetOutputFormat(utils.OutputFormatJSON))
+
+	require.NoError(t, WriteCurrentRaw(ios, ac, admissionID))
+	assert.JSONEq(t, `[1]`, out.String())
 }

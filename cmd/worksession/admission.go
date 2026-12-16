@@ -94,7 +94,7 @@ func admittedOutcome(session *wsapi.WorkSession) string {
 	case wsapi.AdmissionOpenedByRule, wsapi.AdmissionApprovedByPerson:
 		return admissionText(session.AdmissionState)
 	}
-	if session.RiskBandPending != nil {
+	if session.ReportsAdmission() {
 		return "opened"
 	}
 	return "approved"
@@ -109,7 +109,7 @@ func admittedMessage(session *wsapi.WorkSession, id string) string {
 // is empty for any other. An older server's session does not count, so its wait keeps the approval
 // wording.
 func inactiveReason(session *wsapi.WorkSession) string {
-	if session == nil || session.RiskBandPending == nil {
+	if session == nil || !session.ReportsAdmission() {
 		return ""
 	}
 	switch session.Status {
@@ -119,6 +119,17 @@ func inactiveReason(session *wsapi.WorkSession) string {
 		return fmt.Sprintf("was %s but is paused; a person must resume or end it in the Alpacon web console", admittedOutcome(session))
 	}
 	return ""
+}
+
+// waitGoal names what session, as last read, still waits for; nil when no read succeeded.
+func waitGoal(session *wsapi.WorkSession) string {
+	switch {
+	case inactiveReason(session) != "":
+		return "activation"
+	case session != nil && session.AdmissionState == wsapi.AdmissionRiskBandPending:
+		return "the AI risk rating"
+	}
+	return "approval"
 }
 
 // openWaitMessage says how a wait on session ended with the outcome still open.
@@ -156,7 +167,7 @@ func settledSession(session *wsapi.WorkSession) *terminalWaitError {
 		add("gate: ", session.RejectionGate)
 		add("next step: ", nextStepKind(session))
 	} else {
-		if session.Status == wsapi.StatusExpired && session.RiskBandPending != nil {
+		if session.Status == wsapi.StatusExpired && session.ReportsAdmission() {
 			terminal.message = "work session expired" // such a server expires only a session that was let in
 		}
 		add("", admissionText(session.AdmissionState))

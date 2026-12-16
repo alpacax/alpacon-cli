@@ -24,9 +24,6 @@ const (
 	// ApprovalPollInterval is the base gap between polls of a session waiting
 	// on approval; utils.NextPollTick widens it as the wait ages.
 	ApprovalPollInterval = 10 * time.Second
-	waitMsgApproval      = "Waiting for approval..."
-	waitMsgActivation    = "Waiting for activation..."
-	waitMsgRating        = "Waiting for the AI risk rating..."
 )
 
 const (
@@ -885,10 +882,7 @@ func waitForApproval(ctx context.Context, ios *utils.IOStreams, ac *client.Alpac
 	var lastRefusal error
 	var last *wsapi.WorkSession
 	timedOut := func() error {
-		goal := "approval"
-		if inactiveReason(last) != "" {
-			goal = "activation"
-		}
+		goal := waitGoal(last)
 		if ctx.Err() != nil {
 			return &pendingWaitError{message: "stopped waiting for " + goal, last: last}
 		}
@@ -978,18 +972,15 @@ func waitForApproval(ctx context.Context, ios *utils.IOStreams, ac *client.Alpac
 		}
 
 		last = s
-		waitMsg := waitMsgApproval
-		switch {
-		case s.Status == wsapi.StatusApproved, inactiveReason(s) != "":
-			waitMsg = waitMsgActivation
-		case s.AdmissionState == wsapi.AdmissionRiskBandPending:
-			waitMsg = waitMsgRating
+		goal := waitGoal(s)
+		if s.Status == wsapi.StatusApproved {
+			goal = "activation" // on an older server too, whose timeout keeps the approval wording
 		}
 		// Elapsed is measured from the start, since a 429's extension moves the deadline; the
 		// window moves with it, or an extended wait would read as one that outran it.
 		elapsed := time.Since(start)
 		window := elapsed + time.Until(deadline)
-		ios.Progress("%s (%s elapsed of %s)", waitMsg, elapsed.Round(time.Second), window.Round(time.Second))
+		ios.Progress("Waiting for %s... (%s elapsed of %s)", goal, elapsed.Round(time.Second), window.Round(time.Second))
 		if !pollSleep(ctx, deadline, utils.NextPollTick(interval, elapsed)) {
 			return nil, timedOut()
 		}

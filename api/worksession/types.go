@@ -72,8 +72,9 @@ type WorkSession struct {
 	// TargetAccountUsername is the account the session declares; empty when it declares none.
 	TargetAccountUsername string `json:"target_account_username,omitempty"`
 
-	// AdmissionState says who let the session in, who turned it down, or what it waits for, in one of
-	// the Admission values. UnmarshalJSON derives it; the server sends no such key.
+	// AdmissionState says who let the session in, that a rule rejected it, or what it waits for, in one
+	// of the Admission values. It is empty for a session a person rejected, whose status says so.
+	// UnmarshalJSON derives it; the server sends no such key.
 	AdmissionState string `json:"admission_state,omitempty"`
 
 	// RiskBandPending is true while a pending session's approvers wait for its AI risk rating; nil

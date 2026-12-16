@@ -154,6 +154,11 @@ func TestGetWorkSessionRawAddsTheAdmissionState(t *testing.T) {
 			want: `{"z":1.50, "status":"pending","risk_band_pending":false,"ai_suggestion": {"note":"a<b","score":12345678901234567890} ,"a":12345678901234567890,"admission_state":"approval_pending"}`,
 		},
 		{
+			name: "no policy to assess",
+			body: `{"status":"pending","risk_band_pending":false,"ai_suggestion":{"risk_level":"low","sudo_policy_assessments":null}}`,
+			want: `{"status":"pending","risk_band_pending":false,"ai_suggestion":{"sudo_policy_assessments":null},"admission_state":"approval_pending"}`,
+		},
+		{
 			name: "an older server",
 			body: `{"status":"pending","ai_suggestion":{"risk_level":"low"}}`,
 			want: `{"status":"pending","ai_suggestion":{"risk_level":"low"}}`,
@@ -168,7 +173,7 @@ func TestGetWorkSessionRawAddsTheAdmissionState(t *testing.T) {
 }
 
 // Where the rating does not show, neither does what else tells it: the explanation, a policy's own
-// rating and the band a rule matched.
+// rating and concerns, and the band a rule matched.
 func TestGetWorkSessionRawShowsTheRatingOnlyAfterTheDecision(t *testing.T) {
 	t.Parallel()
 	const hidden = `{"suggested_scopes":["command"],"risk_level_judged":true,"reasoning":"","sudo_policy_assessments":[{"index":0}]}`
@@ -226,7 +231,11 @@ func TestGetWorkSessionRawWithUnreadableFields(t *testing.T) {
 		{name: "the status", scenario: "rated_waiting_for_approver", edits: []func(map[string]any){set("status", 1)}},
 		{name: "what the session waits for", scenario: "rated_waiting_for_approver", edits: []func(map[string]any){set("risk_band_pending", "no")}},
 		{name: "the decision", scenario: "rated_waiting_for_approver", edits: []func(map[string]any){set("admission_decision", "matched band LOW")}},
-		{name: "the assessment", scenario: "rated_waiting_for_approver", edits: []func(map[string]any){set("ai_suggestion", "low risk")}, wantState: AdmissionApprovalPending},
+		{name: "the decision on an older server", scenario: "rated_waiting_for_approver", edits: []func(map[string]any){set("admission_decision", "matched band LOW"), testutil.FromOlderServer}, wantRating: true},
+		{name: "the assessment", scenario: "rated_waiting_for_approver", edits: []func(map[string]any){set("ai_suggestion", "low risk")}},
+		{name: "the next step", scenario: "rejected_by_rule", edits: []func(map[string]any){set("next_step", "stop")}},
+		{name: "the gate", scenario: "rejected_by_rule", edits: []func(map[string]any){set("rejection_gate", 1)}},
+		{name: "the approval request", scenario: "approved_by_person", edits: []func(map[string]any){set("approval_request_id", 1)}},
 		{name: "a policy's assessment", scenario: "rated_waiting_for_approver", edits: []func(map[string]any){set("ai_suggestion", map[string]any{"sudo_policy_assessments": "low risk"})}, wantState: AdmissionApprovalPending},
 	}
 	for _, tc := range tests {
@@ -243,19 +252,85 @@ func TestGetWorkSessionRawWithUnreadableFields(t *testing.T) {
 	}
 }
 
-func TestGetWorkSessionRawRefusesAnAnswerThatIsNoSession(t *testing.T) {
+func TestGetWorkSessionRawReturnsWhatIsNoSessionAsSent(t *testing.T) {
 	t.Parallel()
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`[` + testutil.RecordedWorkSession(t, "rated_waiting_for_approver", testutil.WithRatingShown) + `]`))
-	}))
-	t.Cleanup(ts.Close)
+	for name, body := range map[string]string{
+		"an empty list": `[]`, "a list of no sessions": `[1, {"a": "<b>"}]` + "\n", "a string": `"ok"`, "a number": `5`, "null": `null`, "not JSON": `<html>`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, body, rawSession(t, body))
+		})
+	}
+}
 
-	body, err := GetWorkSessionRaw(newTestClient(ts), testutil.RecordedWorkSessionID)
+// A list is no session either, but the sessions in it show the rating by the same rule.
+func TestGetWorkSessionRawHidesTheRatingInAList(t *testing.T) {
+	t.Parallel()
+	pending := testutil.RecordedWorkSession(t, "rated_waiting_for_approver", testutil.WithRatingShown)
+	approved := testutil.RecordedWorkSession(t, "approved_by_person", testutil.WithRatingShown)
 
-	require.Error(t, err)
-	assert.Empty(t, body)
-	assert.NotContains(t, err.Error(), "low")
+	assert.JSONEq(t, `[`+rawSession(t, pending)+`,[`+rawSession(t, approved)+`],"a<b"]`, rawSession(t, `[`+pending+`,[`+approved+`],"a<b"]`))
+}
+
+// The server cancels a pending session whose time runs out and expires only one that was let in, so
+// its approval request never reads as a person's approval. The bodies are edits of recorded ones.
+func TestAPendingSessionThatRanOutOfTimeWasNotLetIn(t *testing.T) {
+	t.Parallel()
+	for _, scenario := range []string{"waiting_for_rating", "created_waiting_for_approver", "rated_waiting_for_approver"} {
+		t.Run(scenario, func(t *testing.T) {
+			t.Parallel()
+			body := testutil.RecordedWorkSession(t, scenario, testutil.WithRatingShown, testutil.WithStatus(StatusCancelled))
+			var session WorkSession
+			require.NoError(t, json.Unmarshal([]byte(body), &session))
+
+			assert.Equal(t, testutil.RecordedApprovalID, session.ApprovalRequestID)
+			assert.Empty(t, session.AdmissionState)
+			assert.Empty(t, session.RiskRating())
+			raw := rawSession(t, body)
+			assert.NotContains(t, raw, "admission_state")
+			assert.NotContains(t, strings.ToLower(raw), `"low"`)
+		})
+	}
+}
+
+func TestSessionDecodesWithAnAdmissionFieldItCannotRead(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name  string
+		field string
+		value string
+	}{
+		{name: "the decision is no object", field: "admission_decision", value: `"auto_approve"`},
+		{name: "a decision with odd clamps", field: "admission_decision", value: `{"layer":"custom","lane":"auto_approve","clamps":"none"}`},
+		{name: "the assessment is no object", field: "ai_suggestion", value: `"low risk"`},
+		{name: "an assessment with an odd level", field: "ai_suggestion", value: `{"risk_level":1}`},
+		{name: "the next step is no object", field: "next_step", value: `"stop"`},
+		{name: "a next step with an odd kind", field: "next_step", value: `{"kind":1}`},
+		{name: "what it waits for", field: "risk_band_pending", value: `"no"`},
+		{name: "the gate", field: "rejection_gate", value: `1`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			for _, scenario := range []string{"rated_waiting_for_approver", "opened_by_rule_after_rating", "rejected_by_rule"} {
+				var session WorkSession
+				require.NoError(t, json.Unmarshal([]byte(testutil.RecordedWorkSession(t, scenario, testutil.WithRatingShown,
+					func(session map[string]any) { session[tc.field] = json.RawMessage(tc.value) })), &session))
+
+				assert.Equal(t, testutil.RecordedWorkSessionID, session.ID)
+				assert.NotEmpty(t, session.Status)
+				assert.Empty(t, session.AdmissionState, scenario)
+				assert.Nil(t, session.AISuggestion, scenario)
+				if tc.field == "next_step" {
+					assert.Nil(t, session.NextStep, scenario)
+				}
+				if tc.field == "risk_band_pending" {
+					assert.Nil(t, session.RiskBandPending, scenario)
+				}
+			}
+		})
+	}
 }
 
 func TestProjectAttributesCarriesTheAdmissionState(t *testing.T) {

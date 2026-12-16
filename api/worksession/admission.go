@@ -3,7 +3,6 @@ package worksession
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 )
@@ -24,7 +23,8 @@ const (
 
 const laneAutoApprove = "auto_approve"
 
-// admittedStatuses are the statuses only a session that was let in reaches.
+// admittedStatuses are the statuses only a session that was let in reaches. That includes expired: the
+// server cancels a pending session whose time runs out.
 var admittedStatuses = []string{StatusApproved, StatusActive, StatusPaused, StatusCompleted, StatusExpired, StatusRevoked}
 
 // NextStep is the one thing the server says to do after a rejection.
@@ -64,29 +64,77 @@ func (d *admissionDecision) allowedByRule() bool {
 	return lane == laneAutoApprove
 }
 
+// admissionFields are the server's fields that tell how a session was admitted. Each is read apart, so
+// that one the CLI cannot read does not fail the session, which a caller may have just created.
+type admissionFields struct {
+	RiskBandPending   json.RawMessage `json:"risk_band_pending"`
+	RejectionGate     json.RawMessage `json:"rejection_gate"`
+	NextStep          json.RawMessage `json:"next_step"`
+	AISuggestion      json.RawMessage `json:"ai_suggestion"`
+	AdmissionDecision json.RawMessage `json:"admission_decision"`
+}
+
+// settle sets the fields on session, derives AdmissionState and reports whether the rating may show.
+// A field it cannot read leaves the state empty and the rating out.
+func (f *admissionFields) settle(session *WorkSession) bool {
+	var decision *admissionDecision
+	unreadable := slices.Contains([]bool{
+		readField(f.RiskBandPending, &session.RiskBandPending),
+		readField(f.RejectionGate, &session.RejectionGate),
+		readField(f.NextStep, &session.NextStep),
+		readField(f.AISuggestion, &session.AISuggestion),
+		readField(f.AdmissionDecision, &decision),
+	}, false)
+	session.AdmissionState = ""
+	if !unreadable {
+		session.AdmissionState = session.admissionState(decision)
+	}
+	showsRating := !unreadable && session.admissionDecided()
+	if !showsRating || session.RiskRating() == "" {
+		session.AISuggestion = nil
+	}
+	return showsRating
+}
+
+// readField sets to from a field the server sent, and reports false when it cannot read it.
+func readField[T any](sent json.RawMessage, to *T) bool {
+	if len(sent) == 0 {
+		return true
+	}
+	var value T
+	if json.Unmarshal(sent, &value) != nil {
+		return false
+	}
+	*to = value
+	return true
+}
+
 // UnmarshalJSON reads the session and derives AdmissionState. It keeps the rating only once admission
 // is decided, whoever the server already shows it to, and never on a session a rule rejected.
 func (ws *WorkSession) UnmarshalJSON(data []byte) error {
 	type plain WorkSession
+	type session struct{ *plain } // a level below admissionFields, whose keys then win
 	sent := struct {
-		*plain
-		AdmissionDecision *admissionDecision `json:"admission_decision"`
-	}{plain: (*plain)(ws)}
+		session
+		admissionFields
+	}{session: session{(*plain)(ws)}}
 	if err := json.Unmarshal(data, &sent); err != nil {
 		return err
 	}
-	ws.AdmissionState = ws.admissionState(sent.AdmissionDecision)
-	if !ws.showsRating() {
-		ws.AISuggestion = nil
-	}
+	sent.settle(ws)
 	return nil
+}
+
+// ReportsAdmission reports whether the server sends how the session was admitted; an older one does not.
+func (ws *WorkSession) ReportsAdmission() bool {
+	return ws.RiskBandPending != nil
 }
 
 // admissionState is empty when the server is too old to send RiskBandPending, and when its fields
 // do not settle the question. ApprovalRequestID tells a person's approval from a rule's, since the
 // server clears it when a rule lets the session in and decision may describe a later extension.
 func (ws *WorkSession) admissionState(decision *admissionDecision) string {
-	if ws.RiskBandPending == nil {
+	if !ws.ReportsAdmission() {
 		return ""
 	}
 	switch {
@@ -106,17 +154,11 @@ func (ws *WorkSession) admissionState(decision *admissionDecision) string {
 	return ""
 }
 
-func (ws *WorkSession) showsRating() bool {
-	if ws.RiskBandPending == nil || ws.AISuggestion == nil || ws.AISuggestion.RiskLevel == "" {
-		return false
-	}
-	return ws.admissionDecided()
-}
-
 // admissionDecided reports whether the session was let in or turned down by a person. A rule's
 // rejection does not count, since it names its gate instead of the rating.
 func (ws *WorkSession) admissionDecided() bool {
-	return slices.Contains(admittedStatuses, ws.Status) || ws.Status == StatusRejected && ws.RejectionGate == ""
+	return ws.ReportsAdmission() &&
+		(slices.Contains(admittedStatuses, ws.Status) || ws.Status == StatusRejected && ws.RejectionGate == "")
 }
 
 // RiskRating is the session's AI risk rating, empty until admission is decided.
@@ -128,75 +170,77 @@ func (ws *WorkSession) RiskRating() string {
 }
 
 // withAdmissionState adds admission_state to a session body and takes the rating out until admission
-// is decided. It leaves every other field as the server sent it, and the whole body of an older server.
-func withAdmissionState(body []byte) ([]byte, error) {
-	if !json.Valid(body) {
-		return body, nil // printing it reports that the server did not send JSON
-	}
+// is decided. It leaves every other field as the server sent it, and the whole body when that comes
+// from an older server or is no session.
+func withAdmissionState(body []byte) []byte {
 	// Only the fields admission turns on, so that the answer does not depend on any other.
 	var sent struct {
-		Status            string             `json:"status"`
-		ApprovalRequestID string             `json:"approval_request_id"`
-		RiskBandPending   *bool              `json:"risk_band_pending"`
-		RejectionGate     string             `json:"rejection_gate"`
-		Decision          *admissionDecision `json:"admission_decision"`
+		Status            json.RawMessage `json:"status"`
+		ApprovalRequestID json.RawMessage `json:"approval_request_id"`
+		admissionFields
 	}
 	if json.Unmarshal(body, &sent) != nil {
-		return withoutRating(body)
+		return listWithAdmissionStates(body)
 	}
-	if sent.RiskBandPending == nil {
-		return body, nil
+	if len(sent.RiskBandPending) == 0 {
+		return body
 	}
-	session := WorkSession{
-		Status: sent.Status, ApprovalRequestID: sent.ApprovalRequestID,
-		RiskBandPending: sent.RiskBandPending, RejectionGate: sent.RejectionGate,
+	var session WorkSession
+	if !readField(sent.Status, &session.Status) || !readField(sent.ApprovalRequestID, &session.ApprovalRequestID) {
+		return sent.withoutRating(body)
 	}
-	if !session.admissionDecided() {
-		var err error
-		if body, err = withoutRating(body); err != nil {
-			return nil, err
-		}
+	if !sent.settle(&session) {
+		body = sent.withoutRating(body)
 	}
-	state := session.admissionState(sent.Decision)
-	if state == "" {
-		return body, nil
+	if session.AdmissionState == "" {
+		return body
 	}
 	object := bytes.TrimSuffix(bytes.TrimSpace(body), []byte("}"))
-	return fmt.Appendf(nil, `%s,"admission_state":%q}`, object, state), nil
+	return fmt.Appendf(nil, `%s,"admission_state":%q}`, object, session.AdmissionState)
+}
+
+// listWithAdmissionStates is withAdmissionState for each session in a list, the only other JSON that
+// can hold one. It leaves any other body as sent.
+func listWithAdmissionStates(body []byte) []byte {
+	var list []json.RawMessage
+	if json.Unmarshal(body, &list) != nil {
+		return body
+	}
+	holdsSession := false
+	for i, item := range list {
+		list[i] = withAdmissionState(item)
+		holdsSession = holdsSession || !bytes.Equal(list[i], item)
+	}
+	if !holdsSession {
+		return body
+	}
+	return encodeJSON(list)
 }
 
 // withoutRating takes out of a session body what the server itself leaves out for a credential it
-// withholds the rating from: the level, its explanation, each sudo policy's own level, and the
-// decision of a rule that matched on it. A part in a form it does not know goes whole.
-func withoutRating(body []byte) ([]byte, error) {
-	var session map[string]any
-	decoder := json.NewDecoder(bytes.NewReader(body))
-	decoder.UseNumber()
-	if decoder.Decode(&session) != nil {
-		return nil, errors.New("the server did not answer with a work session")
+// withholds the rating from: the level, its explanation, each sudo policy's own level and concerns,
+// and the decision of a rule that matched on it. A part in a form it does not know goes whole.
+func (f *admissionFields) withoutRating(body []byte) []byte {
+	var decision map[string]any
+	if json.Unmarshal(f.AdmissionDecision, &decision) != nil || decision["band"] != nil {
+		body = replaceMember(body, "admission_decision", nil)
 	}
-	if sent := session["admission_decision"]; sent != nil {
-		if decision, ok := sent.(map[string]any); !ok || decision["band"] != nil {
-			body = replaceMember(body, "admission_decision", nil)
-		}
-	}
-	if sent := session["ai_suggestion"]; sent != nil {
-		body = replaceMember(body, "ai_suggestion", unratedSuggestion(sent))
-	}
-	return body, nil
+	return replaceMember(body, "ai_suggestion", unratedSuggestion(f.AISuggestion))
 }
 
 // unratedSuggestion is the server's assessment without its rating, nil when it is no object.
-func unratedSuggestion(sent any) any {
-	suggestion, ok := sent.(map[string]any)
-	if !ok {
+func unratedSuggestion(sent json.RawMessage) any {
+	var suggestion map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(sent))
+	decoder.UseNumber()
+	if decoder.Decode(&suggestion) != nil {
 		return nil
 	}
 	delete(suggestion, "risk_level")
 	if _, ok := suggestion["reasoning"]; ok {
 		suggestion["reasoning"] = ""
 	}
-	if sent, ok := suggestion["sudo_policy_assessments"]; ok {
+	if sent := suggestion["sudo_policy_assessments"]; sent != nil {
 		policies, _ := sent.([]any)
 		unrated := []any{}
 		for _, sent := range policies {
@@ -211,15 +255,18 @@ func unratedSuggestion(sent any) any {
 	return suggestion
 }
 
-// replaceMember sets a top-level member that object, a valid JSON object, already has, and leaves
-// every other byte.
-func replaceMember(object []byte, name string, value any) []byte {
+// encodeJSON encodes a value decoded from JSON, which cannot fail, with no HTML escapes.
+func encodeJSON(value any) []byte {
 	var encoded bytes.Buffer
 	encoder := json.NewEncoder(&encoded)
 	encoder.SetEscapeHTML(false)
-	if encoder.Encode(value) != nil {
-		return object
-	}
+	_ = encoder.Encode(value)
+	return bytes.TrimSpace(encoded.Bytes())
+}
+
+// replaceMember sets a top-level member of object, a valid JSON object, if it has one by that name,
+// and leaves every other byte.
+func replaceMember(object []byte, name string, value any) []byte {
 	decoder := json.NewDecoder(bytes.NewReader(object))
 	_, _ = decoder.Token() // the opening brace
 	for decoder.More() {
@@ -230,7 +277,7 @@ func replaceMember(object []byte, name string, value any) []byte {
 		}
 		if key == name {
 			end := int(decoder.InputOffset())
-			return slices.Concat(object[:end-len(old)], bytes.TrimSpace(encoded.Bytes()), object[end:])
+			return slices.Concat(object[:end-len(old)], encodeJSON(value), object[end:])
 		}
 	}
 	return object

@@ -168,6 +168,66 @@ func TestPrintPendingApprovalAwaitingNamesTheSessionInContext(t *testing.T) {
 	}
 }
 
+func TestPrintPendingSessionSaysWhatTheSessionWaitsFor(t *testing.T) {
+	t.Parallel()
+	const id = "550e8400-e29b-41d4-a716-446655440000"
+	wait := NextAction{Command: "alpacon event wait --type work_session --target " + id + " --timeout 10m"}
+	extra := NextAction{Description: "ask the approver"}
+	console := NextAction{Description: "Approve it out of band in the Alpacon console (web/Slack)."}
+	cases := []struct {
+		name        string
+		session     PendingSession
+		wantContext string
+		wantActions []NextAction
+	}{
+		{
+			name: "an approver", session: PendingSession{ID: id, ApprovalRequestID: "apr-1", AdmissionState: "approval_pending"},
+			wantContext: `{"request_id": "apr-1", "work_session_id": "` + id + `", "admission_state": "approval_pending"}`,
+			wantActions: []NextAction{wait, console, extra},
+		},
+		{
+			name: "no approver", session: PendingSession{ID: id, AdmissionState: "opened_by_rule", RiskRating: "low", NoApprover: true},
+			wantContext: `{"work_session_id": "` + id + `", "admission_state": "opened_by_rule", "ai_suggestion": {"risk_level": "low"}}`,
+			wantActions: []NextAction{wait, extra},
+		},
+		{
+			name: "no state", session: PendingSession{ID: id},
+			wantContext: `{"work_session_id": "` + id + `"}`,
+			wantActions: []NextAction{wait, console, extra},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ios, out, errOut := TestIOStreams()
+			ios.PrintPendingSession("not open yet", tc.session, wait, NextAction{}, extra)
+			var want strings.Builder
+			want.WriteString("not open yet\n")
+			for _, action := range tc.wantActions {
+				want.WriteString("  " + action.PlainText() + "\n")
+			}
+			assert.Contains(t, errOut.String(), want.String())
+			assert.Empty(t, out.String())
+
+			require.NoError(t, ios.SetOutputFormat(OutputFormatJSON))
+			ios.PrintPendingSession("not open yet", tc.session, wait, NextAction{}, extra)
+			var got struct {
+				Status      string          `json:"status"`
+				ExitCode    int             `json:"exit_code"`
+				RequestID   string          `json:"request_id"`
+				Context     json.RawMessage `json:"context"`
+				NextActions []NextAction    `json:"next_actions"`
+			}
+			require.NoError(t, json.Unmarshal(out.Bytes(), &got), "output: %s", out)
+			assert.Equal(t, PendingApprovalStatus, got.Status)
+			assert.Equal(t, ExitCodePendingApproval, got.ExitCode)
+			assert.Equal(t, tc.session.ApprovalRequestID, got.RequestID)
+			assert.JSONEq(t, tc.wantContext, string(got.Context))
+			assert.Equal(t, tc.wantActions, got.NextActions)
+		})
+	}
+}
+
 func TestPrintPendingOutcomeCarriesOnlyTheCallersActions(t *testing.T) {
 	t.Parallel()
 	action := NextAction{Description: "run the same command again to keep waiting, or raise --timeout"}

@@ -217,7 +217,7 @@ func formatRecommendations(recs []wsapi.Recommendation) string {
 	return strings.Join(lines, "\n")
 }
 
-// PrintSessionAdvisories shows the session's risk rating once the server returns it, and what the
+// PrintSessionAdvisories shows the session's risk rating once admission is decided, and what the
 // approver changed or recommended, such as a scope dropped from the request. Text mode only—JSON
 // callers return before reaching this.
 func PrintSessionAdvisories(ios *utils.IOStreams, session *wsapi.WorkSession) {
