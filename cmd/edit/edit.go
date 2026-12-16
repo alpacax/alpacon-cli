@@ -134,7 +134,7 @@ redirections, or '&&' will not work.`,
 			if err != nil {
 				printPreservedTempPath(ios, result)
 				if exitErr, ok := errors.AsType[*utils.ExitError](err); ok {
-					return exitErr.KeepCompletedSteps(err)
+					return exitErr.KeepCreatedSteps(err)
 				}
 				if exitErr := utils.WorkSessionExitError(err, utils.OperationWebFTP, target.Server, authMethod, sel.ID()); exitErr != nil {
 					return exitErr

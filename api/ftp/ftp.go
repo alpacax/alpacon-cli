@@ -214,7 +214,7 @@ func collectConcurrentFailures(count, limit int, fn func(int) error) []error {
 	return failures
 }
 
-func executeSingleUpload(ac *client.AlpaconClient, request *UploadRequest, file io.Reader, size int64) (utils.CompletedStep, error) {
+func executeSingleUpload(ac *client.AlpaconClient, request *UploadRequest, file io.Reader, size int64) (utils.CreatedStep, error) {
 	return executeSingleUploadFrom(ac, request, func() (io.Reader, int64, func(), error) {
 		return file, size, func() {}, nil
 	})
@@ -228,10 +228,10 @@ type uploadSource func() (file io.Reader, size int64, cleanup func(), err error)
 // bulkUploadSource is uploadSource for several files.
 type bulkUploadSource func() (files []io.Reader, sizes []int64, cleanup func(), err error)
 
-func executeSingleUploadFrom(ac *client.AlpaconClient, request *UploadRequest, open uploadSource) (utils.CompletedStep, error) {
+func executeSingleUploadFrom(ac *client.AlpaconClient, request *UploadRequest, open uploadSource) (utils.CreatedStep, error) {
 	respBody, err := ac.SendPostRequest(uploadAPIURL, request)
 	if err != nil {
-		return utils.CompletedStep{}, utils.MarkSubmission(err)
+		return utils.CreatedStep{}, utils.MarkSubmission(err)
 	}
 	// The server accepted the upload; what fails after it is returned untagged,
 	// so it never uploads again.
@@ -241,7 +241,7 @@ func executeSingleUploadFrom(ac *client.AlpaconClient, request *UploadRequest, o
 // completeSingleUpload sends the file to the slot the server created, starts
 // the transfer and waits for it. Each request after the create is its own retry
 // unit (transferStep): an MFA refusal of one is retried alone.
-func completeSingleUpload(ac *client.AlpaconClient, serverID string, respBody []byte, open uploadSource) (step utils.CompletedStep, err error) {
+func completeSingleUpload(ac *client.AlpaconClient, serverID string, respBody []byte, open uploadSource) (step utils.CreatedStep, err error) {
 	var response UploadResponse
 	if err := json.Unmarshal(respBody, &response); err != nil {
 		return step, err
@@ -251,7 +251,7 @@ func completeSingleUpload(ac *client.AlpaconClient, serverID string, respBody []
 		return step, err
 	}
 	step = transferStepDone(uploadTransfer, pathID)
-	defer func() { err = utils.WithCompletedSteps(err, step) }()
+	defer func() { err = utils.WithCreatedSteps(err, step) }()
 
 	file, size, cleanup, err := open()
 	if err != nil {
@@ -309,8 +309,8 @@ func completeBulkUpload(ac *client.AlpaconClient, serverID string, respBody []by
 	if err := json.Unmarshal(respBody, &responses); err != nil {
 		return err
 	}
-	var done []utils.CompletedStep
-	defer func() { err = utils.WithCompletedSteps(err, done...) }()
+	var done []utils.CreatedStep
+	defer func() { err = utils.WithCreatedSteps(err, done...) }()
 	pathIDs := make([]api.PathID, len(responses))
 	var badID error
 	for i := range responses {
@@ -525,20 +525,20 @@ func UploadLocalFileAs(ac *client.AlpaconClient, localPath, serverName, remotePa
 
 // UploadContentAs uploads content itself, not a reopened file, to the exact remote path as username and
 // groupname, refusing an existing file unless allowOverwrite, and returns the upload it created.
-func UploadContentAs(ac *client.AlpaconClient, serverName, remotePath string, content []byte, username, groupname, workSessionID string, allowOverwrite bool) (utils.CompletedStep, error) {
+func UploadContentAs(ac *client.AlpaconClient, serverName, remotePath string, content []byte, username, groupname, workSessionID string, allowOverwrite bool) (utils.CreatedStep, error) {
 	srv, err := server.GetServerByName(ac, serverName)
 	if err != nil {
-		return utils.CompletedStep{}, utils.MarkSubmission(err)
+		return utils.CreatedStep{}, utils.MarkSubmission(err)
 	}
 	remoteName, remoteDir, err := splitRemoteFilePath(remotePath, srv.Windows())
 	if err != nil {
-		return utils.CompletedStep{}, err
+		return utils.CreatedStep{}, err
 	}
 	// A bytes.Reader lets net/http replay the body on a redirect.
 	return uploadToExactPath(ac, srv.ID, remoteName, remoteDir, bytes.NewReader(content), int64(len(content)), username, groupname, workSessionID, allowOverwrite)
 }
 
-func uploadToExactPath(ac *client.AlpaconClient, serverID, remoteName, remoteDir string, body io.Reader, size int64, username, groupname, workSessionID string, allowOverwrite bool) (utils.CompletedStep, error) {
+func uploadToExactPath(ac *client.AlpaconClient, serverID, remoteName, remoteDir string, body io.Reader, size int64, username, groupname, workSessionID string, allowOverwrite bool) (utils.CreatedStep, error) {
 	request := &UploadRequest{
 		Name:           remoteName,
 		Path:           remoteDir,
@@ -923,7 +923,7 @@ func downloadIDs(transferID, commandID string) (api.PathID, api.PathID, error) {
 	}
 	commandPathID, err := api.RequireResponseID(commandID, "command")
 	if err != nil {
-		return api.PathID{}, api.PathID{}, utils.WithCompletedSteps(err, transferStepDone(downloadTransfer, transferPathID))
+		return api.PathID{}, api.PathID{}, utils.WithCreatedSteps(err, transferStepDone(downloadTransfer, transferPathID))
 	}
 	return transferPathID, commandPathID, nil
 }
@@ -956,7 +956,7 @@ func completeSingleDownloadWith(ac *client.AlpaconClient, serverID string, postB
 	if err != nil {
 		return 0, err
 	}
-	defer func() { err = utils.WithCompletedSteps(err, transferStepDone(downloadTransfer, transferID)) }()
+	defer func() { err = utils.WithCreatedSteps(err, transferStepDone(downloadTransfer, transferID)) }()
 
 	var status event.EventDetails
 	if err := transferStep(ac, serverID, func() (err error) {
@@ -1023,7 +1023,7 @@ func completeBulkDownload(ac *client.AlpaconClient, serverID string, respBody []
 	if err != nil {
 		return err
 	}
-	defer func() { err = utils.WithCompletedSteps(err, transferStepDone(downloadTransfer, transferID)) }()
+	defer func() { err = utils.WithCreatedSteps(err, transferStepDone(downloadTransfer, transferID)) }()
 
 	var status event.EventDetails
 	if err := transferStep(ac, serverID, func() (err error) {
@@ -1303,8 +1303,8 @@ func (g *mfaGate) await(refusedAt time.Time, wait func() error) (waited bool, er
 	return true, err
 }
 
-func transferStepDone(kind transferKind, id api.PathID) utils.CompletedStep {
-	return utils.CompletedStep{Step: kind.name, ID: id.String()}
+func transferStepDone(kind transferKind, id api.PathID) utils.CreatedStep {
+	return utils.CreatedStep{Step: kind.name, ID: id.String()}
 }
 
 // transferStep sends one request of a transfer the server already created, as

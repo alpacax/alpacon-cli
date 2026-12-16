@@ -584,7 +584,7 @@ func TestDetectedAgentRefusedForMFAAfterTheUploadNamesTheUpload(t *testing.T) {
 			assert.Equal(t, 1, code)
 			assert.Empty(t, stdout)
 			assert.Contains(t, stderr, `"error_code":"auth_mfa_required"`)
-			assert.Contains(t, stderr, `"completed":[{"step":"upload","id":"`+uploadID+`"}]`)
+			assert.Contains(t, stderr, `"created":[{"step":"upload","id":"`+uploadID+`"}]`)
 			assert.Contains(t, stderr, `{"url":"https://auth.example.com/mfa?ticket=t1","description":"Ask a person to complete MFA at this link"}`)
 			assert.NotContains(t, stderr, "Upload as root")
 			assert.Equal(t, 1, server.Hits("POST /api/webftp/uploads/"))

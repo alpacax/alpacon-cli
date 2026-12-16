@@ -61,9 +61,9 @@ func TestExecFileUploadLateApprovalSuggestsSkippingUpload(t *testing.T) {
 		newCommandStream = func(*client.AlpaconClient) commandStream { return stream }
 		installExecOfferSelection(t, worksession.FileCommand)
 		uploads := 0
-		uploadContentAs = func(*client.AlpaconClient, string, string, []byte, string, string, string, bool) (utils.CompletedStep, error) {
+		uploadContentAs = func(*client.AlpaconClient, string, string, []byte, string, string, string, bool) (utils.CreatedStep, error) {
 			uploads++
-			return utils.CompletedStep{}, nil
+			return utils.CreatedStep{}, nil
 		}
 		getCommandByID = func(context.Context, *client.AlpaconClient, string) (event.EventDetails, error) {
 			time.Sleep(time.Second + time.Millisecond)
@@ -270,7 +270,7 @@ func TestExecFileUploadThenRefusedSubmissionNamesTheUpload(t *testing.T) {
 			require.ErrorAs(t, err, &exitErr)
 			ios.PrintExitError(exitErr)
 			assert.Contains(t, stderr.String(), tc.want)
-			assert.Equal(t, 1, strings.Count(stderr.String(), `"completed":[{"step":"upload","id":"upload-1"}]`), stderr.String())
+			assert.Equal(t, 1, strings.Count(stderr.String(), `"created":[{"step":"upload","id":"upload-1"}]`), stderr.String())
 		})
 	}
 }

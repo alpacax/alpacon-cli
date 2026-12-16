@@ -196,7 +196,7 @@ func TestTransfer_AgentMFARefusalAfterTheCreateNamesTheCreatedTransfer(t *testin
 		name string
 		stub *stepStub
 		run  func(t *testing.T, ac *client.AlpaconClient) error
-		want []utils.CompletedStep
+		want []utils.CreatedStep
 	}{
 		{
 			name: "upload trigger",
@@ -205,7 +205,7 @@ func TestTransfer_AgentMFARefusalAfterTheCreateNamesTheCreatedTransfer(t *testin
 				t.Helper()
 				return UploadLocalFileAs(ac, writeTempFile(t, "a.txt"), "my-server", "/home/alice/a.txt", "", "", "")
 			},
-			want: []utils.CompletedStep{{Step: "upload", ID: "t-1"}},
+			want: []utils.CreatedStep{{Step: "upload", ID: "t-1"}},
 		},
 		{
 			name: "bulk upload trigger",
@@ -214,7 +214,7 @@ func TestTransfer_AgentMFARefusalAfterTheCreateNamesTheCreatedTransfer(t *testin
 				t.Helper()
 				return UploadFile(ac, []string{writeTempFile(t, "a.txt"), writeTempFile(t, "b.txt")}, "my-server:/home/alice/", "", "", false, "")
 			},
-			want: []utils.CompletedStep{{Step: "upload", ID: "t-1"}, {Step: "upload", ID: "t-2"}},
+			want: []utils.CreatedStep{{Step: "upload", ID: "t-1"}, {Step: "upload", ID: "t-2"}},
 		},
 		{
 			name: "download fetch",
@@ -224,7 +224,7 @@ func TestTransfer_AgentMFARefusalAfterTheCreateNamesTheCreatedTransfer(t *testin
 				_, err := DownloadFileToPath(ac, "my-server", "/home/alice/a.txt", filepath.Join(t.TempDir(), "a.txt"), "", "", "")
 				return err
 			},
-			want: []utils.CompletedStep{{Step: "download", ID: "t-1"}},
+			want: []utils.CreatedStep{{Step: "download", ID: "t-1"}},
 		},
 		{
 			name: "bulk download fetch",
@@ -233,7 +233,7 @@ func TestTransfer_AgentMFARefusalAfterTheCreateNamesTheCreatedTransfer(t *testin
 				t.Helper()
 				return DownloadFile(ac, []string{"my-server:/home/alice/a.txt", "my-server:/home/alice/b.txt"}, t.TempDir(), "", "", false, "")
 			},
-			want: []utils.CompletedStep{{Step: "download", ID: "t-1"}},
+			want: []utils.CreatedStep{{Step: "download", ID: "t-1"}},
 		},
 	}
 	for _, tc := range tests {
@@ -244,7 +244,7 @@ func TestTransfer_AgentMFARefusalAfterTheCreateNamesTheCreatedTransfer(t *testin
 
 			require.Error(t, err)
 			assert.Equal(t, utils.AuthMFARequired, utils.StructuredErrorCode(err))
-			assert.Equal(t, tc.want, utils.CompletedSteps(err))
+			assert.Equal(t, tc.want, utils.CreatedSteps(err))
 			assert.Contains(t, utils.RefusalNextActions(err), utils.NextAction{URL: "https://example.com/mfa", Description: "Ask a person to complete MFA at this link"})
 			assert.Equal(t, int32(1), tc.stub.creates.Load(), "the transfer must be created once")
 			assert.Equal(t, int32(1), tc.stub.refusedHits.Load(), "an agent must not wait and retry")

@@ -494,7 +494,7 @@ func TestDownloadObject_RewordedFailureStillNamesTheDownload(t *testing.T) {
 	var output bytes.Buffer
 	ios.FprintExitError(&output, exitErr)
 	assert.Contains(t, output.String(), "Permission denied downloading '/tmp/a.txt' from server 'my-server'")
-	assert.Contains(t, output.String(), `"completed":[{"step":"download","id":"t-1"}]`)
+	assert.Contains(t, output.String(), `"created":[{"step":"download","id":"t-1"}]`)
 }
 
 // downloadClient serves a single-file download from my-server whose command
@@ -713,7 +713,7 @@ func TestDownloadObject_FetchNotFoundKeepsItsStatusInTheJSONEnvelope(t *testing.
 	assert.Contains(t, envelope["message"], "'/tmp/no-such-file.txt' was not found on server 'my-server'")
 	context, ok := envelope["context"].(map[string]any)
 	require.True(t, ok, "output: %s", output.String())
-	assert.Equal(t, []any{map[string]any{"step": "download", "id": "t-1"}}, context["completed"], "the reworded failure still names the download the server made")
+	assert.Equal(t, []any{map[string]any{"step": "download", "id": "t-1"}}, context["created"], "the reworded failure still names the download the server made")
 }
 
 func TestDownloadObject_NotFoundFromAnotherRequestIsNotReportedAsAMissingFile(t *testing.T) {

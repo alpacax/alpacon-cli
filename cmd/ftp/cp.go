@@ -467,7 +467,7 @@ func transferAccountCheck(username, groupname, entry string) string {
 // reports it in other words, so the envelope still lists them.
 func keepTransferSteps(failure, transferErr error) error {
 	if exitErr, ok := failure.(*utils.ExitError); ok {
-		return exitErr.KeepCompletedSteps(transferErr)
+		return exitErr.KeepCreatedSteps(transferErr)
 	}
 	return failure
 }

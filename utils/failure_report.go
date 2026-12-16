@@ -18,8 +18,8 @@ type Failure struct {
 	RemoteExitCode *int
 	Partial        *PartialInfo
 	NextActions    []NextAction
-	FollowUps      []NextAction    // appended after whichever next actions the envelope keeps
-	Completed      []CompletedStep // used when Err records none: the steps an ExitError kept
+	FollowUps      []NextAction  // appended after whichever next actions the envelope keeps
+	Created        []CreatedStep // used when Err records none: the steps an ExitError kept
 	HTTPStatus     int
 	RetryAfter     time.Duration
 	Server         map[string]any
@@ -28,8 +28,8 @@ type Failure struct {
 func (f Failure) envelope() JSONErrorEnvelope[cliErrorCtx] {
 	env := newFailureEnvelope(f.ExitCode, f.ErrorCode, f.Operation, f.Err, f.Message)
 	env.Context.WorkSessionID = f.WorkSessionID
-	if len(env.Context.Completed) == 0 {
-		env.Context.Completed = f.Completed
+	if len(env.Context.Created) == 0 {
+		env.Context.Created = f.Created
 	}
 	env.RemoteExitCode = f.RemoteExitCode
 	env.Partial = f.Partial

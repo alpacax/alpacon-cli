@@ -63,7 +63,7 @@ func TestCpUploadRewordedAfterTheCreateStillNamesTheUpload(t *testing.T) {
 
 	assert.Equal(t, utils.ExitCodeGeneralError, code, stderr)
 	assert.Contains(t, stderr, "Permission denied uploading")
-	assert.Contains(t, stderr, `"completed":[{"step":"upload","id":"`+uploadID+`"}]`)
+	assert.Contains(t, stderr, `"created":[{"step":"upload","id":"`+uploadID+`"}]`)
 }
 
 // Serial: cpScene sets HOME.

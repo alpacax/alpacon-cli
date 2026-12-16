@@ -1086,9 +1086,9 @@ func TestAgentSudoPresenceDenialReportsOneEnvelope(t *testing.T) {
 			assert.Empty(t, stdout.String())
 			assert.Empty(t, stderr.String())
 
-			var uploaded []utils.CompletedStep
+			var uploaded []utils.CreatedStep
 			if tc.uploaded {
-				uploaded = []utils.CompletedStep{{Step: "upload", ID: "upload-1"}}
+				uploaded = []utils.CreatedStep{{Step: "upload", ID: "upload-1"}}
 			}
 			failure := commandResultFailure(ios, stderr, uploadedBefore(err, uploaded), ExecInvocation)
 			exitErr := ios.CommandExitError(nil, nil, keepUploadedScript(failure, uploaded))
@@ -1098,7 +1098,7 @@ func TestAgentSudoPresenceDenialReportsOneEnvelope(t *testing.T) {
 			switch {
 			case tc.uploaded:
 				assert.Contains(t, stderr.String(), `{"description":"MFA is already complete: `+uploadedRerun+`"}`)
-				assert.Contains(t, stderr.String(), `"completed":[{"step":"upload","id":"upload-1"}]`)
+				assert.Contains(t, stderr.String(), `"created":[{"step":"upload","id":"upload-1"}]`)
 				assert.NotContains(t, stderr.String(), "complete a step-up")
 			case tc.wantFresh:
 				assert.Contains(t, stderr.String(), `{"description":"`+utils.MFAFreshDescription+`"}`)

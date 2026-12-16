@@ -300,13 +300,13 @@ This is client guidance; personal-token enforcement depends on the server versio
 // RemoteExec is the shared post-parse execution path for exec and websh command mode, returning
 // the failure as a utils.ExitError. Requires Server, Command or File, and the parsed --output applied.
 func RemoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io.Writer, parsed RemoteExecArgs) error {
-	var uploaded []utils.CompletedStep
+	var uploaded []utils.CreatedStep
 	err := remoteExec(ios, newClient, stdout, stderr, parsed, &uploaded)
 	return keepUploadedScript(err, uploaded)
 }
 
 // remoteExec is RemoteExec, adding the upload --upload made to uploaded.
-func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io.Writer, parsed RemoteExecArgs, uploaded *[]utils.CompletedStep) error {
+func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io.Writer, parsed RemoteExecArgs, uploaded *[]utils.CreatedStep) error {
 	// A local script is read before any network call, so a missing or oversized file fails here;
 	// a --from-server script is read once the client exists.
 	var file *event.FileExecution
@@ -467,22 +467,22 @@ const uploadedRerun = "re-run this command without --upload and --overwrite, sin
 
 // uploadedBefore records the uploaded script on a submission or run failure before any report prints it,
 // and words a fresh-MFA rerun so it does not upload the script again.
-func uploadedBefore(err error, uploaded []utils.CompletedStep) error {
+func uploadedBefore(err error, uploaded []utils.CreatedStep) error {
 	if err == nil || len(uploaded) == 0 {
 		return err
 	}
-	return utils.WithRerun(utils.WithCompletedSteps(err, uploaded...), uploadedRerun)
+	return utils.WithRerun(utils.WithCreatedSteps(err, uploaded...), uploadedRerun)
 }
 
 // keepUploadedScript names the script --upload wrote in a later failure's envelope, so a re-run
 // knows the script is already on the server.
-func keepUploadedScript(err error, uploaded []utils.CompletedStep) error {
+func keepUploadedScript(err error, uploaded []utils.CreatedStep) error {
 	if err == nil || len(uploaded) == 0 {
 		return err
 	}
-	marked := utils.WithCompletedSteps(err, uploaded...)
+	marked := utils.WithCreatedSteps(err, uploaded...)
 	if exitErr, ok := errors.AsType[*utils.ExitError](err); ok {
-		return exitErr.KeepCompletedSteps(marked)
+		return exitErr.KeepCreatedSteps(marked)
 	}
 	return marked
 }

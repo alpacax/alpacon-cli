@@ -1952,7 +1952,7 @@ func TestCompleteBulkUpload_RefusesABadUploadIDAndNamesTheUsableOnes(t *testing.
 			err := completeBulkUpload(ac, "server-1", []byte(tt.body), open)
 
 			require.ErrorIs(t, err, api.ErrUnusableID)
-			assert.Equal(t, []utils.CompletedStep{{Step: "upload", ID: "id-1"}}, utils.CompletedSteps(err))
+			assert.Equal(t, []utils.CreatedStep{{Step: "upload", ID: "id-1"}}, utils.CreatedSteps(err))
 			assert.False(t, opened, "the files must not be read for an upload that is refused")
 		})
 	}
@@ -1964,7 +1964,7 @@ func TestDownloadIDs_BadCommandIDStillNamesTheDownload(t *testing.T) {
 	_, _, err := downloadIDs("id-1", "../x")
 
 	require.ErrorIs(t, err, api.ErrUnusableID)
-	assert.Equal(t, []utils.CompletedStep{{Step: "download", ID: "id-1"}}, utils.CompletedSteps(err))
+	assert.Equal(t, []utils.CreatedStep{{Step: "download", ID: "id-1"}}, utils.CreatedSteps(err))
 }
 
 func TestCompleteBulkUpload_TriggersAndPollsTheTrimmedUploadIDs(t *testing.T) {
@@ -2278,7 +2278,7 @@ func TestUploadContentAsSendsTheGivenBytesToTheExactPath(t *testing.T) {
 			content := []byte("#!/bin/bash\necho deploy\n")
 			created, err := UploadContentAs(ac, "prod", "/opt/app/deploy.sh", content, "root", "ops", "ws-1", overwrite)
 			require.NoError(t, err)
-			assert.Equal(t, utils.CompletedStep{Step: "upload", ID: "upload-1"}, created)
+			assert.Equal(t, utils.CreatedStep{Step: "upload", ID: "upload-1"}, created)
 
 			mu.Lock()
 			defer mu.Unlock()

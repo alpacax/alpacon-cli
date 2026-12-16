@@ -170,8 +170,8 @@ func newFileExecution(spec FileExecArgs, content string) event.FileExecution {
 
 // uploadFile writes file.Content to its --file path as the run-as account and group, so what lands is
 // what the reviewer sees; a failure returns its exit, since an unwritten script must not be submitted.
-func uploadFile(ios *utils.IOStreams, stderr io.Writer, ac *client.AlpaconClient, parsed RemoteExecArgs, file event.FileExecution, selection *worksession.Selection, authMethod string) (utils.CompletedStep, error) {
-	var created utils.CompletedStep
+func uploadFile(ios *utils.IOStreams, stderr io.Writer, ac *client.AlpaconClient, parsed RemoteExecArgs, file event.FileExecution, selection *worksession.Selection, authMethod string) (utils.CreatedStep, error) {
+	var created utils.CreatedStep
 	upload := func() (err error) {
 		created, err = uploadContentAs(ac, parsed.Server, file.Path, []byte(file.Content),
 			parsed.Username, parsed.Groupname, selection.ID(), parsed.File.Overwrite)
@@ -185,14 +185,14 @@ func uploadFile(ios *utils.IOStreams, stderr io.Writer, ac *client.AlpaconClient
 		return created, nil
 	}
 	if exitErr, ok := errors.AsType[*utils.ExitError](err); ok {
-		return utils.CompletedStep{}, exitErr.KeepCompletedSteps(err)
+		return utils.CreatedStep{}, exitErr.KeepCreatedSteps(err)
 	}
 	signalArgs := parsed
 	signalArgs.WorkSessionID = selection.ID()
 	err = utils.WithSignalFields(err, commandSignalFields(err, signalArgs), ac)
 	utils.SignalRefusal(err)
 	if wsErr := utils.WorkSessionExitError(err, utils.OperationWebFTP, parsed.Server, authMethod, selection.ID()); wsErr != nil {
-		return utils.CompletedStep{}, wsErr
+		return utils.CreatedStep{}, wsErr
 	}
 	var hint string
 	// The agent answers "PATH already exists." for an existing file.
@@ -202,7 +202,7 @@ func uploadFile(ios *utils.IOStreams, stderr io.Writer, ac *client.AlpaconClient
 	// codedRefusal writes raw and appends its own period; drop the one the
 	// agent's message ends with.
 	msg := strings.TrimSuffix(utils.SanitizeTerminalText(fmt.Sprintf("failed to upload the script to '%s:%s': %s", parsed.Server, file.Path, err)), ".")
-	return utils.CompletedStep{}, codedRefusal(ios, stderr, utils.OperationWebFTP, err, msg, hint)
+	return utils.CreatedStep{}, codedRefusal(ios, stderr, utils.OperationWebFTP, err, msg, hint)
 }
 
 // downloadFile reads the script from its --file path on the server as the run-as account and
@@ -213,7 +213,7 @@ func downloadFile(ios *utils.IOStreams, stderr io.Writer, ac *client.AlpaconClie
 	content, msg, err := fetchServerScript(ac, parsed, label, selection)
 	if err != nil {
 		if exitErr, ok := errors.AsType[*utils.ExitError](err); ok {
-			return event.FileExecution{}, exitErr.KeepCompletedSteps(err)
+			return event.FileExecution{}, exitErr.KeepCreatedSteps(err)
 		}
 		signalArgs := parsed
 		signalArgs.WorkSessionID = selection.ID()
