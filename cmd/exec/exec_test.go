@@ -358,3 +358,30 @@ func TestCommandIDWriterStripsControlCharactersFromTheID(t *testing.T) {
 	assert.Equal(t, "Command ID: abcdef\n", stderr.String())
 	assert.Empty(t, stdout.String())
 }
+
+func TestExecJSONKeepsTheOutputOfADenialWhoseGrantIsAlreadySettled(t *testing.T) {
+	home := t.TempDir()
+	writeExecCommandTestConfig(t, home, "https://workspace.example")
+	t.Setenv("HOME", home)
+	for _, status := range []string{"used", "rejected"} {
+		t.Run(status, func(t *testing.T) {
+			denial := stubApprovalWaitSeams(t, time.Second, "SUDO_APPROVAL_REQUIRED")
+			denial.CommandID = submittedCommandID
+			denial.SudoGrant = event.SudoGrantWire{Status: json.RawMessage(`"` + status + `"`), Held: json.RawMessage(`null`)}
+			output := "before\n" + denialLine("SUDO_APPROVAL_REQUIRED")
+			installSubmittingStream(t, submittedRun{id: submittedCommandID, output: output, err: denial})
+			installExecOfferSelection(t, worksession.Command)
+			ios, stdout, stderr := utils.TestIOStreams()
+			require.NoError(t, ios.SetOutputFormat(utils.OutputFormatJSON))
+			parsed := ParseRemoteExecArgs(ios, []string{"prod", "sudo", "whoami"})
+			require.Empty(t, parsed.Err)
+
+			err := RemoteExec(ios, testClientFactory("https://workspace.example"), stdout, stderr, parsed)
+
+			var exitErr *utils.ExitError
+			require.ErrorAs(t, err, &exitErr)
+			assert.Equal(t, utils.ExitCodeNotApproved, exitErr.Code)
+			assert.Equal(t, output, stdout.String())
+		})
+	}
+}

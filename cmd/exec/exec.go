@@ -424,6 +424,9 @@ func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 			"%s Re-run the command without --upload and --overwrite to use the script already on the server.", lateSudoApprovalMessage)
 	}
 	if exitErr, ok := errors.AsType[*utils.ExitError](err); ok {
+		if buf != nil && errors.Is(err, errSudoGrantUsed) { // the run's output stands, as for a rejected grant
+			_, _ = stdout.Write(buf.Bytes())
+		}
 		return exitErr
 	}
 	if file == nil && isLineTooLong(err) {
