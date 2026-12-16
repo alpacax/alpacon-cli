@@ -1558,7 +1558,7 @@ func transferStepProbed(ac *client.AlpaconClient, serverID string, refusedAt tim
 	waits := 0
 	for {
 		err := step()
-		if utils.HTTPStatusCode(err) == http.StatusTooManyRequests || utils.StructuredErrorCode(err) != utils.AuthMFARequired || utils.HasIssuedRefusalStep(err) {
+		if utils.HTTPStatusCode(err) == http.StatusTooManyRequests || utils.StructuredErrorCode(err) != utils.AuthMFARequired || utils.HasIssuedRefusalStep(err) || isUnconfirmed(err) {
 			return err
 		}
 		// A step still refused after this many waits of its own is not a lapse
@@ -1572,7 +1572,11 @@ func transferStepProbed(ac *client.AlpaconClient, serverID string, refusedAt tim
 			return utils.HandleCommonErrors(utils.MarkSubmission(err), "", utils.ErrorHandlerCallbacks{
 				OnMFARequired: func(string) error { return mfa.HandleMFAErrorForServerID(ac, serverID) },
 				RetryOperation: func() error {
-					return utils.MarkSubmission(retry())
+					rerr := retry()
+					if isUnconfirmed(rerr) {
+						return rerr // a request that may have arrived is never sent again
+					}
+					return utils.MarkSubmission(rerr)
 				},
 			})
 		})
@@ -1637,12 +1641,16 @@ func pollTransfer(ac *client.AlpaconClient, serverID string, kind transferKind, 
 	return success, message, err
 }
 
+func isUnconfirmed(err error) bool {
+	_, ok := errors.AsType[*unconfirmedError](err)
+	return ok
+}
+
 func settledResult(kind transferKind, fileID string, err error) TransferResult {
 	result := TransferResult{FileID: fileID, Status: TransferCompleted, kind: kind}
-	_, unconfirmed := errors.AsType[*unconfirmedError](err)
 	switch {
 	case err == nil:
-	case isTransferPending(err) || unconfirmed:
+	case isTransferPending(err) || isUnconfirmed(err):
 		result.Status, result.cause = TransferPending, err
 	default:
 		result.Status, result.Message, result.cause = TransferFailed, err.Error(), err

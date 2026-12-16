@@ -1,8 +1,12 @@
 package ftp
 
 import (
+	"errors"
+	"io"
 	"net/http"
+	"net/http/httptrace"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -169,3 +173,113 @@ func TestTransfer_StatusPollRefusedForGoodSaysTheTransferMayHaveCompleted(t *tes
 	assert.Contains(t, err.Error(), "may already have completed")
 	assert.Equal(t, int32(1), stub.creates.Load())
 }
+
+// replayedTrigger answers the upload trigger from a script, one entry per attempt the client sees. An
+// unanswered entry first reports a connection that got no answer, as when the transport replays a
+// request whose first send may have reached the server.
+type replayedTrigger struct {
+	next    http.RoundTripper
+	answers []triggerAnswer
+	hits    atomic.Int32
+}
+
+type triggerAnswer struct {
+	unanswered bool
+	status     int
+	body       string
+}
+
+func (r *replayedTrigger) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.Path != "/api/webftp/uploads/t-1/upload/" {
+		return r.next.RoundTrip(req)
+	}
+	n := int(r.hits.Add(1))
+	answer := triggerAnswer{status: http.StatusOK, body: `{}`}
+	if n <= len(r.answers) {
+		answer = r.answers[n-1]
+	}
+	if trace := httptrace.ContextClientTrace(req.Context()); trace != nil {
+		if answer.unanswered {
+			trace.GetConn(req.URL.Host)
+			trace.GotConn(httptrace.GotConnInfo{Reused: true})
+		}
+		trace.GetConn(req.URL.Host)
+		trace.GotConn(httptrace.GotConnInfo{})
+		trace.GotFirstResponseByte()
+	}
+	return &http.Response{
+		StatusCode: answer.status,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(answer.body)),
+		Request:    req,
+	}, nil
+}
+
+// A trigger whose first send may have reached the server is never sent again, whatever the replay
+// or the MFA retry answers, so the upload stays unconfirmed instead of failed.
+func TestUploadTriggerThatMayHaveArrivedIsNotSentAgainForMFA(t *testing.T) {
+	t.Setenv("ALPACON_NO_BROWSER", "1")
+	t.Setenv("HOME", t.TempDir())
+	tests := []struct {
+		name      string
+		answers   []triggerAnswer
+		mfaLink   int
+		wantHits  int32
+		wantLinks int32
+	}{
+		{
+			name:     "replay refused for MFA and the link fails",
+			answers:  []triggerAnswer{{unanswered: true, status: http.StatusForbidden, body: mfaRefusal}},
+			mfaLink:  http.StatusInternalServerError,
+			wantHits: 1,
+		},
+		{
+			name:     "replay refused for MFA and the link works",
+			answers:  []triggerAnswer{{unanswered: true, status: http.StatusForbidden, body: mfaRefusal}},
+			mfaLink:  http.StatusOK,
+			wantHits: 1,
+		},
+		{
+			name: "MFA retry replayed into a throttle",
+			answers: []triggerAnswer{
+				{status: http.StatusForbidden, body: mfaRefusal},
+				{unanswered: true, status: http.StatusTooManyRequests, body: `{}`},
+			},
+			mfaLink:   http.StatusOK,
+			wantHits:  2,
+			wantLinks: 1,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var links atomic.Int32
+			stub := (&stepStub{}).client()
+			next := stub.HTTPClient.Transport
+			stub.HTTPClient = &http.Client{Transport: &replayedTrigger{answers: tt.answers, next: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Path == "/api/auth0/mfa/" {
+					links.Add(1)
+					if tt.mfaLink != http.StatusOK {
+						return &http.Response{StatusCode: tt.mfaLink, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{}`)), Request: req}, nil
+					}
+				}
+				return next.RoundTrip(req)
+			})}}
+			trigger := stub.HTTPClient.Transport.(*replayedTrigger)
+
+			var err error
+			synctest.Test(t, func(t *testing.T) {
+				err = UploadLocalFileAs(stub, writeTempFile(t, "a.txt"), "my-server", "/home/alice/a.txt", "", "", "")
+			})
+
+			require.Error(t, err)
+			_, unconfirmed := errors.AsType[*unconfirmedError](err)
+			assert.True(t, unconfirmed, err.Error())
+			assert.Equal(t, tt.wantHits, trigger.hits.Load())
+			assert.Equal(t, tt.wantLinks, links.Load())
+		})
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
