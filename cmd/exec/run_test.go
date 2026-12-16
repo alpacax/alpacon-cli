@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/alpacax/alpacon-cli/api/event"
+	"github.com/alpacax/alpacon-cli/api/mfa"
 	"github.com/alpacax/alpacon-cli/api/types"
 	"github.com/alpacax/alpacon-cli/client"
 	"github.com/alpacax/alpacon-cli/cmd/worksession"
@@ -1020,10 +1021,10 @@ func TestPrintPresenceStepUpLink(t *testing.T) {
 	original := mfaLinkByServerName
 	t.Cleanup(func() { mfaLinkByServerName = original })
 
-	// The link is printed unconditionally: api/mfa never hands back an empty URL
-	// with a nil error, so there is nothing left for this caller to filter.
+	// The link is printed unconditionally: GetMFALinkByServerNameWithContext never returns an
+	// empty URL with a nil error, so there is nothing left for this caller to filter.
 	t.Run("prints the link", func(t *testing.T) {
-		mfaLinkByServerName = func(*client.AlpaconClient, string) (string, error) {
+		mfaLinkByServerName = func(context.Context, *client.AlpaconClient, string) (string, error) {
 			return "https://example.com/mfa", nil
 		}
 
@@ -1034,7 +1035,7 @@ func TestPrintPresenceStepUpLink(t *testing.T) {
 	})
 
 	t.Run("stays silent when the link cannot be fetched", func(t *testing.T) {
-		mfaLinkByServerName = func(*client.AlpaconClient, string) (string, error) {
+		mfaLinkByServerName = func(context.Context, *client.AlpaconClient, string) (string, error) {
 			return "", errors.New("failed to parse MFA URL response")
 		}
 
@@ -1048,16 +1049,22 @@ func TestAgentSudoPresenceDenialReportsOneEnvelope(t *testing.T) {
 	original := mfaLinkByServerName
 	t.Cleanup(func() { mfaLinkByServerName = original })
 	for _, tc := range []struct {
-		name    string
-		link    string
-		linkErr error
+		name      string
+		link      string
+		linkErr   error
+		wantLink  bool
+		wantFresh bool
+		uploaded  bool
 	}{
-		{name: "link available", link: "https://example.com/mfa"},
+		{name: "link available", link: "https://example.com/mfa", wantLink: true},
 		{name: "lookup fails", linkErr: errors.New("MFA link unavailable")},
+		{name: "non-https link is withheld", link: "javascript:alert(1)"},
+		{name: "MFA already fresh says to run again", linkErr: mfa.ErrNoMFALink, wantFresh: true},
+		{name: "MFA already fresh after an upload says to run again without it", linkErr: mfa.ErrNoMFALink, wantFresh: true, uploaded: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			lookups := 0
-			mfaLinkByServerName = func(_ *client.AlpaconClient, server string) (string, error) {
+			mfaLinkByServerName = func(_ context.Context, _ *client.AlpaconClient, server string) (string, error) {
 				lookups++
 				assert.Equal(t, "my-server", server)
 				return tc.link, tc.linkErr
@@ -1066,7 +1073,10 @@ func TestAgentSudoPresenceDenialReportsOneEnvelope(t *testing.T) {
 			ios.SetOutputDefaults("", true)
 			denial := &event.RemoteCommandError{Output: "Alpacon denied this sudo command (SUDO_PRESENCE_REQUIRED)."}
 			runs := 0
-			err := runWithPresenceStepUp(ios, nil, "my-server", func() error {
+			ac := &client.AlpaconClient{BaseURL: testutil.StubBaseURL, HTTPClient: testutil.StubClient(func(*http.Request) (int, string) {
+				return http.StatusOK, `{"completed": true}`
+			})}
+			err := runWithPresenceStepUp(ios, ac, "my-server", func() error {
 				runs++
 				return denial
 			})
@@ -1076,15 +1086,34 @@ func TestAgentSudoPresenceDenialReportsOneEnvelope(t *testing.T) {
 			assert.Empty(t, stdout.String())
 			assert.Empty(t, stderr.String())
 
-			exitErr := ios.CommandExitError(nil, nil, commandResultFailure(ios, stderr, err, ExecInvocation))
+			var uploaded []utils.CreatedStep
+			if tc.uploaded {
+				uploaded = []utils.CreatedStep{{Step: "upload", ID: "upload-1"}}
+			}
+			failure := commandResultFailure(ios, stderr, uploadedBefore(err, uploaded), ExecInvocation)
+			exitErr := ios.CommandExitError(nil, nil, keepUploadedScript(failure, uploaded))
 			ios.PrintExitError(exitErr)
 			assert.Equal(t, utils.ExitCodeGeneralError, exitErr.Code)
 			assert.Contains(t, stderr.String(), `"next_actions":[`)
-			assert.Contains(t, stderr.String(), "complete a step-up")
-			if tc.linkErr == nil {
-				assert.Contains(t, stderr.String(), "Ask a person to complete MFA in a browser: "+tc.link)
+			switch {
+			case tc.uploaded:
+				assert.Contains(t, stderr.String(), `{"description":"MFA is already complete: `+uploadedRerun+`"}`)
+				assert.Contains(t, stderr.String(), `"created":[{"step":"upload","id":"upload-1"}]`)
+				assert.NotContains(t, stderr.String(), "complete a step-up")
+			case tc.wantFresh:
+				assert.Contains(t, stderr.String(), `{"description":"`+utils.MFAFreshDescription+`"}`)
+				assert.NotContains(t, stderr.String(), "complete a step-up")
+			default:
+				assert.Contains(t, stderr.String(), "complete a step-up")
+			}
+			if tc.wantLink {
+				assert.Contains(t, stderr.String(), `{"url":"`+tc.link+`","description":"Ask a person to complete MFA at this link"}`)
 			} else {
-				assert.NotContains(t, stderr.String(), "Ask a person to complete MFA in a browser")
+				assert.NotContains(t, stderr.String(), `"url"`)
+				assert.NotContains(t, stderr.String(), utils.MFALinkDescription)
+				if tc.link != "" {
+					assert.NotContains(t, stderr.String(), tc.link)
+				}
 			}
 			assert.Equal(t, 1, strings.Count(stderr.String(), "\n"))
 		})

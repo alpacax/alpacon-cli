@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -34,6 +35,8 @@ const sudoDenialCodelessLine = "Alpacon denied this sudo command."
 // sudoPresenceRequiredCode is the one denial code the CLI resolves in-flow, with an MFA step-up.
 // The hint table and hasSudoPresenceDenial share it so a rename cannot silently stop the step-up.
 const sudoPresenceRequiredCode = "SUDO_PRESENCE_REQUIRED"
+
+const sudoPresenceGuidance = "sudo needs a recent MFA: complete a step-up, then re-run the command.\n"
 
 // commandInlineCredentialMessage is the exec-facing error line for the
 // server's inline-credential gate (utils.CommandInlineCredential).
@@ -75,7 +78,7 @@ var approvalWaitPollInterval = 5 * time.Second
 var (
 	runPresenceStepUp     = RunExecWithPresenceStepUp
 	streamApprovedCommand = event.StreamApprovedCommand
-	mfaLinkByServerName   = mfa.GetMFALinkByServerName
+	mfaLinkByServerName   = mfa.GetMFALinkByServerNameWithContext
 	getCommandByID        = event.GetCommandByIDWithContext
 )
 
@@ -159,7 +162,7 @@ var sudoDenialHints = []struct {
 	},
 	{
 		code:     sudoPresenceRequiredCode,
-		guidance: "sudo needs a recent MFA: complete a step-up, then re-run the command.\n",
+		guidance: sudoPresenceGuidance,
 	},
 	{
 		code:            "SUDO_APPROVAL_REQUIRED",
@@ -460,7 +463,8 @@ func credentialInlineHint(ios *utils.IOStreams, invokedAs Invocation) string {
 // RunExecWithPresenceStepUp runs a command via RunCommandWithRetry and, when it is denied for a
 // missing recent MFA (SUDO_PRESENCE_REQUIRED) on an interactive terminal, offers an MFA step-up
 // and retries once. A non-interactive human gets the verification link for out-of-band MFA.
-// Agent mode carries the link in the denial for commandResultFailure to render as a next action.
+// Agent mode carries the link, or that MFA is already fresh, in the denial for commandResultFailure
+// to render as a next action.
 // Interactive websh keeps its own sudo MFA flow.
 func RunExecWithPresenceStepUp(ios *utils.IOStreams, ac *client.AlpaconClient, serverName, command, username, groupname string, env map[string]string, selection *worksession.Selection, purpose string, out io.Writer) error {
 	return runWithPresenceStepUp(ios, ac, serverName, func() error {
@@ -479,10 +483,12 @@ func runWithPresenceStepUp(ios *utils.IOStreams, ac *client.AlpaconClient, serve
 	}
 
 	if ios.AgentMode() {
-		if link, linkErr := mfaLinkByServerName(ac, serverName); linkErr == nil {
-			return &sudoPresenceLink{error: err, url: link}
+		fetch := func(ctx context.Context) (string, error) { return mfaLinkByServerName(ctx, ac, serverName) }
+		link, linkErr := mfa.LinkForAgent(ac, fetch)
+		if linkErr != nil {
+			return err
 		}
-		return err
+		return &sudoPresenceLink{error: err, url: link} // no link: the probe found MFA already fresh
 	}
 	if !utils.IsInteractiveShell() {
 		printPresenceStepUpLink(ios, ac, serverName)
@@ -499,7 +505,8 @@ func runWithPresenceStepUp(ios *utils.IOStreams, ac *client.AlpaconClient, serve
 	return run()
 }
 
-// sudoPresenceLink carries the browser handoff while preserving the remote command's failure.
+// sudoPresenceLink carries the browser handoff, or with no url an MFA already fresh, while
+// preserving the remote command's failure.
 type sudoPresenceLink struct {
 	error
 	url string
@@ -507,11 +514,19 @@ type sudoPresenceLink struct {
 
 func (e *sudoPresenceLink) Unwrap() error { return e.error }
 
+// nextAction reads err, the failure that carries e, for how to run the command again.
+func (e *sudoPresenceLink) nextAction(err error) utils.NextAction {
+	if e.url == "" {
+		return utils.MFAFreshAction(err, 0)
+	}
+	return utils.NextAction{URL: e.url, Description: utils.MFALinkDescription}
+}
+
 // printPresenceStepUpLink prints the verification link for a non-interactive presence denial, so a
 // human reading the logs can complete MFA out of band and re-run. A link that cannot be fetched is
 // dropped silently; the static denial hint carries the actionable part.
 func printPresenceStepUpLink(ios *utils.IOStreams, ac *client.AlpaconClient, serverName string) {
-	url, err := mfaLinkByServerName(ac, serverName)
+	url, err := mfaLinkByServerName(context.Background(), ac, serverName)
 	if err != nil {
 		return
 	}
@@ -1074,9 +1089,11 @@ func commandResultFailure(ios *utils.IOStreams, stderr io.Writer, err error, inv
 		failure := func() utils.Failure {
 			result := remoteFailure(remoteErr.ReportedExitCode, remoteErr.ErrorPhase, remoteErr.Output, "" /* status */)
 			if link, ok := errors.AsType[*sudoPresenceLink](err); ok {
-				result.NextActions = append(result.NextActions, utils.NextAction{
-					Description: "Ask a person to complete MFA in a browser: " + link.url,
-				})
+				if link.url == "" { // MFA is fresh, so the step-up guidance no longer applies
+					stepUp := strings.Join(strings.Fields(sudoPresenceGuidance), " ")
+					result.NextActions = slices.DeleteFunc(result.NextActions, func(a utils.NextAction) bool { return a.Description == stepUp })
+				}
+				result.NextActions = append(result.NextActions, link.nextAction(err))
 			}
 			return result
 		}

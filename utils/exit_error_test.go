@@ -303,6 +303,34 @@ func TestAppendFollowUps_RefusesAFailureWhoseLayoutHasNoPlaceForThem(t *testing.
 	}
 }
 
+func TestExitError_KeepCreatedStepsReachesTheEnvelope(t *testing.T) {
+	t.Parallel()
+	upload := CreatedStep{Step: "upload", ID: "550e8400-e29b-41d4-a716-446655440000"}
+	var inner *ExitError
+	require.ErrorAs(t, NewExitError("MFA authentication failed: %s", errors.New("link unavailable")), &inner)
+	err := WithCreatedSteps(inner, upload)
+	ios, _, errOut := TestIOStreams()
+	require.NoError(t, ios.SetOutputFormat(OutputFormatJSON))
+
+	ios.FprintExitError(errOut, inner.KeepCreatedSteps(err))
+
+	assert.Contains(t, errOut.String(), `"created":[{"step":"upload","id":"550e8400-e29b-41d4-a716-446655440000"}]`)
+}
+
+func TestWorkSessionExitError_ListsCreatedStepsInTheEnvelope(t *testing.T) {
+	t.Parallel()
+	upload := CreatedStep{Step: "upload", ID: "550e8400-e29b-41d4-a716-446655440000"}
+	refusal := WithCreatedSteps(&fakeAPIError{code: WorkSessionRequired, status: 403}, upload)
+	var exitErr *ExitError
+	require.ErrorAs(t, WorkSessionExitError(refusal, OperationWebFTP, "my-server", "Browser login", ""), &exitErr)
+	ios, _, errOut := TestIOStreams()
+	require.NoError(t, ios.SetOutputFormat(OutputFormatJSON))
+
+	ios.FprintExitError(errOut, exitErr)
+
+	assert.Contains(t, errOut.String(), `"created":[{"step":"upload","id":"550e8400-e29b-41d4-a716-446655440000"}]`)
+}
+
 func TestWorkSessionExitError_IsNilForAnyOtherError(t *testing.T) {
 	t.Parallel()
 	cases := []struct {

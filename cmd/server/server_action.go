@@ -77,7 +77,8 @@ func RunServerAction(ios *utils.IOStreams, newClient clientFactory, serverName, 
 }
 
 // requestServerActionWithMFA submits the action and, when the workspace asks
-// for MFA, walks the user through it and retries until the step-up clears.
+// for MFA, walks the user through it and retries until the step-up clears; an
+// agent gets the link instead.
 func requestServerActionWithMFA(alpaconClient *client.AlpaconClient, serverName, action string, force bool) error {
 	err := server.RequestServerAction(alpaconClient, serverName, action, force)
 	if err != nil {
@@ -85,6 +86,7 @@ func requestServerActionWithMFA(alpaconClient *client.AlpaconClient, serverName,
 			OnMFARequired: func(srv string) error {
 				return mfa.HandleMFAError(alpaconClient, srv)
 			},
+			MFALink: mfa.ServerLinkForAgent(alpaconClient),
 			RetryOperation: func() error {
 				return server.RequestServerAction(alpaconClient, serverName, action, force)
 			},

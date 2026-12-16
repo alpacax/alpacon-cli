@@ -356,9 +356,17 @@ func (p copyPlan) validate() error {
 	return nil
 }
 
+// namesItsOwnFix reports whether err already says what to do next, which cp's own wording of a
+// transfer failure would drop.
+func namesItsOwnFix(err error) bool {
+	return utils.HasRefusalOutcome(err) || utils.IsUsageError(err) ||
+		utils.StructuredErrorCode(err) == utils.AuthMFARequired || utils.CarriesNextAction(err) ||
+		utils.RefusalHint(err) != "" // a batch hides its items' codes, not their hints
+}
+
 // uploadObject returns the destination server name so the caller can report
 // errors against it without parsing dest a second time.
-func uploadObject(client *client.AlpaconClient, src []string, dest, username, groupname string, recursive, allowOverwrite bool, workSessionID string) (string, []ftp.TransferResult, error) {
+func uploadObject(client *client.AlpaconClient, src []string, dest, username, groupname string, recursive, allowOverwrite bool, workSessionID string) (_ string, _ []ftp.TransferResult, err error) {
 	serverName, remotePath, err := utils.SplitPath(dest)
 	if err != nil {
 		return "", nil, err
@@ -370,12 +378,14 @@ func uploadObject(client *client.AlpaconClient, src []string, dest, username, gr
 	} else {
 		results, err = ftp.UploadFile(client, src, dest, username, groupname, allowOverwrite, workSessionID)
 	}
+	transferErr := err
+	defer func() { err = keepTransferSteps(err, transferErr) }()
 	opts := copyOptions{user: ranAs(results, username), group: groupname, session: workSessionID, recursive: recursive, noOverwrite: !allowOverwrite}
 	if err != nil {
 		if exitErr, ok := errors.AsType[*utils.ExitError](err); ok {
 			return serverName, results, exitErr // the MFA failure's text is not an upload failure to classify
 		}
-		if utils.HasRefusalOutcome(err) || utils.IsUsageError(err) { // a local refusal names its own fix
+		if namesItsOwnFix(err) {
 			return serverName, results, err
 		}
 		if unconfirmedOnly(results) { // the advice below is for a failed copy
@@ -426,13 +436,15 @@ func remoteDirHint(ac *client.AlpaconClient, serverName, remotePath string) stri
 
 // downloadObject returns the source server name so the caller can report errors
 // against it without parsing sources a second time.
-func downloadObject(client *client.AlpaconClient, sources []string, dest, username, groupname string, recursive bool, workSessionID string) (string, []ftp.TransferResult, error) {
+func downloadObject(client *client.AlpaconClient, sources []string, dest, username, groupname string, recursive bool, workSessionID string) (_ string, _ []ftp.TransferResult, err error) {
 	serverName, remotePath, err := utils.SplitPath(sources[0])
 	if err != nil {
 		return "", nil, err
 	}
 
 	results, err := ftp.DownloadFile(client, sources, dest, username, groupname, recursive, workSessionID)
+	transferErr := err
+	defer func() { err = keepTransferSteps(err, transferErr) }()
 	account := ranAs(results, username)
 	opts := copyOptions{user: account, group: groupname, session: workSessionID, recursive: recursive}
 	var rejected *event.CommandRejectedError
@@ -443,7 +455,7 @@ func downloadObject(client *client.AlpaconClient, sources []string, dest, userna
 		if exitErr, ok := errors.AsType[*utils.ExitError](err); ok {
 			return serverName, results, exitErr // the MFA failure's text is not a download failure to classify
 		}
-		if utils.HasRefusalOutcome(err) || utils.IsUsageError(err) { // a local refusal names its own fix
+		if namesItsOwnFix(err) {
 			return serverName, results, err
 		}
 		if unconfirmedOnly(results) { // the advice below is for a failed copy
@@ -661,6 +673,15 @@ func failedSources(results []ftp.TransferResult, src []string) []string {
 		return src
 	}
 	return failed
+}
+
+// keepTransferSteps keeps the transfers transferErr names as created on the ExitError that
+// reports it in other words, so the envelope still lists them.
+func keepTransferSteps(failure, transferErr error) error {
+	if exitErr, ok := failure.(*utils.ExitError); ok {
+		return exitErr.KeepCreatedSteps(transferErr)
+	}
+	return failure
 }
 
 // wantsPermissionAdvice reports whether err is a permission error the run-as-root advice fits:

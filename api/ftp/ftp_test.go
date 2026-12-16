@@ -1718,6 +1718,47 @@ func TestCompleteBulkUpload_RefusesAnUploadIDThatIsNotOneSegment(t *testing.T) {
 	assert.Empty(t, results[1].FileID)
 }
 
+func TestCompleteBulkUpload_RefusesABadUploadIDAndNamesTheUsableOnes(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		body string
+	}{
+		{name: "bad id after a usable one", body: `[{"id":"id-1"},{"id":"../x"}]`},
+		{name: "bad id before a usable one", body: `[{"id":"../x"},{"id":"id-1"}]`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ts := testutil.NewNoRequestServer(t)
+			ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+			opened := false
+			open := func() ([]io.Reader, []int64, func(), error) {
+				opened = true
+				return []io.Reader{strings.NewReader(""), strings.NewReader("")}, []int64{0, 0}, func() {}, nil
+			}
+
+			_, err := completeBulkUpload(ac, "server-1", []byte(tt.body), open)
+
+			require.ErrorIs(t, err, api.ErrUnusableID)
+			assert.Equal(t, []utils.CreatedStep{{Step: "upload", ID: "id-1"}}, utils.CreatedSteps(err))
+			assert.False(t, opened, "the files must not be read for an upload that is refused")
+		})
+	}
+}
+
+func TestCompleteSingleDownload_BadCommandIDStillNamesTheDownload(t *testing.T) {
+	t.Parallel()
+	ts := testutil.NewNoRequestServer(t)
+	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+
+	_, result, err := completeSingleDownloadWith(ac, "server-1", []byte(`{"id":"id-1","command":"../x"}`), nil)
+
+	require.ErrorIs(t, err, api.ErrUnusableID)
+	assert.Equal(t, []utils.CreatedStep{{Step: "download", ID: "id-1"}}, utils.CreatedSteps(err))
+	assert.Equal(t, "id-1", result.FileID)
+}
+
 func TestCompleteBulkUpload_TriggersAndPollsTheTrimmedUploadIDs(t *testing.T) {
 	t.Parallel()
 	var triggerReq BulkUploadTriggerRequest
@@ -2027,8 +2068,9 @@ func TestUploadContentAsSendsTheGivenBytesToTheExactPath(t *testing.T) {
 
 			ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 			content := []byte("#!/bin/bash\necho deploy\n")
-			err := UploadContentAs(ac, "prod", "/opt/app/deploy.sh", content, "root", "ops", "ws-1", overwrite)
+			created, err := UploadContentAs(ac, "prod", "/opt/app/deploy.sh", content, "root", "ops", "ws-1", overwrite)
 			require.NoError(t, err)
+			assert.Equal(t, utils.CreatedStep{Step: "upload", ID: "upload-1"}, created)
 
 			mu.Lock()
 			defer mu.Unlock()
