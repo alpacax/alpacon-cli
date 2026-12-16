@@ -31,7 +31,15 @@ type TransferResult struct {
 	DownloadURL string `json:"download_url,omitempty"`
 	kind        transferKind
 	cause       error
-	serverPath  string // the target path the server recorded for a single upload
+	serverPath  string // the target path the server recorded for an upload
+}
+
+// Reason returns why the transfer failed, without the file name a batch puts before Message.
+func (r TransferResult) Reason() string {
+	if slot, ok := errors.AsType[*slotError](r.cause); ok {
+		return slot.err.Error()
+	}
+	return r.Message
 }
 
 // StatusPath returns the transfer's status API path, or an empty string for an unusable FileID.

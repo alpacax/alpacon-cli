@@ -481,7 +481,7 @@ func permissionAdviceFits(err error, results []ftp.TransferResult) bool {
 		if r.Status != ftp.TransferFailed {
 			continue
 		}
-		if !isPermissionError(r.Message) {
+		if !isPermissionError(r.Reason()) {
 			return false
 		}
 		failed = true

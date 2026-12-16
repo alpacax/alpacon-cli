@@ -440,8 +440,10 @@ func TestCpJSONRetriesOnlyTheFailedBulkUploadInItsOriginalDirectory(t *testing.T
 				reply(http.StatusOK, pendingStatus),
 				reply(http.StatusOK, `{"success": false, "message": "permission denied"}`),
 			))
-			first, second := writeSource(t, home, "a.sh"), writeSource(t, home, "b.sh")
-			args := append(append([]string{}, tt.flags...), first, second, tt.dest)
+			t.Chdir(home) // a bare name is one shell word on every platform
+			writeSource(t, home, "a.sh")
+			writeSource(t, home, "b.sh")
+			args := append(append([]string{}, tt.flags...), "a.sh", "b.sh", tt.dest)
 
 			var stderr string
 			var code int
@@ -451,8 +453,8 @@ func TestCpJSONRetriesOnlyTheFailedBulkUploadInItsOriginalDirectory(t *testing.T
 
 			assert.Equal(t, utils.ExitCodeGeneralError, code)
 			envelope := readCpErrorEnvelope(t, stderr)
-			assert.Contains(t, envelope.Message, tt.want+"'"+second+"' 'my-server:/tmp/'")
-			assert.NotContains(t, envelope.Message, first)
+			assert.Contains(t, envelope.Message, tt.want+"b.sh 'my-server:/tmp/'")
+			assert.NotContains(t, envelope.Message, "a.sh")
 		})
 	}
 }
@@ -649,13 +651,14 @@ func TestCpJSONKeepsRecursiveInTheDownloadRetry(t *testing.T) {
 	routes := downloadRoutes(reply(http.StatusOK, `{"success": false, "message": "permission denied"}`))
 	routes["GET /api/events/commands/"+downloadCmdID+"/"] = reply(http.StatusOK, `{"status": "failed", "success": false, "result": "permission denied"}`)
 	newClient, home := cpJSONScene(t, routes)
+	t.Chdir(home)
 
 	var stderr string
 	synctest.Test(t, func(t *testing.T) {
-		_, stderr, _ = runCpJSON(newClient, "-r", "my-server:/var/log", home)
+		_, stderr, _ = runCpJSON(newClient, "-r", "my-server:/var/log", ".")
 	})
 
-	assert.Contains(t, stderr, "alpacon cp -u root -r 'my-server:/var/log' '"+home+"'")
+	assert.Contains(t, readCpErrorEnvelope(t, stderr).Message, "alpacon cp -u root -r 'my-server:/var/log' .")
 }
 
 // Serial: cpJSONScene sets HOME.
@@ -667,15 +670,16 @@ func TestCpJSONKeepsEachPathOneWordInAnUploadRetry(t *testing.T) {
 		want    string
 		notWant string
 	}{
-		{name: "space", file: "src assets", want: "/src assets' 'my-server:/opt/'"},
+		{name: "space", file: "src assets", want: "alpacon cp -u root 'src assets' 'my-server:/opt/'"},
 		{name: "a name no shell quoting keeps everywhere", file: "it's", want: "Upload again with -u root", notWant: "alpacon cp -u root"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			newClient, home := cpJSONScene(t, singleUploadRoutes(denied))
-			source := writeSource(t, home, tt.file)
+			t.Chdir(home)
+			writeSource(t, home, tt.file)
 
-			_, stderr, code := runCpJSON(newClient, source, "my-server:/opt/")
+			_, stderr, code := runCpJSON(newClient, tt.file, "my-server:/opt/")
 
 			assert.Equal(t, utils.ExitCodeGeneralError, code)
 			message := readCpErrorEnvelope(t, stderr).Message
@@ -693,13 +697,14 @@ func TestCpJSONSeparatesTheSourcesOfADownloadRetry(t *testing.T) {
 	routes["POST /api/webftp/downloads/bulk/"] = routes["POST /api/webftp/downloads/"]
 	routes["GET /api/events/commands/"+downloadCmdID+"/"] = reply(http.StatusOK, `{"status": "failed", "success": false, "result": "permission denied"}`)
 	newClient, home := cpJSONScene(t, routes)
+	t.Chdir(home)
 
 	var stderr string
 	synctest.Test(t, func(t *testing.T) {
-		_, stderr, _ = runCpJSON(newClient, "my-server:/a.log", "my-server:/b.log", home)
+		_, stderr, _ = runCpJSON(newClient, "my-server:/a.log", "my-server:/b.log", ".")
 	})
 
-	assert.Contains(t, readCpErrorEnvelope(t, stderr).Message, "alpacon cp -u root 'my-server:/a.log' 'my-server:/b.log' '"+home+"'")
+	assert.Contains(t, readCpErrorEnvelope(t, stderr).Message, "alpacon cp -u root 'my-server:/a.log' 'my-server:/b.log' .")
 }
 
 // Serial: cpJSONScene sets HOME.
@@ -732,4 +737,62 @@ func TestCpJSONKeepsTheAccountWhenTheRemotePathIsItsHome(t *testing.T) {
 		assert.Contains(t, message, "Permission denied downloading")
 		assert.NotContains(t, message, "alpacon cp -u")
 	})
+}
+
+// Serial: cpJSONScene sets HOME.
+func TestCpJSONReportsEachPathTheServerResolvedForABulkUpload(t *testing.T) {
+	tests := []struct {
+		name          string
+		first, second string
+		want          []string
+	}{
+		{name: "home directory", first: "/home/alice/a.sh", second: "/home/alice/b.sh", want: []string{"my-server:/home/alice/a.sh", "my-server:/home/alice/b.sh"}},
+		{name: "directory echoed as sent", first: "~/", second: "~/", want: []string{"my-server:~/a.sh", "my-server:~/b.sh"}},
+		{name: "one path missing", first: "/home/alice/a.sh", want: []string{"my-server:/home/alice/a.sh", "my-server:~/b.sh"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			done := reply(http.StatusOK, completeStatus)
+			routes := bulkUploadRoutes(done, done)
+			routes["POST /api/webftp/uploads/bulk/"] = reply(http.StatusCreated, fmt.Sprintf(`[{"id": %q, "name": "a.sh", "path": %q}, {"id": %q, "name": "b.sh", "path": %q}]`, uploadID, tt.first, secondUploadID, tt.second))
+			newClient, home := cpJSONScene(t, routes)
+
+			stdout, stderr, code := runCpJSON(newClient, "-u", "alice", writeSource(t, home, "a.sh"), writeSource(t, home, "b.sh"), "my-server:~")
+
+			require.Zero(t, code, stderr)
+			var report copyReport
+			require.NoError(t, json.Unmarshal([]byte(stdout), &report))
+			got := make([]string, len(report.Results))
+			for i, result := range report.Results {
+				got[i] = result.Destination
+			}
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+// Serial: cpJSONScene sets HOME.
+func TestCpJSONReadsNoPermissionErrorInAFileName(t *testing.T) {
+	const name = "access denied.log"
+	routes := bulkUploadRoutes(
+		reply(http.StatusOK, `{"success": false, "message": "No space left on device"}`),
+		reply(http.StatusOK, completeStatus),
+	)
+	routes["POST /api/webftp/uploads/bulk/"] = reply(http.StatusCreated, fmt.Sprintf(`[{"id": %q, "name": %q}, {"id": %q, "name": "b.sh"}]`, uploadID, name, secondUploadID))
+	newClient, home := cpJSONScene(t, routes)
+
+	_, stderr, code := runCpJSON(newClient, writeSource(t, home, name), writeSource(t, home, "b.sh"), "my-server:/tmp/")
+
+	assert.Equal(t, utils.ExitCodeGeneralError, code)
+	message := readCpErrorEnvelope(t, stderr).Message
+	assert.Contains(t, message, name+": No space left on device")
+	assert.NotContains(t, message, "-u root")
+}
+
+func TestCopyAdviceNamesNoCommandForABackslashPath(t *testing.T) {
+	t.Parallel()
+
+	got := copyAdvice("Upload as root", "Upload again with -u root", "-u root ", []string{`C:\tmp\b.sh`}, "my-server:/tmp/")
+
+	assert.Equal(t, "Upload again with -u root", got)
 }

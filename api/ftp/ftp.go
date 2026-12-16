@@ -54,9 +54,15 @@ func (e *unconfirmedError) Unwrap() error { return e.error }
 // sendTrigger runs send, the request that starts an upload the server already created, and marks
 // its error unconfirmed when the server may have acted on it.
 func sendTrigger(send func(ctx context.Context) ([]byte, error)) error {
-	var connected atomic.Bool // nothing is sent before the dial and the TLS handshake end
+	var connected, answered atomic.Bool // nothing is sent before the dial and the TLS handshake end
 	ctx := httptrace.WithClientTrace(context.Background(), &httptrace.ClientTrace{
-		GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
+		GetConn: func(string) {
+			if answered.Swap(false) { // a replay follows a refusal, so the earlier attempt started nothing
+				connected.Store(false)
+			}
+		},
+		GotConn:              func(httptrace.GotConnInfo) { connected.Store(true) },
+		GotFirstResponseByte: func() { answered.Store(true) },
 	})
 	_, err := send(ctx)
 	return unconfirmedIfAccepted(err, connected.Load())
@@ -241,6 +247,16 @@ func uploadResponseLabel(resp UploadResponse) string {
 	return resp.ID
 }
 
+// slotError names the file of a batch its error belongs to.
+type slotError struct {
+	label string
+	err   error
+}
+
+func (e *slotError) Error() string { return e.label + ": " + e.err.Error() }
+
+func (e *slotError) Unwrap() error { return e.err }
+
 func executeSingleUpload(ac *client.AlpaconClient, request *UploadRequest, file io.Reader, size int64) (TransferResult, error) {
 	return executeSingleUploadFrom(ac, request, func() (io.Reader, int64, func(), error) {
 		return file, size, func() {}, nil
@@ -355,10 +371,14 @@ func completeBulkUpload(ac *client.AlpaconClient, serverID string, respBody []by
 		responses[i].ID = pathID.String()
 	}
 	results := make([]TransferResult, len(responses))
+	settle := func(i int, err error) {
+		results[i] = settledResult(uploadTransfer, responses[i].ID, err)
+		results[i].serverPath = responses[i].Path
+	}
 	failAll := func(err error) ([]TransferResult, error) {
 		for i := range results {
 			if results[i].Status == "" {
-				results[i] = settledResult(uploadTransfer, responses[i].ID, err)
+				settle(i, err)
 			}
 		}
 		return results, err
@@ -366,7 +386,7 @@ func completeBulkUpload(ac *client.AlpaconClient, serverID string, respBody []by
 	if unusable != nil {
 		for i := range results {
 			if responses[i].ID != "" {
-				results[i] = settledResult(uploadTransfer, responses[i].ID, errors.New("not started: the server returned an unusable ID for another file in the batch"))
+				settle(i, errors.New("not started: the server returned an unusable ID for another file in the batch"))
 			}
 		}
 		return results, unusable
@@ -393,7 +413,7 @@ func completeBulkUpload(ac *client.AlpaconClient, serverID string, respBody []by
 			return nil
 		}
 		if err := uploadToS3(ac.HTTPClient, resp.UploadURL, files[i], sizes[i]); err != nil {
-			return fmt.Errorf("%s: failed to upload to storage: %w", uploadResponseLabel(resp), err)
+			return &slotError{uploadResponseLabel(resp), fmt.Errorf("failed to upload to storage: %w", err)}
 		}
 		return nil
 	})
@@ -402,7 +422,7 @@ func completeBulkUpload(ac *client.AlpaconClient, serverID string, respBody []by
 			if err == nil {
 				err = errors.New("not started: another file in the batch failed to upload")
 			}
-			results[i] = settledResult(uploadTransfer, responses[i].ID, err)
+			settle(i, err)
 		}
 		return results, &utils.BatchError{Header: fmt.Sprintf("upload failed for %d file(s)", len(uploadFailures)), Failures: uploadFailures}
 	}
@@ -429,17 +449,17 @@ func completeBulkUpload(ac *client.AlpaconClient, serverID string, respBody []by
 		resp := responses[i]
 		success, message, err := pollTransfer(ac, serverID, uploadTransfer, pathIDs[i], timeout, batchStart)
 		if err != nil {
-			return fmt.Errorf("%s: %w", uploadResponseLabel(resp), err)
+			return &slotError{uploadResponseLabel(resp), err}
 		}
 		if !success {
-			return fmt.Errorf("%s: %s", uploadResponseLabel(resp), message)
+			return &slotError{uploadResponseLabel(resp), errors.New(message)}
 		}
 		return nil
 	})
 	var failures []error
 	var failed, unconfirmed int
 	for i, err := range pollErrs {
-		results[i] = settledResult(uploadTransfer, responses[i].ID, err)
+		settle(i, err)
 		if unlessPending(err) == nil {
 			continue
 		}
@@ -542,11 +562,7 @@ func UploadFile(ac *client.AlpaconClient, src []string, dest, username, groupnam
 			WorkSession:    workSessionID,
 		}
 		result, err := executeSingleUpload(ac, request, readOnly{f}, stat.Size())
-		results := uploadResults([]TransferResult{result}, src, serverName, remotePath, []string{request.Name})
-		if len(results) == 1 && namesAFile(result.serverPath) {
-			results[0].Destination = serverName + ":" + result.serverPath // the server resolves "~" and a directory to the file's path
-		}
-		return results, unlessPending(err)
+		return resolvedResults(uploadResults([]TransferResult{result}, src, serverName, remotePath, []string{request.Name}), serverName), unlessPending(err)
 	}
 
 	remotePath = remoteDirPath(remotePath, srv.Windows())
@@ -601,7 +617,7 @@ func UploadFile(ac *client.AlpaconClient, src []string, dest, username, groupnam
 		readers[i] = readOnly{f}
 	}
 	results, err := executeBulkUpload(ac, request, readers, sizes)
-	return uploadResults(results, src, serverName, remotePath, names), err
+	return resolvedResults(uploadResults(results, src, serverName, remotePath, names), serverName), err
 }
 
 // UploadLocalFileAs uploads one local file to the exact remote file path, whatever the local
@@ -852,6 +868,17 @@ func UploadFolder(ac *client.AlpaconClient, src []string, dest, username, groupn
 // a directory as sent, without the file name.
 func namesAFile(path string) bool {
 	return path != "" && !strings.HasSuffix(path, "/")
+}
+
+// resolvedResults replaces each file's destination with the path the server resolved "~" or a
+// directory to.
+func resolvedResults(results []TransferResult, serverName string) []TransferResult {
+	for i, result := range results {
+		if result.Source != "" && namesAFile(result.serverPath) {
+			results[i].Destination = serverName + ":" + result.serverPath
+		}
+	}
+	return results
 }
 
 func uploadResults(results []TransferResult, src []string, serverName, remotePath string, names []string) []TransferResult {
@@ -1590,7 +1617,7 @@ func settledResult(kind transferKind, fileID string, err error) TransferResult {
 	case isTransferPending(err) || unconfirmed:
 		result.Status, result.cause = TransferPending, err
 	default:
-		result.Status, result.Message = TransferFailed, err.Error()
+		result.Status, result.Message, result.cause = TransferFailed, err.Error(), err
 	}
 	return result
 }

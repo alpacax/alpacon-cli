@@ -2180,3 +2180,53 @@ func TestUploadTriggerIsPendingOnlyOnceItCouldHaveLeft(t *testing.T) {
 		}
 	}
 }
+
+func TestUploadTriggerForgetsAnAttemptTheServerAnswered(t *testing.T) {
+	t.Parallel()
+	errDial := errors.New("dial refused")
+	tests := []struct {
+		name   string
+		status int // the first attempt's answer, 0 when it was lost
+		want   string
+	}{
+		{name: "rejected before the replay failed to connect", status: http.StatusUnauthorized, want: TransferFailed},
+		{name: "unanswered before the replay failed to connect", want: TransferPending},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if tt.status != 0 {
+					w.WriteHeader(tt.status)
+					return
+				}
+				conn, _, err := w.(http.Hijacker).Hijack()
+				if err != nil {
+					t.Errorf("hijack: %v", err)
+					return
+				}
+				_ = conn.Close()
+			}))
+			t.Cleanup(ts.Close)
+			post := func(ctx context.Context, transport *http.Transport) error {
+				req, err := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL, strings.NewReader("{}"))
+				if err != nil {
+					return err
+				}
+				resp, err := transport.RoundTrip(req)
+				if err == nil {
+					_ = resp.Body.Close()
+				}
+				return err
+			}
+
+			err := sendTrigger(func(ctx context.Context) ([]byte, error) {
+				_ = post(ctx, &http.Transport{DisableKeepAlives: true})
+				return nil, post(ctx, &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) { return nil, errDial }})
+			})
+
+			require.ErrorIs(t, err, errDial)
+			assert.Equal(t, tt.want, settledResult(uploadTransfer, "t-1", err).Status)
+		})
+	}
+}
