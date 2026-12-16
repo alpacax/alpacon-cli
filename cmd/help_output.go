@@ -65,7 +65,11 @@ password prompt exits 1 with the message "password entry cancelled". The fields 
 (false), exit_code (the process exit code, never 0), error_code, message,
 context.operation, and usually command. Optional fields, only ever added:
 http_status, retry_after, reason (why a work session refused it), server,
-next_actions, and partial.count (rows already on stdout).
+next_actions (its url is a page a person opens, such as an MFA link),
+partial.count (rows already on stdout), context.work_session_id (the work
+session the failed command created or waited on), and context.created (the
+uploads or downloads the server had already created, so check them before
+running the command again).
 
 error_code is the server's code when it sent one, otherwise the CLI's own:
 usage_error, confirmation_required, not_logged_in, network_error,
