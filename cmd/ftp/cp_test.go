@@ -931,7 +931,40 @@ func TestCopyAdviceRepeatsTheOptionsOfTheFailedCopy(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, tt.want, copyAdvice("Retry", "Retry with the same options", tt.opts, []string{"a.sh"}, "my-server:/tmp/"))
+			assert.Equal(t, tt.want, copyAdvice("Retry", "Retry with the same options", tt.opts, true, []string{"a.sh"}, "my-server:/tmp/"))
+		})
+	}
+}
+
+func TestCopyAdviceKeepsAOneLetterServerFromReadingAsADrive(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		opts    copyOptions
+		sources []string
+		dest    string
+		upload  bool
+		want    string
+	}{
+		{
+			name: "download as root", opts: copyOptions{user: "alice"}.as("root"), sources: []string{"h:/var/log/app.log"}, dest: ".",
+			want: "Retry: alpacon cp -u root 'root@h:/var/log/app.log' .",
+		},
+		{
+			name: "upload to a one letter server", opts: copyOptions{user: "alice"}, sources: []string{"a.sh"}, dest: "h:/tmp/", upload: true,
+			want: "Retry: alpacon cp -u alice a.sh 'alice@h:/tmp/'",
+		},
+		{
+			name: "account with an at sign", opts: copyOptions{user: "alice@example.com"}, sources: []string{"a.sh"}, dest: "h:/tmp/", upload: true,
+			want: "Retry with the same options",
+		},
+		{name: "no account to keep it remote", sources: []string{"h:/var/log/app.log"}, dest: ".", want: "Retry with the same options"},
+		{name: "longer server name", sources: []string{"my-server:/var/log/app.log"}, dest: ".", want: "Retry: alpacon cp 'my-server:/var/log/app.log' ."},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, copyAdvice("Retry", "Retry with the same options", tt.opts, tt.upload, tt.sources, tt.dest))
 		})
 	}
 }

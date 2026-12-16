@@ -818,7 +818,7 @@ func TestCpJSONReadsNoPermissionErrorInAFileName(t *testing.T) {
 func TestCopyAdviceNamesNoCommandForABackslashPath(t *testing.T) {
 	t.Parallel()
 
-	got := copyAdvice("Upload as root", "Upload again with -u root", copyOptions{}.as("root"), []string{`C:\tmp\b.sh`}, "my-server:/tmp/")
+	got := copyAdvice("Upload as root", "Upload again with -u root", copyOptions{}.as("root"), true, []string{`C:\tmp\b.sh`}, "my-server:/tmp/")
 
 	assert.Equal(t, "Upload again with -u root", got)
 }

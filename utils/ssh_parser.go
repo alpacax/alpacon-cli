@@ -56,6 +56,12 @@ func IsRemoteTarget(target string) bool {
 	return isRemoteTargetOn(runtime.GOOS, target)
 }
 
+// IsRemoteTargetOnEveryOS reports whether target reads as remote on every client OS, Windows
+// included, where h:/x is drive H rather than server h.
+func IsRemoteTargetOnEveryOS(target string) bool {
+	return isRemoteTargetOn("windows", target)
+}
+
 func isRemoteTargetOn(goos, target string) bool {
 	if isExplicitLocalPath(goos, target) {
 		return false

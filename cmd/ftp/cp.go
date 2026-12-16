@@ -44,7 +44,7 @@ overrides the workspace's active work-session set via 'alpacon work-session use'
 
 With --output json, stdout carries each transfer's file_id and status, and a
 download's download_url. A transfer still pending when cp stops waiting exits 1
-with its status left as pending and the command that reads it again.
+with its status left as pending and a next action that checks it again.
 
 Exit code 3 indicates a WorkSession gate denial; run with --output json to
 parse a machine-readable diagnostic on stderr.
@@ -388,7 +388,7 @@ func uploadObject(client *client.AlpaconClient, src []string, dest, username, gr
 				"  • File paths are correct and files exist\n"+
 				"  • You have read permissions for the source files\n"+
 				"  • %s",
-				strings.Join(src, ", "), copyAdvice("For folders, use -r flag", "For folders, copy again with -r", copyOptions{user: username, group: groupname, session: workSessionID, recursive: true, noOverwrite: !allowOverwrite}, []string{"/local/folder"}, dest))
+				strings.Join(src, ", "), copyAdvice("For folders, use -r flag", "For folders, copy again with -r", copyOptions{user: username, group: groupname, session: workSessionID, recursive: true, noOverwrite: !allowOverwrite}, true, []string{"/local/folder"}, dest))
 		} else if permissionAdviceFits(err, results) {
 			failed, retryDest := failedSources(results, src), dest
 			if len(failed) < len(src) && !strings.HasSuffix(dest, "/") {
@@ -396,7 +396,7 @@ func uploadObject(client *client.AlpaconClient, src []string, dest, username, gr
 			}
 			var asRoot string
 			if !inAccountHome(dest) {
-				asRoot = "  • " + copyAdvice("Upload as root", "Upload again with -u root", opts.as("root"), failed, retryDest) + "\n"
+				asRoot = "  • " + copyAdvice("Upload as root", "Upload again with -u root", opts.as("root"), true, failed, retryDest) + "\n"
 			}
 			return serverName, results, utils.NewExitError("Permission denied uploading to '%s' on server '%s'.\n\n"+
 				"Try these solutions:\n%s"+
@@ -404,7 +404,7 @@ func uploadObject(client *client.AlpaconClient, src []string, dest, username, gr
 				"  • Check destination directory permissions\n"+
 				"  • Ensure destination directory exists",
 				remotePath, serverName, asRoot,
-				copyAdvice("Upload to writable location", "Upload to a writable location such as /tmp/", opts, failed, serverName+":/tmp/"))
+				copyAdvice("Upload to writable location", "Upload to a writable location such as /tmp/", opts, true, failed, serverName+":/tmp/"))
 		} else if strings.Contains(errStr, "server not found") || strings.Contains(errStr, "unknown host") {
 			return serverName, results, utils.NewExitError("Server '%s' not found.\n\n"+
 				"Please check:\n"+
@@ -458,12 +458,12 @@ func downloadObject(client *client.AlpaconClient, sources []string, dest, userna
 				"  • You have read permissions for the file\n"+
 				"  • %s",
 				remotePath, serverName, remotePath, execCheck("File exists", opts, serverName, remoteDirHint(client, serverName, remotePath)),
-				copyAdvice("For folders, use -r flag", "For folders, use -r flag", copyOptions{user: account, group: groupname, session: workSessionID, recursive: true}, sources, dest))
+				copyAdvice("For folders, use -r flag", "For folders, use -r flag", copyOptions{user: account, group: groupname, session: workSessionID, recursive: true}, false, sources, dest))
 		} else if permissionAdviceFits(err, results) {
 			var asOther string
 			if !slices.ContainsFunc(sources, inAccountHome) {
-				asOther = "  • " + copyAdvice("Download as root", "Download again with -u root", opts.as("root"), sources, dest) + "\n" +
-					"  • " + copyAdvice("Download as file owner", "Download again with -u OWNER", opts.as("OWNER"), sources, dest) + "\n"
+				asOther = "  • " + copyAdvice("Download as root", "Download again with -u root", opts.as("root"), false, sources, dest) + "\n" +
+					"  • " + copyAdvice("Download as file owner", "Download again with -u OWNER", opts.as("OWNER"), false, sources, dest) + "\n"
 			}
 			return serverName, results, utils.NewExitError("Permission denied downloading '%s' from server '%s'.\n\n"+
 				"Try these solutions:\n%s"+
@@ -619,14 +619,21 @@ func (o copyOptions) words() ([]string, bool) {
 	return words, true
 }
 
-// copyAdvice renders label with a cp command that keeps every option and path one shell word,
-// or returns fallback when one has no spelling that every shell reads alike.
-func copyAdvice(label, fallback string, opts copyOptions, sources []string, dest string) string {
+// copyAdvice renders label with a cp command whose options and paths are one shell word each and whose
+// remote paths read as remote on every OS, or returns fallback when no such command exists.
+func copyAdvice(label, fallback string, opts copyOptions, upload bool, sources []string, dest string) string {
 	words, ok := opts.words()
 	if !ok {
 		return fallback
 	}
-	for _, path := range append(slices.Clone(sources), dest) {
+	paths := append(slices.Clone(sources), dest)
+	for i, path := range paths {
+		if upload == (i == len(paths)-1) && !utils.IsRemoteTargetOnEveryOS(path) {
+			if opts.user == "" || strings.Contains(opts.user, "@") { // a prefix splits at its first @
+				return fallback
+			}
+			path = opts.user + "@" + path // without it, a one-letter server reads as a drive on Windows
+		}
 		word, ok := utils.ShellWord(path)
 		if !ok {
 			return fallback
