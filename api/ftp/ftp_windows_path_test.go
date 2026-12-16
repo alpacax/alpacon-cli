@@ -536,3 +536,41 @@ func TestDownloadFolderSendsAnArchiveNameForARoot(t *testing.T) {
 		})
 	}
 }
+
+func TestUploadReportsTheDestinationAsTypedWhenTheServerNamesNoPath(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		dest   string
+		folder bool
+		want   string
+	}{
+		{name: "file into a backslash directory", dest: `win-server:C:\Users\alice\`, want: `win-server:C:\Users\alice\report.txt`},
+		{name: "file into a forward slash directory", dest: "win-server:C:/Users/alice/", want: "win-server:C:/Users/alice/report.txt"},
+		{name: "file at a full path", dest: `win-server:C:\Users\alice\renamed.txt`, want: `win-server:C:\Users\alice\renamed.txt`},
+		{name: "folder into a directory without a trailing separator", dest: `win-server:C:\inetpub`, folder: true, want: `win-server:C:\inetpub\site`},
+		{name: "folder into a backslash directory", dest: `win-server:C:\inetpub\`, folder: true, want: `win-server:C:\inetpub\site`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var got UploadRequest
+			var creates atomic.Int32
+			ac := uploadCaptureServer(t, "windows", &got, &creates)
+
+			var results []TransferResult
+			var err error
+			if tt.folder {
+				dir := filepath.Join(t.TempDir(), "site")
+				require.NoError(t, os.Mkdir(dir, 0o700))
+				results, err = UploadFolder(ac, []string{dir}, tt.dest, "alice", "", false, "")
+			} else {
+				results, err = UploadFile(ac, []string{writeLocalFile(t, "report.txt")}, tt.dest, "alice", "", false, "")
+			}
+
+			require.NoError(t, err)
+			require.Len(t, results, 1)
+			assert.Equal(t, tt.want, results[0].Destination)
+		})
+	}
+}

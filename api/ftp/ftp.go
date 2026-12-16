@@ -45,8 +45,8 @@ func unlessPending(err error) error {
 	return err
 }
 
-// unconfirmedError is a step after the server accepted the transfer whose answer was lost, so
-// the transfer may have run either way; unlike a timeout, its error still ends the command.
+// unconfirmedError is a step after the server accepted the transfer that failed without saying how
+// the transfer ended, so it may have run either way; unlike a timeout, its error still ends the command.
 type unconfirmedError struct{ error }
 
 func (e *unconfirmedError) Unwrap() error { return e.error }
@@ -537,6 +537,7 @@ func UploadFile(ac *client.AlpaconClient, src []string, dest, username, groupnam
 		return nil, err
 	}
 	serverID := srv.ID
+	typed := remotePath // the results name the destination as the user wrote it
 
 	if len(src) == 1 {
 		if srv.Windows() {
@@ -567,7 +568,11 @@ func UploadFile(ac *client.AlpaconClient, src []string, dest, username, groupnam
 			WorkSession:    workSessionID,
 		}
 		result, err := executeSingleUpload(ac, request, readOnly{f}, stat.Size())
-		return resolvedResults(uploadResults([]TransferResult{result}, src, serverName, remotePath, []string{request.Name}), serverName), unlessPending(err)
+		var into []string
+		if endsWithSeparator(typed, srv.Windows()) {
+			into = []string{request.Name}
+		}
+		return resolvedResults(uploadResults([]TransferResult{result}, src, serverName, typed, into), serverName), unlessPending(err)
 	}
 
 	remotePath = remoteDirPath(remotePath, srv.Windows())
@@ -622,7 +627,7 @@ func UploadFile(ac *client.AlpaconClient, src []string, dest, username, groupnam
 		readers[i] = readOnly{f}
 	}
 	results, err := executeBulkUpload(ac, request, readers, sizes)
-	return resolvedResults(uploadResults(results, src, serverName, remotePath, names), serverName), err
+	return resolvedResults(uploadResults(results, src, serverName, typedDir(typed, srv.Windows()), names), serverName), err
 }
 
 // UploadLocalFileAs uploads one local file to the exact remote file path, whatever the local
@@ -784,6 +789,7 @@ func UploadFolder(ac *client.AlpaconClient, src []string, dest, username, groupn
 		return nil, err
 	}
 	serverID := srv.ID
+	typed := remotePath // the results name the destination as the user wrote it
 	remotePath = remoteDirPath(remotePath, srv.Windows())
 
 	// A folder that is missing or cannot be listed fails here, before the server
@@ -818,7 +824,7 @@ func UploadFolder(ac *client.AlpaconClient, src []string, dest, username, groupn
 			}
 			return readOnly{zipFile}, size, func() { utils.CleanupTempFile(zipFile) }, nil
 		})
-		return uploadResults([]TransferResult{result}, src, serverName, remotePath, []string{filepath.Base(src[0])}), unlessPending(err)
+		return uploadResults([]TransferResult{result}, src, serverName, typedDir(typed, srv.Windows()), []string{filepath.Base(src[0])}), unlessPending(err)
 	}
 
 	names := make([]string, len(src))
@@ -866,7 +872,7 @@ func UploadFolder(ac *client.AlpaconClient, src []string, dest, username, groupn
 	for i, folderPath := range src {
 		folders[i] = filepath.Base(folderPath)
 	}
-	return uploadResults(results, src, serverName, remotePath, folders), err
+	return uploadResults(results, src, serverName, typedDir(typed, srv.Windows()), folders), err
 }
 
 // namesAFile reports whether path can replace the destination as typed. An older server may echo
@@ -886,6 +892,23 @@ func resolvedResults(results []TransferResult, serverName string) []TransferResu
 	return results
 }
 
+func endsWithSeparator(remotePath string, windows bool) bool {
+	return strings.HasSuffix(remotePath, "/") || windows && strings.HasSuffix(remotePath, `\`)
+}
+
+// typedDir ends remotePath with a separator in the style the user wrote it in.
+func typedDir(remotePath string, windows bool) string {
+	switch {
+	case endsWithSeparator(remotePath, windows):
+		return remotePath
+	case windows && strings.Contains(remotePath, `\`):
+		return remotePath + `\`
+	}
+	return remotePath + "/"
+}
+
+// uploadResults names each result's destination remotePath, joined with its entry of names
+// when names is given.
 func uploadResults(results []TransferResult, src []string, serverName, remotePath string, names []string) []TransferResult {
 	paired := len(results) == len(src) // mismatched counts make positional attribution unsafe
 	var named []TransferResult
@@ -896,7 +919,7 @@ func uploadResults(results []TransferResult, src []string, serverName, remotePat
 		result.Destination = serverName + ":" + remotePath
 		if paired {
 			result.Source = src[i]
-			if strings.HasSuffix(remotePath, "/") {
+			if names != nil {
 				result.Destination += names[i]
 			}
 		}
@@ -1122,7 +1145,7 @@ func completeSingleDownloadWith(ac *client.AlpaconClient, serverID string, postB
 	}()
 	commandID, err := api.RequireResponseID(downloadResponse.Command, "command")
 	if err != nil {
-		return 0, TransferResult{}, err
+		return 0, result, err
 	}
 
 	var status event.EventDetails
@@ -1130,10 +1153,10 @@ func completeSingleDownloadWith(ac *client.AlpaconClient, serverID string, postB
 		status, err = event.PollCommandExecution(ac, commandID)
 		return err
 	}); err != nil {
-		return 0, TransferResult{}, err
+		return 0, result, err
 	}
 	if err := downloadCommandFailure(status); err != nil {
-		return 0, TransferResult{}, err
+		return 0, result, err
 	}
 
 	var written int64
@@ -1141,18 +1164,18 @@ func completeSingleDownloadWith(ac *client.AlpaconClient, serverID string, postB
 		written, err = fetch(downloadResponse.DownloadURL)
 		return err
 	}); err != nil {
-		return 0, TransferResult{}, err
+		return 0, result, err
 	}
 
 	timeout := calcPollTimeout(1, written)
 	success, message, err := pollTransfer(ac, serverID, downloadTransfer, transferID, timeout, time.Time{})
 	if err != nil {
-		return 0, TransferResult{}, fmt.Errorf("download transfer status check failed: %w", err)
+		return 0, result, fmt.Errorf("download transfer status check failed: %w", err)
 	}
 	if !success {
-		return 0, TransferResult{}, fmt.Errorf("%s", message)
+		return 0, result, fmt.Errorf("%s", message)
 	}
-	return written, TransferResult{}, nil
+	return written, result, nil
 }
 
 // downloadBulk downloads multiple remote files as a single zip archive using the bulk API.
@@ -1197,7 +1220,7 @@ func completeBulkDownload(ac *client.AlpaconClient, serverID string, respBody []
 	}()
 	commandID, err := api.RequireResponseID(response.Command, "command")
 	if err != nil {
-		return TransferResult{}, err
+		return result, err
 	}
 
 	var status event.EventDetails
@@ -1205,15 +1228,15 @@ func completeBulkDownload(ac *client.AlpaconClient, serverID string, respBody []
 		status, err = event.PollCommandExecution(ac, commandID)
 		return err
 	}); err != nil {
-		return TransferResult{}, err
+		return result, err
 	}
 	if err := downloadCommandFailure(status); err != nil {
-		return TransferResult{}, err
+		return result, err
 	}
 
 	zipPath, err := reserveDownloadArchiveTempPath(dest)
 	if err != nil {
-		return TransferResult{}, err
+		return result, err
 	}
 	defer func() { _ = utils.DeleteFile(zipPath) }()
 	var written int64
@@ -1221,23 +1244,23 @@ func completeBulkDownload(ac *client.AlpaconClient, serverID string, respBody []
 		written, err = fetchFromURLToFile(ac, response.DownloadURL, zipPath, downloadMaxAttempts)
 		return err
 	}); err != nil {
-		return TransferResult{}, fmt.Errorf("failed to save downloaded archive: %w", err)
+		return result, fmt.Errorf("failed to save downloaded archive: %w", err)
 	}
 
 	if err := utils.Unzip(zipPath, dest); err != nil {
-		return TransferResult{}, fmt.Errorf("failed to extract downloaded archive: %w", err)
+		return result, fmt.Errorf("failed to extract downloaded archive: %w", err)
 	}
 
 	timeout := calcPollTimeout(len(remotePaths), written)
 	success, message, err := pollTransfer(ac, serverID, downloadTransfer, transferID, timeout, time.Time{})
 	if err != nil {
-		return TransferResult{}, fmt.Errorf("download transfer status check failed: %w", err)
+		return result, fmt.Errorf("download transfer status check failed: %w", err)
 	}
 	if !success {
-		return TransferResult{}, fmt.Errorf("%s", message)
+		return result, fmt.Errorf("%s", message)
 	}
 
-	return TransferResult{}, nil
+	return result, nil
 }
 
 // mayNameURL is a best-effort sign of a URL whose query or userinfo could hold a credential,
