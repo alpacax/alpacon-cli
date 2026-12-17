@@ -65,7 +65,7 @@ func WithAccount(target, account string) string {
 	if _, path, err := SplitPath(target); err != nil || (!HomeRelative(path) && IsRemoteTargetOnEveryOS(target)) {
 		return target
 	}
-	if spelled := account + "@" + target; IsRemoteTargetOnEveryOS(spelled) { // .lice would read as a local path
+	if spelled := account + "@" + target; IsRemoteTargetOnEveryOS(spelled) {
 		return spelled
 	}
 	return target
