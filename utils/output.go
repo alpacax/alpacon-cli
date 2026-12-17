@@ -109,11 +109,6 @@ type JSONErrorEnvelope[T any] struct {
 	SudoDenial      *SudoDenial     `json:"sudo_denial,omitempty"`
 }
 
-func (e *JSONErrorEnvelope[T]) setSudoGrant(g *SudoGrant) {
-	f := g.fields()
-	e.SudoGrantStatus, e.Held, e.SudoDenial = f.SudoGrantStatus, f.Held, f.SudoDenial
-}
-
 // NextAction is one follow-up: Command a runnable command with no inline comment, URL a page a
 // person opens, Description the human hint; any may be empty.
 type NextAction struct {
@@ -121,6 +116,11 @@ type NextAction struct {
 	URL         string   `json:"url,omitempty"`
 	Description string   `json:"description,omitempty"`
 	Argv        []string `json:"argv,omitempty"`
+}
+
+func (e *JSONErrorEnvelope[T]) setSudoGrant(g *SudoGrant) {
+	f := g.fields()
+	e.SudoGrantStatus, e.Held, e.SudoDenial = f.SudoGrantStatus, f.Held, f.SudoDenial
 }
 
 func (a NextAction) equal(b NextAction) bool {

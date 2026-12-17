@@ -305,12 +305,6 @@ type SudoGrantWire struct {
 	Held   json.RawMessage `json:"held"`
 }
 
-// Equal reports whether both keys were sent alike with the same bytes.
-func (w SudoGrantWire) Equal(other SudoGrantWire) bool {
-	return (w.Status == nil) == (other.Status == nil) && bytes.Equal(w.Status, other.Status) &&
-		(w.Held == nil) == (other.Held == nil) && bytes.Equal(w.Held, other.Held)
-}
-
 type CommandRequest struct {
 	Shell       string            `json:"shell"`
 	Line        string            `json:"line"`
@@ -568,6 +562,12 @@ func (d EventDetails) StatusError() *CommandStatusError {
 		phase = *d.ErrorPhase
 	}
 	return &CommandStatusError{Status: d.Status, ErrorPhase: phase, Output: d.Result, ReportedExitCode: d.ExitCode}
+}
+
+// Equal reports whether both keys were sent alike with the same bytes.
+func (w SudoGrantWire) Equal(other SudoGrantWire) bool {
+	return (w.Status == nil) == (other.Status == nil) && bytes.Equal(w.Status, other.Status) &&
+		(w.Held == nil) == (other.Held == nil) && bytes.Equal(w.Held, other.Held)
 }
 
 func (e *RemoteCommandError) ErrorFields() map[string]any {

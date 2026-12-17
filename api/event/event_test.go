@@ -4290,11 +4290,11 @@ type settlementRecorder struct {
 	settled []EventDetails
 }
 
+type unwrappingWriter struct{ w io.Writer }
+
 func (r *settlementRecorder) CommandSettled(details EventDetails) {
 	r.settled = append(r.settled, details)
 }
-
-type unwrappingWriter struct{ w io.Writer }
 
 func (u unwrappingWriter) Write(p []byte) (int, error) { return u.w.Write(p) }
 func (u unwrappingWriter) Unwrap() io.Writer           { return u.w }

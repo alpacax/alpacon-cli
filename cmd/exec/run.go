@@ -55,11 +55,7 @@ const approvalWaitMessage = "Waiting for approval in the Alpacon web console..."
 
 const lateSudoApprovalMessage = "Approval was granted. Alpacon did not re-run the command."
 
-var errLateSudoApproval = errors.New("sudo approval observed at the wait deadline")
-
 const sudoGrantUsedMessage = "Another submission used this command's sudo approval, so this run stays denied. Ask the user before submitting it again."
-
-var errSudoGrantUsed = errors.New("sudo approval used by another submission")
 
 const (
 	// outcomePending covers every status that is not a decision, the absent
@@ -72,6 +68,11 @@ const (
 	outcomeRejected
 	outcomeExpired
 	outcomeUsed // another submission took the grant; a re-run files a new request
+)
+
+var (
+	errLateSudoApproval = errors.New("sudo approval observed at the wait deadline")
+	errSudoGrantUsed    = errors.New("sudo approval used by another submission")
 )
 
 // approvalWaitPollInterval is the base gap of the --wait poll loop, whose ticks each read the
