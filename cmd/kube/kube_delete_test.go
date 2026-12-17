@@ -298,6 +298,7 @@ func TestLoginLeftIn(t *testing.T) {
 		{name: "saved session while the context reaches a same-named cluster", servers: []string{otherServer}, records: []kubeSessionRecord{ours, theirs}, want: false},
 		{name: "saved session and its own context", servers: []string{prodServer}, records: []kubeSessionRecord{ours, theirs}, want: true},
 		{name: "context reaching a server no saved session names", servers: []string{unknownServer}, records: []kubeSessionRecord{theirs}, want: true},
+		{name: "saved session while the only context reaches a server no saved session names", servers: []string{unknownServer}, records: []kubeSessionRecord{ours}, want: false},
 		{name: "own context beside one no saved session names", servers: []string{prodServer, unknownServer}, records: []kubeSessionRecord{ours}, want: false},
 		{name: "two contexts no saved session names", servers: []string{prodServer, unknownServer}, want: false},
 		{name: "own context in two files", servers: []string{prodServer, prodServer}, records: []kubeSessionRecord{ours}, want: true},

@@ -263,7 +263,9 @@ func loginLeftOnThisMachine(cluster, clusterID string) bool {
 // leaves, makes the answer false, and so does a server no saved session names
 // beside one that this cluster's names, or beside another such server, since
 // any of those may be another cluster's. A lone server no saved session
-// names, as 'kube config' leaves, counts as this cluster's.
+// names, as 'kube config' leaves, counts as this cluster's only when no saved
+// session of this cluster exists: a login to it would have written the
+// session's server.
 func loginLeftIn(paths []string, records []kubeSessionRecord, cluster, clusterID string) bool {
 	ours := slices.ContainsFunc(records, func(r kubeSessionRecord) bool { return r.ClusterID == clusterID })
 	name := contextPrefix + cluster
@@ -296,5 +298,5 @@ func loginLeftIn(paths []string, records []kubeSessionRecord, cluster, clusterID
 			unknown = append(unknown, server)
 		}
 	}
-	return len(unknown) == 0 || (len(known) == 0 && len(unknown) == 1)
+	return len(unknown) == 0 || (!ours && len(known) == 0 && len(unknown) == 1)
 }
