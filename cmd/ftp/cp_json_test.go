@@ -1156,7 +1156,7 @@ func TestCpJSONKeepsTheAccountGroupAndSessionInARetryToAnotherDirectory(t *testi
 	assert.Equal(t, utils.ExitCodeGeneralError, code)
 	message := readCpErrorEnvelope(t, stderr).Message
 	assert.Contains(t, message, "alpacon cp -u alice -g ops --work-session 550e8400-e29b-41d4-a716-446655440000 b.sh 'my-server:/tmp/'")
-	assert.Contains(t, message, "alpacon cp -u root --work-session 550e8400-e29b-41d4-a716-446655440000 b.sh 'my-server:/opt/'")
+	assert.Contains(t, message, "Upload as root (with an agent WorkSession, root must be the account it approves): alpacon cp -u root --work-session 550e8400-e29b-41d4-a716-446655440000 b.sh 'my-server:/opt/'")
 }
 
 // Serial: cpJSONScene sets HOME.

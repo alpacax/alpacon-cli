@@ -944,9 +944,24 @@ func TestCopyAdviceRepeatsTheOptionsOfTheFailedCopy(t *testing.T) {
 			want: "Retry: alpacon cp -u alice -g ops -r --no-overwrite --work-session " + session + " a.sh 'my-server:/tmp/'",
 		},
 		{
-			name: "another account drops the group",
+			name: "another account drops the group and keeps the session",
 			opts: copyOptions{user: "alice", group: "ops", session: session}.as("root"),
-			want: "Retry: alpacon cp -u root --work-session " + session + " a.sh 'my-server:/tmp/'",
+			want: "Retry (with an agent WorkSession, root must be the account it approves): alpacon cp -u root --work-session " + session + " a.sh 'my-server:/tmp/'",
+		},
+		{
+			name: "the same account keeps the group and the session",
+			opts: copyOptions{user: "root", group: "ops", session: session}.as("root"),
+			want: "Retry: alpacon cp -u root -g ops --work-session " + session + " a.sh 'my-server:/tmp/'",
+		},
+		{
+			name: "another account with no session",
+			opts: copyOptions{user: "alice"}.as("root"),
+			want: "Retry: alpacon cp -u root a.sh 'my-server:/tmp/'",
+		},
+		{
+			name: "another account whose command cannot be shown",
+			opts: copyOptions{user: "alice", session: session}.as(`a\b`),
+			want: "Retry with the same options (with an agent WorkSession, a\\b must be the account it approves)",
 		},
 		{name: "account no shell reads alike", opts: copyOptions{user: `a\b`}, want: "Retry with the same options"},
 		{name: "group no shell reads alike", opts: copyOptions{group: `a\b`}, want: "Retry with the same options"},

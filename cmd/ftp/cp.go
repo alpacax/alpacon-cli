@@ -600,11 +600,15 @@ func failureLead(direction string, results []ftp.TransferResult) string {
 type copyOptions struct {
 	user, group, session   string
 	recursive, noOverwrite bool
+	switched               bool // user replaced the account the session was used with
 }
 
 // as runs the copy as user instead; the group belonged to the original account, so it is dropped.
 func (o copyOptions) as(user string) copyOptions {
-	o.user, o.group = user, ""
+	if user == o.user {
+		return o
+	}
+	o.user, o.group, o.switched = user, "", o.session != ""
 	return o
 }
 
@@ -639,6 +643,10 @@ func (o copyOptions) words() ([]string, bool) {
 // copyAdvice renders label with a cp command whose options and paths are one shell word each and whose
 // remote paths read as remote on every OS, or returns fallback when no such command exists.
 func copyAdvice(label, fallback string, opts copyOptions, upload bool, sources []string, dest string) string {
+	if opts.switched { // an agent session runs only as the account it approves; a user session runs as any
+		note := " (with an agent WorkSession, " + opts.user + " must be the account it approves)"
+		label, fallback = label+note, fallback+note
+	}
 	words, ok := opts.words()
 	if !ok {
 		return fallback
