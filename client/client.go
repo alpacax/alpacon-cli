@@ -507,8 +507,8 @@ func (ac *AlpaconClient) sendRequestFor(req *http.Request, workspace bool) ([]by
 
 type renewalNoticeKey struct{}
 
-// WithRenewalNotice returns ctx carrying notice, which the client calls before it sends a request made
-// with ctx again under a renewed access token, the server having rejected the first send unhandled.
+// WithRenewalNotice returns a context carrying notice. The client calls notice before retrying
+// with a renewed access token. A redirect target may have issued the rejection.
 func WithRenewalNotice(ctx context.Context, notice func()) context.Context {
 	return context.WithValue(ctx, renewalNoticeKey{}, notice)
 }

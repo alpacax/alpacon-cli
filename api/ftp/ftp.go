@@ -55,7 +55,7 @@ func (e *unconfirmedError) Unwrap() error { return e.error }
 // its error unconfirmed when the server may have acted on it.
 func sendTrigger(send func(ctx context.Context) ([]byte, error)) error {
 	// Nothing is sent before the dial and the TLS handshake end. An answered attempt followed by another
-	// hop was redirected, so it may have acted, unless the client renewed a rejected token in between.
+	// hop was redirected, so it may have acted; a hop after a token renewal is the client's resend instead.
 	var connected, answered, unanswered, renewed, redirected atomic.Bool
 	ctx := httptrace.WithClientTrace(client.WithRenewalNotice(context.Background(), func() { renewed.Store(true) }), &httptrace.ClientTrace{
 		GetConn: func(string) {
