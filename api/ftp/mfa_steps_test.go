@@ -524,6 +524,59 @@ func TestUploadTriggerThatMayHaveArrivedIsNotSentAgainForMFA(t *testing.T) {
 	}
 }
 
+// An agent whose upload trigger may have arrived gets the MFA link for the refused replay, with
+// the trigger never sent again; with no link to hand, no advice to run cp again joins the status check.
+func TestAgentUploadTriggerThatMayHaveArrivedGetsTheMFALinkWithoutAResend(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	useAgentStdio(t)
+	tests := []struct {
+		name      string
+		mfaFresh  bool
+		linkFails bool
+		wantLink  bool
+	}{
+		{name: "MFA lapsed", wantLink: true},
+		{name: "MFA already fresh", mfaFresh: true},
+		{name: "link lookup fails", linkFails: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var links atomic.Int32
+			stub := (&stepStub{mfaFresh: tt.mfaFresh}).client()
+			next := stub.HTTPClient.Transport
+			trigger := &replayedTrigger{answers: []triggerAnswer{{unanswered: true, status: http.StatusForbidden, body: mfaRefusal}}, next: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Path == "/api/auth0/mfa/" {
+					links.Add(1)
+					if tt.linkFails {
+						return &http.Response{StatusCode: http.StatusInternalServerError, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{}`)), Request: req}, nil
+					}
+				}
+				return next.RoundTrip(req)
+			})}
+			stub.HTTPClient = &http.Client{Transport: trigger}
+
+			var err error
+			synctest.Test(t, func(t *testing.T) {
+				err = UploadLocalFileAs(stub, writeTempFile(t, "a.txt"), "my-server", "/home/alice/a.txt", "", "", "")
+			})
+
+			require.Error(t, err)
+			_, unconfirmed := errors.AsType[*unconfirmedError](err)
+			assert.True(t, unconfirmed, err.Error())
+			assert.Equal(t, int32(1), trigger.hits.Load())
+			assert.Equal(t, int32(1), links.Load())
+			linkAction := utils.NextAction{URL: "https://example.com/mfa", Description: utils.MFALinkDescription}
+			if tt.wantLink {
+				assert.Contains(t, utils.RefusalNextActions(err), linkAction)
+				return
+			}
+			assert.NotContains(t, utils.RefusalNextActions(err), linkAction)
+			assert.NotContains(t, utils.RefusalNextActions(err), utils.NextAction{Description: utils.MFAFreshDescription})
+			assert.NotContains(t, utils.RefusalHint(err), "complete MFA")
+		})
+	}
+}
+
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }

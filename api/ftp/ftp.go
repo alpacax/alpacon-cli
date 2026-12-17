@@ -1548,6 +1548,11 @@ func transferStep(ac *client.AlpaconClient, serverID string, step func() error) 
 	return transferStepProbed(ac, serverID, time.Time{}, step, nil)
 }
 
+// agentLinkOnly hands an agent's MFA refusal the link fetch returns and never sends the refused request again.
+func agentLinkOnly(err error, fetch func(string) (string, error)) error {
+	return utils.HandleCommonErrors(utils.MarkSubmission(err), "", utils.ErrorHandlerCallbacks{MFALink: fetch})
+}
+
 // transferStepProbed is transferStep for a step that is a whole loop of
 // requests, a status poll: a person's MFA wait retries probe, one request, and the
 // step runs again in full only after the wait, outside the gate, so the
@@ -1572,8 +1577,18 @@ func transferStepProbed(ac *client.AlpaconClient, serverID string, refusedAt tim
 	agent, resent := utils.Stdio.AgentMode(), false
 	for {
 		err := step()
-		if utils.HTTPStatusCode(err) == http.StatusTooManyRequests || utils.StructuredErrorCode(err) != utils.AuthMFARequired || utils.HasIssuedRefusalStep(err) || isUnconfirmed(err) {
+		if utils.HTTPStatusCode(err) == http.StatusTooManyRequests || utils.StructuredErrorCode(err) != utils.AuthMFARequired || utils.HasIssuedRefusalStep(err) {
 			return err
+		}
+		if isUnconfirmed(err) {
+			if !agent {
+				return err // a request that may have arrived is never sent again
+			}
+			link, linkErr := mfa.ServerIDLinkForAgent(ac, serverID)("")
+			if link == "" || linkErr != nil {
+				return err // no link to hand: checking the transfer's status, never running cp again, comes next
+			}
+			return agentLinkOnly(err, func(string) (string, error) { return link, nil })
 		}
 		// A step still refused after this many waits of its own is not a lapse
 		// but a refusal MFA does not clear; end it instead of issuing links
@@ -1584,14 +1599,12 @@ func transferStepProbed(ac *client.AlpaconClient, serverID string, refusedAt tim
 
 		if resent {
 			// No second resend, as for a submission, but a lapse since the first one has a new link.
-			return utils.HandleCommonErrors(utils.MarkSubmission(err), "", utils.ErrorHandlerCallbacks{
-				MFALink: func(serverName string) (string, error) {
-					link, linkErr := mfa.ServerIDLinkForAgent(ac, serverID)(serverName)
-					if linkErr == nil && link == "" {
-						return "", mfa.ErrNoMFALink
-					}
-					return link, linkErr
-				},
+			return agentLinkOnly(err, func(serverName string) (string, error) {
+				link, linkErr := mfa.ServerIDLinkForAgent(ac, serverID)(serverName)
+				if linkErr == nil && link == "" {
+					return "", mfa.ErrNoMFALink
+				}
+				return link, linkErr
 			})
 		}
 
