@@ -24,8 +24,6 @@ const (
 	// ApprovalPollInterval is the base gap between polls of a session waiting
 	// on approval; utils.NextPollTick widens it as the wait ages.
 	ApprovalPollInterval = 10 * time.Second
-	waitMsgApproval      = "Waiting for approval..."
-	waitMsgActivation    = "Waiting for activation..."
 )
 
 const (
@@ -284,10 +282,7 @@ CLUSTER' create the session itself.`,
 				warnBroadSudoPolicies(ios, session.SudoPolicies)
 				warnBroadSudoPolicies(ios, session.ProposedSudoPolicies)
 			}
-			approvalSignaled := session.Status == wsapi.StatusPending
-			if approvalSignaled {
-				utils.EmitLocalSignal(localsignal.ApprovalPending, localsignal.Fields{Session: session.ID, ConsoleURL: session.ConsoleURL}, ac)
-			}
+			signaled := signalPending(ac, session, "")
 			afterApproval := afterApprovalAction(sessionRequesterType, session.ID, pendingAccountRunGuidance("exec", account))
 			if clusterName != "" {
 				afterApproval = clusterKubeLoginAction(clusterName, session.ID)
@@ -327,11 +322,11 @@ CLUSTER' create the session itself.`,
 				}
 			case useDecisionNeedsApproval:
 				if !shouldWait {
-					return pendingExitError(ios, session, eventWaitAction(session.ID), afterApproval, fmt.Sprintf("--use requires the session to be active, and work session %s is pending. A human must approve it in the Alpacon console (web).", session.ID), pendingFollowUps(clusterName, session)...)
+					return pendingExitError(ios, session, eventWaitAction(session.ID), afterApproval, fmt.Sprintf("--use requires the session to be active, and work session %s %s", session.ID, pendingReason(session)), pendingFollowUps(clusterName, session)...)
 				}
 			case useDecisionSettled:
 				if !shouldWait {
-					terminal := settledNegatively(session.Status, session.ID)
+					terminal := settledSession(session)
 					return terminalWaitExitError(ios, opCreate, terminal, terminal)
 				}
 			case useDecisionUnknownStatus:
@@ -343,7 +338,7 @@ CLUSTER' create the session itself.`,
 			if !shouldWait {
 				// Pending is not success, so a machine consumer can branch on the exit code.
 				if session.Status == wsapi.StatusPending {
-					return pendingExitError(ios, session, eventWaitAction(session.ID), afterApproval, fmt.Sprintf("Approval required—work session %s is pending. A human must approve it in the Alpacon console (web).", session.ID), pendingFollowUps(clusterName, session)...)
+					return pendingExitError(ios, session, eventWaitAction(session.ID), afterApproval, pendingCreateMessage(session), pendingFollowUps(clusterName, session)...)
 				}
 				if ios.IsJSON() {
 					return printWorkSessionMutationJSON(ios, newWorkSessionMutationOutput(opCreate, createSuccessMessage(session), session, nil))
@@ -354,13 +349,13 @@ CLUSTER' create the session itself.`,
 			}
 
 			// Phase 2: poll. With --use we wait for active; otherwise approved is enough.
-			finalSession, err := waitForApproval(context.Background(), ios, ac, session.ID, useAfterCreate, ApprovalPollInterval, waitTimeout, approvalSignaled)
+			finalSession, err := waitForApproval(context.Background(), ios, ac, session.ID, useAfterCreate, ApprovalPollInterval, waitTimeout, signaled)
 			if err != nil {
 				return WaitExitError(ios, opCreate, session, eventWaitAction(session.ID), afterApproval, err, pendingFollowUps(clusterName, session)...)
 			}
 
 			if !useAfterCreate {
-				message := fmt.Sprintf("Work session %s approved.", session.ID)
+				message := admittedMessage(finalSession, session.ID)
 				if ios.IsJSON() {
 					return printWorkSessionMutationJSON(ios, newWorkSessionMutationOutput(opCreate, message, finalSession, nil))
 				}
@@ -374,9 +369,9 @@ CLUSTER' create the session itself.`,
 			desc, err := RunUse(ac, session.ID)
 			if err != nil {
 				// Partial success (approved, use failed)—nil omits the server error_code.
-				return utils.NewSessionEnvelopeExitError(opCreate, session.ID, []utils.NextAction{statusReadAction(session.ID)}, nil, "Work session %s approved but failed to set as active: %s. %s to retry.", session.ID, err, useHint(session.ID))
+				return utils.NewSessionEnvelopeExitError(opCreate, session.ID, []utils.NextAction{statusReadAction(session.ID)}, nil, "Work session %s %s but failed to set as active: %s. %s to retry.", session.ID, admittedOutcome(finalSession), err, useHint(session.ID))
 			}
-			message := activeWorkSessionSetMessage(fmt.Sprintf("Work session %s approved. ", session.ID), session.ID, desc)
+			message := activeWorkSessionSetMessage(admittedMessage(finalSession, session.ID)+" ", session.ID, desc)
 			if ios.IsJSON() {
 				active := session.ID
 				return printWorkSessionMutationJSON(ios, newWorkSessionMutationOutput(opCreate, message, finalSession, &active))
@@ -415,8 +410,11 @@ func WaitExitError(ios *utils.IOStreams, operation string, session *wsapi.WorkSe
 	}
 	var pending *pendingWaitError
 	if errors.As(err, &pending) {
+		if pending.last != nil {
+			session = pending.last // outdates the create's answer, which may have come before the rating
+		}
 		// The refusal a timed-out wait ended on, if any, adds its hint.
-		return pendingExitError(ios, session, wait, next, fmt.Sprintf("Work session %s: %s. The outcome is still open.", session.ID, err), append(utils.RefusalNextActions(err), pendingNext...)...)
+		return pendingExitError(ios, session, wait, next, openWaitMessage(session, err), append(utils.RefusalNextActions(err), pendingNext...)...)
 	}
 	// Named, since the session exists whatever the read said: a caller that lost the ID would create another.
 	return utils.NewSessionEnvelopeExitError(operation, session.ID, []utils.NextAction{statusReadAction(session.ID)},
@@ -425,7 +423,13 @@ func WaitExitError(ios *utils.IOStreams, operation string, session *wsapi.WorkSe
 
 // pendingExitError prints the pending approval and returns exit 4.
 func pendingExitError(ios *utils.IOStreams, session *wsapi.WorkSession, wait, next utils.NextAction, message string, extra ...utils.NextAction) error {
-	ios.PrintPendingApprovalAwaiting(message, session.ApprovalRequestID, session.ID, wait, next, extra...)
+	ios.PrintPendingSession(message, utils.PendingSession{
+		ID:                session.ID,
+		ApprovalRequestID: session.ApprovalRequestID,
+		AdmissionState:    session.AdmissionState,
+		RiskRating:        session.RiskRating(),
+		NoApprover:        session.AdmissionState == wsapi.AdmissionRiskBandPending || inactiveReason(session) != "",
+	}, wait, next, extra...)
 	return utils.NewSilentExitError(utils.ExitCodePendingApproval)
 }
 
@@ -473,6 +477,8 @@ type terminalWaitError struct {
 	// sessionID names the session left behind. The session outlives a refusal, so a
 	// caller told only "rejected" has no way back to it.
 	sessionID string
+	// session is the session as last read, so the JSON context can say how admission was decided.
+	session *wsapi.WorkSession
 }
 
 func (e *terminalWaitError) Error() string {
@@ -491,6 +497,8 @@ type pendingWaitError struct {
 	// ended on it, so it still prints. Only the hint is kept: the refusal's code
 	// must not reclassify a wait that is still pending.
 	hint string
+	// last is the session as last read, nil when no read succeeded.
+	last *wsapi.WorkSession
 }
 
 func (e *pendingWaitError) Error() string     { return e.message }
@@ -501,16 +509,27 @@ func (e *pendingWaitError) ErrorHint() string { return e.hint }
 type terminalWaitErrorCtx struct {
 	Operation     string `json:"operation"`
 	WorkSessionID string `json:"work_session_id,omitempty"`
+
+	// How admission was decided, as far as the server says.
+	AdmissionState string              `json:"admission_state,omitempty"`
+	RejectionGate  string              `json:"rejection_gate,omitempty"`
+	NextStep       *wsapi.NextStep     `json:"next_step,omitempty"`
+	AISuggestion   *wsapi.AISuggestion `json:"ai_suggestion,omitempty"`
 }
 
 func printTerminalWaitErrorJSON(ios *utils.IOStreams, operation string, terminal *terminalWaitError, err error) {
 	utils.SignalPaused(err)
+	ctx := terminalWaitErrorCtx{Operation: operation, WorkSessionID: terminal.sessionID}
+	if session := terminal.session; session != nil {
+		ctx.AdmissionState, ctx.AISuggestion = session.AdmissionState, session.AISuggestion
+		ctx.RejectionGate, ctx.NextStep = session.RejectionGate, session.NextStep
+	}
 	utils.PrintJSONError(ios.ErrOut, utils.JSONErrorEnvelope[terminalWaitErrorCtx]{
 		OK:          false,
 		ExitCode:    utils.ExitCodeNotApproved,
 		ErrorCode:   utils.ErrorCodeNotApproved,
 		Message:     err.Error(),
-		Context:     terminalWaitErrorCtx{Operation: operation, WorkSessionID: terminal.sessionID},
+		Context:     ctx,
 		NextActions: terminalWaitNextActions(terminal.sessionID),
 	})
 }
@@ -849,22 +868,25 @@ func buildSudoPolicies(specs []string, reason string) []wsapi.SudoPolicyInline {
 // other transient failures end it at MaxConsecutivePollFailures; 429s are bounded by the throttle
 // budget and the deadline instead.
 func WaitForApproval(ios *utils.IOStreams, ac *client.AlpaconClient, id string, untilActive bool, interval, timeout time.Duration) (*wsapi.WorkSession, error) {
-	return waitForApproval(context.Background(), ios, ac, id, untilActive, interval, timeout, false)
+	return waitForApproval(context.Background(), ios, ac, id, untilActive, interval, timeout, "")
 }
 
-// waitForApproval is WaitForApproval ended early by ctx, which leaves the outcome open.
-func waitForApproval(ctx context.Context, ios *utils.IOStreams, ac *client.AlpaconClient, id string, untilActive bool, interval, timeout time.Duration, signaled bool) (*wsapi.WorkSession, error) {
+// waitForApproval is WaitForApproval ended early by ctx, which leaves the outcome open. signaled is
+// the wait the caller already raised the local signal for, if any.
+func waitForApproval(ctx context.Context, ios *utils.IOStreams, ac *client.AlpaconClient, id string, untilActive bool, interval, timeout time.Duration, signaled localsignal.Kind) (*wsapi.WorkSession, error) {
 	start := time.Now()
 	deadline := start.Add(timeout)
 	// lastRefusal is the refusal (a 429 in practice) the latest poll got, if it
 	// got one: a wait that times out on it keeps it behind the timeout, so its
 	// hint still reaches the output.
 	var lastRefusal error
+	var last *wsapi.WorkSession
 	timedOut := func() error {
+		goal := waitGoal(last)
 		if ctx.Err() != nil {
-			return &pendingWaitError{message: "stopped waiting for approval"}
+			return &pendingWaitError{message: "stopped waiting for " + goal, last: last}
 		}
-		return &pendingWaitError{message: fmt.Sprintf("timed out waiting for approval after %s", timeout), hint: utils.RefusalHint(lastRefusal)}
+		return &pendingWaitError{message: fmt.Sprintf("timed out waiting for %s after %s", goal, timeout), hint: utils.RefusalHint(lastRefusal), last: last}
 	}
 	failures := 0
 	throttles := 0
@@ -912,8 +934,12 @@ func waitForApproval(ctx context.Context, ios *utils.IOStreams, ac *client.Alpac
 			if failures >= utils.MaxConsecutivePollFailures {
 				// The session exists and is still pending, so exit on the pending contract like the
 				// timeout: exit 1 reads as retryable, and an agent would file a second session.
-				ios.Warning("Approval wait gave up after %d failed polls (%s); the work session is still pending.", failures, err)
-				return nil, &pendingWaitError{message: fmt.Sprintf("gave up after %d failed polls", failures)}
+				state := "is still pending"
+				if reason := inactiveReason(last); reason != "" {
+					state = reason
+				}
+				ios.Warning("Approval wait gave up after %d failed polls (%s); the work session %s.", failures, err, state)
+				return nil, &pendingWaitError{message: fmt.Sprintf("gave up after %d failed polls", failures), last: last}
 			}
 			ios.Warning("Poll failed (%s); still waiting.", err)
 			if !pollSleep(ctx, deadline, utils.NextPollBackoff(interval, failures-1, utils.RetryAfter(err))) {
@@ -921,10 +947,7 @@ func waitForApproval(ctx context.Context, ios *utils.IOStreams, ac *client.Alpac
 			}
 			continue
 		}
-		if s.Status == wsapi.StatusPending && !signaled {
-			utils.EmitLocalSignal(localsignal.ApprovalPending, localsignal.Fields{Session: id, ConsoleURL: s.ConsoleURL}, ac)
-			signaled = true
-		}
+		signaled = signalPending(ac, s, signaled)
 		failures = 0
 		throttles = 0
 		// Only a status change is progress. Resetting on every successful poll would
@@ -944,19 +967,20 @@ func waitForApproval(ctx context.Context, ios *utils.IOStreams, ac *client.Alpac
 				return s, nil
 			}
 		}
-		if terminal := settledNegatively(s.Status, id); terminal != nil {
+		if terminal := settledSession(s); terminal != nil {
 			return nil, terminal
 		}
 
-		waitMsg := waitMsgApproval
+		last = s
+		goal := waitGoal(s)
 		if s.Status == wsapi.StatusApproved {
-			waitMsg = waitMsgActivation
+			goal = "activation" // on an older server too, whose timeout keeps the approval wording
 		}
 		// Elapsed is measured from the start, since a 429's extension moves the deadline; the
 		// window moves with it, or an extended wait would read as one that outran it.
 		elapsed := time.Since(start)
 		window := elapsed + time.Until(deadline)
-		ios.Progress("%s (%s elapsed of %s)", waitMsg, elapsed.Round(time.Second), window.Round(time.Second))
+		ios.Progress("Waiting for %s... (%s elapsed of %s)", goal, elapsed.Round(time.Second), window.Round(time.Second))
 		if !pollSleep(ctx, deadline, utils.NextPollTick(interval, elapsed)) {
 			return nil, timedOut()
 		}

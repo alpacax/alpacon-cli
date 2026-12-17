@@ -1,0 +1,415 @@
+{
+  "created_waiting_for_rating": {
+    "id": "550e8400-e29b-41d4-a716-446655440020",
+    "title": "Restart a service",
+    "description": "Restart nginx after the configuration check.",
+    "status": "pending",
+    "requester_type": "agent",
+    "request_channel": "mcp",
+    "scopes": [
+      "command"
+    ],
+    "servers": [
+      {
+        "id": "550e8400-e29b-41d4-a716-446655440001",
+        "name": "web-1"
+      }
+    ],
+    "servers_hidden": 0,
+    "clusters": [],
+    "clusters_hidden": 0,
+    "expires_at": "2026-12-15T12:00:03.466007Z",
+    "started_at": null,
+    "approval_request_id": "550e8400-e29b-41d4-a716-446655440040",
+    "risk_band_pending": true,
+    "rejection_gate": null,
+    "next_step": null,
+    "admission_decision": {
+      "clamps": [],
+      "lane": null,
+      "layer": "built-in"
+    },
+    "ai_suggestion": null
+  },
+  "waiting_for_rating": {
+    "id": "550e8400-e29b-41d4-a716-446655440020",
+    "title": "Restart a service",
+    "description": "Restart nginx after the configuration check.",
+    "status": "pending",
+    "requester_type": "agent",
+    "request_channel": "mcp",
+    "scopes": [
+      "command"
+    ],
+    "servers": [
+      {
+        "id": "550e8400-e29b-41d4-a716-446655440001",
+        "name": "web-1"
+      }
+    ],
+    "servers_hidden": 0,
+    "clusters": [],
+    "clusters_hidden": 0,
+    "expires_at": "2026-12-15T12:00:03.466007Z",
+    "started_at": null,
+    "approval_request_id": "550e8400-e29b-41d4-a716-446655440040",
+    "risk_band_pending": true,
+    "rejection_gate": null,
+    "next_step": null,
+    "admission_decision": {
+      "clamps": [],
+      "lane": null,
+      "layer": "built-in"
+    },
+    "ai_suggestion": null
+  },
+  "created_waiting_for_approver": {
+    "id": "550e8400-e29b-41d4-a716-446655440020",
+    "title": "Restart a service",
+    "description": "Restart nginx after the configuration check.",
+    "status": "pending",
+    "requester_type": "agent",
+    "request_channel": "mcp",
+    "scopes": [
+      "command"
+    ],
+    "servers": [
+      {
+        "id": "550e8400-e29b-41d4-a716-446655440001",
+        "name": "web-1"
+      }
+    ],
+    "servers_hidden": 0,
+    "clusters": [],
+    "clusters_hidden": 0,
+    "expires_at": "2026-12-15T12:00:09.739445Z",
+    "started_at": null,
+    "approval_request_id": "550e8400-e29b-41d4-a716-446655440040",
+    "risk_band_pending": false,
+    "rejection_gate": null,
+    "next_step": null,
+    "admission_decision": {
+      "clamps": [],
+      "lane": null,
+      "layer": "built-in"
+    },
+    "ai_suggestion": null
+  },
+  "rated_waiting_for_approver": {
+    "id": "550e8400-e29b-41d4-a716-446655440020",
+    "title": "Restart a service",
+    "description": "Restart nginx after the configuration check.",
+    "status": "pending",
+    "requester_type": "agent",
+    "request_channel": "mcp",
+    "scopes": [
+      "command"
+    ],
+    "servers": [
+      {
+        "id": "550e8400-e29b-41d4-a716-446655440001",
+        "name": "web-1"
+      }
+    ],
+    "servers_hidden": 0,
+    "clusters": [],
+    "clusters_hidden": 0,
+    "expires_at": "2026-12-15T12:00:04.998229Z",
+    "started_at": null,
+    "approval_request_id": "550e8400-e29b-41d4-a716-446655440040",
+    "risk_band_pending": false,
+    "rejection_gate": null,
+    "next_step": null,
+    "admission_decision": null,
+    "ai_suggestion": {
+      "computed_at": "2026-12-15T10:00:06.394552+00:00",
+      "reasoning": "",
+      "risk_level_judged": true,
+      "suggested_scopes": [
+        "command"
+      ],
+      "text_state": "shown"
+    }
+  },
+  "opened_by_rule_after_rating": {
+    "id": "550e8400-e29b-41d4-a716-446655440020",
+    "title": "Restart a service",
+    "description": "Restart nginx after the configuration check.",
+    "status": "active",
+    "requester_type": "agent",
+    "request_channel": "mcp",
+    "scopes": [
+      "command"
+    ],
+    "servers": [
+      {
+        "id": "550e8400-e29b-41d4-a716-446655440001",
+        "name": "web-1"
+      }
+    ],
+    "servers_hidden": 0,
+    "clusters": [],
+    "clusters_hidden": 0,
+    "expires_at": "2026-12-15T12:00:03.466007Z",
+    "started_at": "2026-12-15T10:00:04.028761Z",
+    "approval_request_id": null,
+    "risk_band_pending": false,
+    "rejection_gate": null,
+    "next_step": null,
+    "admission_decision": {
+      "band": "LOW",
+      "clamps": [],
+      "lane": "auto_approve",
+      "layer": "custom",
+      "reevaluated": true
+    },
+    "ai_suggestion": {
+      "computed_at": "2026-12-15T10:00:04.018446+00:00",
+      "reasoning": "Restarting one service is low risk.",
+      "risk_level": "low",
+      "risk_level_judged": true,
+      "suggested_scopes": [
+        "command"
+      ],
+      "text_state": "shown"
+    }
+  },
+  "opened_by_rule_at_create": {
+    "id": "550e8400-e29b-41d4-a716-446655440020",
+    "title": "Restart a service",
+    "description": "Restart nginx after the configuration check.",
+    "status": "active",
+    "requester_type": "agent",
+    "request_channel": "mcp",
+    "scopes": [
+      "command"
+    ],
+    "servers": [
+      {
+        "id": "550e8400-e29b-41d4-a716-446655440001",
+        "name": "web-1"
+      }
+    ],
+    "servers_hidden": 0,
+    "clusters": [],
+    "clusters_hidden": 0,
+    "expires_at": "2026-12-15T12:00:09.849547Z",
+    "started_at": "2026-12-15T10:00:09.908492Z",
+    "approval_request_id": null,
+    "risk_band_pending": false,
+    "rejection_gate": null,
+    "next_step": null,
+    "admission_decision": {
+      "band": null,
+      "clamps": [],
+      "lane": "auto_approve",
+      "layer": "custom"
+    },
+    "ai_suggestion": null
+  },
+  "approved_by_person": {
+    "id": "550e8400-e29b-41d4-a716-446655440020",
+    "title": "Restart a service",
+    "description": "Restart nginx after the configuration check.",
+    "status": "active",
+    "requester_type": "agent",
+    "request_channel": "mcp",
+    "scopes": [
+      "command"
+    ],
+    "servers": [
+      {
+        "id": "550e8400-e29b-41d4-a716-446655440001",
+        "name": "web-1"
+      }
+    ],
+    "servers_hidden": 0,
+    "clusters": [],
+    "clusters_hidden": 0,
+    "expires_at": "2026-12-15T12:00:04.998229Z",
+    "started_at": "2026-12-15T10:00:07.046938Z",
+    "approval_request_id": "550e8400-e29b-41d4-a716-446655440040",
+    "risk_band_pending": false,
+    "rejection_gate": null,
+    "next_step": null,
+    "admission_decision": {
+      "band": "LOW",
+      "clamps": [],
+      "lane": "single_approver",
+      "layer": "custom",
+      "reevaluated": true
+    },
+    "ai_suggestion": {
+      "computed_at": "2026-12-15T10:00:06.394552+00:00",
+      "reasoning": "Restarting one service is low risk.",
+      "risk_level": "low",
+      "risk_level_judged": true,
+      "suggested_scopes": [
+        "command"
+      ],
+      "text_state": "shown"
+    }
+  },
+  "approved_by_person_then_extended_by_rule": {
+    "id": "550e8400-e29b-41d4-a716-446655440020",
+    "title": "Restart a service",
+    "description": "Restart nginx after the configuration check.",
+    "status": "active",
+    "requester_type": "agent",
+    "request_channel": "mcp",
+    "scopes": [
+      "command"
+    ],
+    "servers": [
+      {
+        "id": "550e8400-e29b-41d4-a716-446655440001",
+        "name": "web-1"
+      }
+    ],
+    "servers_hidden": 0,
+    "clusters": [],
+    "clusters_hidden": 0,
+    "expires_at": "2026-12-15T13:00:07.868336Z",
+    "started_at": "2026-12-15T10:00:07.046938Z",
+    "approval_request_id": "550e8400-e29b-41d4-a716-446655440040",
+    "risk_band_pending": false,
+    "rejection_gate": null,
+    "next_step": null,
+    "admission_decision": {
+      "band": null,
+      "clamps": [],
+      "lane": "auto_approve",
+      "layer": "custom"
+    },
+    "ai_suggestion": {
+      "computed_at": "2026-12-15T10:00:06.394552+00:00",
+      "reasoning": "Restarting one service is low risk.",
+      "risk_level": "low",
+      "risk_level_judged": true,
+      "suggested_scopes": [
+        "command"
+      ],
+      "text_state": "shown"
+    }
+  },
+  "rejected_by_rule": {
+    "id": "550e8400-e29b-41d4-a716-446655440020",
+    "title": "Restart a service",
+    "description": "Restart nginx after the configuration check.",
+    "status": "rejected",
+    "requester_type": "agent",
+    "request_channel": "mcp",
+    "scopes": [
+      "command"
+    ],
+    "servers": [
+      {
+        "id": "550e8400-e29b-41d4-a716-446655440001",
+        "name": "web-1"
+      }
+    ],
+    "servers_hidden": 0,
+    "clusters": [],
+    "clusters_hidden": 0,
+    "expires_at": "2026-12-15T12:00:08.859036Z",
+    "started_at": null,
+    "approval_request_id": "550e8400-e29b-41d4-a716-446655440040",
+    "risk_band_pending": false,
+    "rejection_gate": "approval",
+    "next_step": {
+      "kind": "stop"
+    },
+    "admission_decision": null,
+    "ai_suggestion": {
+      "computed_at": "2026-12-15T10:00:09.305849+00:00",
+      "reasoning": "",
+      "risk_level_judged": true,
+      "suggested_scopes": [
+        "command"
+      ],
+      "text_state": "shown"
+    }
+  },
+  "rejected_by_person": {
+    "id": "550e8400-e29b-41d4-a716-446655440020",
+    "title": "Restart a service",
+    "description": "Restart nginx after the configuration check.",
+    "status": "rejected",
+    "requester_type": "agent",
+    "request_channel": "mcp",
+    "scopes": [
+      "command"
+    ],
+    "servers": [
+      {
+        "id": "550e8400-e29b-41d4-a716-446655440001",
+        "name": "web-1"
+      }
+    ],
+    "servers_hidden": 0,
+    "clusters": [],
+    "clusters_hidden": 0,
+    "expires_at": "2026-12-15T12:00:10.112941Z",
+    "started_at": null,
+    "approval_request_id": "550e8400-e29b-41d4-a716-446655440040",
+    "risk_band_pending": false,
+    "rejection_gate": null,
+    "next_step": null,
+    "admission_decision": {
+      "band": "LOW",
+      "clamps": [],
+      "lane": "single_approver",
+      "layer": "custom",
+      "reevaluated": true
+    },
+    "ai_suggestion": {
+      "computed_at": "2026-12-15T10:00:11.063923+00:00",
+      "reasoning": "Restarting one service is low risk.",
+      "risk_level": "low",
+      "risk_level_judged": true,
+      "suggested_scopes": [
+        "command"
+      ],
+      "text_state": "shown"
+    }
+  },
+  "opened_under_advisory": {
+    "id": "550e8400-e29b-41d4-a716-446655440020",
+    "title": "Restart a service",
+    "description": "Restart nginx after the configuration check.",
+    "status": "active",
+    "requester_type": "agent",
+    "request_channel": "mcp",
+    "scopes": [
+      "command"
+    ],
+    "servers": [
+      {
+        "id": "550e8400-e29b-41d4-a716-446655440001",
+        "name": "web-1"
+      }
+    ],
+    "servers_hidden": 0,
+    "clusters": [],
+    "clusters_hidden": 0,
+    "expires_at": "2026-12-15T12:00:03.077986Z",
+    "started_at": "2026-12-15T10:00:03.190045Z",
+    "approval_request_id": null,
+    "risk_band_pending": false,
+    "rejection_gate": null,
+    "next_step": null,
+    "admission_decision": {
+      "band": null,
+      "clamps": [
+        {
+          "from": "single_approver",
+          "kind": "advisory",
+          "to": "auto_approve"
+        }
+      ],
+      "lane": "single_approver",
+      "layer": "built-in"
+    },
+    "ai_suggestion": null
+  }
+}

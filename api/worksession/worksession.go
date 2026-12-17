@@ -40,6 +40,7 @@ func ProjectAttributes(ws *WorkSession) WorkSessionAttributes {
 		ExpiresAt:      utils.NewTimestamp(ws.ExpiresAt, FormatExpiresAt(ws.ExpiresAt)),
 		ServersHidden:  ws.ServersHidden,
 		ClustersHidden: ws.ClustersHidden,
+		AdmissionState: ws.AdmissionState,
 	}
 }
 
@@ -281,7 +282,11 @@ func GetWorkSessionRaw(ac *client.AlpaconClient, id string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return ac.SendGetRequest(api.IDURL(workSessionURL, pathID, "", nil))
+	body, err := ac.SendGetRequest(api.IDURL(workSessionURL, pathID, "", nil))
+	if err != nil {
+		return nil, err
+	}
+	return withAdmissionState(body), nil
 }
 
 // GetWorkSessionTimeline reads a work session's timeline by cursor. Its items carry no

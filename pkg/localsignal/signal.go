@@ -22,6 +22,7 @@ import (
 const (
 	Denied          Kind = "denied"
 	ApprovalPending Kind = "approval_pending"
+	RatingPending   Kind = "risk_band_pending"
 	Paused          Kind = "paused"
 	notifyTimeout        = 2 * time.Second
 )
@@ -294,6 +295,12 @@ func Format(kind Kind, f Fields, folded int) (title, body string) {
 			}
 			body += " Open the approval or wait for an approver."
 		}
+	case RatingPending:
+		title, body = "Alpacon: risk rating pending", "Work Session"
+		if session != "" {
+			body += " " + session
+		}
+		body += " is waiting for its AI risk rating. No approver has been asked yet."
 	case Paused:
 		title, body = "Alpacon: session paused", "Work Session"
 		if session != "" {
