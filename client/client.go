@@ -501,7 +501,23 @@ func (ac *AlpaconClient) sendRequestFor(req *http.Request, workspace bool) ([]by
 	if !ok {
 		return body, status, err
 	}
+	NotifyRenewal(retry.Context())
 	return ac.roundTripWithStatus(retry, workspace)
+}
+
+type renewalNoticeKey struct{}
+
+// WithRenewalNotice returns ctx carrying notice, which the client calls before it sends a request made
+// with ctx again under a renewed access token, the server having rejected the first send unhandled.
+func WithRenewalNotice(ctx context.Context, notice func()) context.Context {
+	return context.WithValue(ctx, renewalNoticeKey{}, notice)
+}
+
+// NotifyRenewal calls the notice ctx carries, if any.
+func NotifyRenewal(ctx context.Context) {
+	if notice, ok := ctx.Value(renewalNoticeKey{}).(func()); ok {
+		notice()
+	}
 }
 
 // renewedRequest reports whether err is a renewable stale-token rejection and,

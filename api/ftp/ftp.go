@@ -54,20 +54,24 @@ func (e *unconfirmedError) Unwrap() error { return e.error }
 // sendTrigger runs send, the request that starts an upload the server already created, and marks
 // its error unconfirmed when the server may have acted on it.
 func sendTrigger(send func(ctx context.Context) ([]byte, error)) error {
-	// Nothing is sent before the dial and the TLS handshake end. A replay after an answered attempt
-	// starts over; one after an unanswered attempt cannot clear it, since that attempt may have arrived.
-	var connected, answered, unanswered atomic.Bool
-	ctx := httptrace.WithClientTrace(context.Background(), &httptrace.ClientTrace{
+	// Nothing is sent before the dial and the TLS handshake end. An answered attempt followed by another
+	// hop was redirected, so it may have acted, unless the client renewed a rejected token in between.
+	var connected, answered, unanswered, renewed, redirected atomic.Bool
+	ctx := httptrace.WithClientTrace(client.WithRenewalNotice(context.Background(), func() { renewed.Store(true) }), &httptrace.ClientTrace{
 		GetConn: func(string) {
-			if connected.Swap(false) && !answered.Swap(false) {
+			switch {
+			case !connected.Swap(false):
+			case !answered.Swap(false):
 				unanswered.Store(true)
+			case !renewed.Swap(false):
+				redirected.Store(true)
 			}
 		},
 		GotConn:              func(httptrace.GotConnInfo) { connected.Store(true) },
 		GotFirstResponseByte: func() { answered.Store(true) },
 	})
 	_, err := send(ctx)
-	if err != nil && unanswered.Load() {
+	if err != nil && (unanswered.Load() || redirected.Load()) {
 		return &unconfirmedError{err}
 	}
 	return unconfirmedIfAccepted(err, connected.Load())
@@ -79,7 +83,8 @@ func unconfirmedIfAccepted(err error, connected bool) error {
 	}
 	status := utils.HTTPStatusCode(err)
 	switch {
-	case status >= 200 && status < 300, status == http.StatusBadGateway, status == http.StatusGatewayTimeout, // a gateway error can arrive after the server acts
+	case status >= 200 && status < 400, // a redirect the client refused to follow still answered the trigger
+		status == http.StatusBadGateway, status == http.StatusGatewayTimeout, // a gateway error can arrive after the server acts
 		status == 0 && connected:
 		return &unconfirmedError{err}
 	}

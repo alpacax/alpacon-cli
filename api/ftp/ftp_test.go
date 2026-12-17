@@ -2157,6 +2157,7 @@ func TestUnconfirmedIfAcceptedLeavesPendingAnAnswerTheServerMayHaveActedOn(t *te
 		{name: "accepted whose body was lost", err: statusErr(http.StatusAccepted), status: TransferPending},
 		{name: "gateway timeout", err: statusErr(http.StatusGatewayTimeout), status: TransferPending},
 		{name: "bad gateway", err: statusErr(http.StatusBadGateway), status: TransferPending},
+		{name: "redirect the client refused to follow", err: statusErr(http.StatusSeeOther), status: TransferPending},
 		{name: "unavailable never processed", err: statusErr(http.StatusServiceUnavailable), status: TransferFailed},
 		{name: "refused", err: statusErr(http.StatusForbidden), status: TransferFailed},
 		{name: "no connection", err: errors.New("connection refused"), status: TransferFailed},
@@ -2231,7 +2232,7 @@ func TestUploadTriggerForgetsAnAttemptTheServerAnswered(t *testing.T) {
 		status int // the first attempt's answer, 0 when it was lost
 		want   string
 	}{
-		{name: "rejected before the replay failed to connect", status: http.StatusUnauthorized, want: TransferFailed},
+		{name: "rejected and renewed before the replay failed to connect", status: http.StatusUnauthorized, want: TransferFailed},
 		{name: "unanswered before the replay failed to connect", want: TransferPending},
 	}
 	for _, tt := range tests {
@@ -2264,6 +2265,9 @@ func TestUploadTriggerForgetsAnAttemptTheServerAnswered(t *testing.T) {
 
 			err := sendTrigger(func(ctx context.Context) ([]byte, error) {
 				_ = post(ctx, &http.Transport{DisableKeepAlives: true})
+				if tt.status == http.StatusUnauthorized {
+					client.NotifyRenewal(ctx) // as the client does before it replays a rejected token
+				}
 				return nil, post(ctx, &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) { return nil, errDial }})
 			})
 
@@ -2271,6 +2275,43 @@ func TestUploadTriggerForgetsAnAttemptTheServerAnswered(t *testing.T) {
 			assert.Equal(t, tt.want, settledResult(uploadTransfer, "t-1", err).Status)
 		})
 	}
+}
+
+func TestUploadTriggerStaysPendingWhenARedirectAfterItFailsToConnect(t *testing.T) {
+	t.Parallel()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/upload/" {
+			w.Header().Set("Connection", "close") // the redirect's hop dials again
+			http.Redirect(w, r, "/status/", http.StatusSeeOther)
+		}
+	}))
+	t.Cleanup(ts.Close)
+	errDial := errors.New("dial refused")
+	var dials atomic.Int32
+	dialer := &net.Dialer{}
+	httpClient := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if dials.Add(1) > 1 {
+			return nil, errDial
+		}
+		return dialer.DialContext(ctx, network, addr)
+	}}}
+
+	err := sendTrigger(func(ctx context.Context) ([]byte, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/upload/", nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Authorization", "Bearer token")
+		resp, err := httpClient.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		_ = resp.Body.Close()
+		return nil, nil
+	})
+
+	require.ErrorIs(t, err, errDial)
+	assert.Equal(t, TransferPending, settledResult(uploadTransfer, "t-1", err).Status)
 }
 
 func TestUploadTriggerStaysPendingWhenAReplayFollowsAnUnansweredAttempt(t *testing.T) {
