@@ -25,7 +25,7 @@ func reportCopy(ios *utils.IOStreams, direction string, results []ftp.TransferRe
 	actions := pendingActions(direction, results)
 	if len(actions) > 0 {
 		if failure == nil {
-			failure = pendingFailure(direction, actions, ftp.PendingCause(results))
+			failure = withCreatedTransfers(pendingFailure(direction, actions, ftp.PendingCause(results)), direction, results)
 		} else {
 			actions := append(pendingHints(failure, ftp.PendingCause(results)), actions...)
 			if exitErr, ok := errors.AsType[*utils.ExitError](failure); !ok || !exitErr.AppendFollowUps(actions) {
@@ -43,9 +43,25 @@ func reportCopy(ios *utils.IOStreams, direction string, results []ftp.TransferRe
 		NextActions: actions,
 	}
 	if err := utils.PrintJSONValue(ios.Out, report); err != nil && failure == nil {
-		return utils.NewExitError("failed to write the transfer results: %s", err)
+		return withCreatedTransfers(utils.NewExitError("failed to write the transfer results: %s", err), direction, results)
 	}
 	return failure
+}
+
+// withCreatedTransfers names every transfer in results as created on failure, a failure cp words itself.
+func withCreatedTransfers(failure error, direction string, results []ftp.TransferResult) error {
+	exitErr, ok := errors.AsType[*utils.ExitError](failure)
+	if !ok {
+		return failure
+	}
+	var steps []utils.CreatedStep
+	for _, r := range results {
+		step := utils.CreatedStep{Step: direction, ID: r.FileID}
+		if r.FileID != "" && !slices.Contains(steps, step) {
+			steps = append(steps, step)
+		}
+	}
+	return exitErr.KeepCreatedSteps(utils.WithCreatedSteps(failure, steps...))
 }
 
 func pendingActions(direction string, results []ftp.TransferResult) []utils.NextAction {

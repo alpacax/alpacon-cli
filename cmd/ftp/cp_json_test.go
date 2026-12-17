@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -1190,4 +1191,43 @@ func TestReportCopyWarnsOfAPendingTransferAFailureCannotCarry(t *testing.T) {
 
 	require.Error(t, err)
 	assert.Contains(t, stderr.String(), "cp could not confirm the upload of a.sh. Check its status before copying again (check transfer t-1 in the Alpacon web console)")
+}
+
+type closedPipe struct{}
+
+func (closedPipe) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+
+func TestReportCopyNamesTheCreatedTransfersInTheFailureItWords(t *testing.T) {
+	t.Parallel()
+	const id = "550e8400-e29b-41d4-a716-446655440000"
+	tests := []struct {
+		name   string
+		status string
+		out    io.Writer
+	}{
+		{name: "pending transfer", status: ftp.TransferPending, out: &bytes.Buffer{}},
+		{name: "completed transfer whose results cannot be written", status: ftp.TransferCompleted, out: closedPipe{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ios, _, stderr := utils.TestIOStreams()
+			require.NoError(t, ios.SetOutputFormat(utils.OutputFormatJSON))
+			ios.Out = tt.out
+			results := []ftp.TransferResult{{Source: "a.sh", FileID: id, Status: tt.status}}
+
+			err := reportCopy(ios, "upload", results, nil)
+
+			exitErr, ok := errors.AsType[*utils.ExitError](err)
+			require.True(t, ok, "err: %v", err)
+			ios.PrintExitError(exitErr)
+			var envelope struct {
+				Context struct {
+					Created []utils.CreatedStep `json:"created"`
+				} `json:"context"`
+			}
+			require.NoError(t, json.Unmarshal(stderr.Bytes(), &envelope), stderr.String())
+			assert.Equal(t, []utils.CreatedStep{{Step: "upload", ID: id}}, envelope.Context.Created)
+		})
+	}
 }
