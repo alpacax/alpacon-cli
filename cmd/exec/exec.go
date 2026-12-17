@@ -459,7 +459,7 @@ func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 		_, _ = stdout.Write(buf.Bytes())
 	}
 	if err == nil && buf != nil {
-		utils.FprintSudoGrantNotice(stderr, out.settledGrant(buf.Bytes()))
+		utils.FprintSudoGrantNotice(stderr, out.settledGrant())
 	}
 	// A file-lane refusal names the server in its guidance, which
 	// commandResultFailure does not know; it answers only its own codes.
@@ -495,10 +495,8 @@ func keepUploadedScript(err error, uploaded []utils.CreatedStep) error {
 
 type commandIDWriter struct {
 	io.Writer
-	stderr   io.Writer
-	settled  *event.EventDetails // the detail the last run finished on
-	written  int
-	runStart int // where the last submitted run's output begins
+	stderr  io.Writer
+	settled *event.EventDetails // the detail the last run finished on
 }
 
 var (
@@ -506,14 +504,8 @@ var (
 	_ event.SettlementObserver = (*commandIDWriter)(nil)
 )
 
-func (w *commandIDWriter) Write(p []byte) (int, error) {
-	n, err := w.Writer.Write(p)
-	w.written += n
-	return n, err
-}
-
 func (w *commandIDWriter) CommandSubmitted(commandID string) {
-	w.runStart, w.settled = w.written, nil
+	w.settled = nil
 	_, _ = fmt.Fprintf(w.stderr, "Command ID: %s\n", utils.SanitizeTerminalText(commandID))
 }
 
@@ -521,16 +513,13 @@ func (w *commandIDWriter) CommandSettled(details event.EventDetails) {
 	w.settled = &details
 }
 
-// settledGrant reads the server's result, which is in run order. Only when that is empty does it
-// read the last run's streamed output, where a chunk recovered late lands out of order.
-func (w *commandIDWriter) settledGrant(output []byte) *utils.SudoGrant {
+// settledGrant reads only the server's result, which is in run order: a streamed chunk recovered
+// late lands out of order, so an empty result names no category.
+func (w *commandIDWriter) settledGrant() *utils.SudoGrant {
 	if w.settled == nil {
 		return nil
 	}
-	if w.settled.Result != "" {
-		return sudoGrantReport(w.settled.SudoGrant, w.settled.Result)
-	}
-	return sudoGrantReport(w.settled.SudoGrant, string(output[w.runStart:]))
+	return sudoGrantReport(w.settled.SudoGrant, w.settled.Result)
 }
 
 // submitFailure reports the refusals of a submission whose guidance needs the parsed command line,

@@ -260,7 +260,7 @@ func TestExecReportsTheSudoGrantOfACommandThatExitedZero(t *testing.T) {
 			home := t.TempDir()
 			writeExecCommandTestConfig(t, home, "https://workspace.example")
 			t.Setenv("HOME", home)
-			installSubmittingStream(t, submittedRun{id: submittedCommandID, output: tt.output, settled: &event.EventDetails{SudoGrant: tt.grant}})
+			installSubmittingStream(t, submittedRun{id: submittedCommandID, output: tt.output, settled: &event.EventDetails{Result: tt.output, SudoGrant: tt.grant}})
 			installExecOfferSelection(t, worksession.Command)
 			ios, stdout, stderr := utils.TestIOStreams()
 			require.NoError(t, ios.SetOutputFormat(tt.format))
@@ -285,10 +285,25 @@ func TestExecSudoGrantNoticeTakesTheNewestDenialInTheServersOrder(t *testing.T) 
 	_, _ = io.WriteString(w, streamed)
 	w.CommandSettled(event.EventDetails{Result: older + newer, SudoGrant: event.SudoGrantWire{Status: json.RawMessage(`"pending_approval"`)}})
 
-	grant := w.settledGrant([]byte(streamed))
+	grant := w.settledGrant()
 
 	require.NotNil(t, grant)
 	assert.Equal(t, "SUDO_INTENT_DEVIATION", grant.Category)
+}
+
+func TestExecSudoGrantNoticeNamesNoCategoryWhenTheServersResultIsEmpty(t *testing.T) {
+	t.Parallel()
+	w := &commandIDWriter{Writer: &bytes.Buffer{}, stderr: io.Discard}
+	w.CommandSubmitted(submittedCommandID)
+	streamed := denialLine("SUDO_INTENT_DEVIATION") + denialLine("SUDO_APPROVAL_REQUIRED")
+	_, _ = io.WriteString(w, streamed)
+	w.CommandSettled(event.EventDetails{SudoGrant: event.SudoGrantWire{Status: json.RawMessage(`"pending_approval"`)}})
+
+	grant := w.settledGrant()
+
+	require.NotNil(t, grant)
+	assert.JSONEq(t, `"pending_approval"`, string(grant.Status))
+	assert.Empty(t, grant.Category, "streamed chunks can be out of order, so they cannot say which denial is newest")
 }
 
 func TestExecReportsNoSudoGrantForARunAfterApprovalThatExitedZero(t *testing.T) {
@@ -301,6 +316,7 @@ func TestExecReportsNoSudoGrantForARunAfterApprovalThatExitedZero(t *testing.T) 
 		installSubmittingStream(t,
 			submittedRun{id: submittedCommandID, output: denialLine("SUDO_APPROVAL_REQUIRED"), err: denial},
 			submittedRun{id: rerunCommandID, output: "rebooted\n", settled: &event.EventDetails{
+				Result:    "rebooted\n",
 				SudoGrant: event.SudoGrantWire{Status: json.RawMessage(`null`), Held: json.RawMessage(`null`)},
 			}},
 		)
