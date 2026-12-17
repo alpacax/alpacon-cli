@@ -9,7 +9,8 @@ import (
 	"github.com/alpacax/alpacon-cli/utils"
 )
 
-// copyReport holds one result per source. Sources in one archive share a file_id.
+// copyReport holds one result per source, or per upload when the uploads do not pair with the sources.
+// Sources in one archive share a file_id.
 type copyReport struct {
 	OK          bool                 `json:"ok"`
 	Direction   string               `json:"direction"`
