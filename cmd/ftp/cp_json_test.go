@@ -937,6 +937,11 @@ func TestCpJSONNamesTheAccountOfEveryHomeRelativeRemotePath(t *testing.T) {
 			want:   []string{"ACCOUNT@my-server:~/a.log", "my-server:/var/b.log"},
 		},
 		{
+			name: "archive download from home", zip: true, paths: []string{"my-server:~/a.log", "my-server:~/b.log"},
+			routes: func(account string) map[string]func() (int, string) { return accountDownloadRoutes(account, "bulk/") },
+			want:   []string{"ACCOUNT@my-server:~/a.log", "ACCOUNT@my-server:~/b.log"},
+		},
+		{
 			name: "folder download", zip: true, flags: []string{"-r"}, paths: []string{"my-server:~/logs"},
 			routes: func(account string) map[string]func() (int, string) { return accountDownloadRoutes(account, "") },
 			want:   []string{"ACCOUNT@my-server:~/logs"},
