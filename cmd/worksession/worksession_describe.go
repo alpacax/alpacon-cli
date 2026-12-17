@@ -62,6 +62,9 @@ func newWorkSessionDescribeCmd(newClient clientFactory, ios *utils.IOStreams) *c
 				{"ID", session.ID},
 				{"Description", session.Description},
 				{"Status", session.Status},
+			}
+			rows = append(rows, describeAdmission(session)...)
+			rows = append(rows, []describeRow{
 				{"Requester type", session.RequesterType},
 				{"Scopes", strings.Join(session.Scopes, ", ")},
 				{"Servers", wsapi.ServerList(session)},
@@ -72,7 +75,7 @@ func newWorkSessionDescribeCmd(newClient clientFactory, ios *utils.IOStreams) *c
 				{"Started at", startedAt},
 				{"Completed at", completedAt},
 				{"Added at", session.AddedAt.Local().Format("2006-01-02 15:04")},
-			}
+			}...)
 
 			if err := ios.PrintTable(rows); err != nil {
 				return err
