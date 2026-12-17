@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 
 	"github.com/alpacax/alpacon-cli/pkg/cmdtest"
@@ -214,14 +216,6 @@ func TestKubeDeleteRefusals(t *testing.T) {
 			wantErrorCode: "api_token_scope_missing",
 		},
 		{
-			name:         "deleted meanwhile",
-			list:         cmdtest.Reply{Status: http.StatusOK, Body: deleteClusterList},
-			del:          &cmdtest.Reply{Status: http.StatusNotFound, Body: `{"detail":"Not found."}`},
-			wantCode:     utils.ExitCodeGeneralError,
-			wantMessage:  "Cluster 'prod-east' no longer exists; it was deleted while this command ran.",
-			wantNoFooter: true,
-		},
-		{
 			name:         "unknown cluster",
 			list:         cmdtest.Reply{Status: http.StatusOK, Body: emptyClusterList},
 			wantCode:     utils.ExitCodeGeneralError,
@@ -297,6 +291,8 @@ func TestLoginLeftIn(t *testing.T) {
 		{name: "saved session for the cluster without a context", records: []kubeSessionRecord{ours}, want: true},
 		{name: "context with no saved session", server: prodServer, want: true},
 		{name: "context of a same-named cluster in another workspace", server: otherServer, records: []kubeSessionRecord{theirs}, want: false},
+		{name: "saved session while the context reaches a same-named cluster", server: otherServer, records: []kubeSessionRecord{ours, theirs}, want: false},
+		{name: "saved session and its own context", server: prodServer, records: []kubeSessionRecord{ours, theirs}, want: true},
 		{name: "context reaching a server no saved session names", server: "https://ws.example.com/kube/c-moved", records: []kubeSessionRecord{theirs}, want: true},
 		{name: "nothing here", want: false},
 		{name: "missing kubeconfig", absent: true, want: false},
@@ -314,6 +310,79 @@ func TestLoginLeftIn(t *testing.T) {
 				path = kubeconfigWith(t, "other")
 			}
 			assert.Equal(t, tt.want, loginLeftIn([]string{path}, tt.records, "prod-east", deleteClusterID))
+		})
+	}
+}
+
+// TestKubeDeleteReadsADeleteNotFoundAgain covers a 404 on the DELETE of a
+// cluster the lookup had found: the lookup runs again to tell a cluster that
+// went from a surface that was turned off, and neither claims a delete.
+func TestKubeDeleteReadsADeleteNotFoundAgain(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name         string
+		second       cmdtest.Reply // the list's answer to the lookup after the 404
+		wantMessage  string
+		wantNoFooter bool
+	}{
+		{
+			name:         "cluster gone",
+			second:       cmdtest.Reply{Status: http.StatusOK, Body: emptyClusterList},
+			wantMessage:  "Cluster 'prod-east' was not deleted by this command: it no longer exists, or you can no longer see it.",
+			wantNoFooter: true,
+		},
+		{
+			name:         "kubernetes support turned off",
+			second:       cmdtest.Reply{Status: http.StatusNotFound, Body: `{"detail":"Not found."}`},
+			wantMessage:  "Kubernetes support is not enabled on this workspace.",
+			wantNoFooter: true,
+		},
+		{
+			name:        "cluster still listed",
+			second:      cmdtest.Reply{Status: http.StatusOK, Body: deleteClusterList},
+			wantMessage: "Failed to delete the cluster",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var lookups atomic.Int32
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.Method + " " + r.URL.Path {
+				case deleteListRoute:
+					reply := cmdtest.Reply{Status: http.StatusOK, Body: deleteClusterList}
+					if lookups.Add(1) > 1 {
+						reply = tt.second
+					}
+					w.WriteHeader(reply.Status)
+					_, _ = w.Write([]byte(reply.Body))
+				case deleteDetailRoute:
+					w.WriteHeader(http.StatusNotFound)
+					_, _ = w.Write([]byte(`{"detail":"Not found."}`))
+				default:
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+					w.WriteHeader(http.StatusInternalServerError)
+				}
+			}))
+			t.Cleanup(ts.Close)
+			build := func(ios *utils.IOStreams) *cobra.Command {
+				return newKubeDeleteCmdWith(cmdtest.ClientFactory(ts), ios, kubeDeleteOptions{
+					confirm:  func(string, ...any) (bool, error) { return true, nil },
+					leftHere: func(string, string) bool { return false },
+				})
+			}
+
+			_, stderr, code := cmdtest.RunCaptured(build, "prod-east", "--yes")
+
+			assert.Equal(t, utils.ExitCodeGeneralError, code)
+			assert.Contains(t, stderr, tt.wantMessage)
+			assert.NotContains(t, stderr, "Cluster deleted")
+			assert.NotContains(t, stderr, "was deleted")
+			assert.Equal(t, int32(2), lookups.Load())
+			if tt.wantNoFooter {
+				assert.NotContains(t, stderr, "report on")
+			}
 		})
 	}
 }
