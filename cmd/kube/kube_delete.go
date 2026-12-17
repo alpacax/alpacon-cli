@@ -1,0 +1,231 @@
+package kube
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+
+	"github.com/alpacax/alpacon-cli/api"
+	"github.com/alpacax/alpacon-cli/api/kubernetes"
+	"github.com/alpacax/alpacon-cli/pkg/kubeconfig"
+	"github.com/alpacax/alpacon-cli/utils"
+	"github.com/spf13/cobra"
+)
+
+// kubeDeleteOptions are the seams a test replaces: the confirmation prompt, and
+// what reports whether this machine still holds a login to the deleted cluster.
+type kubeDeleteOptions struct {
+	confirm  func(msg string, args ...any) (bool, error)
+	leftHere func(cluster, clusterID string) bool
+}
+
+// kubeDeleteResult is what --output json prints on success.
+type kubeDeleteResult struct {
+	Cluster string `json:"cluster"`
+	ID      string `json:"id"`
+	// LocalContext reports that this machine still holds the cluster's
+	// kubeconfig context or saved kube session, which 'kube logout' removes.
+	LocalContext bool               `json:"local_context"`
+	NextActions  []utils.NextAction `json:"next_actions,omitempty"`
+}
+
+func newKubeDeleteCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
+	return newKubeDeleteCmdWith(newClient, ios, kubeDeleteOptions{
+		confirm:  utils.Confirm,
+		leftHere: loginLeftOnThisMachine,
+	})
+}
+
+func newKubeDeleteCmdWith(newClient clientFactory, ios *utils.IOStreams, opts kubeDeleteOptions) *cobra.Command {
+	var yes bool
+	cmd := &cobra.Command{
+		Use:     "delete CLUSTER",
+		Aliases: []string{"rm"},
+		Short:   "Delete a Kubernetes cluster",
+		Long: `Delete a Kubernetes cluster from the workspace. The server also removes the
+cluster's role mappings and ends its open kube sessions. The command asks for
+confirmation first unless --yes is given.
+
+A cluster whose agent is connected cannot be deleted. Uninstall the agent from
+the cluster first, with kubectl pointed at that cluster, using the release name
+and namespace it was installed with; by default:
+
+  helm uninstall alpamon-kube --namespace alpacon-system
+
+Once 'alpacon kube ls' shows the cluster as not connected, run this command
+again.
+
+Uninstalling the agent leaves its credentials Secret, alpamon-kube-credentials,
+in the agent's namespace. The agent reuses that Secret instead of registering, so
+to register the same cluster again, delete it first:
+
+  kubectl delete secret alpamon-kube-credentials --namespace alpacon-system
+
+Deleting a cluster changes nothing on this machine. When an earlier 'alpacon
+kube login' or 'alpacon kube config' left the cluster's context here, the
+command names 'alpacon kube logout CLUSTER', which removes it.
+
+A workspace admin, or an owner or manager of a group the cluster belongs to, can
+delete a cluster.`,
+		Example: `  alpacon kube delete prod-cluster
+  alpacon kube rm prod-cluster -y
+  alpacon kube delete prod-cluster --yes --output json`,
+		Args: cobra.ExactArgs(1),
+		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
+			return runKubeDelete(newClient, ios, opts, args[0], yes)
+		}),
+	}
+	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "Skip confirmation prompt")
+	return cmd
+}
+
+// runKubeDelete asks for confirmation before any request, so a declined
+// prompt sends nothing, then resolves the cluster and deletes it.
+func runKubeDelete(newClient clientFactory, ios *utils.IOStreams, opts kubeDeleteOptions, name string, yes bool) error {
+	name, err := api.RequireName(name, "cluster name is required")
+	if err != nil {
+		return utils.NewUsageExitError("%s", err)
+	}
+
+	if !yes {
+		proceed, err := opts.confirm("Delete cluster '%s', removing its role mappings and ending its open Kubernetes sessions?", name)
+		if err != nil || !proceed {
+			return err
+		}
+	}
+
+	ac, err := newClient()
+	if err != nil {
+		return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+	}
+
+	clusterID, err := kubernetes.GetClusterIDByName(ac, name)
+	if err != nil {
+		// Only the list endpoint's 404 means the surface is off.
+		if kubernetes.IsSurfaceOff(err) {
+			return notEnabledError()
+		}
+		if errors.Is(err, api.ErrNotFound) {
+			return clusterNotFoundError(name)
+		}
+		return utils.NewExitError("Failed to retrieve the cluster: %s.", err)
+	}
+
+	if err := kubernetes.DeleteCluster(ac, clusterID); err != nil {
+		return deleteClusterError(name, err)
+	}
+
+	result := kubeDeleteResult{Cluster: name, ID: clusterID, LocalContext: opts.leftHere(name, clusterID)}
+	if result.LocalContext {
+		result.NextActions = []utils.NextAction{{
+			Command:     logoutCommand(name),
+			Description: "remove the cluster's kubeconfig context and saved kube session from this machine",
+		}}
+	}
+	return printKubeDeleteResult(ios, result)
+}
+
+// clusterNotFoundError is a name no visible cluster has. The server hides a
+// cluster the caller cannot see, so the two cannot be told apart.
+func clusterNotFoundError(name string) error {
+	return utils.NewExitErrorWithCode(utils.ExitCodeGeneralError,
+		"Cluster '%s' does not exist, or you cannot see it. Run 'alpacon kube ls' to list the clusters you can see.", name)
+}
+
+// deleteClusterError words a failed delete. A refusal that carries a server
+// hint keeps the server's guidance, which the error output prints under this
+// line, in place of the CLI's own.
+func deleteClusterError(name string, err error) error {
+	code, _ := utils.ParseErrorResponse(err)
+	ownWords := utils.RefusalHint(err) == ""
+	switch status := utils.HTTPStatusCode(err); {
+	case status == http.StatusBadRequest && code == kubernetes.CodeClusterCannotBeDeleted && ownWords:
+		return utils.NewExitError("%s", utils.Reword(err, fmt.Sprintf(
+			"Cluster '%s' is connected, so it cannot be deleted. Uninstall the agent from the cluster first, "+
+				"with kubectl pointed at that cluster (by default 'helm uninstall alpamon-kube --namespace alpacon-system'), "+
+				"then run 'alpacon kube delete %s' again once 'alpacon kube ls' shows it as not connected.", name, name)))
+	case status == http.StatusForbidden && (code == "" || code == codePermissionDenied) && ownWords:
+		return utils.NewExitError("%s", utils.Reword(err, fmt.Sprintf(
+			"You may not delete cluster '%s'. A workspace admin, or an owner or manager of a group the cluster "+
+				"belongs to, can delete it.", name)))
+	case status == http.StatusNotFound:
+		// The name resolved a moment ago, so the cluster went in between.
+		return utils.NewExitErrorWithCode(utils.ExitCodeGeneralError,
+			"Cluster '%s' no longer exists; it was deleted while this command ran.", name)
+	}
+	return utils.NewExitError("Failed to delete the cluster: %s.", err)
+}
+
+// codePermissionDenied is the generic 403 the server sends a caller who is
+// neither a workspace admin nor a manager of the cluster.
+const codePermissionDenied = "permission_denied"
+
+func logoutCommand(name string) string { return "alpacon kube logout " + name }
+
+func printKubeDeleteResult(ios *utils.IOStreams, result kubeDeleteResult) error {
+	if ios.IsJSON() {
+		if err := utils.PrintJSONValue(ios.Out, result); err != nil {
+			return utils.NewExitError("Failed to print the result: %s.", err)
+		}
+		return nil
+	}
+	ios.Success("Cluster deleted: %s", result.Cluster)
+	if result.LocalContext {
+		ios.Info("This machine still has a kubeconfig context or saved kube session for the cluster; run '%s' to remove it.", logoutCommand(result.Cluster))
+	}
+	return nil
+}
+
+// loginLeftOnThisMachine reports whether this machine still holds a login to
+// the deleted cluster, looking where kubectl reads without --kubeconfig. A
+// file or store it cannot read counts as holding nothing: the answer only
+// decides whether to name 'kube logout'.
+func loginLeftOnThisMachine(cluster, clusterID string) bool {
+	paths, err := kubeconfig.SearchPaths("")
+	if err != nil {
+		paths = nil
+	}
+	store, err := defaultKubeSessionStore()
+	if err != nil {
+		return loginLeftIn(paths, nil, cluster, clusterID)
+	}
+	records, _ := store.records(cluster)
+	return loginLeftIn(paths, records, cluster, clusterID)
+}
+
+// loginLeftIn reports whether records or the kubeconfig files at paths hold a
+// login to the cluster named cluster with ID clusterID. A saved kube session
+// for that ID counts. So does an alpacon-CLUSTER context, unless the server it
+// reaches is that of a saved session for another cluster of the same name, as
+// a login to another workspace leaves.
+func loginLeftIn(paths []string, records []kubeSessionRecord, cluster, clusterID string) bool {
+	for _, record := range records {
+		if record.ClusterID == clusterID {
+			return true
+		}
+	}
+	context := contextPrefix + cluster
+	held := false
+	for _, path := range paths {
+		if h, err := kubeconfig.Inspect(path, context); err == nil && h.Entry {
+			held = true
+			break
+		}
+	}
+	if !held {
+		return false
+	}
+	targets := kubeconfig.ContextTargets(paths, context)
+	if len(targets) == 0 {
+		return true
+	}
+	for _, target := range targets {
+		if target.Server == "" {
+			return true
+		}
+		if other := pickRecord(records, target.Server, ""); other == nil || other.ClusterID == clusterID {
+			return true
+		}
+	}
+	return false
+}
