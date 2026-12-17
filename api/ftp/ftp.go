@@ -1553,9 +1553,10 @@ func transferStep(ac *client.AlpaconClient, serverID string, step func() error) 
 	return transferStepProbed(ac, serverID, time.Time{}, step, nil)
 }
 
-// agentLinkOnly hands an agent's MFA refusal the link fetch returns and never sends the refused request again.
-func agentLinkOnly(err error, fetch func(string) (string, error)) error {
-	return utils.HandleCommonErrors(utils.MarkSubmission(err), "", utils.ErrorHandlerCallbacks{MFALink: fetch})
+// agentLinkOnly hands an agent's MFA refusal the link fetch returns and never sends the refused request again;
+// with no link, a person runs recovery in table mode (see ErrorHandlerCallbacks.MFARecoveryRun).
+func agentLinkOnly(err error, fetch func(string) (string, error), recovery string) error {
+	return utils.HandleCommonErrors(utils.MarkSubmission(err), "", utils.ErrorHandlerCallbacks{MFALink: fetch, MFARecoveryRun: recovery})
 }
 
 // transferStepProbed is transferStep for a step that is a whole loop of
@@ -1574,9 +1575,9 @@ func transferStepProbed(ac *client.AlpaconClient, serverID string, refusedAt tim
 	if refusedAt.IsZero() {
 		refusedAt = time.Now()
 	}
-	retry := probe
+	retry, recovery := probe, "the status check" // a probed step is a status poll, which cp must not repeat
 	if retry == nil {
-		retry = step
+		retry, recovery = step, ""
 	}
 	waits := 0
 	agent, resent := utils.Stdio.AgentMode(), false
@@ -1593,7 +1594,7 @@ func transferStepProbed(ac *client.AlpaconClient, serverID string, refusedAt tim
 			if link == "" || linkErr != nil {
 				return err // no link to hand: checking the transfer's status, never running cp again, comes next
 			}
-			return agentLinkOnly(err, func(string) (string, error) { return link, nil })
+			return agentLinkOnly(err, func(string) (string, error) { return link, nil }, recovery)
 		}
 		// A step still refused after this many waits of its own is not a lapse
 		// but a refusal MFA does not clear; end it instead of issuing links
@@ -1610,13 +1611,14 @@ func transferStepProbed(ac *client.AlpaconClient, serverID string, refusedAt tim
 					return "", mfa.ErrNoMFALink
 				}
 				return link, linkErr
-			})
+			}, recovery)
 		}
 
 		waited, werr := gateFor(ac, serverID).await(refusedAt, func() error {
 			return utils.HandleCommonErrors(utils.MarkSubmission(err), "", utils.ErrorHandlerCallbacks{
-				OnMFARequired: func(string) error { return mfa.HandleMFAErrorForServerID(ac, serverID) },
-				MFALink:       mfa.ServerIDLinkForAgent(ac, serverID),
+				OnMFARequired:  func(string) error { return mfa.HandleMFAErrorForServerID(ac, serverID) },
+				MFALink:        mfa.ServerIDLinkForAgent(ac, serverID),
+				MFARecoveryRun: recovery,
 				RetryOperation: func() error {
 					if agent {
 						return nil // sent again below, outside the gate, so a stalled resend holds up no other request

@@ -27,6 +27,10 @@ type ErrorHandlerCallbacks struct {
 	// An empty link with no error means the server holds this client's MFA as already fresh.
 	MFALink func(serverName string) (string, error)
 
+	// MFARecoveryRun names what a person runs with --output table to complete MFA when an agent gets no
+	// link; empty names the failed command.
+	MFARecoveryRun string
+
 	OnUsernameRequired func() error
 
 	// OnWorkSessionRefused settles a WorkSession gate refusal, at most once. resend runs RetryOperation again;
@@ -92,12 +96,19 @@ func MFAFreshAction(err error, wait time.Duration) NextAction {
 }
 
 // mfaRecoveryRequired carries a local action while preserving the typed refusal.
-type mfaRecoveryRequired struct{ error }
+type mfaRecoveryRequired struct {
+	error
+	run string
+}
 
 func (e mfaRecoveryRequired) Unwrap() error { return e.error }
 
-func (mfaRecoveryRequired) ErrorHint() string {
-	return "Ask a person to run the command with --output table and complete MFA in a browser."
+func (e mfaRecoveryRequired) ErrorHint() string {
+	run := e.run
+	if run == "" {
+		run = "the command"
+	}
+	return "Ask a person to run " + run + " with --output table and complete MFA in a browser."
 }
 
 // HandleCommonErrors settles a tagged submission refusal (MarkSubmission) through callbacks and retries, returning nil on success.
@@ -117,29 +128,29 @@ func HandleCommonErrors(err error, serverName string, callbacks ErrorHandlerCall
 // is already fresh it resends the refused request once, or on a 429 or with no retry says to run again.
 func agentMFARecovery(err error, serverName string, callbacks ErrorHandlerCallbacks) error {
 	if callbacks.MFALink == nil {
-		return withoutMFALink(err)
+		return withoutMFALink(err, callbacks.MFARecoveryRun)
 	}
 	link, fetchErr := callbacks.MFALink(serverName)
 	switch {
 	case link != "":
 		return mfaStepUp{error: err, link: link}
 	case fetchErr != nil:
-		return withoutMFALink(err)
+		return withoutMFALink(err, callbacks.MFARecoveryRun)
 	case HTTPStatusCode(err) == http.StatusTooManyRequests || callbacks.RetryOperation == nil:
 		return mfaFresh{err}
 	}
 	retried := endSubmission(handleSubmissionError(callbacks.RetryOperation(), serverName, callbacks, nil))
 	if StructuredErrorCode(retried) == AuthMFARequired && !HasIssuedRefusalStep(retried) {
-		return withoutMFALink(retried) // fresh by the probe yet refused again: no second resend
+		return withoutMFALink(retried, callbacks.MFARecoveryRun) // fresh by the probe yet refused again: no second resend
 	}
 	return retried
 }
 
-func withoutMFALink(err error) error {
+func withoutMFALink(err error, run string) error {
 	if RefusalHint(err) != "" {
 		return err
 	}
-	return mfaRecoveryRequired{err}
+	return mfaRecoveryRequired{err, run}
 }
 
 func handleSubmissionError(err error, serverName string, callbacks ErrorHandlerCallbacks, restoreMFA func(string) error) error {
