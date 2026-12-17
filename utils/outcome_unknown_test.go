@@ -112,6 +112,23 @@ func TestMFAWaitStopsAtARetriedSubmissionThatMayHaveLanded(t *testing.T) {
 	})
 }
 
+func TestAgentMFAResendThatMayHaveLandedGetsNoHintToRunAgain(t *testing.T) {
+	useAgentStdio(t)
+	refusedAfterRedirect := MarkSubmission(MarkOutcomeUnknown(typedMFARefusal()))
+	sends := 0
+
+	result := HandleCommonErrors(MarkSubmission(typedMFARefusal()), "my-server", ErrorHandlerCallbacks{
+		MFALink:        func(string) (string, error) { return "", nil },
+		RetryOperation: func() error { sends++; return refusedAfterRedirect },
+	})
+
+	require.Error(t, result)
+	assert.True(t, IsOutcomeUnknown(result))
+	assert.Equal(t, 1, sends)
+	assert.Empty(t, RefusalHint(result))
+	assert.Empty(t, RefusalNextActions(result))
+}
+
 func asExitError(t *testing.T, err error) *ExitError {
 	t.Helper()
 	require.Error(t, err)

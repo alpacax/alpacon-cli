@@ -53,6 +53,15 @@ func (e mfaStepUp) ErrorNextAction() NextAction {
 	return NextAction{URL: e.link, Description: MFALinkDescription}
 }
 
+// WithMFALink returns err with link as the MFA step-up a person completes. It sends nothing again,
+// so it also fits an outcome-unknown err.
+func WithMFALink(err error, link string) error {
+	if err == nil {
+		return nil
+	}
+	return mfaStepUp{error: err, link: link}
+}
+
 // mfaFresh is a refusal whose MFA the server already holds as fresh, so running again is the step.
 type mfaFresh struct{ error }
 
@@ -134,14 +143,14 @@ func agentMFARecovery(err error, serverName string, callbacks ErrorHandlerCallba
 	link, fetchErr := callbacks.MFALink(serverName)
 	switch {
 	case link != "":
-		return mfaStepUp{error: err, link: link}
+		return WithMFALink(err, link)
 	case fetchErr != nil:
 		return withoutMFALink(err, callbacks.MFARecoveryRun)
 	case HTTPStatusCode(err) == http.StatusTooManyRequests || callbacks.RetryOperation == nil:
 		return mfaFresh{err}
 	}
 	retried := endSubmission(handleSubmissionError(callbacks.RetryOperation(), serverName, callbacks, nil))
-	if StructuredErrorCode(retried) == AuthMFARequired && !HasIssuedRefusalStep(retried) {
+	if !IsOutcomeUnknown(retried) && StructuredErrorCode(retried) == AuthMFARequired && !HasIssuedRefusalStep(retried) {
 		return withoutMFALink(retried, callbacks.MFARecoveryRun) // fresh by the probe yet refused again: no second resend
 	}
 	return retried

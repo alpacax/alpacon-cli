@@ -207,53 +207,6 @@ func TestPostRefusedBeforeSendingDoesNotCarryOutcomeUnknown(t *testing.T) {
 	assert.False(t, utils.IsOutcomeUnknown(err), "error: %v", err)
 }
 
-func stallAfterReading(_ http.ResponseWriter, r *http.Request, received *atomic.Bool) {
-	_, _ = io.ReadAll(r.Body)
-	received.Store(true)
-	<-r.Context().Done()
-}
-
-func dropAfterReading(w http.ResponseWriter, r *http.Request) {
-	_, _ = io.ReadAll(r.Body)
-	conn, _, err := w.(http.Hijacker).Hijack()
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	_ = conn.Close()
-}
-
-func cutBodyAfterReading(status int) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.ReadAll(r.Body)
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Content-Length", "100")
-		w.WriteHeader(status)
-		_, _ = w.Write([]byte(`[{"id":`))
-	}
-}
-
-func htmlAfterReading(w http.ResponseWriter, r *http.Request) {
-	_, _ = io.ReadAll(r.Body)
-	w.Header().Set("Content-Type", "text/html")
-	w.WriteHeader(http.StatusCreated)
-	_, _ = w.Write([]byte("<html></html>"))
-}
-
-func gatewayTimeoutAfterReading(w http.ResponseWriter, r *http.Request) {
-	_, _ = io.ReadAll(r.Body)
-	w.WriteHeader(http.StatusGatewayTimeout)
-}
-
-func closedListenerAddr(t *testing.T) string {
-	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	addr := ln.Addr().String()
-	require.NoError(t, ln.Close())
-	return addr
-}
-
 func TestWriteRedirectedToAStaleTokenRefusalIsNotReplayedAfterRenewal(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -299,4 +252,51 @@ func TestWriteRedirectedToAStaleTokenRefusalIsNotReplayedAfterRenewal(t *testing
 			assert.Equal(t, tt.wantUnknown, utils.IsOutcomeUnknown(err), "error: %v", err)
 		})
 	}
+}
+
+func stallAfterReading(_ http.ResponseWriter, r *http.Request, received *atomic.Bool) {
+	_, _ = io.ReadAll(r.Body)
+	received.Store(true)
+	<-r.Context().Done()
+}
+
+func dropAfterReading(w http.ResponseWriter, r *http.Request) {
+	_, _ = io.ReadAll(r.Body)
+	conn, _, err := w.(http.Hijacker).Hijack()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	_ = conn.Close()
+}
+
+func cutBodyAfterReading(status int) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Length", "100")
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(`[{"id":`))
+	}
+}
+
+func htmlAfterReading(w http.ResponseWriter, r *http.Request) {
+	_, _ = io.ReadAll(r.Body)
+	w.Header().Set("Content-Type", "text/html")
+	w.WriteHeader(http.StatusCreated)
+	_, _ = w.Write([]byte("<html></html>"))
+}
+
+func gatewayTimeoutAfterReading(w http.ResponseWriter, r *http.Request) {
+	_, _ = io.ReadAll(r.Body)
+	w.WriteHeader(http.StatusGatewayTimeout)
+}
+
+func closedListenerAddr(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	addr := ln.Addr().String()
+	require.NoError(t, ln.Close())
+	return addr
 }
