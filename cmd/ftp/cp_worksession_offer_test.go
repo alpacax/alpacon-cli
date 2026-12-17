@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alpacax/alpacon-cli/api/ftp"
 	"github.com/alpacax/alpacon-cli/api/types"
 	wsapi "github.com/alpacax/alpacon-cli/api/worksession"
 	"github.com/alpacax/alpacon-cli/client"
@@ -25,48 +26,55 @@ func (cpGateError) Error() string       { return "work session required" }
 func (cpGateError) ErrorCode() string   { return utils.WorkSessionRequired }
 func (cpGateError) ErrorSource() string { return "" }
 
-func TestCpUploadResendsWithTheCreatedWorkSession(t *testing.T) {
-	var sentIDs []string
-	var create wsapi.WorkSessionCreateRequest
-	ac, ios := setupCpOffer(t, &create)
-	uploadCopyObject = func(_ *client.AlpaconClient, _ []string, _ string, _, _ string, _, _ bool, id string) (string, error) {
-		sentIDs = append(sentIDs, id)
-		if len(sentIDs) == 1 {
-			return "web-1", utils.MarkSubmission(cpGateError{})
-		}
-		return "web-1", nil
+func TestCpResendsWithTheCreatedWorkSession(t *testing.T) {
+	tests := []struct {
+		name string
+		args func(*testing.T, func(string) (string, []ftp.TransferResult, error)) []string
+	}{
+		{
+			name: "upload",
+			args: func(t *testing.T, transfer func(string) (string, []ftp.TransferResult, error)) []string {
+				t.Helper()
+				uploadCopyObject = func(_ *client.AlpaconClient, _ []string, _ string, _, _ string, _, _ bool, id string) (string, []ftp.TransferResult, error) {
+					return transfer(id)
+				}
+				return []string{"local.txt", "web-1:/tmp/"}
+			},
+		},
+		{
+			name: "download",
+			args: func(t *testing.T, transfer func(string) (string, []ftp.TransferResult, error)) []string {
+				t.Helper()
+				downloadCopyObject = func(_ *client.AlpaconClient, _ []string, _ string, _, _ string, _ bool, id string) (string, []ftp.TransferResult, error) {
+					return transfer(id)
+				}
+				return []string{"web-1:/tmp/a.txt", t.TempDir()}
+			},
+		},
 	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var sentIDs []string
+			var create wsapi.WorkSessionCreateRequest
+			ac, ios := setupCpOffer(t, &create)
+			args := tt.args(t, func(id string) (string, []ftp.TransferResult, error) {
+				sentIDs = append(sentIDs, id)
+				if len(sentIDs) == 1 {
+					return "web-1", nil, utils.MarkSubmission(cpGateError{})
+				}
+				return "web-1", nil, nil
+			})
+			cmd := NewCpCmd(func() (*client.AlpaconClient, error) { return ac, nil }, ios)
+			cmd.SetArgs(args)
 
-	cmd := NewCpCmd(func() (*client.AlpaconClient, error) { return ac, nil }, ios)
-	cmd.SetArgs([]string{"local.txt", "web-1:/tmp/"})
-	err := cmd.Execute()
+			err := cmd.Execute()
 
-	require.NoError(t, err)
-	assert.Equal(t, []string{"old-session", "new-session"}, sentIDs)
-	assert.Equal(t, []string{utils.OperationWebFTP}, create.Scopes)
-	assert.Equal(t, []string{"server-1"}, create.Servers)
-}
-
-func TestCpDownloadResendsWithTheCreatedWorkSession(t *testing.T) {
-	var sentIDs []string
-	var create wsapi.WorkSessionCreateRequest
-	ac, ios := setupCpOffer(t, &create)
-	downloadCopyObject = func(_ *client.AlpaconClient, _ []string, _ string, _, _ string, _ bool, id string) (string, error) {
-		sentIDs = append(sentIDs, id)
-		if len(sentIDs) == 1 {
-			return "web-1", utils.MarkSubmission(cpGateError{})
-		}
-		return "web-1", nil
+			require.NoError(t, err)
+			assert.Equal(t, []string{"old-session", "new-session"}, sentIDs)
+			assert.Equal(t, []string{utils.OperationWebFTP}, create.Scopes)
+			assert.Equal(t, []string{"server-1"}, create.Servers)
+		})
 	}
-
-	cmd := NewCpCmd(func() (*client.AlpaconClient, error) { return ac, nil }, ios)
-	cmd.SetArgs([]string{"web-1:/tmp/a.txt", t.TempDir()})
-	err := cmd.Execute()
-
-	require.NoError(t, err)
-	assert.Equal(t, []string{"old-session", "new-session"}, sentIDs)
-	assert.Equal(t, []string{utils.OperationWebFTP}, create.Scopes)
-	assert.Equal(t, []string{"server-1"}, create.Servers)
 }
 
 func setupCpOffer(t *testing.T, create *wsapi.WorkSessionCreateRequest) (*client.AlpaconClient, *utils.IOStreams) {

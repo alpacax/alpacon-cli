@@ -380,6 +380,36 @@ $ alpacon edit <server>:/etc/nginx/nginx.conf    # open a remote file in your lo
 
 `<server>:<path>` denotes a remote target. A file `cp` downloads is created owner-only—`0600` before the umask, which can only narrow it further—since remote files routinely carry secrets. A local file that already exists keeps its current mode instead; for such a single-file download, a warning on stderr says so when that kept mode is group- or other-readable. Recursive downloads and downloads of two or more sources arrive as an archive whose entries carry no Unix mode, so each extracted file lands at `0666` before the umask whatever its mode was on the server, and each directory created along the way at `0777` before the umask. A local file the archive overwrites keeps its own mode there too, and no warning covers that path. Saving in `edit` overwrites the remote file; ownership and permissions may be reset by server policy. `edit` only opens existing remote files—it downloads first, so it won't create a new one. `--editor` is tokenized without a shell (the file path is appended as the last argument), so shell syntax such as pipes (`|`), redirections (`>>`), or `&&` won't work.
 
+Under `--output json`, `cp` prints one object on stdout per run, once the server has created and named a transfer, however many sources the run copies: `ok`, `direction` (`upload` or `download`), and `results`, one entry per source with `source`, `destination` (for a file upload, the full path the server resolved it to, so `~` becomes the home directory of the account the copy ran as; built from the destination as typed when the server reports no such path). A remote `source` or `destination` names the account the copy ran as where the path needs it: still relative to the home directory, `alice@my-server:~/app.log`, since the same path names another file for another account, or on a one-letter server, `alice@h:/var/log/app.log`, which Windows would otherwise read as drive H. That is the account the server reports, else the one the command named, and none when neither is known or the spelling would not read back as that remote path: an account holding `@` or `:`, or one starting like a local path, such as `.\alice`. Each entry also carries `file_id` (the sources of a multi-source download share one archive transfer, so their entries carry the same `file_id`), `status` (`completed`, `failed` or `pending`), a `message` on a failed transfer and, on a download, the `download_url` the server issued. The `download_url` is a presigned link to the file, so treat it like the file itself. In CI, a job log keeps stdout and does not mask a URL issued during the run, so a step that runs `cp` with JSON output discards stdout (`>/dev/null`) or masks the URL unless it consumes the result. When the server answers a multi-file upload with a different number of uploads than sources, `cp` cannot tell which upload holds which file, so it prints one entry per upload, each with an empty `source`. A transfer the server refused before creating it prints no object, only the error envelope on stderr. A multi-file upload in which some files fail prints every file's result in that one object, with `ok` set to `false`, and exits `1`:
+
+```bash
+$ alpacon cp --output json a.sh b.sh my-server:/opt/app/ 2>/dev/null; echo "exit $?"
+{
+  "ok": false,
+  "direction": "upload",
+  "results": [
+    {
+      "source": "a.sh",
+      "destination": "my-server:/opt/app/a.sh",
+      "file_id": "550e8400-e29b-41d4-a716-446655440000",
+      "status": "completed"
+    },
+    {
+      "source": "b.sh",
+      "destination": "my-server:/opt/app/b.sh",
+      "file_id": "3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47",
+      "status": "failed",
+      "message": "b.sh: No space left on device"
+    }
+  ]
+}
+exit 1
+```
+
+A transfer the server had not settled when `cp` stopped waiting, or whose status `cp` could not read, stays `pending`. It did not fail either and may still finish. A pending transfer alone makes `cp` exit `1`, since the copy was not confirmed: a CI step stops there instead of going on with an upload that may not have landed, or with a downloaded file the server has not recorded as complete. When another error ends the command, such as a WorkSession refusal, that error's exit code applies instead.
+
+Check the status before running `cp` again. The error on stderr lists one check per pending transfer, and with `--output json` both the stdout object and the stderr error carry them under `next_actions`. For a transfer ID that is a UUID, the check's `command` is the `alpacon api` call that reads its status; for any other ID, the check has no `command` and its `description` points to the Alpacon web console.
+
 `alpacon cp` requires Alpacon Server 2.36.0 or later, both for Alpacon Cloud workspaces and self-hosted workspaces. Below that version, it fails on its first transfer-status poll instead of waiting for the transfer to finish. A path on a Windows server, such as `C:\Users\alice\report.txt`, is sent as `/C:/Users/alice/report.txt`, which needs Alpacon Server 2.51.0 or later.
 
 ### TCP tunneling

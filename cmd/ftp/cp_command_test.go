@@ -57,7 +57,7 @@ func TestCpUploadsTheFile(t *testing.T) {
 
 // Serial: cpSceneWithStatus sets HOME.
 func TestCpUploadRewordedAfterTheCreateStillNamesTheUpload(t *testing.T) {
-	ts, source := cpSceneWithStatus(t, http.StatusCreated, `{"id": "`+uploadID+`"}`, cmdtest.Reply{Status: http.StatusForbidden, Body: `{"detail": "permission denied"}`})
+	ts, source := cpSceneWithStatus(t, http.StatusCreated, `{"id": "`+uploadID+`"}`, cmdtest.Reply{Status: http.StatusOK, Body: `{"success": false, "message": "permission denied"}`})
 
 	_, stderr, code := cmdtest.RunJSON(func(ios *utils.IOStreams) *cobra.Command { return NewCpCmd(ts.Factory(), ios) }, source, "my-server:/etc/app/")
 

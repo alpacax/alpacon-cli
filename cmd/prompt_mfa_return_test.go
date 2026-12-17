@@ -104,7 +104,11 @@ func TestCommandsReturnMFAFailureWithoutRewording(t *testing.T) {
 				assert.Equal(t, 1, exitErr.Code)
 				require.EqualError(t, err, "MFA authentication failed: failed to get the MFA URL: "+detail)
 				assert.Equal(t, 1, linkRequests)
-				assert.Empty(t, stdout)
+				if tc.accept && format == utils.OutputFormatJSON {
+					assert.Contains(t, stdout, `"status": "failed"`)
+				} else {
+					assert.Empty(t, stdout)
+				}
 				var printed bytes.Buffer
 				utils.FprintExitError(&printed, exitErr)
 				if format == utils.OutputFormatJSON && tc.detail == "" {

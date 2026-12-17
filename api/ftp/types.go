@@ -1,8 +1,10 @@
 package ftp
 
 import (
+	"errors"
 	"io"
 
+	"github.com/alpacax/alpacon-cli/api"
 	"github.com/alpacax/alpacon-cli/api/server"
 	"github.com/alpacax/alpacon-cli/api/types"
 	"github.com/alpacax/alpacon-cli/utils"
@@ -11,6 +13,49 @@ import (
 // readOnly wraps an io.Reader to hide io.ReadCloser so that
 // http.NewRequest does not close the underlying file handle.
 type readOnly struct{ io.Reader }
+
+// TransferCompleted, TransferFailed, and TransferPending are transfer result statuses.
+const (
+	TransferCompleted = "completed"
+	TransferFailed    = "failed"
+	TransferPending   = "pending" // completion is unconfirmed
+)
+
+// TransferResult records a created transfer's last known outcome.
+type TransferResult struct {
+	Source      string `json:"source"`
+	Destination string `json:"destination"`
+	FileID      string `json:"file_id"`
+	Status      string `json:"status"`
+	Message     string `json:"message,omitempty"`
+	DownloadURL string `json:"download_url,omitempty"`
+	kind        transferKind
+	cause       error
+	serverPath  string // the target path the server recorded for an upload
+	account     string // the account the server reported running the transfer as
+}
+
+// Account returns the account the server reported running the transfer as, or "" when it named none.
+func (r TransferResult) Account() string {
+	return r.account
+}
+
+// Reason returns why the transfer failed, without the file name a batch puts before Message.
+func (r TransferResult) Reason() string {
+	if slot, ok := errors.AsType[*slotError](r.cause); ok {
+		return slot.err.Error()
+	}
+	return r.Message
+}
+
+// StatusPath returns the transfer's status API path, or an empty string for an unusable FileID.
+func (r TransferResult) StatusPath() string {
+	id, err := api.RequireResponseID(r.FileID, r.kind.name)
+	if err != nil {
+		return ""
+	}
+	return transferStatusURL(r.kind, id)
+}
 
 type DownloadRequest struct {
 	Path         string `json:"path"`
@@ -122,4 +167,15 @@ func newRemoteFile(remotePath string, srv server.ServerRef) remoteFile {
 		path = utils.WindowsWirePath(remotePath)
 	}
 	return remoteFile{path: path, name: utils.RemotePathBase(path, srv.Windows())}
+}
+
+// PendingCause joins pending transfer errors so callers can recover their refusal hints.
+func PendingCause(results []TransferResult) error {
+	var causes []error
+	for _, r := range results {
+		if r.Status == TransferPending && r.cause != nil {
+			causes = append(causes, r.cause)
+		}
+	}
+	return errors.Join(causes...)
 }

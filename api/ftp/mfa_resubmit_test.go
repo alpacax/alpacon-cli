@@ -112,7 +112,8 @@ func TestUpload_MFAWaitDoesNotUploadAgainAfterAnAcceptedUpload(t *testing.T) {
 		{
 			name: "cp single file",
 			upload: func(ac *client.AlpaconClient, files []string) error {
-				return UploadFile(ac, files, "my-server:/home/alice/", "", "", false, "")
+				_, err := UploadFile(ac, files, "my-server:/home/alice/", "", "", false, "")
+				return err
 			},
 			files:   1,
 			wantErr: "failed to check transfer status",
@@ -121,7 +122,8 @@ func TestUpload_MFAWaitDoesNotUploadAgainAfterAnAcceptedUpload(t *testing.T) {
 			// The trigger that starts the transfers answers 503.
 			name: "cp bulk",
 			upload: func(ac *client.AlpaconClient, files []string) error {
-				return UploadFile(ac, files, "my-server:/home/alice/", "", "", false, "")
+				_, err := UploadFile(ac, files, "my-server:/home/alice/", "", "", false, "")
+				return err
 			},
 			files:   2,
 			wantErr: "unavailable",
@@ -173,7 +175,8 @@ func TestDownload_MFAWaitDoesNotDownloadAgainAfterAnAcceptedDownload(t *testing.
 				return string(createTestZip(t, map[string]string{"a.txt": "a", "b.txt": "b"}))
 			},
 			download: func(ac *client.AlpaconClient, dest string) error {
-				return DownloadFile(ac, []string{"my-server:/home/alice/a.txt", "my-server:/home/alice/b.txt"}, dest, "", "", false, "")
+				_, err := DownloadFile(ac, []string{"my-server:/home/alice/a.txt", "my-server:/home/alice/b.txt"}, dest, "", "", false, "")
+				return err
 			},
 		},
 	}

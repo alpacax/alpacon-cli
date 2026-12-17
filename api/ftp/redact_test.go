@@ -98,3 +98,13 @@ func TestObjectStorageTransferErrorsKeepARefusedRedirectStatus(t *testing.T) {
 		})
 	}
 }
+
+func TestObjectStorageUploadURLThatDoesNotParseOmitsTheSignature(t *testing.T) {
+	t.Parallel()
+
+	err := uploadToS3(&http.Client{}, presignedURL+"\n", strings.NewReader("x"), 1)
+
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "secret123")
+	assert.NotContains(t, err.Error(), "X-Amz-Credential")
+}

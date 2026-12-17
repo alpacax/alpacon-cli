@@ -206,3 +206,28 @@ func TestRefuseWindowsDriveRelativeLeavesAUNCRootToTheServer(t *testing.T) {
 		assert.NoError(t, RefuseWindowsDriveRelative(remotePath), remotePath)
 	}
 }
+
+func TestWithAccountNamesTheAccountWhereTheRemotePathNeedsIt(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name, target, account, want string
+	}{
+		{name: "home", target: "my-server:~/app.log", account: "alice", want: "alice@my-server:~/app.log"},
+		{name: "windows home", target: `my-server:~\app.log`, account: "alice", want: `alice@my-server:~\app.log`},
+		{name: "absolute", target: "my-server:/var/app.log", account: "alice", want: "my-server:/var/app.log"},
+		{name: "no account", target: "my-server:~/app.log", want: "my-server:~/app.log"},
+		{name: "account with at sign", target: "my-server:~/app.log", account: "alice@example.com", want: "my-server:~/app.log"},
+		{name: "one letter server", target: "h:/var/app.log", account: "alice", want: "alice@h:/var/app.log"},
+		{name: "one letter server and no account", target: "h:/var/app.log", want: "h:/var/app.log"},
+		{name: "one letter server and an account with at sign", target: "h:/var/app.log", account: "alice@example.com", want: "h:/var/app.log"},
+		{name: "windows local account", target: "h:/var/app.log", account: `.\alice`, want: "h:/var/app.log"},
+		{name: "windows local account at home", target: "my-server:~/app.log", account: `.\alice`, want: "my-server:~/app.log"},
+		{name: "windows domain account", target: "my-server:~/app.log", account: `CORP\alice`, want: `CORP\alice@my-server:~/app.log`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, WithAccount(tt.target, tt.account))
+		})
+	}
+}

@@ -582,7 +582,8 @@ func TestDetectedAgentRefusedForMFAAfterTheUploadNamesTheUpload(t *testing.T) {
 				"ALPACON_OUTPUT_FIXTURE="+server.URL, homeEnvVar()+"="+t.TempDir(), "ALPACON_WORK_SESSION=")
 
 			assert.Equal(t, 1, code)
-			assert.Empty(t, stdout)
+			assert.Contains(t, stdout, `"file_id": "`+uploadID+`"`)
+			assert.Contains(t, stdout, `"status": "failed"`)
 			assert.Contains(t, stderr, `"error_code":"auth_mfa_required"`)
 			assert.Contains(t, stderr, `"created":[{"step":"upload","id":"`+uploadID+`"}]`)
 			assert.Contains(t, stderr, `{"url":"https://auth.example.com/mfa?ticket=t1","description":"Ask a person to complete MFA at this link"}`)
@@ -590,6 +591,31 @@ func TestDetectedAgentRefusedForMFAAfterTheUploadNamesTheUpload(t *testing.T) {
 			assert.Equal(t, 1, server.Hits("POST /api/webftp/uploads/"))
 		})
 	}
+}
+
+func TestDetectedAgentRefusedForMFAOnTheUploadStatusNamesTheStatusCheck(t *testing.T) {
+	const uploadID = "3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47"
+	server := cmdtest.Server(t, map[string]cmdtest.Reply{
+		"GET /api/servers/servers/":                        {Status: http.StatusOK, Body: `{"results":[{"id":"550e8400-e29b-41d4-a716-446655440000","name":"my-server"}]}`},
+		"POST /api/webftp/uploads/":                        {Status: http.StatusCreated, Body: `{"id":"` + uploadID + `"}`},
+		"GET /api/webftp/uploads/" + uploadID + "/upload/": {Status: http.StatusOK, Body: `{}`},
+		"GET /api/webftp/uploads/" + uploadID + "/status/": {Status: http.StatusForbidden, Body: `{"code":"auth_mfa_required","source":"webftp"}`},
+		"GET /api/auth0/mfa/":                              {Status: http.StatusServiceUnavailable, Body: `{}`},
+	})
+	source := filepath.Join(t.TempDir(), "a.txt")
+	require.NoError(t, os.WriteFile(source, []byte("hello"), 0o600))
+
+	stdout, stderr, code := runHelperProcess(t, "TestOutputDefaultFixtureProcess", "output-fixture",
+		[]string{"cp", source, "my-server:/home/alice/a.txt"}, "AI_AGENT=codex",
+		"ALPACON_OUTPUT_FIXTURE="+server.URL, homeEnvVar()+"="+t.TempDir(), "ALPACON_WORK_SESSION=")
+
+	assert.Equal(t, 1, code)
+	assert.Contains(t, stdout, `"status": "pending"`)
+	assert.Contains(t, stderr, `"error_code":"auth_mfa_required"`)
+	assert.Contains(t, stderr, `"command":"alpacon api /api/webftp/uploads/`+uploadID+`/status/"`)
+	assert.Contains(t, stderr, `{"description":"Ask a person to run the status check with --output table and complete MFA in a browser."}`)
+	assert.NotContains(t, stderr, "run the command with --output table")
+	assert.Equal(t, 1, server.Hits("POST /api/webftp/uploads/"))
 }
 
 func TestOutputDefaultPartialList(t *testing.T) {

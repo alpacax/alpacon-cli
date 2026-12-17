@@ -24,7 +24,8 @@ type ExitError struct {
 	cause     error
 	msg       string
 	args      []any
-	print     func(w io.Writer, s *IOStreams, created []CreatedStep) // its own layout; created is what KeepCreatedSteps kept
+	print     func(w io.Writer, s *IOStreams, printed *ExitError) // its own layout; printed is the instance printed, a KeepCreatedSteps copy included
+	followUps bool                                                // print renders next too
 }
 
 func (e *ExitError) Error() string {
@@ -46,6 +47,16 @@ func (e *ExitError) Unwrap() []error {
 		}
 	}
 	return causes
+}
+
+// AppendFollowUps appends actions for both output formats.
+// It returns false for usage, silent, or custom-rendered errors whose layout has no place for them.
+func (e *ExitError) AppendFollowUps(next []NextAction) bool {
+	if e.usage || e.silent || (e.print != nil && !e.followUps) {
+		return false
+	}
+	e.next = append(e.next, next...)
+	return true
 }
 
 // KeepCreatedSteps returns e naming the created steps err records, for a caller that
@@ -93,12 +104,12 @@ func NewFailureExitError(f Failure, table func(w io.Writer, s *IOStreams)) error
 
 // NewFailureExitErrorFunc is NewFailureExitError for an envelope worth building only under --output json.
 func NewFailureExitErrorFunc(code int, failure func() Failure, table func(w io.Writer, s *IOStreams)) error {
-	return &ExitError{Code: code, print: func(w io.Writer, s *IOStreams, created []CreatedStep) {
+	return &ExitError{Code: code, print: func(w io.Writer, s *IOStreams, printed *ExitError) {
 		if s.IsJSON() {
 			f := failure()
 			f.ExitCode = code
 			if len(f.Created) == 0 {
-				f.Created = created
+				f.Created = printed.created
 			}
 			s.FprintFailureJSON(w, f)
 		} else if table != nil {
@@ -188,7 +199,7 @@ func (s *IOStreams) FprintExitError(w io.Writer, e *ExitError) {
 		return
 	}
 	if e.print != nil {
-		e.print(w, s, e.created)
+		e.print(w, s, e)
 		return
 	}
 	if s.IsJSON() {
@@ -198,6 +209,8 @@ func (s *IOStreams) FprintExitError(w io.Writer, e *ExitError) {
 			failure.ErrorCode, failure.Operation, failure.Err = ErrorCodeUsage, e.operation, nil
 		case e.envelope:
 			failure = Failure{ExitCode: e.Code, Operation: e.operation, WorkSessionID: e.sessionID, Err: e.cause, Message: failure.Message, NextActions: RefusalNextActions(refusalGuidance(e.cause, e.args)), FollowUps: e.next}
+		default:
+			failure.FollowUps = e.next
 		}
 		failure.Created = e.created
 		s.FprintFailureJSON(w, failure)

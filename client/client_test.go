@@ -1299,6 +1299,30 @@ func TestSendGetRequest_RenewsAStaleTokenAndRetries(t *testing.T) {
 	assert.Equal(t, []string{"Bearer stale", "Bearer fresh"}, sent, "the retry must carry the renewed token")
 }
 
+func TestSendGetRequestWithContext_NotifiesTheRenewalBeforeTheRetry(t *testing.T) {
+	stubTokenRenewal(t, "fresh")
+	var sent []string
+	var noticedAt int
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sent = append(sent, r.Header.Get("Authorization"))
+		if len(sent) == 1 {
+			staleTokenHandler(w)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer ts.Close()
+	ac := newBearerTestClient(ts.URL, "stale")
+	ctx := WithRenewalNotice(context.Background(), func() { noticedAt = len(sent) })
+
+	_, err := ac.SendGetRequestWithContext(ctx, "/api/test/")
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, noticedAt, "the notice comes after the rejected send and before the retry")
+	assert.Len(t, sent, 2)
+}
+
 func TestSendGetRequestWithContext_StopsWaitingOnARenewalPastTheDeadline(t *testing.T) {
 	release, finished := make(chan struct{}), make(chan struct{})
 	swapTokenRenewal(t, func(*AlpaconClient) error {
