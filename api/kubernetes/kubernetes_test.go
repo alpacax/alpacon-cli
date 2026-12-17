@@ -686,6 +686,7 @@ func TestDeleteCluster_CarriesTheServerRefusal(t *testing.T) {
 			err := DeleteCluster(newTestClient(ts), "550e8400-e29b-41d4-a716-446655440000")
 
 			require.Error(t, err)
+			assert.True(t, utils.IsSubmissionError(err), "%v", err)
 			assert.Equal(t, tt.status, utils.HTTPStatusCode(err))
 			code, _ := utils.ParseErrorResponse(err)
 			assert.Equal(t, tt.wantCode, code)

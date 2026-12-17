@@ -386,3 +386,69 @@ func TestKubeDeleteReadsADeleteNotFoundAgain(t *testing.T) {
 		})
 	}
 }
+
+func TestLogoutActionQuotesTheClusterName(t *testing.T) {
+	t.Parallel()
+	const what = "remove the cluster's kubeconfig context and saved kube session from this machine"
+	tests := []struct {
+		name    string
+		goos    string
+		cluster string
+		want    utils.NextAction
+	}{
+		{name: "plain name", goos: "linux", cluster: "prod-east", want: utils.NextAction{Command: "alpacon kube logout prod-east", Description: what}},
+		{name: "posix quoting", goos: "linux", cluster: "prod east", want: utils.NextAction{Command: "alpacon kube logout 'prod east'", Description: what}},
+		{name: "windows quoting", goos: "windows", cluster: "prod east", want: utils.NextAction{Command: `alpacon kube logout "prod east"`, Description: what}},
+		{name: "windows name with no safe quoting", goos: "windows", cluster: "prod%east", want: utils.NextAction{Description: "run 'alpacon kube logout' with this cluster's name to " + what}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, logoutActionFor(tt.goos, tt.cluster))
+		})
+	}
+}
+
+func TestKubeDeleteGoneClusterKeepsTheDeleteNotFoundInJSON(t *testing.T) {
+	t.Parallel()
+	var lookups atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method + " " + r.URL.Path {
+		case deleteListRoute:
+			body := deleteClusterList
+			if lookups.Add(1) > 1 {
+				body = emptyClusterList
+			}
+			_, _ = w.Write([]byte(body))
+		case deleteDetailRoute:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"detail":"Not found."}`))
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}))
+	t.Cleanup(ts.Close)
+	build := func(ios *utils.IOStreams) *cobra.Command {
+		return newKubeDeleteCmdWith(cmdtest.ClientFactory(ts), ios, kubeDeleteOptions{
+			confirm:  func(string, ...any) (bool, error) { return true, nil },
+			leftHere: func(string, string) bool { return false },
+		})
+	}
+
+	_, stderr, code := cmdtest.RunJSON(build, "prod-east", "--yes")
+
+	assert.Equal(t, utils.ExitCodeGeneralError, code)
+	var envelope struct {
+		ErrorCode  string `json:"error_code"`
+		HTTPStatus int    `json:"http_status"`
+		Context    struct {
+			Operation string `json:"operation"`
+		} `json:"context"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(stderr), &envelope), stderr)
+	assert.Equal(t, http.StatusNotFound, envelope.HTTPStatus)
+	assert.Equal(t, opKubeDelete, envelope.Context.Operation)
+	assert.NotEqual(t, "cli_error", envelope.ErrorCode)
+}

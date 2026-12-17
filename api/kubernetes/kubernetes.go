@@ -123,14 +123,16 @@ func GetClusterDetailRaw(ac *client.AlpaconClient, clusterID string) ([]byte, er
 
 // DeleteCluster deletes one cluster by ID. The server also removes the
 // cluster's role mappings and closes its open kube sessions, and refuses a
-// connected cluster with a 400 coded CodeClusterCannotBeDeleted.
+// connected cluster with a 400 coded CodeClusterCannotBeDeleted. The DELETE's
+// own error is tagged with utils.MarkSubmission, so an MFA refusal can be
+// settled and the delete sent again.
 func DeleteCluster(ac *client.AlpaconClient, clusterID string) error {
 	pathID, err := api.RequireID(clusterID, "cluster")
 	if err != nil {
 		return err
 	}
 	_, err = ac.SendDeleteRequest(api.IDURL(clusterURL, pathID, "", nil))
-	return err
+	return utils.MarkSubmission(err)
 }
 
 // ResolveGroupNames maps group UUIDs to names in one batched lookup. A UUID

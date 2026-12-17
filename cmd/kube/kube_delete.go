@@ -4,15 +4,19 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"runtime"
 	"slices"
 
 	"github.com/alpacax/alpacon-cli/api"
 	"github.com/alpacax/alpacon-cli/api/kubernetes"
+	"github.com/alpacax/alpacon-cli/api/mfa"
 	"github.com/alpacax/alpacon-cli/client"
 	"github.com/alpacax/alpacon-cli/pkg/kubeconfig"
 	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/spf13/cobra"
 )
+
+const opKubeDelete = "kube_delete"
 
 // kubeDeleteOptions are the seams a test replaces: the confirmation prompt, and
 // what reports whether this machine still holds a login to the deleted cluster.
@@ -116,21 +120,39 @@ func runKubeDelete(newClient clientFactory, ios *utils.IOStreams, opts kubeDelet
 		return utils.NewExitError("Failed to retrieve the cluster: %s.", err)
 	}
 
-	if err := kubernetes.DeleteCluster(ac, clusterID); err != nil {
-		if utils.HTTPStatusCode(err) == http.StatusNotFound {
-			return deleteNotFoundError(ac, name, err)
+	del := func() error { return kubernetes.DeleteCluster(ac, clusterID) }
+	if err := del(); err != nil {
+		// A cluster belongs to the workspace, not a server, so an MFA refusal
+		// takes the workspace's step-up.
+		if err = utils.HandleCommonErrors(err, "", mfa.WorkspaceErrorCallbacks(ac, del)); err != nil {
+			if exitErr, ok := errors.AsType[*utils.ExitError](err); ok {
+				return exitErr
+			}
+			if utils.HTTPStatusCode(err) == http.StatusNotFound {
+				return deleteNotFoundError(ac, name, err)
+			}
+			return deleteClusterError(name, err)
 		}
-		return deleteClusterError(name, err)
 	}
 
 	result := kubeDeleteResult{Cluster: name, ID: clusterID, LocalContext: opts.leftHere(name, clusterID)}
 	if result.LocalContext {
-		result.NextActions = []utils.NextAction{{
-			Command:     logoutCommand(name),
-			Description: "remove the cluster's kubeconfig context and saved kube session from this machine",
-		}}
+		result.NextActions = []utils.NextAction{logoutAction(name)}
 	}
 	return printKubeDeleteResult(ios, result)
+}
+
+// logoutAction names 'kube logout' for the cluster, as a command when the
+// name can be written as one shell word on this platform and in words
+// otherwise.
+func logoutAction(name string) utils.NextAction { return logoutActionFor(runtime.GOOS, name) }
+
+func logoutActionFor(goos, name string) utils.NextAction {
+	const what = "remove the cluster's kubeconfig context and saved kube session from this machine"
+	if quoted, ok := shellWordFor(goos, name); ok {
+		return utils.NextAction{Command: "alpacon kube logout " + quoted, Description: what}
+	}
+	return utils.NextAction{Description: "run 'alpacon kube logout' with this cluster's name to " + what}
 }
 
 // clusterNotFoundError is a name no visible cluster has. The server hides a
@@ -148,10 +170,14 @@ func deleteClusterError(name string, err error) error {
 	ownWords := utils.RefusalHint(err) == ""
 	switch status := utils.HTTPStatusCode(err); {
 	case status == http.StatusBadRequest && code == kubernetes.CodeClusterCannotBeDeleted && ownWords:
+		again := "this command again"
+		if quoted, ok := shellWord(name); ok {
+			again = "'alpacon kube delete " + quoted + "' again"
+		}
 		return utils.NewExitError("%s", utils.Reword(err, fmt.Sprintf(
 			"Cluster '%s' is connected, so it cannot be deleted. Uninstall the agent from the cluster first, "+
 				"with kubectl pointed at that cluster (by default 'helm uninstall alpamon-kube --namespace alpacon-system'), "+
-				"then run 'alpacon kube delete %s' again once 'alpacon kube ls' shows it as not connected.", name, name)))
+				"then run %s once 'alpacon kube ls' shows it as not connected.", name, again)))
 	case status == http.StatusForbidden && (code == "" || code == codePermissionDenied) && ownWords:
 		return utils.NewExitError("%s", utils.Reword(err, fmt.Sprintf(
 			"You may not delete cluster '%s'. A workspace admin, or an owner or manager of a group the cluster "+
@@ -173,7 +199,8 @@ func deleteNotFoundError(ac *client.AlpaconClient, name string, deleteErr error)
 	case kubernetes.IsSurfaceOff(err):
 		return notEnabledError()
 	case errors.Is(err, api.ErrNotFound):
-		return utils.NewExitErrorWithCode(utils.ExitCodeGeneralError,
+		// The envelope keeps the DELETE's 404 for --output json.
+		return utils.NewEnvelopeExitErrorWithCode(utils.ExitCodeGeneralError, opKubeDelete, deleteErr,
 			"Cluster '%s' was not deleted by this command: it no longer exists, or you can no longer see it. "+
 				"Run 'alpacon kube ls' to list the clusters you can see.", name)
 	}
@@ -184,8 +211,6 @@ func deleteNotFoundError(ac *client.AlpaconClient, name string, deleteErr error)
 // neither a workspace admin nor a manager of the cluster.
 const codePermissionDenied = "permission_denied"
 
-func logoutCommand(name string) string { return "alpacon kube logout " + name }
-
 func printKubeDeleteResult(ios *utils.IOStreams, result kubeDeleteResult) error {
 	if ios.IsJSON() {
 		if err := utils.PrintJSONValue(ios.Out, result); err != nil {
@@ -194,8 +219,12 @@ func printKubeDeleteResult(ios *utils.IOStreams, result kubeDeleteResult) error 
 		return nil
 	}
 	ios.Success("Cluster deleted: %s", result.Cluster)
-	if result.LocalContext {
-		ios.Info("This machine still has a kubeconfig context or saved kube session for the cluster; run '%s' to remove it.", logoutCommand(result.Cluster))
+	for _, action := range result.NextActions {
+		if action.Command != "" {
+			ios.Info("This machine still has a kubeconfig context or saved kube session for the cluster; run '%s' to remove it.", action.Command)
+			continue
+		}
+		ios.Info("This machine still has a kubeconfig context or saved kube session for the cluster; %s.", action.Description)
 	}
 	return nil
 }
