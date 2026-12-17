@@ -24,8 +24,8 @@ type ExitError struct {
 	cause     error
 	msg       string
 	args      []any
-	print     func(w io.Writer, s *IOStreams, created []CreatedStep) // its own layout; created is what KeepCreatedSteps kept
-	followUps bool                                                   // print renders next too
+	print     func(w io.Writer, s *IOStreams, printed *ExitError) // its own layout; printed is the instance printed, a KeepCreatedSteps copy included
+	followUps bool                                                // print renders next too
 }
 
 func (e *ExitError) Error() string {
@@ -104,12 +104,12 @@ func NewFailureExitError(f Failure, table func(w io.Writer, s *IOStreams)) error
 
 // NewFailureExitErrorFunc is NewFailureExitError for an envelope worth building only under --output json.
 func NewFailureExitErrorFunc(code int, failure func() Failure, table func(w io.Writer, s *IOStreams)) error {
-	return &ExitError{Code: code, print: func(w io.Writer, s *IOStreams, created []CreatedStep) {
+	return &ExitError{Code: code, print: func(w io.Writer, s *IOStreams, printed *ExitError) {
 		if s.IsJSON() {
 			f := failure()
 			f.ExitCode = code
 			if len(f.Created) == 0 {
-				f.Created = created
+				f.Created = printed.created
 			}
 			s.FprintFailureJSON(w, f)
 		} else if table != nil {
@@ -199,7 +199,7 @@ func (s *IOStreams) FprintExitError(w io.Writer, e *ExitError) {
 		return
 	}
 	if e.print != nil {
-		e.print(w, s, e.created)
+		e.print(w, s, e)
 		return
 	}
 	if s.IsJSON() {

@@ -277,6 +277,36 @@ func TestWorkSessionExitError_PrintsFollowUpsAfterItsOwnActions(t *testing.T) {
 	assert.Contains(t, tableOut.String(), "Also:\n  "+check.PlainText()+"\n")
 }
 
+func TestWorkSessionExitError_PrintsFollowUpsAddedAfterKeepCreatedSteps(t *testing.T) {
+	t.Parallel()
+	upload := CreatedStep{Step: "upload", ID: "550e8400-e29b-41d4-a716-446655440000"}
+	check := NextAction{Command: "alpacon api /api/webftp/uploads/550e8400-e29b-41d4-a716-446655440000/status/", Description: "Check its status"}
+	err := WorkSessionExitError(&fakeAPIError{code: WorkSessionExpired, status: 403}, OperationWebFTP, "my-server", "Browser login", "")
+	exitErr, ok := errors.AsType[*ExitError](err)
+	require.True(t, ok, "want an ExitError, got %v", err)
+	exitErr = exitErr.KeepCreatedSteps(WithCreatedSteps(exitErr, upload))
+	jsonIOS, _, _ := TestIOStreams()
+	require.NoError(t, jsonIOS.SetOutputFormat(OutputFormatJSON))
+	tableIOS, _, _ := TestIOStreams()
+	var jsonOut, tableOut bytes.Buffer
+
+	appended := exitErr.AppendFollowUps([]NextAction{check})
+	jsonIOS.FprintExitError(&jsonOut, exitErr)
+	tableIOS.FprintExitError(&tableOut, exitErr)
+
+	assert.True(t, appended)
+	var got struct {
+		NextActions []NextAction `json:"next_actions"`
+		Context     struct {
+			Created []CreatedStep `json:"created"`
+		} `json:"context"`
+	}
+	require.NoError(t, json.Unmarshal(jsonOut.Bytes(), &got), "stderr: %s", jsonOut.String())
+	assert.Contains(t, got.NextActions, check)
+	assert.Equal(t, []CreatedStep{upload}, got.Context.Created)
+	assert.Contains(t, tableOut.String(), "Also:\n  "+check.PlainText()+"\n")
+}
+
 func TestAppendFollowUps_RefusesAFailureWhoseLayoutHasNoPlaceForThem(t *testing.T) {
 	t.Parallel()
 	cases := []struct {

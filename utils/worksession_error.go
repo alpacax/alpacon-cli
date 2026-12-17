@@ -144,12 +144,12 @@ func workSessionExitError(err error, operation, target, authMethod, activeWS str
 		args:      []any{workSessionText(operation, code, read).message, err},
 		followUps: true,
 	}
-	e.print = func(w io.Writer, s *IOStreams, created []CreatedStep) {
+	e.print = func(w io.Writer, s *IOStreams, printed *ExitError) {
 		if s.IsJSON() {
 			envelope := buildWorkSessionErrorEnvelope(code, operation, target, authMethod, activeWS, hint, read)
 			envelope.NextActions = guidance(code, hint)
 			if envelope.Context.Created = CreatedSteps(err); len(envelope.Context.Created) == 0 {
-				envelope.Context.Created = created
+				envelope.Context.Created = printed.created
 			}
 			if HasRefusalOutcome(err) {
 				envelope.Server = serverErrorFields(err)
@@ -162,11 +162,11 @@ func workSessionExitError(err error, operation, target, authMethod, activeWS str
 			if !then.isZero() {
 				envelope.NextActions = append(envelope.NextActions, then)
 			}
-			envelope.NextActions = append(envelope.NextActions, e.next...)
+			envelope.NextActions = append(envelope.NextActions, printed.next...)
 			PrintJSONError(w, envelope)
 			return
 		}
-		_, _ = fmt.Fprintln(w, s.workSessionDiagnostic(code, operation, target, authMethod, activeWS, read, err, guidance(code, hint), then, e.next))
+		_, _ = fmt.Fprintln(w, s.workSessionDiagnostic(code, operation, target, authMethod, activeWS, read, err, guidance(code, hint), then, printed.next))
 	}
 	return e
 }
