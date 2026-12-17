@@ -33,6 +33,10 @@ const (
 	sessionKindUnknown = "unknown"
 )
 
+// CodeClusterCannotBeDeleted rides the 400 a cluster delete gets while the
+// cluster's agent is connected: the agent has to be uninstalled first.
+const CodeClusterCannotBeDeleted = "cluster_cannot_be_deleted"
+
 // SurfaceNotEnabledMessage is what the CLI prints when the workspace does
 // not expose the Kubernetes surface.
 const SurfaceNotEnabledMessage = "Kubernetes support is not enabled on this workspace. If it was enabled recently, run 'alpacon login' again to refresh."
@@ -115,6 +119,18 @@ func GetClusterDetailRaw(ac *client.AlpaconClient, clusterID string) ([]byte, er
 		return nil, err
 	}
 	return ac.SendGetRequest(api.IDURL(clusterURL, pathID, "", nil))
+}
+
+// DeleteCluster deletes one cluster by ID. The server also removes the
+// cluster's role mappings and closes its open kube sessions, and refuses a
+// connected cluster with a 400 coded CodeClusterCannotBeDeleted.
+func DeleteCluster(ac *client.AlpaconClient, clusterID string) error {
+	pathID, err := api.RequireID(clusterID, "cluster")
+	if err != nil {
+		return err
+	}
+	_, err = ac.SendDeleteRequest(api.IDURL(clusterURL, pathID, "", nil))
+	return err
 }
 
 // ResolveGroupNames maps group UUIDs to names in one batched lookup. A UUID
