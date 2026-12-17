@@ -735,7 +735,7 @@ func runWithApprovalWait(ios *utils.IOStreams, ac *client.AlpaconClient, run com
 		}
 		utils.SignalApprovalPending(current, fields)
 		announcedID = pending.CommandID
-		return waitForHeldCommand(ac, pending, out, deadline)
+		return settledApprovalDenial(ios, waitForHeldCommand(ac, pending, out, deadline))
 	}
 
 	current := waitIfHeld(err)

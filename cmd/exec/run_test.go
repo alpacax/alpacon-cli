@@ -294,6 +294,52 @@ func TestApprovalDenialAlreadySettledExitsNotApproved(t *testing.T) {
 	}
 }
 
+// Serial: the wait reads through the getCommandByID and streamApprovedCommand seams.
+func TestHeldCommandDeniedWithASettledGrantExitsNotApproved(t *testing.T) {
+	for _, status := range []string{"used", "rejected", "expired"} {
+		for name, grantsBeforeHold := range map[string]int{"on the first run": 0, "on the re-run after a grant": 1} {
+			t.Run(status+" "+name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					denial := stubApprovalWaitSeams(t, time.Second, "SUDO_APPROVAL_REQUIRED")
+					settled := *denial
+					settled.SudoGrant = event.SudoGrantWire{Status: json.RawMessage(`"` + status + `"`), Held: json.RawMessage(`null`)}
+					submits := 0
+					run := func() error {
+						submits++
+						if submits <= grantsBeforeHold {
+							return denial
+						}
+						return &event.PendingApprovalError{CommandID: "held"}
+					}
+					polls := 0
+					getCommandByID = func(context.Context, *client.AlpaconClient, string) (event.EventDetails, error) {
+						polls++
+						return event.EventDetails{SudoGrantStatus: new("authorized")}, nil
+					}
+					streamApprovedCommand = func(*client.AlpaconClient, *event.PendingApprovalError, io.Writer, time.Duration) error {
+						return &settled
+					}
+					ios, _, errOut := utils.TestIOStreams()
+					require.NoError(t, ios.SetOutputFormat(utils.OutputFormatJSON))
+					wait := time.Duration(grantsBeforeHold)*time.Second + 500*time.Millisecond // ends before a poll after the hold
+
+					err := runWithApprovalWait(ios, nil, run, wait, io.Discard)
+					errOut.Reset() // a held re-run warns before the envelope
+
+					require.NoError(t, pendingApprovalFailure(ios, errOut, err, RemoteExecArgs{}), "a settled grant is not pending")
+					var exitErr *utils.ExitError
+					require.ErrorAs(t, commandResultFailure(ios, errOut, err, ExecInvocation), &exitErr)
+					assert.Equal(t, utils.ExitCodeNotApproved, exitErr.Code)
+					assert.Equal(t, grantsBeforeHold, polls, "the settled grant needs no read")
+					ios.FprintExitError(errOut, exitErr)
+					assert.JSONEq(t, `{"sudo_grant_status":"`+status+`","held":null,"sudo_denial":{"category":"SUDO_APPROVAL_REQUIRED"}}`, sudoKeys(t, errOut.String()))
+					assert.NotContains(t, errOut.String(), "next_actions")
+				})
+			})
+		}
+	}
+}
+
 // Serial: the wait reads through the getCommandByID seam.
 func TestApprovalWaitReportsAReRunWhoseGrantIsAlreadyUsed(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
