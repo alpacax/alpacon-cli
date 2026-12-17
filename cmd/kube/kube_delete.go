@@ -71,8 +71,9 @@ to register the same cluster again, delete it first:
 Deleting a cluster changes nothing on this machine. When an earlier 'alpacon
 kube login' or 'alpacon kube config' left the cluster's context here, the
 command names 'alpacon kube logout CLUSTER', which removes it. It does not
-when that logout, which works by name, would also remove a login to a
-same-named cluster of another workspace.
+when that logout, which works by name, would or may also remove a login to a
+same-named cluster of another workspace, as when two kubeconfig files name the
+context with different servers.
 
 A workspace admin, or an owner or manager of a group the cluster belongs to, can
 delete a cluster.`,
@@ -129,7 +130,7 @@ func runKubeDelete(newClient clientFactory, ios *utils.IOStreams, opts kubeDelet
 				return exitErr
 			}
 			if utils.HTTPStatusCode(err) == http.StatusNotFound {
-				return deleteNotFoundError(ac, name, err)
+				return deleteNotFoundError(ac, name, clusterID, err)
 			}
 			return deleteClusterError(name, err)
 		}
@@ -190,10 +191,17 @@ func deleteClusterError(name string, err error) error {
 // had just found. The server answers 404 for a cluster that is gone or no
 // longer visible to the caller, and for every path under /api/kubernetes/
 // once the Kubernetes surface is off, so the lookup runs again to tell them
-// apart. The 404 itself means the server deleted nothing.
-func deleteNotFoundError(ac *client.AlpaconClient, name string, deleteErr error) error {
-	_, err := kubernetes.GetClusterIDByName(ac, name)
+// apart, and to catch another cluster that took the name meanwhile. The 404
+// itself means the server deleted nothing.
+func deleteNotFoundError(ac *client.AlpaconClient, name, clusterID string, deleteErr error) error {
+	foundID, err := kubernetes.GetClusterIDByName(ac, name)
 	switch {
+	case err == nil && foundID != clusterID:
+		// Another cluster took the name: a retry by name would delete it.
+		return utils.NewEnvelopeExitErrorWithCode(utils.ExitCodeGeneralError, opKubeDelete, deleteErr,
+			"Cluster '%s' was not deleted by this command: the cluster it looked up (ID %s) is gone, and another "+
+				"cluster (ID %s) now has that name. Check it with 'alpacon kube describe' before deleting anything.",
+			name, clusterID, foundID)
 	case err == nil:
 		return utils.NewExitError("Failed to delete the cluster: %s.", deleteErr)
 	case kubernetes.IsSurfaceOff(err):
@@ -248,11 +256,14 @@ func loginLeftOnThisMachine(cluster, clusterID string) bool {
 
 // loginLeftIn reports whether 'kube logout CLUSTER' would clean up a login to
 // the cluster named cluster with ID clusterID that records or the kubeconfig
-// files at paths still hold. A saved kube session for that ID counts, and so
-// does an alpacon-CLUSTER context or cluster no saved session ties to another
-// cluster. kube logout works by name in every file, so when any of them is
-// tied to a saved session of a same-named cluster, as a login to another
-// workspace leaves, the answer is false: the logout would remove that login too.
+// files at paths still hold, and nothing else. kube logout works by name in
+// every file, so each server an alpacon-CLUSTER context or cluster reaches has
+// to be this cluster's: a saved kube session for clusterID names it. A server a
+// saved session of another cluster names, as a login to another workspace
+// leaves, makes the answer false, and so does a server no saved session names
+// beside one that this cluster's names, or beside another such server, since
+// any of those may be another cluster's. A lone server no saved session
+// names, as 'kube config' leaves, counts as this cluster's.
 func loginLeftIn(paths []string, records []kubeSessionRecord, cluster, clusterID string) bool {
 	ours := slices.ContainsFunc(records, func(r kubeSessionRecord) bool { return r.ClusterID == clusterID })
 	name := contextPrefix + cluster
@@ -268,18 +279,22 @@ func loginLeftIn(paths []string, records []kubeSessionRecord, cluster, clusterID
 		servers = append(servers, target.Server)
 	}
 	servers = append(servers, kubeconfig.ClusterServers(paths, name)...)
-	if len(servers) == 0 {
-		return true
-	}
+	var known, unknown []string // servers this cluster's saved sessions name, and servers none names
 	for _, server := range servers {
 		if server == "" {
-			ours = true
-			continue
+			continue // an entry that reaches no server is no other cluster's login
 		}
-		if r := pickRecord(records, server, ""); r != nil && r.ClusterID != clusterID {
+		r := pickRecord(records, server, "")
+		switch {
+		case r != nil && r.ClusterID != clusterID:
 			return false
+		case r != nil:
+			if !slices.Contains(known, server) {
+				known = append(known, server)
+			}
+		case !slices.Contains(unknown, server):
+			unknown = append(unknown, server)
 		}
-		ours = true
 	}
-	return ours
+	return len(unknown) == 0 || (len(known) == 0 && len(unknown) == 1)
 }

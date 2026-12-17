@@ -17,11 +17,12 @@ import (
 )
 
 const (
-	deleteClusterID   = "550e8400-e29b-41d4-a716-446655440000"
-	deleteListRoute   = "GET /api/kubernetes/clusters/"
-	deleteDetailRoute = "DELETE /api/kubernetes/clusters/" + deleteClusterID + "/"
-	deleteClusterList = `{"count":1,"current":1,"next":null,"previous":null,"last":1,"results":[{"id":"` + deleteClusterID + `","name":"prod-east","is_connected":false}]}`
-	emptyClusterList  = `{"count":0,"current":1,"next":null,"previous":null,"last":1,"results":[]}`
+	deleteClusterID     = "550e8400-e29b-41d4-a716-446655440000"
+	deleteListRoute     = "GET /api/kubernetes/clusters/"
+	deleteDetailRoute   = "DELETE /api/kubernetes/clusters/" + deleteClusterID + "/"
+	deleteClusterList   = `{"count":1,"current":1,"next":null,"previous":null,"last":1,"results":[{"id":"` + deleteClusterID + `","name":"prod-east","is_connected":false}]}`
+	replacedClusterList = `{"count":1,"current":1,"next":null,"previous":null,"last":1,"results":[{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","name":"prod-east","is_connected":false}]}`
+	emptyClusterList    = `{"count":0,"current":1,"next":null,"previous":null,"last":1,"results":[]}`
 )
 
 // deleteBuild builds 'kube delete' against f with the given seams. confirm nil
@@ -278,38 +279,45 @@ func TestKubeDeleteRefusesABlankNameBeforeThePrompt(t *testing.T) {
 
 func TestLoginLeftIn(t *testing.T) {
 	t.Parallel()
-	const otherServer = "https://other-ws.example.com/kube/c-9"
+	const (
+		otherServer   = "https://other-ws.example.com/kube/c-9"
+		unknownServer = "https://ws.example.com/kube/c-moved"
+	)
 	ours := kubeSessionRecord{Cluster: "prod-east", ClusterID: deleteClusterID, WorkspaceURL: "https://ws.example.com", ProxyURL: prodServer}
 	theirs := kubeSessionRecord{Cluster: "prod-east", ClusterID: "3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47", WorkspaceURL: "https://other-ws.example.com", ProxyURL: otherServer}
 	tests := []struct {
 		name    string
-		server  string // the server of an alpacon-prod-east context; empty writes none
-		absent  bool   // read a kubeconfig path that does not exist
+		servers []string // one kubeconfig file per server, each with an alpacon-prod-east context reaching it
+		absent  bool     // read a kubeconfig path that does not exist
 		records []kubeSessionRecord
 		want    bool
 	}{
 		{name: "saved session for the cluster without a context", records: []kubeSessionRecord{ours}, want: true},
-		{name: "context with no saved session", server: prodServer, want: true},
-		{name: "context of a same-named cluster in another workspace", server: otherServer, records: []kubeSessionRecord{theirs}, want: false},
-		{name: "saved session while the context reaches a same-named cluster", server: otherServer, records: []kubeSessionRecord{ours, theirs}, want: false},
-		{name: "saved session and its own context", server: prodServer, records: []kubeSessionRecord{ours, theirs}, want: true},
-		{name: "context reaching a server no saved session names", server: "https://ws.example.com/kube/c-moved", records: []kubeSessionRecord{theirs}, want: true},
+		{name: "context with no saved session", servers: []string{prodServer}, want: true},
+		{name: "context of a same-named cluster in another workspace", servers: []string{otherServer}, records: []kubeSessionRecord{theirs}, want: false},
+		{name: "saved session while the context reaches a same-named cluster", servers: []string{otherServer}, records: []kubeSessionRecord{ours, theirs}, want: false},
+		{name: "saved session and its own context", servers: []string{prodServer}, records: []kubeSessionRecord{ours, theirs}, want: true},
+		{name: "context reaching a server no saved session names", servers: []string{unknownServer}, records: []kubeSessionRecord{theirs}, want: true},
+		{name: "own context beside one no saved session names", servers: []string{prodServer, unknownServer}, records: []kubeSessionRecord{ours}, want: false},
+		{name: "two contexts no saved session names", servers: []string{prodServer, unknownServer}, want: false},
+		{name: "own context in two files", servers: []string{prodServer, prodServer}, records: []kubeSessionRecord{ours}, want: true},
 		{name: "nothing here", want: false},
 		{name: "missing kubeconfig", absent: true, want: false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			var path string
+			var paths []string
 			switch {
 			case tt.absent:
-				path = filepath.Join(t.TempDir(), "absent")
-			case tt.server != "":
-				path = kubeconfigWith(t, "other", [2]string{"prod-east", tt.server})
-			default:
-				path = kubeconfigWith(t, "other")
+				paths = []string{filepath.Join(t.TempDir(), "absent")}
+			case len(tt.servers) == 0:
+				paths = []string{kubeconfigWith(t, "other")}
 			}
-			assert.Equal(t, tt.want, loginLeftIn([]string{path}, tt.records, "prod-east", deleteClusterID))
+			for _, server := range tt.servers {
+				paths = append(paths, kubeconfigWith(t, "other", [2]string{"prod-east", server}))
+			}
+			assert.Equal(t, tt.want, loginLeftIn(paths, tt.records, "prod-east", deleteClusterID))
 		})
 	}
 }
@@ -335,6 +343,12 @@ func TestKubeDeleteReadsADeleteNotFoundAgain(t *testing.T) {
 			name:         "kubernetes support turned off",
 			second:       cmdtest.Reply{Status: http.StatusNotFound, Body: `{"detail":"Not found."}`},
 			wantMessage:  "Kubernetes support is not enabled on this workspace.",
+			wantNoFooter: true,
+		},
+		{
+			name:         "another cluster took the name",
+			second:       cmdtest.Reply{Status: http.StatusOK, Body: replacedClusterList},
+			wantMessage:  "Cluster 'prod-east' was not deleted by this command: the cluster it looked up (ID " + deleteClusterID + ") is gone, and another cluster (ID 3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47) now has that name.",
 			wantNoFooter: true,
 		},
 		{
