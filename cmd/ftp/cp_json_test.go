@@ -767,6 +767,39 @@ func TestCpJSONKeepsTheAccountWhenTheRemotePathIsItsHome(t *testing.T) {
 }
 
 // Serial: cpJSONScene sets HOME.
+func TestCpJSONKeepsAOneLetterServerRemoteInItsResults(t *testing.T) {
+	t.Run("download", func(t *testing.T) {
+		newClient, home := cpJSONScene(t, downloadRoutes(reply(http.StatusOK, completeStatus)))
+
+		var stdout, stderr string
+		var code int
+		synctest.Test(t, func(t *testing.T) {
+			stdout, stderr, code = runCpJSON(newClient, "alice@h:/var/log/app.log", home)
+		})
+
+		assert.Equal(t, 0, code, stderr)
+		var report copyReport
+		require.NoError(t, json.Unmarshal([]byte(stdout), &report), stdout)
+		require.Len(t, report.Results, 1)
+		assert.Equal(t, "alice@h:/var/log/app.log", report.Results[0].Source)
+		assert.True(t, utils.IsRemoteTargetOnEveryOS(report.Results[0].Source), report.Results[0].Source)
+	})
+	t.Run("upload", func(t *testing.T) {
+		newClient, home := cpJSONScene(t, singleUploadRoutes(reply(http.StatusOK, completeStatus)))
+		source := writeSource(t, home, "a.sh")
+
+		stdout, stderr, code := runCpJSON(newClient, source, "alice@h:/tmp/")
+
+		assert.Equal(t, 0, code, stderr)
+		var report copyReport
+		require.NoError(t, json.Unmarshal([]byte(stdout), &report), stdout)
+		require.Len(t, report.Results, 1)
+		assert.Equal(t, "alice@h:/tmp/a.sh", report.Results[0].Destination)
+		assert.True(t, utils.IsRemoteTargetOnEveryOS(report.Results[0].Destination), report.Results[0].Destination)
+	})
+}
+
+// Serial: cpJSONScene sets HOME.
 func TestCpJSONReportsEachPathTheServerResolvedForABulkUpload(t *testing.T) {
 	tests := []struct {
 		name          string

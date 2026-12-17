@@ -56,17 +56,19 @@ func HomeRelative(remotePath string) bool {
 	return remotePath == "~" || strings.HasPrefix(remotePath, "~/") || strings.HasPrefix(remotePath, `~\`)
 }
 
-// WithAccount spells a remote target relative to the account's home as account@target, since
-// another account reads another file there. Any other target, or an account that holds "@" or ":"
-// and so would not parse back out of that spelling, is unchanged.
+// WithAccount spells a remote target as account@target when it is home-relative or on a one-letter server
+// (a drive on Windows); an empty account, or one that would not read back as that remote target, leaves it unchanged.
 func WithAccount(target, account string) string {
-	if account == "" || strings.ContainsAny(account, "@:") || !IsRemoteTarget(target) {
+	if account == "" || strings.ContainsAny(account, "@:") {
 		return target
 	}
-	if _, path, err := SplitPath(target); err != nil || !HomeRelative(path) {
+	if _, path, err := SplitPath(target); err != nil || (!HomeRelative(path) && IsRemoteTargetOnEveryOS(target)) {
 		return target
 	}
-	return account + "@" + target
+	if spelled := account + "@" + target; IsRemoteTargetOnEveryOS(spelled) { // .lice would read as a local path
+		return spelled
+	}
+	return target
 }
 
 // WindowsWirePath spells a Windows remote path the way the transfer API takes it: forward slashes and a

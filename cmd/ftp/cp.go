@@ -132,15 +132,20 @@ This is client guidance; personal-token enforcement depends on the server versio
 			}
 
 			var results []ftp.TransferResult
-			shown := func(path string) string { return utils.WithAccount(path, ranAs(results, username)) }
+			upload := plan.isUpload()
+			shown := func(path string, remote bool) string {
+				if !remote {
+					return path
+				}
+				return utils.WithAccount(path, ranAs(results, username))
+			}
 			wrappedSrc := func() string {
 				shownSources := make([]string, len(sources))
 				for i, src := range sources {
-					shownSources[i] = shown(src)
+					shownSources[i] = shown(src, !upload)
 				}
 				return fmt.Sprintf("[%s]", strings.Join(shownSources, ", "))
 			}
-			upload := plan.isUpload()
 			direction, verb := "download", "Downloaded"
 			if upload {
 				direction, verb = "upload", "Uploaded"
@@ -178,7 +183,7 @@ This is client guidance; personal-token enforcement depends on the server versio
 					return reportCopy(ios, direction, results, exitErr)
 				}
 				if upload {
-					return reportCopy(ios, direction, results, utils.NewExitError("%s to '%s': %s", failureLead(direction, results), shown(dest), err))
+					return reportCopy(ios, direction, results, utils.NewExitError("%s to '%s': %s", failureLead(direction, results), shown(dest, upload), err))
 				}
 				if exitErr := reportDownloadRejection(err, wrappedSrc()); exitErr != nil {
 					return reportCopy(ios, direction, results, exitErr)
@@ -188,7 +193,7 @@ This is client guidance; personal-token enforcement depends on the server versio
 			if err := reportCopy(ios, direction, results, nil); err != nil {
 				return err
 			}
-			ios.Success("%s %s to %s", verb, wrappedSrc(), shown(dest))
+			ios.Success("%s %s to %s", verb, wrappedSrc(), shown(dest, upload))
 			return nil
 		}),
 	}
@@ -286,8 +291,8 @@ func ranAs(results []ftp.TransferResult, requested string) string {
 	return requested
 }
 
-// withAccounts names the account in each remote path of results that is relative to the account's
-// home: the account the server reports, else account.
+// withAccounts names the account in each remote path of results that needs it: the account the
+// server reports, else account.
 func withAccounts(results []ftp.TransferResult, upload bool, account string) []ftp.TransferResult {
 	for i, r := range results {
 		ran := cmp.Or(r.Account(), account)
@@ -641,7 +646,7 @@ func copyAdvice(label, fallback string, opts copyOptions, upload bool, sources [
 	paths := append(slices.Clone(sources), dest)
 	for i, path := range paths {
 		if upload == (i == len(paths)-1) && !utils.IsRemoteTargetOnEveryOS(path) {
-			if opts.user == "" || strings.Contains(opts.user, "@") { // a prefix splits at its first @
+			if opts.user == "" || strings.ContainsAny(opts.user, "@:") { // a prefix splits at its first @, a server at its first :
 				return fallback
 			}
 			path = opts.user + "@" + path // without it, a one-letter server reads as a drive on Windows
