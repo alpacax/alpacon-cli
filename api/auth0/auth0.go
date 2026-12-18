@@ -540,7 +540,7 @@ func requestAccessToken(deviceCode string, envInfo *AuthEnvResponse) (*TokenResp
 func extractSubdomain(workspaceURL string) (string, error) {
 	parsedURL, err := url.Parse(workspaceURL)
 	if err != nil {
-		return "", fmt.Errorf("invalid URL format: %v", err)
+		return "", fmt.Errorf("invalid URL format: %w", err)
 	}
 
 	parts := strings.Split(parsedURL.Host, ".")

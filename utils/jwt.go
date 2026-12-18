@@ -17,12 +17,12 @@ func DecodeJWTPayload(token string) (map[string]any, error) {
 
 	decoded, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
-		return nil, fmt.Errorf("failed to decode JWT payload: %v", err)
+		return nil, fmt.Errorf("failed to decode JWT payload: %w", err)
 	}
 
 	var claims map[string]any
 	if err := json.Unmarshal(decoded, &claims); err != nil {
-		return nil, fmt.Errorf("failed to parse JWT payload: %v", err)
+		return nil, fmt.Errorf("failed to parse JWT payload: %w", err)
 	}
 
 	return claims, nil
