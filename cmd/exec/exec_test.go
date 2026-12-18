@@ -3,6 +3,7 @@ package exec
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -150,9 +151,10 @@ type submittingStream struct {
 }
 
 type submittedRun struct {
-	id     string
-	output string
-	err    error
+	id      string
+	output  string
+	err     error
+	settled *event.EventDetails
 }
 
 func (s *submittingStream) RunCommand(_, _, _, _ string, _ map[string]string, _, _ string, out io.Writer) error {
@@ -175,6 +177,9 @@ func (s *submittingStream) next(out io.Writer) error {
 		observer.CommandSubmitted(run.id)
 	}
 	_, _ = io.WriteString(out, run.output)
+	if observer, ok := out.(event.SettlementObserver); ok && run.settled != nil {
+		observer.CommandSettled(*run.settled)
+	}
 	return run.err
 }
 
@@ -236,6 +241,101 @@ func TestExecNamesTheSubmittedCommandOnStderrInEitherFormat(t *testing.T) {
 	}
 }
 
+// Serial: these swap the newCommandStream and selectWorkSession seams.
+func TestExecReportsTheSudoGrantOfACommandThatExitedZero(t *testing.T) {
+	const held = `{"approval_request":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","expires_at":null,"status_path":"/api/events/commands/550e8400-e29b-41d4-a716-446655440000/"}`
+	filed := event.SudoGrantWire{Status: json.RawMessage(`"pending_approval"`), Held: json.RawMessage(held)}
+	unbound := event.SudoGrantWire{Status: json.RawMessage(`null`), Held: json.RawMessage(`null`)}
+	denied := denialLine("SUDO_APPROVAL_REQUIRED") + "done\n"
+	tests := []struct {
+		name, format, output, wantNotice string
+		grant                            event.SudoGrantWire
+	}{
+		{name: "json with a filed approval", format: utils.OutputFormatJSON, output: denied, grant: filed, wantNotice: `{"ok":true,"exit_code":0,"context":{"operation":"command"},"sudo_grant_status":"pending_approval","held":` + held + `,"sudo_denial":{"category":"SUDO_APPROVAL_REQUIRED"}}` + "\n"},
+		{name: "json without a sudo denial", format: utils.OutputFormatJSON, output: "done\n", grant: unbound},
+		{name: "table", format: utils.OutputFormatTable, output: denied, grant: filed},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			home := t.TempDir()
+			writeExecCommandTestConfig(t, home, "https://workspace.example")
+			t.Setenv("HOME", home)
+			installSubmittingStream(t, submittedRun{id: submittedCommandID, output: tt.output, settled: &event.EventDetails{Result: tt.output, SudoGrant: tt.grant}})
+			installExecOfferSelection(t, worksession.Command)
+			ios, stdout, stderr := utils.TestIOStreams()
+			require.NoError(t, ios.SetOutputFormat(tt.format))
+			parsed := ParseRemoteExecArgs(ios, []string{"prod", "sudo", "true"})
+			require.Empty(t, parsed.Err)
+
+			err := RemoteExec(ios, testClientFactory("https://workspace.example"), stdout, stderr, parsed)
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.output, stdout.String())
+			assert.Equal(t, "Command ID: "+submittedCommandID+"\n"+tt.wantNotice, stderr.String())
+		})
+	}
+}
+
+func TestExecSudoGrantNoticeTakesTheNewestDenialInTheServersOrder(t *testing.T) {
+	t.Parallel()
+	older, newer := denialLine("SUDO_APPROVAL_REQUIRED"), denialLine("SUDO_INTENT_DEVIATION")
+	w := &commandIDWriter{Writer: &bytes.Buffer{}, stderr: io.Discard}
+	w.CommandSubmitted(submittedCommandID)
+	streamed := newer + older // a chunk recovered at the end lands after the ones that followed it
+	_, _ = io.WriteString(w, streamed)
+	w.CommandSettled(event.EventDetails{Result: older + newer, SudoGrant: event.SudoGrantWire{Status: json.RawMessage(`"pending_approval"`)}})
+
+	grant := w.settledGrant()
+
+	require.NotNil(t, grant)
+	assert.Equal(t, "SUDO_INTENT_DEVIATION", grant.Category)
+}
+
+func TestExecSudoGrantNoticeNamesNoCategoryWhenTheServersResultIsEmpty(t *testing.T) {
+	t.Parallel()
+	w := &commandIDWriter{Writer: &bytes.Buffer{}, stderr: io.Discard}
+	w.CommandSubmitted(submittedCommandID)
+	streamed := denialLine("SUDO_INTENT_DEVIATION") + denialLine("SUDO_APPROVAL_REQUIRED")
+	_, _ = io.WriteString(w, streamed)
+	w.CommandSettled(event.EventDetails{SudoGrant: event.SudoGrantWire{Status: json.RawMessage(`"pending_approval"`)}})
+
+	grant := w.settledGrant()
+
+	require.NotNil(t, grant)
+	assert.JSONEq(t, `"pending_approval"`, string(grant.Status))
+	assert.Empty(t, grant.Category, "streamed chunks can be out of order, so they cannot say which denial is newest")
+}
+
+func TestExecReportsNoSudoGrantForARunAfterApprovalThatExitedZero(t *testing.T) {
+	home := t.TempDir()
+	writeExecCommandTestConfig(t, home, "https://workspace.example")
+	t.Setenv("HOME", home)
+	synctest.Test(t, func(t *testing.T) {
+		denial := stubApprovalWaitSeams(t, time.Millisecond, "SUDO_APPROVAL_REQUIRED")
+		denial.CommandID = submittedCommandID
+		installSubmittingStream(t,
+			submittedRun{id: submittedCommandID, output: denialLine("SUDO_APPROVAL_REQUIRED"), err: denial},
+			submittedRun{id: rerunCommandID, output: "rebooted\n", settled: &event.EventDetails{
+				Result:    "rebooted\n",
+				SudoGrant: event.SudoGrantWire{Status: json.RawMessage(`null`), Held: json.RawMessage(`null`)},
+			}},
+		)
+		installExecOfferSelection(t, worksession.Command)
+		getCommandByID = func(context.Context, *client.AlpaconClient, string) (event.EventDetails, error) {
+			return event.EventDetails{SudoGrantStatus: new("authorized")}, nil
+		}
+		ios, _, stderr := utils.TestIOStreams()
+		require.NoError(t, ios.SetOutputFormat(utils.OutputFormatJSON))
+		parsed := ParseRemoteExecArgs(ios, []string{"--wait-approval", "1m", "prod", "sudo", "reboot"})
+		require.Empty(t, parsed.Err)
+
+		err := RemoteExec(ios, testClientFactory("https://workspace.example"), io.Discard, stderr, parsed)
+
+		require.NoError(t, err)
+		assert.Equal(t, "Command ID: "+submittedCommandID+"\nCommand ID: "+rerunCommandID+"\n", stderr.String(), "the re-run's output carries no denial")
+	})
+}
+
 func TestExecNamesTheCommandReRunAfterApproval(t *testing.T) {
 	home := t.TempDir()
 	writeExecCommandTestConfig(t, home, "https://workspace.example")
@@ -273,4 +373,31 @@ func TestCommandIDWriterStripsControlCharactersFromTheID(t *testing.T) {
 
 	assert.Equal(t, "Command ID: abcdef\n", stderr.String())
 	assert.Empty(t, stdout.String())
+}
+
+func TestExecJSONKeepsTheOutputOfADenialWhoseGrantIsAlreadySettled(t *testing.T) {
+	home := t.TempDir()
+	writeExecCommandTestConfig(t, home, "https://workspace.example")
+	t.Setenv("HOME", home)
+	for _, status := range []string{"used", "rejected"} {
+		t.Run(status, func(t *testing.T) {
+			denial := stubApprovalWaitSeams(t, time.Second, "SUDO_APPROVAL_REQUIRED")
+			denial.CommandID = submittedCommandID
+			denial.SudoGrant = event.SudoGrantWire{Status: json.RawMessage(`"` + status + `"`), Held: json.RawMessage(`null`)}
+			output := "before\n" + denialLine("SUDO_APPROVAL_REQUIRED")
+			installSubmittingStream(t, submittedRun{id: submittedCommandID, output: output, err: denial})
+			installExecOfferSelection(t, worksession.Command)
+			ios, stdout, stderr := utils.TestIOStreams()
+			require.NoError(t, ios.SetOutputFormat(utils.OutputFormatJSON))
+			parsed := ParseRemoteExecArgs(ios, []string{"prod", "sudo", "whoami"})
+			require.Empty(t, parsed.Err)
+
+			err := RemoteExec(ios, testClientFactory("https://workspace.example"), stdout, stderr, parsed)
+
+			var exitErr *utils.ExitError
+			require.ErrorAs(t, err, &exitErr)
+			assert.Equal(t, utils.ExitCodeNotApproved, exitErr.Code)
+			assert.Equal(t, output, stdout.String())
+		})
+	}
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestIsRunningStatus(t *testing.T) {
@@ -556,4 +557,117 @@ func TestExecLogsPrintsTheMaskedResultOverRawChunks(t *testing.T) {
 			assert.Equal(t, tt.wantChunkReads, server.Hits("GET /api/events/commands/"+jobID+"/chunks/"))
 		})
 	}
+}
+
+func TestExecLogsReportsTheSudoGrantInJSON(t *testing.T) {
+	t.Parallel()
+	const jobID = "550e8400-e29b-41d4-a716-446655440000"
+	const held = `{"approval_request":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","expires_at":"2026-12-15T09:00:00+09:00","status_path":"/api/events/commands/550e8400-e29b-41d4-a716-446655440000/","reviewer_hint":"kept verbatim"}`
+	approval := denialLine("SUDO_APPROVAL_REQUIRED")
+	tests := []struct {
+		name, output, grantFields, want string
+	}{
+		{name: "pending approval", output: approval, grantFields: `"sudo_grant_status":"pending_approval","held":` + held, want: `{"sudo_grant_status":"pending_approval","held":` + held + `,"sudo_denial":{"category":"SUDO_APPROVAL_REQUIRED"}}`},
+		{name: "authorized", output: approval, grantFields: `"sudo_grant_status":"authorized","held":null`, want: `{"sudo_grant_status":"authorized","held":null,"sudo_denial":{"category":"SUDO_APPROVAL_REQUIRED"}}`},
+		{name: "rejected", output: approval, grantFields: `"sudo_grant_status":"rejected","held":null`, want: `{"sudo_grant_status":"rejected","held":null,"sudo_denial":{"category":"SUDO_APPROVAL_REQUIRED"}}`},
+		{name: "expired", output: approval, grantFields: `"sudo_grant_status":"expired","held":null`, want: `{"sudo_grant_status":"expired","held":null,"sudo_denial":{"category":"SUDO_APPROVAL_REQUIRED"}}`},
+		{name: "used by another submission", output: approval, grantFields: `"sudo_grant_status":"used","held":null`, want: `{"sudo_grant_status":"used","held":null,"sudo_denial":{"category":"SUDO_APPROVAL_REQUIRED"}}`},
+		{name: "cancelled while pending", output: approval, grantFields: `"sudo_grant_status":"pending_approval","held":null`, want: `{"sudo_grant_status":"pending_approval","held":null,"sudo_denial":{"category":"SUDO_APPROVAL_REQUIRED"}}`},
+		{name: "no grant bound", output: approval, grantFields: `"sudo_grant_status":null,"held":null`, want: `{"sudo_grant_status":null,"held":null,"sudo_denial":{"category":"SUDO_APPROVAL_REQUIRED"}}`},
+		{name: "newest of two approvals", output: denialLine("SUDO_INTENT_DEVIATION") + approval, grantFields: `"sudo_grant_status":"pending_approval","held":` + held, want: `{"sudo_grant_status":"pending_approval","held":` + held + `,"sudo_denial":{"category":"SUDO_APPROVAL_REQUIRED"}}`},
+		{name: "approval beside a hard denial", output: denialLine("SUDO_RISK_DENIED") + approval, grantFields: `"sudo_grant_status":"pending_approval","held":` + held, want: `{"sudo_grant_status":"pending_approval","held":` + held + `,"sudo_denial":{"category":"SUDO_APPROVAL_REQUIRED"}}`},
+		{name: "denial a person clears without an approval", output: denialLine("SUDO_PRESENCE_REQUIRED"), grantFields: `"sudo_grant_status":null,"held":null`, want: `{"sudo_denial":{"category":"SUDO_PRESENCE_REQUIRED"}}`},
+		{name: "newest of two denials without an approval", output: denialLine("SUDO_PRESENCE_REQUIRED") + denialLine("SUDO_NO_WORKSESSION_POLICY"), grantFields: `"sudo_grant_status":null,"held":null`, want: `{"sudo_denial":{"category":"SUDO_NO_WORKSESSION_POLICY"}}`},
+		{name: "server that sends neither key", output: approval, want: `{"sudo_denial":{"category":"SUDO_APPROVAL_REQUIRED"}}`},
+		{name: "server that leaves held out", output: approval, grantFields: `"sudo_grant_status":"pending_approval"`, want: `{"sudo_grant_status":"pending_approval","sudo_denial":{"category":"SUDO_APPROVAL_REQUIRED"}}`},
+		{name: "hard denial alone", output: denialLine("SUDO_RISK_DENIED"), grantFields: `"sudo_grant_status":null,"held":null`, want: `{}`},
+		{name: "no sudo at all", output: "permission denied\n", grantFields: `"sudo_grant_status":null,"held":null`, want: `{}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			result, err := json.Marshal(tt.output)
+			require.NoError(t, err)
+			body := `{"id":"` + jobID + `","status":"completed","success":false,"exit_code":1,"result":` + string(result)
+			if tt.grantFields != "" {
+				body += `,` + tt.grantFields
+			}
+			body += `}`
+
+			stdout, stderr, code := runLogsJSONOnDetail(t, jobID, body)
+
+			assert.Equal(t, 1, code)
+			assert.Equal(t, tt.output+"\n", stdout)
+			assert.JSONEq(t, tt.want, sudoKeys(t, stderr))
+		})
+	}
+}
+
+func TestExecLogsReportsTheWholeEnvelopeWithTheSudoGrant(t *testing.T) {
+	t.Parallel()
+	const jobID = "550e8400-e29b-41d4-a716-446655440000"
+	body := `{"id":"` + jobID + `","status":"completed","success":false,"exit_code":1,"result":"Alpacon denied this sudo command (SUDO_APPROVAL_REQUIRED).\n","sudo_grant_status":"pending_approval","held":null}`
+
+	_, stderr, code := runLogsJSONOnDetail(t, jobID, body)
+
+	assert.Equal(t, 1, code)
+	assert.JSONEq(t, `{"ok":false,"exit_code":1,"error_code":"remote_command_failed","message":"the remote command exited with status 1","context":{"operation":"command"},"remote_exit_code":1,
+		"next_actions":[{"description":"sudo needs approval: an approval request was created. Re-run after a reviewer approves it."}],
+		"sudo_grant_status":"pending_approval","held":null,"sudo_denial":{"category":"SUDO_APPROVAL_REQUIRED"}}`, stderr)
+}
+
+func TestExecLogsReportsTheSudoGrantOfACommandThatExitedZero(t *testing.T) {
+	t.Parallel()
+	const jobID = "550e8400-e29b-41d4-a716-446655440000"
+	output := denialLine("SUDO_APPROVAL_REQUIRED") + "done\n"
+	result, err := json.Marshal(output)
+	require.NoError(t, err)
+	tests := []struct {
+		name, grantFields, wantStderr string
+	}{
+		{name: "approval filed", grantFields: `"sudo_grant_status":"pending_approval","held":null`, wantStderr: `{"ok":true,"exit_code":0,"context":{"operation":"command"},"sudo_grant_status":"pending_approval","held":null,"sudo_denial":{"category":"SUDO_APPROVAL_REQUIRED"}}` + "\n"},
+		{name: "older server", wantStderr: `{"ok":true,"exit_code":0,"context":{"operation":"command"},"sudo_denial":{"category":"SUDO_APPROVAL_REQUIRED"}}` + "\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			body := `{"id":"` + jobID + `","status":"completed","success":true,"result":` + string(result)
+			if tt.grantFields != "" {
+				body += `,` + tt.grantFields
+			}
+			body += `}`
+
+			stdout, stderr, code := runLogsJSONOnDetail(t, jobID, body)
+
+			assert.Equal(t, 0, code)
+			assert.Equal(t, output+"\n", stdout)
+			assert.Equal(t, tt.wantStderr, stderr)
+		})
+	}
+}
+
+// runLogsJSONOnDetail runs exec logs --output json against a server whose command detail is body.
+func runLogsJSONOnDetail(t *testing.T, jobID, body string) (stdout, stderr string, code int) {
+	t.Helper()
+	server := cmdtest.Server(t, map[string]cmdtest.Reply{
+		"GET /api/events/commands/" + jobID + "/":        {Status: http.StatusOK, Body: body},
+		"GET /api/events/commands/" + jobID + "/chunks/": {Status: http.StatusNotFound, Body: ""},
+	})
+	return cmdtest.RunJSON(func(ios *utils.IOStreams) *cobra.Command { return newLogsCommand(server.Factory(), ios) }, jobID)
+}
+
+// sudoKeys keeps only the sudo approval keys, so a test asserts them whole without pinning guidance text.
+func sudoKeys(t *testing.T, envelope string) string {
+	t.Helper()
+	var all map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal([]byte(envelope), &all))
+	picked := map[string]json.RawMessage{}
+	for _, key := range []string{"sudo_grant_status", "held", "sudo_denial"} {
+		if value, ok := all[key]; ok {
+			picked[key] = value
+		}
+	}
+	out, err := json.Marshal(picked)
+	require.NoError(t, err)
+	return string(out)
 }

@@ -51,7 +51,12 @@ included, is the finished command's output—unless that output is itself such
 an object. A command that failed with a remote exit status exits with it; one
 that ends stuck, error or cancelled, or reports no exit status, exits 1.
 Either way stderr ends with an error envelope, which carries remote_exit_code
-whenever the server reported an exit status.`,
+whenever the server reported an exit status. After a sudo denial a person can
+clear it also carries sudo_denial.category, and sudo_grant_status and held as
+the command detail sends them, null included; both are left out when no
+denial filed an approval and each is null or missing. A command that exits 0
+after such a denial ends stderr with one {"ok":true, ...} line carrying the
+same keys.`,
 		Example: `  alpacon exec logs 550e8400-e29b-41d4-a716-446655440000
   alpacon exec logs --wait --timeout 30m 550e8400-e29b-41d4-a716-446655440000`,
 		Args: cobra.ExactArgs(1),
@@ -360,6 +365,9 @@ whenever the server reported an exit status.`,
 			}
 			if exitCode == 0 {
 				_, _ = fmt.Fprint(stderr, stderrLine)
+				if ios.IsJSON() {
+					utils.FprintSudoGrantNotice(stderr, sudoGrantReport(details.SudoGrant, details.Result))
+				}
 				return nil
 			}
 			failure := func() utils.Failure { return logsFailure(details) }
@@ -409,8 +417,15 @@ func logsWaitResumeGuidance(details event.EventDetails, pausedEarlier bool) stri
 	return ""
 }
 
-// logsFailure is the --output json report of a failed command, matching logsCommandOutcome's branches.
+// logsFailure is the --output json report of a failed command, its sudo approval state included.
 func logsFailure(details event.EventDetails) utils.Failure {
+	failure := logsFailureOutcome(details)
+	failure.SudoGrant = sudoGrantReport(details.SudoGrant, details.Result)
+	return failure
+}
+
+// logsFailureOutcome matches logsCommandOutcome's branches.
+func logsFailureOutcome(details event.EventDetails) utils.Failure {
 	var phase string
 	if details.ErrorPhase != nil {
 		phase = *details.ErrorPhase

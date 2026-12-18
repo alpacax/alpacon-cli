@@ -66,6 +66,16 @@ var errPollCancelled = errors.New("poll cancelled")
 // verified file—is decided once, by whoever builds the closure.
 type commandSubmitter func() (CommandResponse, error)
 
+type SubmissionObserver interface {
+	CommandSubmitted(commandID string)
+}
+
+// SettlementObserver is told the detail a finished command's run settled on. A writer that wraps
+// this or a SubmissionObserver must implement Unwrap() io.Writer, or the observer is not found.
+type SettlementObserver interface {
+	CommandSettled(details EventDetails)
+}
+
 // pollSeams are what only a stream or a test supplies. A stream sets the policy
 // for a poll beside it (cancel, finAtRisk, uncapped); a test sets the clock. The
 // zero value polls uncancellably on the real clock at the tick it is given, under
@@ -383,6 +393,9 @@ func getCommandByPathIDWithContext(ctx context.Context, ac *client.AlpaconClient
 	}
 	var response EventDetails
 	if err = json.Unmarshal(responseBody, &response); err != nil {
+		return EventDetails{}, err
+	}
+	if err = json.Unmarshal(responseBody, &response.SudoGrant); err != nil {
 		return EventDetails{}, err
 	}
 	return response, nil
@@ -765,13 +778,15 @@ func (s *CommandStream) run(submit commandSubmitter, out io.Writer) error {
 	return streamSubscribed(s.ac, listener, cmdResp.pathID, cmdResp.Server.ID, out, execTimeout(), nil)
 }
 
-type SubmissionObserver interface {
-	CommandSubmitted(commandID string)
+func notifySubmitted(out io.Writer, commandID string) {
+	if observer, ok := observerOf[SubmissionObserver](out); ok {
+		observer.CommandSubmitted(commandID)
+	}
 }
 
-func notifySubmitted(out io.Writer, commandID string) {
-	if observer, ok := out.(SubmissionObserver); ok {
-		observer.CommandSubmitted(commandID)
+func notifySettled(out io.Writer, details EventDetails) {
+	if observer, ok := observerOf[SettlementObserver](out); ok {
+		observer.CommandSettled(details)
 	}
 }
 
@@ -916,6 +931,7 @@ func streamSubscribed(ac *client.AlpaconClient, listener *CommandOutputListener,
 		// Output is already streamed; errorFromDetails keeps it on the error for
 		// inspection, such as the sudo-denial hint, not for reprinting.
 		SignalPendingSudoApproval(ac, details)
+		notifySettled(out, details)
 		return errorFromDetails(cmdID, details)
 	}
 
@@ -1165,6 +1181,7 @@ func errorFromDetails(id api.PathID, d EventDetails) error {
 				ErrorPhase:       phase,
 				CommandID:        id.String(),
 				Held:             d.Held,
+				SudoGrant:        d.SudoGrant,
 			}
 		}
 		return nil
@@ -1253,6 +1270,7 @@ func writePolledResult(ac *client.AlpaconClient, cmdID api.PathID, out io.Writer
 	// propagates, so it outranks an unreadable output. The warning above names a
 	// lost stream, not a lost output, so it cannot stand in for this error.
 	SignalPendingSudoApproval(ac, details)
+	notifySettled(out, details)
 	if err := errorFromDetails(cmdID, details); err != nil {
 		return err
 	}
@@ -1260,4 +1278,20 @@ func writePolledResult(ac *client.AlpaconClient, cmdID api.PathID, out io.Writer
 		return fmt.Errorf("failed to read command output: %w", oerr)
 	}
 	return nil
+}
+
+// observerOf finds T on out or on a writer it wraps, such as the spinner's stop writer of a held wait.
+func observerOf[T any](out io.Writer) (T, bool) {
+	for out != nil {
+		if observer, ok := out.(T); ok {
+			return observer, true
+		}
+		wrapper, ok := out.(interface{ Unwrap() io.Writer })
+		if !ok {
+			break
+		}
+		out = wrapper.Unwrap()
+	}
+	var zero T
+	return zero, false
 }

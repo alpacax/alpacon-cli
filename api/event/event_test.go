@@ -4284,3 +4284,27 @@ func TestWritePolledResult_PrintsTheMaskedResultOverRawChunks(t *testing.T) {
 		})
 	}
 }
+
+type settlementRecorder struct {
+	io.Writer
+	settled []EventDetails
+}
+
+type unwrappingWriter struct{ w io.Writer }
+
+func (r *settlementRecorder) CommandSettled(details EventDetails) {
+	r.settled = append(r.settled, details)
+}
+
+func (u unwrappingWriter) Write(p []byte) (int, error) { return u.w.Write(p) }
+func (u unwrappingWriter) Unwrap() io.Writer           { return u.w }
+
+func TestNotifySettledReachesAnObserverBehindAWrappingWriter(t *testing.T) {
+	t.Parallel()
+	recorder := &settlementRecorder{Writer: io.Discard}
+	details := EventDetails{Status: "completed"}
+
+	notifySettled(unwrappingWriter{w: unwrappingWriter{w: recorder}}, details)
+
+	assert.Equal(t, []EventDetails{details}, recorder.settled)
+}

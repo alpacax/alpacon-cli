@@ -424,6 +424,9 @@ func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 			"%s Re-run the command without --upload and --overwrite to use the script already on the server.", lateSudoApprovalMessage)
 	}
 	if exitErr, ok := errors.AsType[*utils.ExitError](err); ok {
+		if buf != nil && errors.Is(err, errSudoGrantUsed) { // the run's output stands, as for a rejected grant
+			_, _ = stdout.Write(buf.Bytes())
+		}
 		return exitErr
 	}
 	if file == nil && isLineTooLong(err) {
@@ -454,6 +457,9 @@ func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 	}
 	if buf != nil {
 		_, _ = stdout.Write(buf.Bytes())
+	}
+	if err == nil && buf != nil {
+		utils.FprintSudoGrantNotice(stderr, out.settledGrant())
 	}
 	// A file-lane refusal names the server in its guidance, which
 	// commandResultFailure does not know; it answers only its own codes.
@@ -489,11 +495,31 @@ func keepUploadedScript(err error, uploaded []utils.CreatedStep) error {
 
 type commandIDWriter struct {
 	io.Writer
-	stderr io.Writer
+	stderr  io.Writer
+	settled *event.EventDetails // the detail the last run finished on
 }
 
+var (
+	_ event.SubmissionObserver = (*commandIDWriter)(nil)
+	_ event.SettlementObserver = (*commandIDWriter)(nil)
+)
+
 func (w *commandIDWriter) CommandSubmitted(commandID string) {
+	w.settled = nil
 	_, _ = fmt.Fprintf(w.stderr, "Command ID: %s\n", utils.SanitizeTerminalText(commandID))
+}
+
+func (w *commandIDWriter) CommandSettled(details event.EventDetails) {
+	w.settled = &details
+}
+
+// settledGrant reads only the server's result, which is in run order: a streamed chunk recovered
+// late lands out of order, so an empty result names no category.
+func (w *commandIDWriter) settledGrant() *utils.SudoGrant {
+	if w.settled == nil {
+		return nil
+	}
+	return sudoGrantReport(w.settled.SudoGrant, w.settled.Result)
 }
 
 // submitFailure reports the refusals of a submission whose guidance needs the parsed command line,
