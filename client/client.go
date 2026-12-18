@@ -1228,9 +1228,9 @@ func withStatus(err error, statusCode int) error {
 	return utils.WithHTTPStatus(err, statusCode)
 }
 
-// withRetryAfter tags err with the Retry-After delay, delta-seconds only: that is what a throttled
-// response sends, and misreading an HTTP-date would stall a poll. An *apiError in err also stores
-// the delay for planLimitMessage; other callers read it off the returned *retryAfterError.
+// withRetryAfter tags err with the Retry-After delay, read as delta-seconds or an HTTP-date by
+// utils.RetryAfterFromHeader. An *apiError in err also stores the delay for planLimitMessage;
+// other callers read it off the returned *retryAfterError.
 func withRetryAfter(err error, header http.Header) error {
 	if err == nil {
 		return nil
