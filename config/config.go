@@ -332,7 +332,7 @@ func LoadConfig() (Config, error) {
 	var config Config
 	decoder := json.NewDecoder(file)
 	if err = decoder.Decode(&config); err != nil {
-		return Config{}, fmt.Errorf("failed to decode config file: %w", err)
+		return Config{}, fmt.Errorf("failed to decode config file: %v", err) // flattened: a read error after open is not a missing file
 	}
 	return config, nil
 }
@@ -380,7 +380,7 @@ func openCheckedConfigFile(configFile string) (*os.File, error) {
 	info, err := file.Stat()
 	if err != nil {
 		_ = file.Close()
-		return nil, fmt.Errorf("failed to inspect config file: %w", err)
+		return nil, fmt.Errorf("failed to inspect config file: %v", err) // flattened, as the decode error below
 	}
 	if err = refuseUnsafeConfigFile(file, info); err != nil {
 		_ = file.Close()
@@ -425,7 +425,7 @@ func resolveConfigWritePath(configFile string) (string, error) {
 	defer func() { _ = file.Close() }()
 	targetInfo, err := file.Stat()
 	if err != nil {
-		return "", fmt.Errorf("failed to inspect config file: %w", err)
+		return "", fmt.Errorf("failed to inspect config file: %v", err) // flattened, as the saveConfig errors
 	}
 	if err = refuseUnsafeConfigFile(file, targetInfo); err != nil {
 		return "", err
