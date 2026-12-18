@@ -620,9 +620,10 @@ func replayableClone(req *http.Request) (*http.Request, bool) {
 }
 
 // roundTripWithStatus returns the response body, the HTTP status, kept on a failure when a response came back,
-// and the request that response answers (see answeredRequest), or req when Do failed.
+// and the request that response answers (see httpclient.RecordingLastHop), or req when Do failed.
 func (ac *AlpaconClient) roundTripWithStatus(req *http.Request, workspace bool) ([]byte, int, *http.Request, error) {
-	resp, err := ac.HTTPClient.Do(req)
+	hop := req
+	resp, err := httpclient.RecordingLastHop(ac.HTTPClient, &hop).Do(req)
 	if err != nil {
 		return nil, redirectRefusedStatus(resp), req, utils.WithRedirectStatus(utils.RedactURLError(err), resp)
 	}
@@ -632,7 +633,7 @@ func (ac *AlpaconClient) roundTripWithStatus(req *http.Request, workspace bool) 
 	workspaceRefusal := workspace && utils.IsRefusalStatus(resp.StatusCode) && ac.IsWorkspaceResponse(resp)
 	respBody, err := readJSONResponse(resp)
 	if err != nil && (!workspaceRefusal || !hasIssuedRefusalBody(respBody, resp.StatusCode)) {
-		return nil, resp.StatusCode, answeredRequest(req, resp), ac.withRefusalNextFor(err, workspaceRefusal)
+		return nil, resp.StatusCode, hop, ac.withRefusalNextFor(err, workspaceRefusal)
 	}
 
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
@@ -640,20 +641,10 @@ func (ac *AlpaconClient) roundTripWithStatus(req *http.Request, workspace bool) 
 		if resp.StatusCode == http.StatusPaymentRequired {
 			apiErr = ac.rewritePlanLimitMessage(apiErr)
 		}
-		return nil, resp.StatusCode, answeredRequest(req, resp), ac.withRefusalNextFor(apiErr, workspaceRefusal)
+		return nil, resp.StatusCode, hop, ac.withRefusalNextFor(apiErr, workspaceRefusal)
 	}
 
-	return respBody, resp.StatusCode, answeredRequest(req, resp), nil
-}
-
-// answeredRequest returns the request resp answers—the last hop after a redirect—or req when resp records none.
-// The hop keeps its Response, so IsWorkspaceOrigin still walks a replay's chain back to req.
-func answeredRequest(req *http.Request, resp *http.Response) *http.Request {
-	if resp.Request == nil {
-		return req
-	}
-	// Under http.Client.Timeout the hop carries a deadline context that closing resp cancels.
-	return resp.Request.WithContext(req.Context())
+	return respBody, resp.StatusCode, hop, nil
 }
 
 func hasIssuedRefusalBody(body []byte, status int) bool {
@@ -941,9 +932,10 @@ func hasRawSpaceOrBadEscape(query string) bool {
 	return false
 }
 
-// rawRoundTrip sends req and returns the response with the request it answers (see answeredRequest), or req when Do failed.
+// rawRoundTrip sends req and returns the response with the request it answers (see httpclient.RecordingLastHop), or req when Do failed.
 func (ac *AlpaconClient) rawRoundTrip(req *http.Request) (*RawResponse, *http.Request, error) {
-	resp, err := httpclient.StopAtCrossOrigin(ac.HTTPClient).Do(req)
+	hop := req
+	resp, err := httpclient.RecordingLastHop(httpclient.StopAtCrossOrigin(ac.HTTPClient), &hop).Do(req)
 	if err != nil {
 		return nil, req, utils.WithRedirectStatus(err, resp)
 	}
@@ -951,10 +943,10 @@ func (ac *AlpaconClient) rawRoundTrip(req *http.Request) (*RawResponse, *http.Re
 	warnWorkSessionRequiredSoon(resp.Header)
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil && resp.StatusCode != http.StatusTooManyRequests {
-		return nil, answeredRequest(req, resp), err
+		return nil, hop, err
 	}
 	response := &RawResponse{Status: resp.Status, StatusCode: resp.StatusCode, Proto: resp.Proto, Header: resp.Header.Clone(), Body: respBody}
-	return response, answeredRequest(req, resp), withRetryAfter(withStatus(err, resp.StatusCode), resp.Header)
+	return response, hop, withRetryAfter(withStatus(err, resp.StatusCode), resp.Header)
 }
 
 // SendGetRequest sends a GET request to the workspace.

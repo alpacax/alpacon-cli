@@ -61,6 +61,26 @@ func StopAtCrossOrigin(c *http.Client) *http.Client {
 	return &stopped
 }
 
+// RecordingLastHop returns a copy of c that also stores in *hop each redirect it follows, so the caller knows
+// the request the final response answers without trusting the transport to fill Response.Request. A stored hop
+// carries the context of the request that started the chain and keeps its Response, so IsWorkspaceOrigin still
+// walks it back.
+func RecordingLastHop(c *http.Client, hop **http.Request) *http.Client {
+	recording := *c
+	policy := c.CheckRedirect
+	if policy == nil {
+		policy = capRedirects
+	}
+	recording.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		err := policy(req, via)
+		if err == nil {
+			*hop = req
+		}
+		return err
+	}
+	return &recording
+}
+
 // IsWorkspaceOrigin reports whether a response came from a request started
 // on the workspace's origin and followed only workspace redirects.
 func IsWorkspaceOrigin(workspaceURL string, req *http.Request) bool {
@@ -88,6 +108,14 @@ func sameOriginRedirect(req *http.Request, via []*http.Request) error {
 	from, to := via[0].URL, req.URL
 	if !redirectAllowed(from, to) {
 		return fmt.Errorf("refusing redirect from %s to %s", displayURL(from), displayURL(to))
+	}
+	return nil
+}
+
+// capRedirects is the policy Go applies to a client with no CheckRedirect.
+func capRedirects(_ *http.Request, via []*http.Request) error {
+	if len(via) >= maxRedirects {
+		return fmt.Errorf("stopped after %d redirects", maxRedirects)
 	}
 	return nil
 }

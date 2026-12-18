@@ -1647,6 +1647,49 @@ func TestSendRequest_RenewalReplaysOnlyTheHopTheServerRejected(t *testing.T) {
 	}
 }
 
+// A transport need not fill Response.Request, so the replayed hop must not depend on it.
+func TestSendRequest_RenewalReplaysTheRedirectHopWhenTheTransportRecordsNone(t *testing.T) {
+	sends := map[string]func(*AlpaconClient) error{
+		"json": func(ac *AlpaconClient) error {
+			_, err := ac.SendPostRequest("/api/trigger/", map[string]int{"a": 1})
+			return err
+		},
+		"raw": func(ac *AlpaconClient) error {
+			_, err := ac.SendRawRequest(http.MethodPost, "/api/trigger/", strings.NewReader(`{"a":1}`), nil)
+			return err
+		},
+	}
+	for kind, send := range sends {
+		t.Run(kind, func(t *testing.T) {
+			renewals := stubTokenRenewal(t, "fresh")
+			var hops []recordedHop
+			ac := newBearerTestClient("https://workspace.example", "stale")
+			ac.HTTPClient.Transport = rawRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+				hops = append(hops, recordedHop{method: r.Method, path: r.URL.Path, token: r.Header.Get("Authorization")})
+				switch {
+				case r.URL.Path == "/api/trigger/":
+					resp := rawTestResponse(http.StatusSeeOther, "application/json", `{}`)
+					resp.Header.Set("Location", "/api/status/")
+					return resp, nil
+				case r.Header.Get("Authorization") == "Bearer stale":
+					return rawTestResponse(http.StatusUnauthorized, "application/json", `{"code": "auth_token_missing"}`), nil
+				}
+				return rawTestResponse(http.StatusOK, "application/json", `{"status": "done"}`), nil
+			})
+
+			err := send(ac)
+
+			require.NoError(t, err)
+			assert.Equal(t, 1, *renewals)
+			assert.Equal(t, []recordedHop{
+				{method: http.MethodPost, path: "/api/trigger/", token: "Bearer stale"},
+				{method: http.MethodGet, path: "/api/status/", token: "Bearer stale"},
+				{method: http.MethodGet, path: "/api/status/", token: "Bearer fresh"},
+			}, hops)
+		})
+	}
+}
+
 // A service token or a legacy API key has no refresh token behind it, so a
 // renewal would spend an Auth0 round trip to fail.
 func TestSendRequest_LegacyTokenIsNotRenewed(t *testing.T) {
