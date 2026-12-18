@@ -6,10 +6,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 
+	"github.com/alpacax/alpacon-cli/client"
 	"github.com/alpacax/alpacon-cli/pkg/cmdtest"
+	"github.com/alpacax/alpacon-cli/pkg/testutil"
 	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
@@ -176,7 +180,6 @@ func TestKubeDeleteRefusals(t *testing.T) {
 		name          string
 		list          cmdtest.Reply
 		del           *cmdtest.Reply
-		args          []string
 		wantCode      int
 		wantMessage   string
 		wantErrorCode string
@@ -302,6 +305,9 @@ func TestLoginLeftIn(t *testing.T) {
 		{name: "own context beside one no saved session names", servers: []string{prodServer, unknownServer}, records: []kubeSessionRecord{ours}, want: false},
 		{name: "two contexts no saved session names", servers: []string{prodServer, unknownServer}, want: false},
 		{name: "own context in two files", servers: []string{prodServer, prodServer}, records: []kubeSessionRecord{ours}, want: true},
+		{name: "context reaching no server with no saved session", servers: []string{""}, want: true},
+		{name: "context reaching no server with its own saved session", servers: []string{""}, records: []kubeSessionRecord{ours}, want: true},
+		{name: "context reaching no server with only another cluster's saved session", servers: []string{""}, records: []kubeSessionRecord{theirs}, want: false},
 		{name: "nothing here", want: false},
 		{name: "missing kubeconfig", absent: true, want: false},
 	}
@@ -324,8 +330,7 @@ func TestLoginLeftIn(t *testing.T) {
 }
 
 // TestKubeDeleteReadsADeleteNotFoundAgain covers a 404 on the DELETE of a
-// cluster the lookup had found: the lookup runs again to tell a cluster that
-// went from a surface that was turned off, and neither claims a delete.
+// cluster the lookup had found: none of the second lookup's answers claims a delete.
 func TestKubeDeleteReadsADeleteNotFoundAgain(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -349,7 +354,7 @@ func TestKubeDeleteReadsADeleteNotFoundAgain(t *testing.T) {
 		{
 			name:         "another cluster took the name",
 			second:       cmdtest.Reply{Status: http.StatusOK, Body: replacedClusterList},
-			wantMessage:  "Cluster 'prod-east' was not deleted by this command: the cluster it looked up (ID " + deleteClusterID + ") is gone, and another cluster (ID 3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47) now has that name.",
+			wantMessage:  "Cluster 'prod-east' was not deleted by this command: the cluster it looked up (ID " + deleteClusterID + ") no longer exists or you can no longer see it, and another cluster (ID 3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47) now has that name. Run 'alpacon kube describe' with that name to check it before deleting anything.",
 			wantNoFooter: true,
 		},
 		{
@@ -362,31 +367,7 @@ func TestKubeDeleteReadsADeleteNotFoundAgain(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			var lookups atomic.Int32
-			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				switch r.Method + " " + r.URL.Path {
-				case deleteListRoute:
-					reply := cmdtest.Reply{Status: http.StatusOK, Body: deleteClusterList}
-					if lookups.Add(1) > 1 {
-						reply = tt.second
-					}
-					w.WriteHeader(reply.Status)
-					_, _ = w.Write([]byte(reply.Body))
-				case deleteDetailRoute:
-					w.WriteHeader(http.StatusNotFound)
-					_, _ = w.Write([]byte(`{"detail":"Not found."}`))
-				default:
-					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
-					w.WriteHeader(http.StatusInternalServerError)
-				}
-			}))
-			t.Cleanup(ts.Close)
-			build := func(ios *utils.IOStreams) *cobra.Command {
-				return newKubeDeleteCmdWith(cmdtest.ClientFactory(ts), ios, kubeDeleteOptions{
-					confirm:  func(string, ...any) (bool, error) { return true, nil },
-					leftHere: func(string, string) bool { return false },
-				})
-			}
+			build := deleteNotFoundBuild(t, tt.second, &lookups)
 
 			_, stderr, code := cmdtest.RunCaptured(build, "prod-east", "--yes")
 
@@ -398,6 +379,38 @@ func TestKubeDeleteReadsADeleteNotFoundAgain(t *testing.T) {
 			if tt.wantNoFooter {
 				assert.NotContains(t, stderr, "report on")
 			}
+		})
+	}
+}
+
+// deleteNotFoundBuild builds 'kube delete' against a server whose DELETE
+// answers 404 and whose cluster list answers second from the second lookup
+// on, counting the lookups in lookups.
+func deleteNotFoundBuild(t *testing.T, second cmdtest.Reply, lookups *atomic.Int32) cmdtest.Build {
+	t.Helper()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method + " " + r.URL.Path {
+		case deleteListRoute:
+			reply := cmdtest.Reply{Status: http.StatusOK, Body: deleteClusterList}
+			if lookups.Add(1) > 1 {
+				reply = second
+			}
+			w.WriteHeader(reply.Status)
+			_, _ = w.Write([]byte(reply.Body))
+		case deleteDetailRoute:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"detail":"Not found."}`))
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}))
+	t.Cleanup(ts.Close)
+	return func(ios *utils.IOStreams) *cobra.Command {
+		return newKubeDeleteCmdWith(cmdtest.ClientFactory(ts), ios, kubeDeleteOptions{
+			confirm:  func(string, ...any) (bool, error) { return true, nil },
+			leftHere: func(string, string) bool { return false },
 		})
 	}
 }
@@ -427,30 +440,7 @@ func TestLogoutActionQuotesTheClusterName(t *testing.T) {
 func TestKubeDeleteGoneClusterKeepsTheDeleteNotFoundInJSON(t *testing.T) {
 	t.Parallel()
 	var lookups atomic.Int32
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch r.Method + " " + r.URL.Path {
-		case deleteListRoute:
-			body := deleteClusterList
-			if lookups.Add(1) > 1 {
-				body = emptyClusterList
-			}
-			_, _ = w.Write([]byte(body))
-		case deleteDetailRoute:
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"detail":"Not found."}`))
-		default:
-			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
-			w.WriteHeader(http.StatusInternalServerError)
-		}
-	}))
-	t.Cleanup(ts.Close)
-	build := func(ios *utils.IOStreams) *cobra.Command {
-		return newKubeDeleteCmdWith(cmdtest.ClientFactory(ts), ios, kubeDeleteOptions{
-			confirm:  func(string, ...any) (bool, error) { return true, nil },
-			leftHere: func(string, string) bool { return false },
-		})
-	}
+	build := deleteNotFoundBuild(t, cmdtest.Reply{Status: http.StatusOK, Body: emptyClusterList}, &lookups)
 
 	_, stderr, code := cmdtest.RunJSON(build, "prod-east", "--yes")
 
@@ -465,5 +455,74 @@ func TestKubeDeleteGoneClusterKeepsTheDeleteNotFoundInJSON(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(stderr), &envelope), stderr)
 	assert.Equal(t, http.StatusNotFound, envelope.HTTPStatus)
 	assert.Equal(t, opKubeDelete, envelope.Context.Operation)
-	assert.NotEqual(t, "cli_error", envelope.ErrorCode)
+	assert.Equal(t, "http_404", envelope.ErrorCode)
+}
+
+// A workspace that requires MFA refuses the first DELETE with 401
+// auth_mfa_required. The command takes the workspace's step-up and sends the
+// DELETE again, and reports the delete when the second one passes.
+// Serial: t.Setenv keeps the step-up from opening a browser.
+func TestKubeDeleteSendsTheDeleteAgainAfterMFA(t *testing.T) {
+	t.Setenv("ALPACON_NO_BROWSER", "1")
+	var (
+		mu       sync.Mutex
+		deletes  int
+		mfaLinks []string
+	)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method + " " + r.URL.Path {
+		case deleteListRoute:
+			_, _ = w.Write([]byte(deleteClusterList))
+		case deleteDetailRoute:
+			mu.Lock()
+			deletes++
+			call := deletes
+			mu.Unlock()
+			if call == 1 {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"code":"auth_mfa_required"}`))
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		case "GET /api/auth0/mfa/":
+			mu.Lock()
+			mfaLinks = append(mfaLinks, r.URL.RawQuery)
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{"mfa_url":"https://auth.example.com/mfa?ticket=t-1"}`))
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	})
+	newClient := func() (*client.AlpaconClient, error) {
+		return &client.AlpaconClient{
+			HTTPClient:    testutil.HandlerClient(handler),
+			BaseURL:       testutil.StubBaseURL,
+			WorkspaceName: "my-workspace",
+		}, nil
+	}
+	build := func(ios *utils.IOStreams) *cobra.Command {
+		return newKubeDeleteCmdWith(newClient, ios, kubeDeleteOptions{
+			confirm:  func(string, ...any) (bool, error) { return true, nil },
+			leftHere: func(string, string) bool { return false },
+		})
+	}
+
+	var (
+		stderr string
+		code   int
+	)
+	synctest.Test(t, func(t *testing.T) {
+		_, stderr, code = cmdtest.RunCaptured(build, "prod-east", "--yes")
+	})
+
+	assert.Equal(t, 0, code, stderr)
+	assert.Contains(t, stderr, "Cluster deleted: prod-east")
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, 2, deletes)
+	require.Len(t, mfaLinks, 1)
+	// A cluster belongs to the workspace, so the link names no server.
+	assert.NotContains(t, mfaLinks[0], "server=")
 }

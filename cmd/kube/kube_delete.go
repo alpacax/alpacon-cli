@@ -18,6 +18,10 @@ import (
 
 const opKubeDelete = "kube_delete"
 
+// codePermissionDenied is the generic 403 the server sends a caller who is
+// neither a workspace admin nor a manager of the cluster.
+const codePermissionDenied = "permission_denied"
+
 // kubeDeleteOptions are the seams a test replaces: the confirmation prompt, and
 // what reports whether this machine still holds a login to the deleted cluster.
 type kubeDeleteOptions struct {
@@ -199,8 +203,9 @@ func deleteNotFoundError(ac *client.AlpaconClient, name, clusterID string, delet
 	case err == nil && foundID != clusterID:
 		// Another cluster took the name: a retry by name would delete it.
 		return utils.NewEnvelopeExitErrorWithCode(utils.ExitCodeGeneralError, opKubeDelete, deleteErr,
-			"Cluster '%s' was not deleted by this command: the cluster it looked up (ID %s) is gone, and another "+
-				"cluster (ID %s) now has that name. Check it with 'alpacon kube describe' before deleting anything.",
+			"Cluster '%s' was not deleted by this command: the cluster it looked up (ID %s) no longer exists or you "+
+				"can no longer see it, and another cluster (ID %s) now has that name. Run 'alpacon kube describe' with "+
+				"that name to check it before deleting anything.",
 			name, clusterID, foundID)
 	case err == nil:
 		return utils.NewExitError("Failed to delete the cluster: %s.", deleteErr)
@@ -214,10 +219,6 @@ func deleteNotFoundError(ac *client.AlpaconClient, name, clusterID string, delet
 	}
 	return utils.NewExitError("Failed to delete the cluster: %s.", deleteErr)
 }
-
-// codePermissionDenied is the generic 403 the server sends a caller who is
-// neither a workspace admin nor a manager of the cluster.
-const codePermissionDenied = "permission_denied"
 
 func printKubeDeleteResult(ios *utils.IOStreams, result kubeDeleteResult) error {
 	if ios.IsJSON() {
@@ -265,7 +266,9 @@ func loginLeftOnThisMachine(cluster, clusterID string) bool {
 // any of those may be another cluster's. A lone server no saved session
 // names, as 'kube config' leaves, counts as this cluster's only when no saved
 // session of this cluster exists: a login to it would have written the
-// session's server.
+// session's server. An entry that reaches no server leaves kube logout to pick
+// a saved session by workspace, or the only one there is, so a saved session
+// of another cluster makes the answer false there too.
 func loginLeftIn(paths []string, records []kubeSessionRecord, cluster, clusterID string) bool {
 	ours := slices.ContainsFunc(records, func(r kubeSessionRecord) bool { return r.ClusterID == clusterID })
 	name := contextPrefix + cluster
@@ -281,22 +284,23 @@ func loginLeftIn(paths []string, records []kubeSessionRecord, cluster, clusterID
 		servers = append(servers, target.Server)
 	}
 	servers = append(servers, kubeconfig.ClusterServers(paths, name)...)
-	var known, unknown []string // servers this cluster's saved sessions name, and servers none names
+	reached := false
+	var unknown []string // servers no saved session names
 	for _, server := range servers {
 		if server == "" {
-			continue // an entry that reaches no server is no other cluster's login
+			continue
 		}
+		reached = true
 		r := pickRecord(records, server, "")
 		switch {
 		case r != nil && r.ClusterID != clusterID:
 			return false
-		case r != nil:
-			if !slices.Contains(known, server) {
-				known = append(known, server)
-			}
-		case !slices.Contains(unknown, server):
+		case r == nil && !slices.Contains(unknown, server):
 			unknown = append(unknown, server)
 		}
 	}
-	return len(unknown) == 0 || (!ours && len(known) == 0 && len(unknown) == 1)
+	if !reached {
+		return !slices.ContainsFunc(records, func(r kubeSessionRecord) bool { return r.ClusterID != clusterID })
+	}
+	return len(unknown) == 0 || (!ours && len(unknown) == 1)
 }
