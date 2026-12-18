@@ -90,8 +90,8 @@ func GetGroupList(ac *client.AlpaconClient) ([]GroupAttributes, error) {
 	return groupList, nil
 }
 
-func GetUserDetail(ac *client.AlpaconClient, userId string) ([]byte, error) {
-	pathID, err := api.RequireID(userId, "user")
+func GetUserDetail(ac *client.AlpaconClient, userID string) ([]byte, error) {
+	pathID, err := api.RequireID(userID, "user")
 	if err != nil {
 		return nil, err
 	}
@@ -107,8 +107,8 @@ func getUserDetail(ac *client.AlpaconClient, pathID api.PathID) ([]byte, error) 
 	return responseBody, nil
 }
 
-func GetGroupDetail(ac *client.AlpaconClient, groupId string) ([]byte, error) {
-	pathID, err := api.RequireID(groupId, "group")
+func GetGroupDetail(ac *client.AlpaconClient, groupID string) ([]byte, error) {
+	pathID, err := api.RequireID(groupID, "group")
 	if err != nil {
 		return nil, err
 	}

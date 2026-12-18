@@ -35,7 +35,7 @@ func newWorkspaceMFAMethodsCmd(newClient clientFactory, ios *utils.IOStreams) *c
 				return utils.NewExitError("Failed to retrieve MFA methods: %s.", err)
 			}
 
-			return ios.PrintJson(mfaMethodsDetail)
+			return ios.PrintJSON(mfaMethodsDetail)
 		}),
 	}
 }

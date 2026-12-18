@@ -48,7 +48,7 @@ func apiTestClientFactory(fn apiRoundTripFunc) func() (*client.AlpaconClient, er
 // executeAPI runs the api command in process and prints its ExitError the way cmd.Execute does.
 func executeAPI(newClient func() (*client.AlpaconClient, error), stdin string, args ...string) (stdout, stderr string, err error) {
 	var outBuf, errBuf bytes.Buffer
-	command := NewApiCmd(newClient)
+	command := NewAPICmd(newClient)
 	command.SetArgs(args)
 	command.SetIn(strings.NewReader(stdin))
 	command.SetOut(&outBuf)
@@ -1064,7 +1064,7 @@ func runAPICommandUntilMFATimesOut(t *testing.T, run func(cmdtest.Build, ...stri
 		return http.StatusForbidden, "application/json", `{"code":"auth_mfa_required"}`
 	})
 	build := func(*utils.IOStreams) *cobra.Command {
-		return NewApiCmd(func() (*client.AlpaconClient, error) { return ac, nil })
+		return NewAPICmd(func() (*client.AlpaconClient, error) { return ac, nil })
 	}
 	synctest.Test(t, func(*testing.T) {
 		stdout, stderr, code = run(build, "/x")
@@ -1229,7 +1229,7 @@ func TestAPICommandReportsTheLastTruncatedThrottle(t *testing.T) {
 		return resp, err
 	})
 	build := func(_ *utils.IOStreams) *cobra.Command {
-		return NewApiCmd(func() (*client.AlpaconClient, error) { return ac, nil })
+		return NewAPICmd(func() (*client.AlpaconClient, error) { return ac, nil })
 	}
 	synctest.Test(t, func(t *testing.T) {
 		stdout, stderr, code := cmdtest.RunJSON(build, "/x")
@@ -1270,7 +1270,7 @@ func TestAPICommandJSONReportsHTTPFailureAndPreservesTheBody(t *testing.T) {
 			}))
 			t.Cleanup(ts.Close)
 			factory := cmdtest.ClientFactory(ts)
-			build := func(_ *utils.IOStreams) *cobra.Command { return NewApiCmd(factory) }
+			build := func(_ *utils.IOStreams) *cobra.Command { return NewAPICmd(factory) }
 
 			stdout, stderr, code := cmdtest.RunJSON(build, "/x")
 

@@ -38,7 +38,7 @@ func newWebhookDetailCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.C
 				return utils.NewExitError("Failed to retrieve the webhook details: %s.", err)
 			}
 
-			return ios.PrintJson(webhookDetail)
+			return ios.PrintJSON(webhookDetail)
 		}),
 	}
 }

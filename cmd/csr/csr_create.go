@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	certApi "github.com/alpacax/alpacon-cli/api/cert"
+	certapi "github.com/alpacax/alpacon-cli/api/cert"
 	"github.com/alpacax/alpacon-cli/client"
 	"github.com/alpacax/alpacon-cli/pkg/cert"
 	"github.com/alpacax/alpacon-cli/utils"
@@ -63,7 +63,7 @@ func newCsrCreateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Comma
 				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
 			}
 
-			var signRequest certApi.SignRequest
+			var signRequest certapi.SignRequest
 			var certPath cert.CertificatePath
 
 			if !nonInteractive && (cmd.Flags().Changed("valid-days") || cmd.Flags().Changed("key") || cmd.Flags().Changed("out")) {
@@ -76,10 +76,10 @@ func newCsrCreateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Comma
 					}
 				}
 				signRequest = newSignRequest(csrFlags.domains, csrFlags.ips, csrFlags.validDays)
-				if len(signRequest.DomainList) == 0 && len(signRequest.IpList) == 0 {
+				if len(signRequest.DomainList) == 0 && len(signRequest.IPList) == 0 {
 					return utils.NewUsageExitError("You must provide at least one valid domain or IP address.")
 				}
-				commonName := firstOf(signRequest.DomainList, signRequest.IpList)
+				commonName := firstOf(signRequest.DomainList, signRequest.IPList)
 				certPath.PrivateKeyPath = csrFlags.keyPath
 				if certPath.PrivateKeyPath == "" {
 					certPath.PrivateKeyPath = filepath.Join(defaultPrivateKeyDir, commonName+".key")
@@ -99,7 +99,7 @@ func newCsrCreateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Comma
 				return err
 			}
 
-			response, err := certApi.CreateSignRequest(alpaconClient, signRequest)
+			response, err := certapi.CreateSignRequest(alpaconClient, signRequest)
 			if err != nil {
 				return utils.NewExitError("%s", utils.Reword(err, createSignRequestErrorText(err, signRequest.ValidDays)))
 			}
@@ -109,7 +109,7 @@ func newCsrCreateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Comma
 				return utils.NewExitError("Failed to create CSR file: %s.", err)
 			}
 
-			err = certApi.SubmitCSR(alpaconClient, csr, response)
+			err = certapi.SubmitCSR(alpaconClient, csr, response)
 			if err != nil {
 				return utils.NewExitError("Failed to submit CSR file to server: %s.", err)
 			}
@@ -126,8 +126,8 @@ func newCsrCreateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Comma
 	return cmd
 }
 
-func promptForCert(ios *utils.IOStreams, defaultPrivateKeyDir, defaultCSRDir string) (certApi.SignRequest, cert.CertificatePath, error) {
-	var signRequest certApi.SignRequest
+func promptForCert(ios *utils.IOStreams, defaultPrivateKeyDir, defaultCSRDir string) (certapi.SignRequest, cert.CertificatePath, error) {
+	var signRequest certapi.SignRequest
 	var certPath cert.CertificatePath
 
 	domains, err := utils.ReadInput("Domain list (e.g., domain1.com, domain2.com): ")
@@ -139,9 +139,9 @@ func promptForCert(ios *utils.IOStreams, defaultPrivateKeyDir, defaultCSRDir str
 	if err != nil {
 		return signRequest, certPath, err
 	}
-	signRequest.IpList = splitAndTrim(ips)
+	signRequest.IPList = splitAndTrim(ips)
 
-	if (len(signRequest.DomainList) == 0) && (len(signRequest.IpList) == 0) {
+	if (len(signRequest.DomainList) == 0) && (len(signRequest.IPList) == 0) {
 		return signRequest, certPath, utils.NewExitError("You must enter at least a domain list or an IP list.")
 	}
 
@@ -162,7 +162,7 @@ func promptForCert(ios *utils.IOStreams, defaultPrivateKeyDir, defaultCSRDir str
 	if len(signRequest.DomainList) > 0 {
 		commonName = signRequest.DomainList[0]
 	} else {
-		commonName = signRequest.IpList[0]
+		commonName = signRequest.IPList[0]
 	}
 
 	defaultKeyPath := fmt.Sprintf("%s/%s.key", defaultPrivateKeyDir, commonName)
@@ -187,10 +187,10 @@ func promptForCert(ios *utils.IOStreams, defaultPrivateKeyDir, defaultCSRDir str
 	return signRequest, certPath, nil
 }
 
-func newSignRequest(domains, ips string, validDays int) certApi.SignRequest {
-	return certApi.SignRequest{
+func newSignRequest(domains, ips string, validDays int) certapi.SignRequest {
+	return certapi.SignRequest{
 		DomainList: splitAndTrim(domains),
-		IpList:     splitAndTrim(ips),
+		IPList:     splitAndTrim(ips),
 		ValidDays:  validDays,
 	}
 }
@@ -214,7 +214,7 @@ func parseValidDaysInput(input string) (int, error) {
 func createSignRequestErrorText(err error, validDays int) string {
 	// A server hint is the guidance when the refusal carries one, and the error
 	// output prints it under this line.
-	if code, _ := utils.ParseErrorResponse(err); code == certApi.CodeInvalidPeriod && utils.RefusalHint(err) == "" {
+	if code, _ := utils.ParseErrorResponse(err); code == certapi.CodeInvalidPeriod && utils.RefusalHint(err) == "" {
 		if validDays == 0 {
 			return "The CA's default validity exceeds its own maximum (Default and Max Valid Days in " +
 				"'alpacon authority ls'). Request a validity within the maximum, or ask someone with permission " +

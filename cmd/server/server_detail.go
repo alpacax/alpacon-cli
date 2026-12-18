@@ -34,7 +34,7 @@ func newServerDetailCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Co
 				return utils.NewExitError("Failed to retrieve the server details: %s.", err)
 			}
 
-			return ios.PrintJson(serverDetail)
+			return ios.PrintJSON(serverDetail)
 		}),
 	}
 }

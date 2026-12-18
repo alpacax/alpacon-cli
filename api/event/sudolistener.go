@@ -39,7 +39,7 @@ type sudoMFAEvent struct {
 		Type        string `json:"type"`
 		Query       string `json:"query"`
 		SudoGrantID string `json:"sudo_grant_id"`
-		MfaURL      string `json:"mfa_url"`
+		MFAURL      string `json:"mfa_url"`
 		Command     string `json:"command"`
 		SessionID   string `json:"session_id"`
 	} `json:"payload"`

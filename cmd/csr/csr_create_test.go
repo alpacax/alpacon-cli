@@ -8,7 +8,7 @@ import (
 	"os/user"
 	"testing"
 
-	certApi "github.com/alpacax/alpacon-cli/api/cert"
+	certapi "github.com/alpacax/alpacon-cli/api/cert"
 	"github.com/alpacax/alpacon-cli/client"
 	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/stretchr/testify/assert"
@@ -17,7 +17,7 @@ import (
 
 // signRequestBody sends signRequest through the real client and returns the
 // JSON body the server received.
-func signRequestBody(t *testing.T, signRequest certApi.SignRequest) string {
+func signRequestBody(t *testing.T, signRequest certapi.SignRequest) string {
 	t.Helper()
 	bodies := make(chan []byte, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -34,7 +34,7 @@ func signRequestBody(t *testing.T, signRequest certApi.SignRequest) string {
 	}))
 	t.Cleanup(server.Close)
 	ac := &client.AlpaconClient{HTTPClient: server.Client(), BaseURL: server.URL, Token: "test-token"}
-	_, err := certApi.CreateSignRequest(ac, signRequest)
+	_, err := certapi.CreateSignRequest(ac, signRequest)
 	require.NoError(t, err)
 
 	return string(<-bodies)
@@ -115,7 +115,7 @@ func createError(t *testing.T, body string) error {
 	}))
 	t.Cleanup(server.Close)
 	ac := &client.AlpaconClient{HTTPClient: server.Client(), BaseURL: server.URL, Token: "test-token"}
-	_, err := certApi.CreateSignRequest(ac, certApi.SignRequest{DomainList: []string{"a.com"}})
+	_, err := certapi.CreateSignRequest(ac, certapi.SignRequest{DomainList: []string{"a.com"}})
 	require.Error(t, err)
 	return err
 }
@@ -183,13 +183,13 @@ func (e hintedRefusal) ErrorHint() string   { return e.hint }
 func TestCreateSignRequestErrorText_ServerHintReplacesTheLocalSentence(t *testing.T) {
 	t.Parallel()
 	const hint = "Request a validity within the CA's maximum."
-	err := hintedRefusal{code: certApi.CodeInvalidPeriod, hint: hint}
+	err := hintedRefusal{code: certapi.CodeInvalidPeriod, hint: hint}
 
 	got := createSignRequestErrorText(err, 90)
 	assert.Equal(t, "Failed to send sign request to server: "+err.Error()+".", got)
 	assert.Equal(t, hint, utils.RefusalHint(utils.Reword(err, got)))
 
-	assert.Contains(t, createSignRequestErrorText(hintedRefusal{code: certApi.CodeInvalidPeriod}, 90), "The CA refused a validity of 90 days")
+	assert.Contains(t, createSignRequestErrorText(hintedRefusal{code: certapi.CodeInvalidPeriod}, 90), "The CA refused a validity of 90 days")
 }
 
 // A failed home lookup fails csr create alone, as an ExitError from its RunE.

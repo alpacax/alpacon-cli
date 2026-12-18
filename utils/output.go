@@ -327,11 +327,11 @@ func PrintListTo[T any](s *IOStreams, rows []T, err error, failMsg string) error
 	return s.PrintTable(rows)
 }
 
-// PrintJson prints body to stdout as indented JSON, or returns the exit-1 failure when body is not JSON.
-func PrintJson(body []byte) error { return Stdio.PrintJson(body) }
+// PrintJSON prints body to stdout as indented JSON, or returns the exit-1 failure when body is not JSON.
+func PrintJSON(body []byte) error { return Stdio.PrintJSON(body) }
 
-// PrintJson prints body to s.Out as indented JSON, or returns the exit-1 failure when body is not JSON.
-func (s *IOStreams) PrintJson(body []byte) error {
+// PrintJSON prints body to s.Out as indented JSON, or returns the exit-1 failure when body is not JSON.
+func (s *IOStreams) PrintJSON(body []byte) error {
 	if s.IsJSON() {
 		var buf bytes.Buffer
 		if err := json.Indent(&buf, body, "", "  "); err != nil {
@@ -347,10 +347,10 @@ func (s *IOStreams) PrintJson(body []byte) error {
 		return notJSONError()
 	}
 
-	formattedJson := strings.ReplaceAll(string(escapeJSONControls(prettyJSON.Bytes())), "\\n", "\n")
-	formattedJson = strings.ReplaceAll(formattedJson, "\\t", "\t")
+	formattedJSON := strings.ReplaceAll(string(escapeJSONControls(prettyJSON.Bytes())), "\\n", "\n")
+	formattedJSON = strings.ReplaceAll(formattedJSON, "\\t", "\t")
 
-	_, _ = fmt.Fprintln(s.Out, formattedJson)
+	_, _ = fmt.Fprintln(s.Out, formattedJSON)
 	return nil
 }
 

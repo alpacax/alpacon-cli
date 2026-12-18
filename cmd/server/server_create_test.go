@@ -309,22 +309,22 @@ func TestDisplayAnsibleGuideFromJSON_WarnsOnEveryAlteredField(t *testing.T) {
 	t.Parallel()
 	fields := []struct {
 		name  string
-		build func(string) server.AnsibleGuideJsonResponse
+		build func(string) server.AnsibleGuideJSONResponse
 	}{
-		{name: "CollectionInstall", build: func(v string) server.AnsibleGuideJsonResponse {
-			return server.AnsibleGuideJsonResponse{CollectionInstall: v}
+		{name: "CollectionInstall", build: func(v string) server.AnsibleGuideJSONResponse {
+			return server.AnsibleGuideJSONResponse{CollectionInstall: v}
 		}},
-		{name: "InventorySnippet", build: func(v string) server.AnsibleGuideJsonResponse {
-			return server.AnsibleGuideJsonResponse{InventorySnippet: v}
+		{name: "InventorySnippet", build: func(v string) server.AnsibleGuideJSONResponse {
+			return server.AnsibleGuideJSONResponse{InventorySnippet: v}
 		}},
-		{name: "RunCommandQuick", build: func(v string) server.AnsibleGuideJsonResponse {
-			return server.AnsibleGuideJsonResponse{RunCommandQuick: v}
+		{name: "RunCommandQuick", build: func(v string) server.AnsibleGuideJSONResponse {
+			return server.AnsibleGuideJSONResponse{RunCommandQuick: v}
 		}},
-		{name: "PlaybookSnippet", build: func(v string) server.AnsibleGuideJsonResponse {
-			return server.AnsibleGuideJsonResponse{PlaybookSnippet: v}
+		{name: "PlaybookSnippet", build: func(v string) server.AnsibleGuideJSONResponse {
+			return server.AnsibleGuideJSONResponse{PlaybookSnippet: v}
 		}},
-		{name: "RunCommandCustom", build: func(v string) server.AnsibleGuideJsonResponse {
-			return server.AnsibleGuideJsonResponse{RunCommandCustom: v}
+		{name: "RunCommandCustom", build: func(v string) server.AnsibleGuideJSONResponse {
+			return server.AnsibleGuideJSONResponse{RunCommandCustom: v}
 		}},
 	}
 	for _, f := range fields {
@@ -344,13 +344,13 @@ func TestDisplayGuideFromJSON_WarnsOnEveryAlteredField(t *testing.T) {
 	t.Parallel()
 	fields := []struct {
 		name  string
-		build func(string) server.RegistrationMethodGuideJsonResponse
+		build func(string) server.RegistrationMethodGuideJSONResponse
 	}{
-		{name: "InstallCommands", build: func(v string) server.RegistrationMethodGuideJsonResponse {
-			return server.RegistrationMethodGuideJsonResponse{InstallCommands: []string{v}}
+		{name: "InstallCommands", build: func(v string) server.RegistrationMethodGuideJSONResponse {
+			return server.RegistrationMethodGuideJSONResponse{InstallCommands: []string{v}}
 		}},
-		{name: "RegisterCommand", build: func(v string) server.RegistrationMethodGuideJsonResponse {
-			return server.RegistrationMethodGuideJsonResponse{RegisterCommand: v}
+		{name: "RegisterCommand", build: func(v string) server.RegistrationMethodGuideJSONResponse {
+			return server.RegistrationMethodGuideJSONResponse{RegisterCommand: v}
 		}},
 	}
 	for _, f := range fields {
@@ -369,7 +369,7 @@ func TestDisplayGuideFromJSON_WarnsOnEveryAlteredField(t *testing.T) {
 func TestDisplayGuideFromJSON_StaysQuietOnACleanGuide(t *testing.T) {
 	t.Parallel()
 	ios, _, errOut := utils.TestIOStreams()
-	displayGuideFromJSON(ios, server.RegistrationMethodGuideJsonResponse{
+	displayGuideFromJSON(ios, server.RegistrationMethodGuideJSONResponse{
 		InstallCommands: []string{"curl -fsSL https://demo.alpacon.io/i.sh | sudo bash"},
 		RegisterCommand: "alpamon register --token abc",
 	}, "")

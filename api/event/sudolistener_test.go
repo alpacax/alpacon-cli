@@ -28,7 +28,7 @@ func TestSudoMFAEvent_JSONRoundTrip(t *testing.T) {
 	payload.Payload.Type = "auth"
 	payload.Payload.Query = "mfa_request"
 	payload.Payload.SudoGrantID = "test-grant-id"
-	payload.Payload.MfaURL = "https://auth.alpacon.io/mfa?token=abc"
+	payload.Payload.MFAURL = "https://auth.alpacon.io/mfa?token=abc"
 	payload.Payload.Command = "sudo systemctl restart nginx"
 	payload.Payload.SessionID = "test-session-id"
 
@@ -41,7 +41,7 @@ func TestSudoMFAEvent_JSONRoundTrip(t *testing.T) {
 	assert.Equal(t, "auth", parsed.Payload.Type)
 	assert.Equal(t, "mfa_request", parsed.Payload.Query)
 	assert.Equal(t, "test-grant-id", parsed.Payload.SudoGrantID)
-	assert.Equal(t, "https://auth.alpacon.io/mfa?token=abc", parsed.Payload.MfaURL)
+	assert.Equal(t, "https://auth.alpacon.io/mfa?token=abc", parsed.Payload.MFAURL)
 }
 
 func TestSudoListener_HandleMessage_IgnoresNonMFA(t *testing.T) {
