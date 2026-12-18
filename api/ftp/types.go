@@ -126,9 +126,16 @@ func (r *UploadResponse) UnmarshalJSON(data []byte) error {
 }
 
 type TransferStatusResponse struct {
-	Success   *bool  `json:"success"`
-	Message   string `json:"message"`
-	ErrorCode string `json:"error_code"`
+	Success   *bool   `json:"success"`
+	Message   string  `json:"message"`
+	ErrorCode string  `json:"error_code"`
+	Integrity string  `json:"integrity"`
+	Size      *int64  `json:"size"`
+	SHA256    *string `json:"sha256"`
+}
+
+func (s TransferStatusResponse) succeeded() bool {
+	return s.Success != nil && *s.Success
 }
 
 type UploadRequest struct {

@@ -389,6 +389,8 @@ For a single upload, the CLI sends the byte count and SHA-256 digest of the exac
 
 For downloads, `cp`, `edit` and `exec --file --from-server` wait for the transfer to succeed before fetching data. When the server offers short-lived links, the CLI requests a fresh link for each fetch attempt. If the server refuses a link, the download stops. If the file is still being prepared, the error includes the transfer ID so you can check its status. Older servers supply the URL when the download starts. While a transfer is pending, the CLI checks the command for an approval hold, rejection or failure. After approval, the execution timeout starts when the CLI sees the command delivered.
 
+When the server marks a download as verified, the CLI checks the size and SHA-256 of the received bytes against whichever values the server supplies. It checks ZIP archives before extraction. A mismatch leaves existing files unchanged, stops `edit` before opening the editor and stops `exec --file --from-server` before submitting the script. The error includes the file ID. Run `alpacon cp` again with the same remote sources and a local destination to fetch a fresh copy. Downloads without verified values work as before.
+
 Storage links can use HTTP or HTTPS. The CLI follows same-origin redirects and allows HTTP to upgrade to HTTPS on the same host at port 443 or the original explicit port. Redirects must preserve the request method and cannot include user credentials. The CLI sends no workspace authorization header, cookies or Referer to storage.
 
 If your token lacks the scope to read download status, the CLI can still save a file after the download command succeeds. The transfer remains unconfirmed and `cp` exits with code 1. Check the destination before trying again.

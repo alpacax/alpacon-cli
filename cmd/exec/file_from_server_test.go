@@ -138,6 +138,7 @@ func TestFileSuggestionAction(t *testing.T) {
 // download create, the download command poll, the object fetch, the transfer
 // status, and the command submission. It records what each request carried.
 type fileDownloadServer struct {
+	status          string
 	mu              sync.Mutex
 	steps           []string
 	downloadRequest map[string]any
@@ -185,6 +186,10 @@ func newFileDownloadServer(s *fileDownloadServer, content []byte, failure string
 			w.Header().Set("Content-Type", "application/octet-stream")
 			_, _ = w.Write(content)
 		case r.Method == http.MethodGet && r.URL.Path == "/api/webftp/downloads/dl-1/status/":
+			if s.status != "" {
+				_, _ = io.WriteString(w, s.status)
+				return
+			}
 			_ = json.NewEncoder(w).Encode(map[string]bool{"success": failure == "" && s.denialCode == ""})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/events/commands/":
 			body, _ := io.ReadAll(r.Body)
@@ -366,4 +371,18 @@ func TestExecHeldCommandWithoutSuggestionKeepsTodaysHint(t *testing.T) {
 	assert.Equal(t, utils.ExitCodePendingApproval, exitCode)
 	assert.Contains(t, stderr, "alpacon exec logs --wait 8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f")
 	assert.NotContains(t, stderr, "--from-server")
+}
+
+func TestExecFileFromServerDownloadIntegrity(t *testing.T) {
+	s := fileDownloadServer{status: `{"success":true,"integrity":"verified","size":3,"sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}`}
+	ts := newFileDownloadServer(&s, []byte("abd"), "")
+	defer ts.Close()
+	_, stderr, code := runExecHelper(t, ts.URL, "--detach", "--file", "/opt/deploy.sh", "--from-server", "prod")
+	assert.Equal(t, 1, code)
+	assert.Contains(t, stderr, "dl-1")
+	assert.Contains(t, stderr, "alpacon cp")
+	assert.NotContains(t, stderr, "network error")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	assert.Equal(t, []string{"download-create", "download-fetch"}, s.steps)
 }

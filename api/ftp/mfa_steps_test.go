@@ -410,7 +410,7 @@ func TestPollTransfer_AgentMFALapseAfterTheResendGetsANewLink(t *testing.T) {
 		id, err := api.RequireResponseID("t-1", "upload")
 		require.NoError(t, err)
 
-		_, _, err = pollTransfer(ac, "srv-id", uploadTransfer, id, time.Minute, time.Time{}, nil)
+		_, err = pollTransfer(ac, "srv-id", uploadTransfer, id, time.Minute, time.Time{}, nil)
 
 		assert.Equal(t, utils.AuthMFARequired, utils.StructuredErrorCode(err))
 		assert.Contains(t, utils.RefusalNextActions(err), utils.NextAction{URL: "https://example.com/mfa", Description: utils.MFALinkDescription})

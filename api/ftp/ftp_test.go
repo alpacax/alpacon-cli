@@ -99,10 +99,10 @@ func TestPollTransferStatus(t *testing.T) {
 				BaseURL:    ts.URL,
 			}
 
-			success, message, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, testPollTick, nil)
+			status, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, testPollTick, nil)
 			require.NoError(t, err)
-			assert.Equal(t, tt.wantSuccess, success)
-			assert.Equal(t, tt.wantMessage, message)
+			assert.Equal(t, tt.wantSuccess, status.succeeded())
+			assert.Equal(t, tt.wantMessage, status.Message)
 		})
 	}
 }
@@ -659,9 +659,9 @@ func TestPollTransferStatus_Timeout(t *testing.T) {
 		BaseURL:    ts.URL,
 	}
 
-	success, _, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 50*time.Millisecond, testPollTick, nil)
+	status, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 50*time.Millisecond, testPollTick, nil)
 	require.Error(t, err)
-	assert.False(t, success)
+	assert.False(t, status.succeeded())
 	assert.Contains(t, err.Error(), "timed out")
 }
 
@@ -1251,12 +1251,12 @@ func TestPollTransferStatus_BacksOffThenSucceeds(t *testing.T) {
 	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
 	start := time.Now()
-	success, message, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, testPollTick, nil)
+	status, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, testPollTick, nil)
 	elapsed := time.Since(start)
 
 	require.NoError(t, err)
-	assert.True(t, success)
-	assert.Equal(t, "done", message)
+	assert.True(t, status.succeeded())
+	assert.Equal(t, "done", status.Message)
 	assert.Equal(t, int32(3), calls.Load())
 	assert.GreaterOrEqual(t, elapsed, 2*testPollTick, "two waits should sum to at least two ticks")
 }
@@ -1281,11 +1281,11 @@ func TestPollTransferStatus_PollsWhileSuccessIsNull(t *testing.T) {
 
 	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
-	success, message, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, testPollTick, nil)
+	status, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, testPollTick, nil)
 
 	require.NoError(t, err)
-	assert.False(t, success)
-	assert.Equal(t, "Permission denied", message)
+	assert.False(t, status.succeeded())
+	assert.Equal(t, "Permission denied", status.Message)
 	assert.Equal(t, int32(3), calls.Load(), "a null success must be polled again, not read as a result")
 }
 
@@ -1302,10 +1302,10 @@ func TestPollTransferStatus_FatalErrorNoRetry(t *testing.T) {
 
 	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
-	success, _, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, testPollTick, nil)
+	status, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, testPollTick, nil)
 
 	require.Error(t, err)
-	assert.False(t, success)
+	assert.False(t, status.succeeded())
 	assert.Equal(t, int32(1), calls.Load(), "fatal error must not be retried")
 }
 
@@ -1328,11 +1328,11 @@ func TestPollTransferStatus_ThrottleMidTransferDoesNotEndWait(t *testing.T) {
 
 	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
-	success, message, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, testPollTick, nil)
+	status, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, testPollTick, nil)
 
 	require.NoError(t, err)
-	assert.True(t, success)
-	assert.Equal(t, "done", message)
+	assert.True(t, status.succeeded())
+	assert.Equal(t, "done", status.Message)
 	assert.Equal(t, int32(3), calls.Load())
 }
 
@@ -1359,11 +1359,11 @@ func TestPollTransferStatus_ThrottleBudgetIsBounded(t *testing.T) {
 	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
 	start := time.Now()
-	success, _, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), timeout, tick, nil)
+	status, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), timeout, tick, nil)
 	elapsed := time.Since(start)
 
 	require.ErrorContains(t, err, "timed out")
-	assert.False(t, success)
+	assert.False(t, status.succeeded())
 	assert.Greater(t, elapsed, timeout, "a 429 must extend the deadline")
 	assert.Less(t, elapsed, utils.ThrottleCeiling(timeout, tick))
 }
@@ -1379,10 +1379,10 @@ func TestPollTransferStatus_ConsecutiveFailuresEndWait(t *testing.T) {
 
 	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
-	success, _, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, time.Millisecond, nil)
+	status, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, time.Millisecond, nil)
 
 	require.ErrorContains(t, err, "failed to check transfer status")
-	assert.False(t, success)
+	assert.False(t, status.succeeded())
 	assert.Equal(t, int32(utils.MaxConsecutivePollFailures), calls.Load())
 }
 
@@ -1406,11 +1406,11 @@ func TestPollTransferStatus_SuccessfulPollResetsFailureCount(t *testing.T) {
 
 	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
-	success, message, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, time.Millisecond, nil)
+	status, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, time.Millisecond, nil)
 
 	require.NoError(t, err)
-	assert.True(t, success)
-	assert.Equal(t, "done", message)
+	assert.True(t, status.succeeded())
+	assert.Equal(t, "done", status.Message)
 	assert.Equal(t, int32(2*failuresBeforeCap+2), calls.Load())
 }
 
@@ -1430,11 +1430,11 @@ func TestPollTransferStatus_ThrottlesDoNotCountAsFailures(t *testing.T) {
 
 	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
-	success, message, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, time.Millisecond, nil)
+	status, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, time.Millisecond, nil)
 
 	require.NoError(t, err)
-	assert.True(t, success)
-	assert.Equal(t, "done", message)
+	assert.True(t, status.succeeded())
+	assert.Equal(t, "done", status.Message)
 }
 
 func TestPollTransferStatus_ThrottleDoesNotResetFailureCount(t *testing.T) {
@@ -1454,10 +1454,10 @@ func TestPollTransferStatus_ThrottleDoesNotResetFailureCount(t *testing.T) {
 
 	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
-	success, _, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, time.Millisecond, nil)
+	status, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, time.Millisecond, nil)
 
 	require.ErrorContains(t, err, "failed to check transfer status")
-	assert.False(t, success)
+	assert.False(t, status.succeeded())
 	assert.Equal(t, int32(utils.MaxConsecutivePollFailures+1), calls.Load())
 }
 
@@ -1473,12 +1473,12 @@ func TestPollTransferStatus_ParseFailureReturnsEmptyMessage(t *testing.T) {
 
 	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
-	success, message, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, testPollTick, nil)
+	status, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, testPollTick, nil)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to parse transfer status response")
-	assert.False(t, success)
-	assert.Empty(t, message)
+	assert.False(t, status.succeeded())
+	assert.Empty(t, status.Message)
 }
 
 func TestPollTransferStatus_TimesOut(t *testing.T) {
@@ -1496,11 +1496,11 @@ func TestPollTransferStatus_TimesOut(t *testing.T) {
 
 	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
-	success, _, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 50*time.Millisecond, pollTick, nil)
+	status, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 50*time.Millisecond, pollTick, nil)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "timed out")
-	assert.False(t, success)
+	assert.False(t, status.succeeded())
 	assert.Equal(t, int32(1), calls.Load())
 }
 

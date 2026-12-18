@@ -168,7 +168,7 @@ func TestPollTransfer_RefusedAfterEveryWaitEnds(t *testing.T) {
 
 	var err error
 	synctest.Test(t, func(t *testing.T) {
-		_, _, err = pollTransfer(ac, "srv-id", uploadTransfer, testPathID(t, "t-1"), 30*time.Second, time.Time{}, nil)
+		_, err = pollTransfer(ac, "srv-id", uploadTransfer, testPathID(t, "t-1"), 30*time.Second, time.Time{}, nil)
 	})
 
 	require.Error(t, err)

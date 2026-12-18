@@ -1,9 +1,13 @@
 package ftp
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -44,10 +48,52 @@ func safeTransferMessage(message string) string {
 }
 
 type downloadSource struct {
-	id        api.PathID
-	mint      bool
-	legacyURL string
+	id             api.PathID
+	mint           bool
+	legacyURL      string
+	verifiedSize   *int64
+	verifiedSHA256 *string
 }
+
+// checkBody reports mismatches as read errors so the atomic save cannot commit them.
+func (link downloadSource) checkBody(body io.Reader) io.Reader {
+	if link.verifiedSize == nil && link.verifiedSHA256 == nil {
+		return body
+	}
+	r := &downloadReader{body: body, wantSize: link.verifiedSize, wantSHA256: link.verifiedSHA256}
+	if link.verifiedSHA256 != nil {
+		r.digest = sha256.New()
+	}
+	return r
+}
+
+type downloadReader struct {
+	body       io.Reader
+	wantSize   *int64
+	wantSHA256 *string
+	digest     hash.Hash
+	size       int64
+}
+
+func (r *downloadReader) Read(p []byte) (int, error) {
+	n, err := r.body.Read(p)
+	r.size += int64(n)
+	end := err == io.EOF || err == io.ErrUnexpectedEOF
+	if r.wantSize != nil && (r.size > *r.wantSize || (end && r.size != *r.wantSize)) {
+		return n, downloadMismatch("size")
+	}
+	if r.digest != nil {
+		_, _ = r.digest.Write(p[:n])
+		if end && hex.EncodeToString(r.digest.Sum(nil)) != *r.wantSHA256 {
+			return n, downloadMismatch("SHA-256")
+		}
+	}
+	return n, err
+}
+
+type downloadMismatch string
+
+func (field downloadMismatch) Error() string { return string(field) + " mismatch" }
 
 type downloadLink struct {
 	URL string `json:"url"`
@@ -98,7 +144,7 @@ func downloadReadyFile(ac *client.AlpaconClient, serverID string, id api.PathID,
 	// Observe commands only while pending. A successful command still needs
 	// transfer success, and lack of command access must not block the copy.
 	checkCommand := pendingCommandCheck(ac, serverID, cmdID, timeout)
-	ready, message, statusErr := pollTransfer(ac, serverID, downloadTransfer, id, timeout, time.Time{}, checkCommand)
+	status, statusErr := pollTransfer(ac, serverID, downloadTransfer, id, timeout, time.Time{}, checkCommand)
 	if statusErr != nil {
 		if !isUnconfirmed(statusErr) && !isTransferPending(statusErr) {
 			return 0, statusErr
@@ -114,7 +160,7 @@ func downloadReadyFile(ac *client.AlpaconClient, serverID string, id api.PathID,
 		if err := waitDownloadCommand(ac, serverID, cmdID, timeout); err != nil {
 			return 0, err
 		}
-	} else if !ready {
+	} else if !status.succeeded() {
 		// A command can explain an uncoded failure. A failed diagnostic must
 		// never hide the transfer's own result or authorize a fetch.
 		if command != "" {
@@ -122,17 +168,22 @@ func downloadReadyFile(ac *client.AlpaconClient, serverID string, id api.PathID,
 				if detail.IsRejected() {
 					return 0, detail.Rejection()
 				}
-				if message == failureWithoutReason {
+				if status.Message == failureWithoutReason {
 					if cause := downloadCommandFailure(detail); cause != nil {
 						return 0, cause
 					}
 				}
 			}
 		}
-		return 0, errors.New(message)
+		return 0, errors.New(status.Message)
+	} else if status.Integrity == "verified" {
+		link.verifiedSize, link.verifiedSHA256 = status.Size, status.SHA256
 	}
 	var written int64
 	if err := transferStep(ac, serverID, func() (err error) { written, err = fetch(link); return err }); err != nil {
+		if mismatch, ok := errors.AsType[downloadMismatch](err); ok {
+			return 0, fmt.Errorf("%w for file ID %s. Run alpacon cp with the original remote source and a local destination to download it again", mismatch, id)
+		}
 		return 0, err
 	}
 	return written, statusErr

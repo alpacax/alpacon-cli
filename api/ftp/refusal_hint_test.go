@@ -173,7 +173,7 @@ func TestPollTransferStatus_TimeoutWhileThrottledKeepsTheHint(t *testing.T) {
 	var err error
 	_, stderr := testutil.CaptureOutput(t, func() {
 		synctest.Test(t, func(t *testing.T) {
-			_, _, err = pollTransferStatus(ac, downloadTransfer, testPathID(t, "t-1"), 2*time.Second, 100*time.Millisecond, nil)
+			_, err = pollTransferStatus(ac, downloadTransfer, testPathID(t, "t-1"), 2*time.Second, 100*time.Millisecond, nil)
 		})
 	})
 	require.Error(t, err, "stderr: %s", stderr)

@@ -408,9 +408,9 @@ func TestStatusReadRetriesTransientWebFTPErrors(t *testing.T) {
 					}
 					return 200, `{"success":true}`
 				})}
-				ready, _, err := pollTransferStatus(ac, downloadTransfer, testPathID(t, "id"), time.Minute, time.Second, nil)
+				status, err := pollTransferStatus(ac, downloadTransfer, testPathID(t, "id"), time.Minute, time.Second, nil)
 				require.NoError(t, err)
-				assert.True(t, ready)
+				assert.True(t, status.succeeded())
 				assert.Equal(t, 2, calls)
 			})
 		})
@@ -582,9 +582,9 @@ func TestNotReadyStatusResetsFailures(t *testing.T) {
 			}
 		})}
 		check := pendingCommandCheck(ac, "srv", testPathID(t, "cmd"), time.Minute)
-		ready, _, err := pollTransferStatus(ac, downloadTransfer, testPathID(t, "id"), time.Minute, pollTick, check)
+		status, err := pollTransferStatus(ac, downloadTransfer, testPathID(t, "id"), time.Minute, pollTick, check)
 		require.NoError(t, err)
-		assert.True(t, ready)
+		assert.True(t, status.succeeded())
 		assert.Equal(t, utils.MaxConsecutivePollFailures+1, reads)
 	})
 }

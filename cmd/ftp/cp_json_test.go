@@ -1481,3 +1481,15 @@ func TestCpPendingDownloadStopsOnCommandFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestCpJSONDownloadIntegrity(t *testing.T) {
+	newClient, home := cpJSONScene(t, downloadRoutes(reply(200, `{"success":true,"integrity":"verified","size":0}`)))
+	stdout, stderr, code := runCpJSON(newClient, "my-server:/var/log/app.log", home)
+	assert.Equal(t, 1, code)
+	assert.NoFileExists(t, filepath.Join(home, "app.log"))
+	assert.Contains(t, stdout, downloadID)
+	assert.NotContains(t, stdout+stderr, downloadURL)
+	envelope := readCpErrorEnvelope(t, stderr)
+	assert.Contains(t, envelope.Message, downloadID)
+	assert.Contains(t, envelope.Message, "alpacon cp")
+}

@@ -161,7 +161,7 @@ func statusNotReady(err error) bool {
 	return utils.HTTPStatusCode(err) == http.StatusConflict && utils.StructuredErrorCode(err) == "webftp_not_ready"
 }
 
-func pollTransferStatus(ac *client.AlpaconClient, kind transferKind, id api.PathID, timeout, tick time.Duration, onPending pendingCheck) (bool, string, error) {
+func pollTransferStatus(ac *client.AlpaconClient, kind transferKind, id api.PathID, timeout, tick time.Duration, onPending pendingCheck) (TransferStatusResponse, error) {
 	statusURL := transferStatusURL(kind, id)
 
 	start := time.Now()
@@ -187,25 +187,25 @@ func pollTransferStatus(ac *client.AlpaconClient, kind transferKind, id api.Path
 			var statusResp TransferStatusResponse
 			if err == nil {
 				if err := json.Unmarshal(respBody, &statusResp); err != nil {
-					return false, "", fmt.Errorf("failed to parse transfer status response: %w", err)
+					return TransferStatusResponse{}, fmt.Errorf("failed to parse transfer status response: %w", err)
 				}
 			}
 			if statusResp.Success != nil {
 				if !*statusResp.Success {
 					if statusResp.ErrorCode != "" {
-						return false, "", terminalFailure{transferFailure{statusResp.ErrorCode, statusResp.Message}}
+						return TransferStatusResponse{}, terminalFailure{transferFailure{statusResp.ErrorCode, statusResp.Message}}
 					}
 					statusResp.Message = safeTransferMessage(statusResp.Message)
+					if statusResp.Message == "" {
+						statusResp.Message = failureWithoutReason
+					}
 				}
-				if !*statusResp.Success && statusResp.Message == "" {
-					return false, failureWithoutReason, nil
-				}
-				return *statusResp.Success, statusResp.Message, nil
+				return statusResp, nil
 			}
 			if onPending != nil {
 				delivered, err := onPending()
 				if err != nil {
-					return false, "", terminalFailure{err}
+					return TransferStatusResponse{}, terminalFailure{err}
 				}
 				if !delivered.IsZero() {
 					start = delivered
@@ -215,7 +215,7 @@ func pollTransferStatus(ac *client.AlpaconClient, kind transferKind, id api.Path
 			}
 			delay = utils.NextPollTick(tick, time.Since(start))
 		case !utils.IsTransientRequestError(err):
-			return false, "", fmt.Errorf("failed to check transfer status: %w", err)
+			return TransferStatusResponse{}, fmt.Errorf("failed to check transfer status: %w", err)
 		case utils.HTTPStatusCode(err) == http.StatusTooManyRequests:
 			lastThrottle = err
 			delay = utils.NextPollBackoff(tick, throttles, utils.RetryAfter(err))
@@ -227,7 +227,7 @@ func pollTransferStatus(ac *client.AlpaconClient, kind transferKind, id api.Path
 		default:
 			failures++
 			if failures >= utils.MaxConsecutivePollFailures {
-				return false, "", fmt.Errorf("failed to check transfer status: %w", err)
+				return TransferStatusResponse{}, fmt.Errorf("failed to check transfer status: %w", err)
 			}
 			delay = utils.NextPollBackoff(tick, failures-1, utils.RetryAfter(err))
 		}
@@ -239,7 +239,7 @@ func pollTransferStatus(ac *client.AlpaconClient, kind transferKind, id api.Path
 	}
 
 	timedOut := fmt.Sprintf("transfer status polling timed out after %v", timeout)
-	return false, "", &transferPendingError{utils.HintOnly(timedOut, lastThrottle)}
+	return TransferStatusResponse{}, &transferPendingError{utils.HintOnly(timedOut, lastThrottle)}
 }
 
 // putUpload refuses a missing grant and the workspace multipart endpoint.
@@ -437,15 +437,15 @@ func sendSingleUpload(ac *client.AlpaconClient, serverID string, response Upload
 	}
 
 	timeout := calcPollTimeout(1, size)
-	success, message, err := pollTransfer(ac, serverID, uploadTransfer, pathID, timeout, time.Time{}, nil)
+	status, err := pollTransfer(ac, serverID, uploadTransfer, pathID, timeout, time.Time{}, nil)
 	if err != nil {
 		if !isUnconfirmed(err) && !isTransferPending(err) {
 			return err
 		}
 		return fmt.Errorf("upload transfer status check failed: %w", err)
 	}
-	if !success {
-		return fmt.Errorf("%s", message)
+	if !status.succeeded() {
+		return errors.New(status.Message)
 	}
 
 	return nil
@@ -581,12 +581,12 @@ func completeBulkUpload(ac *client.AlpaconClient, serverID string, respBody []by
 	batchStart := time.Now()
 	pollErrs := runConcurrent(len(responses), bulkPollConcurrency, func(i int) error {
 		resp := responses[i]
-		success, message, err := pollTransfer(ac, serverID, uploadTransfer, pathIDs[i], timeout, batchStart, nil)
+		status, err := pollTransfer(ac, serverID, uploadTransfer, pathIDs[i], timeout, batchStart, nil)
 		if err != nil {
 			return &slotError{uploadResponseLabel(resp), err}
 		}
-		if !success {
-			return &slotError{uploadResponseLabel(resp), errors.New(message)}
+		if !status.succeeded() {
+			return &slotError{uploadResponseLabel(resp), errors.New(status.Message)}
 		}
 		return nil
 	})
@@ -1055,7 +1055,7 @@ func fetchFromURLToFile(ac *client.AlpaconClient, link downloadSource, filePath 
 	defer func() { _ = resp.Body.Close() }()
 
 	// Remote files routinely carry secrets, so a new download lands owner-only.
-	return utils.SaveStreamAtomic(filePath, resp.Body, 0600)
+	return utils.SaveStreamAtomic(filePath, link.checkBody(resp.Body), 0600)
 }
 
 // fetchFromURLLimited reads at most limit bytes of the file at url into
@@ -1067,7 +1067,7 @@ func fetchFromURLLimited(ac *client.AlpaconClient, link downloadSource, limit in
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	data, err := io.ReadAll(io.LimitReader(resp.Body, limit))
+	data, err := io.ReadAll(io.LimitReader(link.checkBody(resp.Body), limit))
 	if err != nil {
 		return nil, fmt.Errorf("network error while downloading: %w", utils.RedactURLErrorHostOnly(err))
 	}
@@ -1716,7 +1716,7 @@ func transferStepProbed(ac *client.AlpaconClient, serverID string, refusedAt tim
 // refused for MFA cannot say how the transfer ended, so when it is refused and
 // the wait does not end in an answer, the error says the transfer may already
 // have completed.
-func pollTransfer(ac *client.AlpaconClient, serverID string, kind transferKind, id api.PathID, timeout time.Duration, refusedAt time.Time, onPending pendingCheck) (success bool, message string, err error) {
+func pollTransfer(ac *client.AlpaconClient, serverID string, kind transferKind, id api.PathID, timeout time.Duration, refusedAt time.Time, onPending pendingCheck) (status TransferStatusResponse, err error) {
 	refused := false
 	note := func(stepErr error) error {
 		if utils.StructuredErrorCode(stepErr) == utils.AuthMFARequired {
@@ -1727,7 +1727,7 @@ func pollTransfer(ac *client.AlpaconClient, serverID string, kind transferKind, 
 	err = transferStepProbed(ac, serverID, refusedAt,
 		func() error {
 			var stepErr error
-			success, message, stepErr = pollTransferStatus(ac, kind, id, timeout, pollTick, onPending)
+			status, stepErr = pollTransferStatus(ac, kind, id, timeout, pollTick, onPending)
 			return note(stepErr)
 		},
 		func() error {
@@ -1750,7 +1750,7 @@ func pollTransfer(ac *client.AlpaconClient, serverID string, kind transferKind, 
 			return note(probeErr)
 		})
 	if failure, ok := errors.AsType[terminalFailure](err); ok {
-		return false, "", failure.error
+		return TransferStatusResponse{}, failure.error
 	}
 	if err != nil && refused {
 		err = fmt.Errorf("%w (the %s may already have completed on the server; check before running it again)", err, kind.name)
@@ -1758,7 +1758,7 @@ func pollTransfer(ac *client.AlpaconClient, serverID string, kind transferKind, 
 	if err != nil && !isTransferPending(err) {
 		err = &unconfirmedError{err}
 	}
-	return success, message, err
+	return status, err
 }
 
 func isUnconfirmed(err error) bool {
