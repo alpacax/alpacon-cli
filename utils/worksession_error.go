@@ -91,7 +91,7 @@ type deniedCommand interface {
 
 // IsWorkSessionRefusal reports whether err is a WorkSession gate refusal, the error WorkSessionExitError turns into exit 3.
 func IsWorkSessionRefusal(err error) bool {
-	if err == nil {
+	if err == nil || IsOutcomeUnknown(err) { // a refused redirect hop says nothing of the write before it
 		return false
 	}
 	var denied deniedCommand
