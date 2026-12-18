@@ -149,9 +149,9 @@ func TestPostWhoseCrossOriginRedirectIsRefusedCarriesOutcomeUnknown(t *testing.T
 func TestStateChangingRequestDroppedOnAReusedConnectionIsSentOnce(t *testing.T) {
 	t.Parallel()
 	const trigger = "/api/webftp/uploads/550e8400-e29b-41d4-a716-446655440000/upload/"
-	rawPost := func(header string) func(ac *AlpaconClient) error {
+	rawPost := func(header string, body io.Reader) func(ac *AlpaconClient) error {
 		return func(ac *AlpaconClient) error {
-			_, err := ac.SendRawRequest(http.MethodPost, trigger, strings.NewReader(`{"a":1}`), http.Header{header: []string{"key-1"}})
+			_, err := ac.SendRawRequest(http.MethodPost, trigger, body, http.Header{header: []string{"key-1"}})
 			return err
 		}
 	}
@@ -163,8 +163,9 @@ func TestStateChangingRequestDroppedOnAReusedConnectionIsSentOnce(t *testing.T) 
 			_, err := ac.SendGetRequestWithContext(ChangesState(context.Background()), trigger)
 			return err
 		}},
-		{name: "raw POST with Idempotency-Key", send: rawPost("Idempotency-Key")},
-		{name: "raw POST with X-Idempotency-Key", send: rawPost("X-Idempotency-Key")},
+		{name: "raw POST with Idempotency-Key", send: rawPost("Idempotency-Key", strings.NewReader(`{"a":1}`))},
+		{name: "raw POST with X-Idempotency-Key", send: rawPost("X-Idempotency-Key", strings.NewReader(`{"a":1}`))},
+		{name: "raw POST without a body", send: rawPost("Idempotency-Key", nil)},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
