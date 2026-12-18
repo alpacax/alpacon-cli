@@ -128,6 +128,54 @@ func TestRawGetToTheUploadTriggerIsTreatedAsAWrite(t *testing.T) {
 	}
 }
 
+func TestReadRedirectedToTheUploadTriggerStopsBeforeSendingIt(t *testing.T) {
+	t.Parallel()
+	const trigger = "/api/webftp/uploads/550e8400-e29b-41d4-a716-446655440000/upload/"
+	var triggers atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == trigger {
+			triggers.Add(1)
+			testutil.DropAfterReading(w, r)
+			return
+		}
+		http.Redirect(w, r, trigger, http.StatusFound)
+	}))
+	defer ts.Close()
+	ac := &AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+
+	response, err := ac.SendRawRequest(http.MethodGet, "/api/webftp/uploads/550e8400-e29b-41d4-a716-446655440000/", nil, nil)
+
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusFound, response.StatusCode)
+	assert.Equal(t, trigger, response.Header.Get("Location"))
+	assert.Zero(t, triggers.Load())
+}
+
+func TestStructuredReadRedirectedToTheUploadTriggerSaysWhyItStopped(t *testing.T) {
+	t.Parallel()
+	const trigger = "/api/webftp/uploads/550e8400-e29b-41d4-a716-446655440000/upload/"
+	var triggers atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == trigger {
+			triggers.Add(1)
+			testutil.DropAfterReading(w, r)
+			return
+		}
+		w.Header().Set("Location", trigger)
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer ts.Close()
+	ac := &AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+
+	_, err := ac.SendGetRequest("/api/webftp/uploads/550e8400-e29b-41d4-a716-446655440000/")
+
+	require.Error(t, err)
+	assert.Equal(t, "redirect to "+trigger+" not followed: it would start an upload", err.Error())
+	assert.Equal(t, http.StatusFound, utils.HTTPStatusCode(err))
+	assert.False(t, utils.IsOutcomeUnknown(err), "error: %v", err)
+	assert.Zero(t, triggers.Load())
+}
+
 func TestRequestTimingOutAfterSendingCarriesOutcomeUnknownOnlyForAWrite(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -506,4 +554,33 @@ func refusingDialsTo(base *http.Transport) *http.Transport {
 		return dial(ctx, network, addr)
 	}
 	return transport
+}
+
+func TestReadRedirectNotFollowedIsReportedAsItselfUnlessItLeadsToTheUploadTrigger(t *testing.T) {
+	t.Parallel()
+	const trigger = "/api/webftp/uploads/550e8400-e29b-41d4-a716-446655440000/upload/"
+	tests := []struct {
+		name     string
+		status   int
+		location string
+	}{
+		{name: "multiple_choices_to_the_trigger", status: http.StatusMultipleChoices, location: trigger},
+		{name: "found_to_another_origin", status: http.StatusFound, location: "http://unreachable.invalid" + trigger},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Location", tt.location)
+				w.WriteHeader(tt.status)
+			}))
+			defer ts.Close()
+			ac := &AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+
+			_, err := ac.SendGetRequest("/api/webftp/uploads/550e8400-e29b-41d4-a716-446655440000/")
+
+			require.Error(t, err)
+			assert.NotContains(t, err.Error(), "it would start an upload")
+		})
+	}
 }

@@ -32,10 +32,14 @@ func ChangesState(ctx context.Context) context.Context {
 var uploadTrigger = regexp.MustCompile(`^/api/webftp/uploads/[^/]+/upload/?$`)
 
 func withKnownWrites(req *http.Request) *http.Request {
-	if req.Method == http.MethodGet && uploadTrigger.MatchString(req.URL.Path) {
+	if isKnownWrite(req) {
 		return req.WithContext(ChangesState(req.Context()))
 	}
 	return req
+}
+
+func isKnownWrite(req *http.Request) bool {
+	return req.Method == http.MethodGet && uploadTrigger.MatchString(req.URL.Path)
 }
 
 func traceWrites(req *http.Request) (*http.Request, *writeTrace) {
@@ -52,13 +56,29 @@ func traceWrites(req *http.Request) (*http.Request, *writeTrace) {
 	})), t
 }
 
+// stoppedBefore returns the path of the known write that resp redirected a read to, which clientFor
+// did not follow, or "" for any other response.
+func (t *writeTrace) stoppedBefore(resp *http.Response) string {
+	switch resp.StatusCode {
+	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+	default:
+		return ""
+	}
+	target, err := resp.Location()
+	if t.changesState || err != nil || target.Host != resp.Request.URL.Host ||
+		!isKnownWrite(&http.Request{Method: http.MethodGet, URL: target}) {
+		return ""
+	}
+	return target.Path
+}
+
 // clientFor returns the client to send a request with: net/http resends a dropped GET, or a write
 // carrying Idempotency-Key, on its own, so every request that changes state goes through httpclient.SendOnce.
 func (t *writeTrace) clientFor(c *http.Client) *http.Client {
 	if t.changesState {
 		return httpclient.SendOnce(c)
 	}
-	return c
+	return httpclient.StopBefore(c, isKnownWrite) // a read would send the write on a connection net/http may resend
 }
 
 // markLost marks a transport or body-read err outcome-unknown when a sent write got no response,

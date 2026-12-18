@@ -61,6 +61,23 @@ func StopAtCrossOrigin(c *http.Client) *http.Client {
 	return &stopped
 }
 
+// StopBefore returns a copy of c that hands back the 3xx instead of following a redirect to a
+// request stop reports, and otherwise follows redirects as c does.
+func StopBefore(c *http.Client, stop func(*http.Request) bool) *http.Client {
+	stopping := *c
+	policy := c.CheckRedirect
+	if policy == nil {
+		policy = capRedirects
+	}
+	stopping.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if stop(req) {
+			return http.ErrUseLastResponse
+		}
+		return policy(req, via)
+	}
+	return &stopping
+}
+
 // RecordingLastHop returns a copy of c that also stores in *hop each redirect it follows, so the caller knows
 // the request the final response answers without trusting the transport to fill Response.Request. A stored hop
 // carries the context of the request that started the chain and keeps its Response, so IsWorkspaceOrigin still

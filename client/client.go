@@ -635,6 +635,9 @@ func (ac *AlpaconClient) roundTripWithStatus(req *http.Request, workspace bool) 
 	}
 	defer func() { _ = resp.Body.Close() }()
 	warnWorkSessionRequiredSoon(resp.Header)
+	if path := trace.stoppedBefore(resp); path != "" {
+		return nil, resp.StatusCode, hop, withStatus(fmt.Errorf("redirect to %s not followed: it would start an upload", utils.SanitizeTerminalText(path)), resp.StatusCode)
+	}
 
 	workspaceRefusal := workspace && utils.IsRefusalStatus(resp.StatusCode) && ac.IsWorkspaceResponse(resp)
 	respBody, err := readJSONResponse(resp, trace)
