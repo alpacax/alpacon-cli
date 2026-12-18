@@ -3,6 +3,7 @@ package exec
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -1172,4 +1173,60 @@ func TestExecWaitNamesTheSubmittedJobWhenAReadAfterSubmissionIsRefused(t *testin
 	assert.Equal(t, utils.ExitCodeWorkSessionDenied, exitCode, "stderr: %s", stderr)
 	assert.Contains(t, stderr, "alpacon exec logs "+jobID)
 	assert.NotContains(t, stderr, "--work-session", "a run with a session would submit the command a second time")
+}
+
+// Serial: pendingApprovalFailure emits the local signal on the process's own stderr.
+func TestExecSudoApprovalDenialReportsTheGrantInJSON(t *testing.T) {
+	ios, stdout, _ := utils.TestIOStreams()
+	require.NoError(t, ios.SetOutputFormat(utils.OutputFormatJSON))
+	held := `{"approval_request":"` + heldRequestUUID + `","expires_at":"2999-11-06T17:20:00+09:00","status_path":"` + heldStatusPath + `","reviewer_hint":"kept"}`
+	denial := &event.RemoteCommandError{
+		Output:           denialLine("SUDO_APPROVAL_REQUIRED"),
+		ReportedExitCode: new(1),
+		CommandID:        "8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f",
+		Held:             &utils.HeldRequest{ApprovalRequest: heldRequestUUID, StatusPath: heldStatusPath},
+		SudoGrant:        event.SudoGrantWire{Status: json.RawMessage(`"pending_approval"`), Held: json.RawMessage(held)},
+	}
+
+	err := pendingApprovalFailure(ios, io.Discard, denial, RemoteExecArgs{})
+
+	var exitErr *utils.ExitError
+	require.ErrorAs(t, err, &exitErr)
+	assert.Equal(t, utils.ExitCodePendingApproval, exitErr.Code)
+	assert.JSONEq(t, `{"ok":false,"status":"pending_approval","exit_code":4,
+		"message":"Approval required—a human must approve this sudo command in the Alpacon web console. Re-run after approval. Next time, run sudo commands with 'alpacon exec --wait' (or --wait-approval DURATION for a longer wait) from the start to block until they are approved.",
+		"request_id":"`+heldRequestUUID+`","context":{"request_id":"`+heldRequestUUID+`"},
+		"next_actions":[{"command":"alpacon exec '' -- "},{"description":"Approve it out of band in the Alpacon console (web/Slack). Where supported, --wait (or --wait-approval DURATION for a longer timeout) blocks until approval only when passed on the first run."},{"description":"Approval request: `+heldRequestUUID+`"},{"command":"alpacon api `+heldStatusPath+`","description":"Where to read the command's sudo_grant_status while waiting; once it reads authorized, re-run the command"}],
+		"sudo_grant_status":"pending_approval","held":`+held+`,"sudo_denial":{"category":"SUDO_APPROVAL_REQUIRED"}}`, stdout.String())
+}
+
+func TestApprovalWaitTimeoutCarriesTheLastReadGrant(t *testing.T) {
+	t.Parallel()
+	denial := &event.RemoteCommandError{
+		Output:    denialLine("SUDO_APPROVAL_REQUIRED"),
+		Held:      &utils.HeldRequest{ApprovalRequest: heldRequestUUID},
+		SudoGrant: event.SudoGrantWire{Status: json.RawMessage(`"pending_approval"`), Held: json.RawMessage(`{}`)},
+	}
+	lastRead := event.SudoGrantWire{Status: json.RawMessage(`"used"`), Held: json.RawMessage(`null`)}
+
+	err := pendingWithApprovalDetails(denial, "" /* requestID */, nil /* held */, lastRead)
+
+	remoteErr, ok := errors.AsType[*event.RemoteCommandError](err)
+	require.True(t, ok, "the timeout must still return the denial: %v", err)
+	assert.Nil(t, remoteErr.Held)
+	assert.Equal(t, lastRead, remoteErr.SudoGrant)
+	assert.JSONEq(t, `"pending_approval"`, string(denial.SudoGrant.Status), "the caller's denial must not be mutated")
+}
+
+func TestApprovalWaitTimeoutKeepsTheDenialWhenNothingMoved(t *testing.T) {
+	t.Parallel()
+	held := &utils.HeldRequest{ApprovalRequest: heldRequestUUID}
+	denial := &event.RemoteCommandError{
+		Held:      held,
+		SudoGrant: event.SudoGrantWire{Status: json.RawMessage(`"pending_approval"`)},
+	}
+
+	err := pendingWithApprovalDetails(denial, "" /* requestID */, held, event.SudoGrantWire{Status: json.RawMessage(`"pending_approval"`)})
+
+	assert.Same(t, denial, err)
 }

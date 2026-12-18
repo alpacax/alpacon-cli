@@ -163,6 +163,8 @@ func (s *Spinner) StopWriter(w io.Writer) io.Writer {
 	return &spinnerStopWriter{spinner: s, w: w}
 }
 
+func (w *spinnerStopWriter) Unwrap() io.Writer { return w.w }
+
 func (w *spinnerStopWriter) Write(p []byte) (int, error) {
 	if len(p) > 0 {
 		w.once.Do(w.spinner.Stop)

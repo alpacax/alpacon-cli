@@ -26,7 +26,7 @@ func newFailureEnvelope(exitCode int, errorCode, operation string, err error, me
 	if operation == "" {
 		operation = CommandName
 	}
-	return JSONErrorEnvelope[cliErrorCtx]{
+	env := JSONErrorEnvelope[cliErrorCtx]{
 		OK:          false,
 		ExitCode:    exitCode,
 		ErrorCode:   errorCode,
@@ -37,6 +37,8 @@ func newFailureEnvelope(exitCode int, errorCode, operation string, err error, me
 		Server:      serverErrorFields(err),
 		NextActions: RefusalNextActions(err),
 	}
+	env.setSudoGrant(sudoGrantOf(err))
+	return env
 }
 
 // exitCodeFallback names the code an exit code implies when err says nothing more.

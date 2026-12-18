@@ -103,6 +103,10 @@ type JSONErrorEnvelope[T any] struct {
 	RemoteExitCode *int           `json:"remote_exit_code,omitempty"`
 	Partial        *PartialInfo   `json:"partial,omitempty"`
 	NextActions    []NextAction   `json:"next_actions,omitempty"`
+	// The command's sudo approval state; see SudoGrant.
+	SudoGrantStatus json.RawMessage `json:"sudo_grant_status,omitempty"`
+	Held            json.RawMessage `json:"held,omitempty"`
+	SudoDenial      *SudoDenial     `json:"sudo_denial,omitempty"`
 }
 
 // NextAction is one follow-up: Command a runnable command with no inline comment, URL a page a
@@ -112,6 +116,11 @@ type NextAction struct {
 	URL         string   `json:"url,omitempty"`
 	Description string   `json:"description,omitempty"`
 	Argv        []string `json:"argv,omitempty"`
+}
+
+func (e *JSONErrorEnvelope[T]) setSudoGrant(g *SudoGrant) {
+	f := g.fields()
+	e.SudoGrantStatus, e.Held, e.SudoDenial = f.SudoGrantStatus, f.Held, f.SudoDenial
 }
 
 func (a NextAction) equal(b NextAction) bool {

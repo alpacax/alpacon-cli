@@ -55,7 +55,7 @@ const approvalWaitMessage = "Waiting for approval in the Alpacon web console..."
 
 const lateSudoApprovalMessage = "Approval was granted. Alpacon did not re-run the command."
 
-var errLateSudoApproval = errors.New("sudo approval observed at the wait deadline")
+const sudoGrantUsedMessage = "Another submission used this command's sudo approval, so this run stays denied. Ask the user before submitting it again."
 
 const (
 	// outcomePending covers every status that is not a decision, the absent
@@ -67,11 +67,16 @@ const (
 	// differs: one sends them back to the reviewer, the other to a fresh request.
 	outcomeRejected
 	outcomeExpired
+	outcomeUsed // another submission took the grant; a re-run files a new request
 )
 
-// approvalWaitPollInterval is the base gap of the --wait poll loop—slower than
-// the MFA poll (api/mfa/mfa.go) since each tick reads the command detail rather
-// than re-running the command; a var so tests can shorten it.
+var (
+	errLateSudoApproval = errors.New("sudo approval observed at the wait deadline")
+	errSudoGrantUsed    = errors.New("sudo approval used by another submission")
+)
+
+// approvalWaitPollInterval is the base gap of the --wait poll loop, whose ticks each read the
+// command detail once; a var so tests can shorten it.
 var approvalWaitPollInterval = 5 * time.Second
 
 // Test seams so a unit test can drive the deadline/resume logic without real network I/O.
@@ -82,6 +87,13 @@ var (
 	getCommandByID        = event.GetCommandByIDWithContext
 )
 
+type sudoDenialEntry struct {
+	code, guidance  string
+	personClears    bool
+	pendingApproval bool
+	selfService     bool
+}
+
 // sudoDenialHints maps a non-interactive sudo denial code to guidance. The codes mirror the
 // server's by hand, which is why sudoDenialHint falls back to naming a code this table lacks.
 // The table is the fallback for a server that sends no hint: the sudo plugin prints a server hint
@@ -90,6 +102,9 @@ var (
 // Codes are UPPERCASE because the plugin's sanitizer passes only [A-Z0-9_] into the denial line.
 // Each hint stays at the category level; the server never sends the risk score or reasoning to a
 // client.
+//
+// personClears marks the codes a person clears with an MFA step-up or a session edit; a
+// pendingApproval code is one a person clears too, by approving it, and needs no personClears.
 //
 // pendingApproval marks the codes the server emits after creating an approval grant: the sudo call
 // fails now, but a reviewer can still approve it. Flagging them here rather than in a second list
@@ -101,11 +116,7 @@ var (
 // The gates the server checks before judging the command lead the table, in the order it checks
 // them, so output with denial lines from several sudo calls answers with the earliest gate. The
 // order of the codes after them carries no meaning.
-var sudoDenialHints = []struct {
-	code, guidance  string
-	pendingApproval bool
-	selfService     bool
-}{
+var sudoDenialHints = []sudoDenialEntry{
 	{
 		// Checked before the websh/command split, so it answers every surface. The server accepts
 		// turning sudo with MFA on from the web console only, and a self-hosted server without MFA
@@ -131,7 +142,8 @@ var sudoDenialHints = []struct {
 	{
 		// Wording follows validateSessionForSudoUpdate in
 		// cmd/worksession/worksession_update.go, which answers the same gap.
-		code: "WORK_SESSION_SCOPE_NOT_ALLOWED",
+		code:         "WORK_SESSION_SCOPE_NOT_ALLOWED",
+		personClears: true,
 		guidance: "sudo was denied: your work session does not include the 'sudo' scope, the ceiling checked before any policy.\n" +
 			"Add it and re-run (--scope replaces the whole list, so name every scope you keep; omit SESSION_ID to use the active session):\n" +
 			"  alpacon work-session update [SESSION_ID] --scope command,sudo\n" +
@@ -145,7 +157,8 @@ var sudoDenialHints = []struct {
 			"Sign in with " + utils.LoginWithoutTokenHint + ", then re-run the command under that login.\n",
 	},
 	{
-		code: "SUDO_NO_WORKSESSION_POLICY",
+		code:         "SUDO_NO_WORKSESSION_POLICY",
+		personClears: true,
 		guidance: "sudo was denied: this command is not covered by a session-authorized sudo policy in your work session.\n" +
 			"Add it and re-run (omit SESSION_ID to use the active session):\n" +
 			"  alpacon work-session update [SESSION_ID] --sudo \"<command without sudo>\"\n" +
@@ -154,15 +167,17 @@ var sudoDenialHints = []struct {
 	{
 		// An MFA step-up does not resolve this one—only a session-authorized
 		// sudo policy does—so it stays out of the step-up path.
-		code: "SUDO_POLICY_MFA_REQUIRED",
+		code:         "SUDO_POLICY_MFA_REQUIRED",
+		personClears: true,
 		guidance: "sudo was denied: a policy covers this command but requires MFA, which a non-interactive command cannot complete.\n" +
 			"Cover it with a session-authorized sudo policy and re-run (omit SESSION_ID to use the active session):\n" +
 			"  alpacon work-session update [SESSION_ID] --sudo \"<command without sudo>\"\n" +
 			"The addition may require approval before it takes effect.\n",
 	},
 	{
-		code:     sudoPresenceRequiredCode,
-		guidance: sudoPresenceGuidance,
+		code:         sudoPresenceRequiredCode,
+		personClears: true,
+		guidance:     sudoPresenceGuidance,
 	},
 	{
 		code:            "SUDO_APPROVAL_REQUIRED",
@@ -205,6 +220,7 @@ type approvalPoll struct {
 	outcome   approvalOutcome
 	requestID string
 	held      *utils.HeldRequest
+	grant     event.SudoGrantWire
 	rejected  *event.CommandRejectedError
 }
 
@@ -224,8 +240,8 @@ type commandStream interface {
 var newCommandStream = func(ac *client.AlpaconClient) commandStream { return event.NewCommandStream(ac) }
 
 // approvalOutcomeOf reads a command detail's sudo grant status into a decision
-// the wait loop can switch on. authorized is the only grant; rejected and
-// expired are both settled without one. Everything else—an in-progress status,
+// the wait loop can switch on. authorized is the only grant; rejected, expired
+// and used are settled without one. Everything else—an in-progress status,
 // an empty string, or the field's absence on an older server—keeps waiting.
 func approvalOutcomeOf(status *string) approvalOutcome {
 	if status == nil {
@@ -238,6 +254,8 @@ func approvalOutcomeOf(status *string) approvalOutcome {
 		return outcomeRejected
 	case "expired":
 		return outcomeExpired
+	case "used":
+		return outcomeUsed
 	default:
 		return outcomePending
 	}
@@ -245,7 +263,7 @@ func approvalOutcomeOf(status *string) approvalOutcome {
 
 // denialCodePresent reports whether output holds the plugin's full denial line for code, trailing
 // period included, never a bare "(CODE)" token, so a command printing the token cannot forge a
-// match. Every code-specific detector routes through here, and firstDenialCode scans for the same
+// match. Every code-specific detector routes through here, and denialCodes scans for the same
 // sudoDenialLinePrefix, so the two agree on the line.
 func denialCodePresent(output, code string) bool {
 	return strings.Contains(output, sudoDenialLinePrefix+code+").")
@@ -307,17 +325,48 @@ func denialHintLine(ios *utils.IOStreams, guidance string) string {
 	return fmt.Sprintf("%s %s", ios.Yellow("Hint:"), guidance)
 }
 
-// firstDenialCode returns the code of the first well-formed denial line in output, known or
-// unknown, or "" when there is none. It accepts only the [A-Z0-9_] shape the plugin's sanitizer
-// emits, at most the 63 chars its buffer holds, so the code can be printed verbatim without
-// carrying escapes or newlines from the command's own output.
-func firstDenialCode(output string) string {
+// sudoGrantReport drops the grant keys when no denial filed an approval and neither holds a value;
+// beside a filed approval a null stays, since it tells the caller to ask.
+func sudoGrantReport(wire event.SudoGrantWire, output string) *utils.SudoGrant {
+	category, approval := sudoDenialCategory(output)
+	if !approval && isNullOrAbsent(wire.Status) && isNullOrAbsent(wire.Held) {
+		wire = event.SudoGrantWire{}
+	}
+	if wire.Status == nil && wire.Held == nil && category == "" {
+		return nil
+	}
+	return &utils.SudoGrant{Status: wire.Status, Held: wire.Held, Category: category}
+}
+
+// sudoDenialCategory prefers a denial that filed an approval: held and sudo_grant_status describe that one.
+func sudoDenialCategory(output string) (category string, approval bool) {
+	var newestApproval, newestOther string
+	for _, code := range denialCodes(output) {
+		i := slices.IndexFunc(sudoDenialHints, func(h sudoDenialEntry) bool { return h.code == code })
+		switch {
+		case i < 0:
+		case sudoDenialHints[i].pendingApproval:
+			newestApproval = code
+		case sudoDenialHints[i].personClears:
+			newestOther = code
+		}
+	}
+	if newestApproval != "" {
+		return newestApproval, true
+	}
+	return newestOther, false
+}
+
+// denialCodes returns output's denial codes oldest first, only in the plugin's sanitized shape so a
+// code prints verbatim.
+func denialCodes(output string) []string {
 	const maxCodeLen = 63 // the plugin's code buffer holds 64 bytes, NUL included
+	var codes []string
 	rest := output
 	for {
 		_, after, found := strings.Cut(rest, sudoDenialLinePrefix)
 		if !found {
-			return ""
+			return codes
 		}
 		rest = after
 		// Keep scanning past a malformed slot rather than giving up on the
@@ -325,7 +374,7 @@ func firstDenialCode(output string) string {
 		// otherwise suppress the hint for the real denial that follows it.
 		code, _, closed := strings.Cut(rest, ").")
 		if closed && len(code) <= maxCodeLen && isSanitizedDenialCode(code) {
-			return code
+			codes = append(codes, code)
 		}
 	}
 }
@@ -366,7 +415,8 @@ func sudoDenialGuidance(output string) string {
 			return h.guidance
 		}
 	}
-	if code := firstDenialCode(output); code != "" {
+	if codes := denialCodes(output); len(codes) > 0 {
+		code := codes[0]
 		if serverHintFollows(output, sudoDenialLinePrefix+code+").") {
 			return ""
 		}
@@ -397,7 +447,7 @@ func hasSudoPresenceDenial(output string) bool {
 
 // hasSudoApprovalDenial reports whether output carries a denial that left an approval request in
 // flight (a pendingApproval code in sudoDenialHints). It matches the plugin's exact denial line, so
-// a command printing the token cannot forge a pending signal or keep --wait re-running.
+// a command printing the token cannot forge a pending signal or start a --wait.
 func hasSudoApprovalDenial(ios *utils.IOStreams, output string) bool {
 	_, pending := pendingSudoDenial(ios, output)
 	return pending
@@ -551,6 +601,40 @@ func isApprovalDenial(ios *utils.IOStreams, err error) bool {
 	return ok
 }
 
+// settledApprovalDenial turns a sudo denial whose own detail already reads rejected, expired or
+// used into the not-approved failure, and returns any other err unchanged.
+func settledApprovalDenial(ios *utils.IOStreams, err error) error {
+	remoteErr, ok := errors.AsType[*event.RemoteCommandError](err)
+	if !ok || !isApprovalDenial(ios, err) {
+		return err
+	}
+	var status *string
+	if json.Unmarshal(remoteErr.SudoGrant.Status, &status) != nil {
+		return err // absent, or a shape this CLI cannot read as an answer
+	}
+	report := sudoGrantReport(remoteErr.SudoGrant, remoteErr.Output)
+	switch outcome := approvalOutcomeOf(status); outcome {
+	case outcomeRejected, outcomeExpired:
+		return utils.WithSudoGrant(&event.CommandRejectedError{
+			Username:      remoteErr.Username,
+			ConsoleURL:    remoteErr.ConsoleURL,
+			WorkSessionID: remoteErr.WorkSessionID,
+			CommandID:     remoteErr.CommandID,
+			SudoGrant:     true,
+			Expired:       outcome == outcomeExpired,
+		}, report)
+	case outcomeUsed:
+		return sudoGrantUsedFailure(report)
+	default:
+		return err
+	}
+}
+
+func sudoGrantUsedFailure(report *utils.SudoGrant) error {
+	return utils.NewEnvelopeExitErrorWithCode(utils.ExitCodeNotApproved, "command",
+		utils.WithSudoGrant(errSudoGrantUsed, report), "%s", sudoGrantUsedMessage)
+}
+
 // pollApprovalOnce reads the grant the denial left behind. The command it names
 // already ran and was blocked, so this is a status read, not a re-attempt.
 func pollApprovalOnce(ctx context.Context, ac *client.AlpaconClient, cmdID string) (approvalPoll, error) {
@@ -571,21 +655,22 @@ func pollApprovalOnce(ctx context.Context, ac *client.AlpaconClient, cmdID strin
 	if details.IsRejected() && (rejected.Cause != "" || grant != outcomeExpired) {
 		outcome = outcomeRejected
 	}
-	return approvalPoll{outcome: outcome, requestID: requestID, held: details.Held, rejected: rejected}, nil
+	return approvalPoll{outcome: outcome, requestID: requestID, held: details.Held, grant: details.SudoGrant, rejected: rejected}, nil
 }
 
 // RunExecWithApprovalWait runs a command via RunExecWithPresenceStepUp and, when it is denied with
-// an approval request in flight and waitTimeout is positive, polls the command's detail until a
-// reviewer grants or refuses the request or the timeout elapses. A job the server parked at
-// awaiting_approval is instead streamed once approved. With no positive waitTimeout, or on a
-// terminal denial, it returns the first err unchanged.
+// an approval request in flight and waitTimeout is positive, polls the command's detail until the
+// request is granted, refused, expired or used by another submission, or the timeout elapses. A
+// job the server parked at awaiting_approval is instead streamed once approved. With no positive
+// waitTimeout, or on a terminal denial, it returns the first err unchanged, except that a denial whose
+// approval is already settled without a grant returns the not-approved failure in either case.
 //
 // A poll that never reached the server is not an answer: the loop backs off. A timeout, a run of
-// failed polls, or a fatal 4xx on the read returns the denial that opened the wait, so the caller
-// still exits on the pending contract.
+// failed polls, or a fatal 4xx on the read returns the denial that opened the wait with the last
+// approval details read, so the caller still exits on the pending contract.
 //
-// The poll reads sudo_grant_status rather than re-submitting the command, which would file a
-// fresh approval request on every tick.
+// The poll reads sudo_grant_status rather than re-submitting the command, since a re-run shares the
+// open request but never reports its status.
 func RunExecWithApprovalWait(ios *utils.IOStreams, ac *client.AlpaconClient, serverName, command, username, groupname string, env map[string]string, selection *worksession.Selection, purpose string, waitTimeout time.Duration, out io.Writer) error {
 	return runWithApprovalWait(ios, ac, func() error {
 		return utils.WithSignalFields(runPresenceStepUp(ios, ac, serverName, command, username, groupname, env, selection, purpose, out), localsignal.Fields{Argv0: localsignal.Argv0(command), Server: serverName, Account: username, Session: selection.ID()})
@@ -618,7 +703,7 @@ func runWithApprovalWait(ios *utils.IOStreams, ac *client.AlpaconClient, run com
 		err := run()
 		err = utils.WithSignalFields(err, utils.SignalFields(err), ac)
 		fields = utils.SignalFields(err)
-		return err
+		return settledApprovalDenial(ios, err)
 	}
 	err := runAttempt()
 	var announcedID string
@@ -651,7 +736,7 @@ func runWithApprovalWait(ios *utils.IOStreams, ac *client.AlpaconClient, run com
 		}
 		utils.SignalApprovalPending(current, fields)
 		announcedID = pending.CommandID
-		return waitForHeldCommand(ac, pending, out, deadline)
+		return settledApprovalDenial(ios, waitForHeldCommand(ac, pending, out, deadline))
 	}
 
 	current := waitIfHeld(err)
@@ -711,6 +796,7 @@ func waitForSudoGrant(ios *utils.IOStreams, ac *client.AlpaconClient, run comman
 	// lastHeld follows the latest read, including null; lastDeadline retains the
 	// latest non-null hold for the post-approval re-run.
 	lastHeld := denialErr.Held
+	lastGrant := denialErr.SudoGrant
 	lastDeadline := denialErr.Held
 	// lastRefusal is the refusal (a 429 in practice) the latest status read got,
 	// if it got one, so a wait that times out on it still prints its hint.
@@ -718,7 +804,7 @@ func waitForSudoGrant(ios *utils.IOStreams, ac *client.AlpaconClient, run comman
 	timedOut := func() error {
 		spinner.Stop()
 		ios.Warning("%s", utils.HintOnly(fmt.Sprintf("Approval wait timed out after %s; the command is still pending.", time.Since(waitStarted).Round(time.Second)), lastRefusal))
-		return pendingWithApprovalDetails(pendingDenial, lastRequestID, lastHeld)
+		return pendingWithApprovalDetails(pendingDenial, lastRequestID, lastHeld, lastGrant)
 	}
 	for {
 		select {
@@ -731,7 +817,13 @@ func waitForSudoGrant(ios *utils.IOStreams, ac *client.AlpaconClient, run comman
 			ctx, cancel := context.WithDeadline(context.Background(), *deadline)
 			read, err := pollApprovalOnce(ctx, ac, denialErr.CommandID)
 			cancel()
-			if read.outcome != outcomeApproved && time.Until(*deadline) <= 0 {
+			if err == nil { // a read that lands past the deadline still names where the request stands
+				if read.requestID != "" {
+					lastRequestID = read.requestID
+				}
+				lastHeld, lastGrant = read.held, read.grant
+			}
+			if (err != nil || read.outcome == outcomePending) && time.Until(*deadline) <= 0 {
 				return timedOut()
 			}
 			lastRefusal = nil
@@ -761,9 +853,9 @@ func waitForSudoGrant(ios *utils.IOStreams, ac *client.AlpaconClient, run comman
 				if failures >= utils.MaxConsecutivePollFailures {
 					spinner.Stop()
 					// The approval request is still open, so exit on the pending contract: exit 1
-					// reads as retryable, and an agent re-running exec would file a second request.
+					// reads as retryable, and a re-run never sees the open request's status.
 					ios.Warning("Approval wait gave up after %d failed polls (%s); the command is still pending.", failures, err)
-					return pendingWithApprovalDetails(pendingDenial, lastRequestID, lastHeld)
+					return pendingWithApprovalDetails(pendingDenial, lastRequestID, lastHeld, lastGrant)
 				}
 				poll.Reset(utils.NextPollBackoff(approvalWaitPollInterval, failures-1, utils.RetryAfter(err)))
 				continue
@@ -772,20 +864,16 @@ func waitForSudoGrant(ios *utils.IOStreams, ac *client.AlpaconClient, run comman
 				// A fatal 4xx on the status read says nothing about the still-open request, so exit
 				// on the pending contract as above.
 				ios.Warning("Approval status read failed (%s); the command is still pending.", err)
-				return pendingWithApprovalDetails(pendingDenial, lastRequestID, lastHeld)
+				return pendingWithApprovalDetails(pendingDenial, lastRequestID, lastHeld, lastGrant)
 			}
 			failures = 0
 			throttles = 0
 			// No budget reset: reading a still-pending grant is not progress, so the allowance
 			// lasts the whole wait; resetting per poll would re-earn it on any non-429 response.
-			if read.requestID != "" {
-				lastRequestID = read.requestID
-			}
-			lastHeld = read.held
 			if read.held != nil {
 				lastDeadline = read.held
 			}
-			// sudo_grant_status alone ends the wait; held is only carried.
+			// held never ends the wait; it is only carried.
 			switch read.outcome {
 			case outcomeApproved:
 				spinner.Stop()
@@ -797,7 +885,10 @@ func waitForSudoGrant(ios *utils.IOStreams, ac *client.AlpaconClient, run comman
 			case outcomeRejected, outcomeExpired:
 				spinner.Stop()
 				// Settled without a grant; CommandRejectedError carries it to ExitCodeNotApproved.
-				return read.rejected
+				return utils.WithSudoGrant(read.rejected, sudoGrantReport(read.grant, denialErr.Output))
+			case outcomeUsed:
+				spinner.Stop()
+				return sudoGrantUsedFailure(sudoGrantReport(read.grant, denialErr.Output))
 			}
 			// A fixed gap over a 30m wait outspends the server's service-token
 			// throttle, so the gap widens as the wait ages.
@@ -823,9 +914,9 @@ func runAfterApproval(ios *utils.IOStreams, run commandRun, held *utils.HeldRequ
 }
 
 // Copy the caller's denial so attaching the latest approval details does not mutate it.
-func pendingWithApprovalDetails(denial error, requestID string, held *utils.HeldRequest) error {
+func pendingWithApprovalDetails(denial error, requestID string, held *utils.HeldRequest, grant event.SudoGrantWire) error {
 	var remoteErr *event.RemoteCommandError
-	if !errors.As(denial, &remoteErr) || (requestID == "" && held == remoteErr.Held) {
+	if !errors.As(denial, &remoteErr) || (requestID == "" && held == remoteErr.Held && grant.Equal(remoteErr.SudoGrant)) {
 		return denial
 	}
 	withDetails := *remoteErr
@@ -833,6 +924,7 @@ func pendingWithApprovalDetails(denial error, requestID string, held *utils.Held
 		withDetails.ApprovalRequestID = requestID
 	}
 	withDetails.Held = held
+	withDetails.SudoGrant = grant
 	return &withDetails
 }
 
@@ -882,11 +974,11 @@ func purposeDemandFailure(ios *utils.IOStreams, err error) error {
 	return utils.NewSilentExitError(utils.ExitCodePurposeRequired)
 }
 
-// pendingApprovalFailure reports a command left pending human approval and not waited on—a job the
-// server parked at awaiting_approval (PendingApprovalError) or a sudo denial with an approval
-// request in flight—and returns ExitCodePendingApproval, or nil when err is neither.
-// The approval request id is reported only when a --wait poll picked one up
-// (pendingWithRequestID). The sudo-denial path repeats the invoked command (reRunHint), and a held
+// pendingApprovalFailure reports a command still pending human approval—a job the server parked at
+// awaiting_approval (PendingApprovalError) or a sudo denial with an approval request in
+// flight—and returns ExitCodePendingApproval, or nil when err is neither.
+// A sudo denial's approval request id comes from a --wait poll (pendingWithApprovalDetails), else
+// from held. The sudo-denial path repeats the invoked command (reRunHint), and a held
 // command line the server reads as a script also gets its --file --from-server form
 // (fileSuggestionAction), or, when the server sent none and says the line carries a script
 // body, the --upload --file template (scriptBodyAction).
@@ -935,17 +1027,20 @@ func pendingApprovalFailure(ios *utils.IOStreams, stderr io.Writer, err error, p
 		_, _ = fmt.Fprint(stderr, hint)
 	}
 	requestID := ""
+	var grant *utils.SudoGrant
 	var remoteErr *event.RemoteCommandError
 	if errors.As(err, &remoteErr) {
 		requestID = remoteErr.ApprovalRequestID
 		if requestID == "" && remoteErr.Held != nil {
 			requestID = remoteErr.Held.ApprovalRequest
 		}
+		grant = sudoGrantReport(remoteErr.SudoGrant, remoteErr.Output)
 	}
-	ios.PrintPendingApproval(
+	ios.PrintSudoPendingApproval(
 		"Approval required—a human must approve this sudo command in the Alpacon web console. "+
 			"Re-run after approval. Next time, run sudo commands with 'alpacon exec --wait' (or --wait-approval DURATION for a longer wait) from the start to block until they are approved.",
 		requestID,
+		grant,
 		reRunHint(parsed),
 		utils.RefusalNextActions(err)...,
 	)
@@ -1088,6 +1183,7 @@ func commandResultFailure(ios *utils.IOStreams, stderr io.Writer, err error, inv
 	if remoteErr, ok := errors.AsType[*event.RemoteCommandError](err); ok {
 		failure := func() utils.Failure {
 			result := remoteFailure(remoteErr.ReportedExitCode, remoteErr.ErrorPhase, remoteErr.Output, "" /* status */)
+			result.SudoGrant = sudoGrantReport(remoteErr.SudoGrant, remoteErr.Output)
 			if link, ok := errors.AsType[*sudoPresenceLink](err); ok {
 				if link.url == "" { // MFA is fresh, so the step-up guidance no longer applies
 					stepUp := strings.Join(strings.Fields(sudoPresenceGuidance), " ")
@@ -1413,4 +1509,8 @@ func commandSignalFields(err error, parsed RemoteExecArgs) localsignal.Fields {
 		fields.Session = parsed.WorkSessionID
 	}
 	return fields
+}
+
+func isNullOrAbsent(raw []byte) bool {
+	return raw == nil || string(raw) == "null"
 }

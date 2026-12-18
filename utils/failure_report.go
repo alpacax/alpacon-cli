@@ -23,6 +23,7 @@ type Failure struct {
 	HTTPStatus     int
 	RetryAfter     time.Duration
 	Server         map[string]any
+	SudoGrant      *SudoGrant
 }
 
 func (f Failure) envelope() JSONErrorEnvelope[cliErrorCtx] {
@@ -45,6 +46,9 @@ func (f Failure) envelope() JSONErrorEnvelope[cliErrorCtx] {
 	}
 	if f.Server != nil {
 		env.Server = f.Server
+	}
+	if f.SudoGrant != nil {
+		env.setSudoGrant(f.SudoGrant)
 	}
 	return env
 }

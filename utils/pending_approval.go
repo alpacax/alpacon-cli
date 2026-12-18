@@ -6,7 +6,7 @@ import (
 )
 
 // pendingApprovalCtx is the machine-readable context for a pending-approval signal. A field is
-// omitted when the surface has none, as an exec sudo denial carries only its code.
+// omitted when the surface has none.
 type pendingApprovalCtx struct {
 	RequestID     string `json:"request_id,omitempty"`
 	WorkSessionID string `json:"work_session_id,omitempty"`
@@ -33,6 +33,7 @@ type pendingApprovalJSON struct {
 	Context     pendingApprovalCtx `json:"context"`
 	Server      map[string]any     `json:"server,omitempty"`
 	NextActions []NextAction       `json:"next_actions,omitempty"`
+	sudoGrantFields
 }
 
 // pendingApprovalNextActions orders the follow-ups: wait, retry, the console pointer, then extra.
@@ -101,7 +102,7 @@ func (s *IOStreams) PrintPendingSession(message string, session PendingSession, 
 	}
 	if session.NoApprover {
 		actions := append([]NextAction{wait, retry}, extra...)
-		s.printPending(message, "", ctx, nil, slices.DeleteFunc(actions, NextAction.isZero))
+		s.printPending(message, "", ctx, nil, nil, slices.DeleteFunc(actions, NextAction.isZero))
 		return
 	}
 	s.printPendingApproval(message, ctx, nil, wait, retry, extra...)
@@ -115,6 +116,12 @@ func (s *IOStreams) PrintPendingApprovalAwaitingWithError(message, requestID str
 // PrintPendingApprovalWithError preserves the cause's server fields in the pending envelope.
 func (s *IOStreams) PrintPendingApprovalWithError(message, requestID string, cause error, retry NextAction, extra ...NextAction) {
 	s.printPendingApproval(message, pendingApprovalCtx{RequestID: requestID}, cause, NextAction{}, retry, extra...)
+}
+
+// PrintSudoPendingApproval is PrintPendingApproval for a sudo denial that left an approval in
+// flight; the JSON envelope also carries grant.
+func (s *IOStreams) PrintSudoPendingApproval(message, requestID string, grant *SudoGrant, retry NextAction, extra ...NextAction) {
+	s.printPending(message, "", pendingApprovalCtx{RequestID: requestID}, nil, grant, pendingApprovalNextActions(NextAction{}, retry, "", false, extra...))
 }
 
 func (s *IOStreams) printPendingApproval(message string, ctx pendingApprovalCtx, cause error, wait, retry NextAction, extra ...NextAction) {
@@ -133,21 +140,21 @@ func (s *IOStreams) printPendingApproval(message string, ctx pendingApprovalCtx,
 			break
 		}
 	}
-	s.printPending(message, hint, ctx, fields, pendingApprovalNextActions(wait, retry, sessionStatus, mayBePaused, extra...))
+	s.printPending(message, hint, ctx, fields, nil, pendingApprovalNextActions(wait, retry, sessionStatus, mayBePaused, extra...))
 }
 
 // PrintPendingOutcome is the pending envelope with the caller's actions alone, for an open outcome
 // that may wait on no approval at all, so no console pointer is added.
 func (s *IOStreams) PrintPendingOutcome(message string, actions ...NextAction) {
-	s.printPending(message, "", pendingApprovalCtx{}, nil, actions)
+	s.printPending(message, "", pendingApprovalCtx{}, nil, nil, actions)
 }
 
 // PrintPendingOutcomeWithError is PrintPendingOutcome that keeps the cause's server fields.
 func (s *IOStreams) PrintPendingOutcomeWithError(message string, cause error, actions ...NextAction) {
-	s.printPending(message, "", pendingApprovalCtx{}, serverErrorFields(cause), actions)
+	s.printPending(message, "", pendingApprovalCtx{}, serverErrorFields(cause), nil, actions)
 }
 
-func (s *IOStreams) printPending(message, hint string, ctx pendingApprovalCtx, fields map[string]any, actions []NextAction) {
+func (s *IOStreams) printPending(message, hint string, ctx pendingApprovalCtx, fields map[string]any, grant *SudoGrant, actions []NextAction) {
 	if s.IsJSON() {
 		envelope := pendingApprovalJSON{
 			OK:          false,
@@ -160,6 +167,7 @@ func (s *IOStreams) printPending(message, hint string, ctx pendingApprovalCtx, f
 			Server:      fields,
 			NextActions: actions,
 		}
+		envelope.sudoGrantFields = grant.fields()
 		if err := PrintJSONValue(s.Out, envelope); err != nil {
 			// Fall back to a minimal, still-parseable object so a machine consumer
 			// always sees the status field.
