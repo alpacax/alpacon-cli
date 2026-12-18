@@ -24,6 +24,7 @@ import (
 	"github.com/alpacax/alpacon-cli/api/mfa"
 	"github.com/alpacax/alpacon-cli/api/server"
 	"github.com/alpacax/alpacon-cli/client"
+	"github.com/alpacax/alpacon-cli/pkg/httpclient"
 	"github.com/alpacax/alpacon-cli/utils"
 )
 
@@ -212,6 +213,10 @@ func pollTransferStatus(ac *client.AlpaconClient, kind transferKind, id api.Path
 }
 
 func uploadToS3(httpClient *http.Client, uploadURL string, file io.Reader, size int64) error {
+	storage, err := httpclient.ForTransfer(httpClient, uploadURL)
+	if err != nil {
+		return err
+	}
 	req, err := http.NewRequest(http.MethodPut, uploadURL, file)
 	if err != nil {
 		return utils.RedactURLErrorHostOnly(err) // parse errors quote the entire presigned URL
@@ -226,10 +231,10 @@ func uploadToS3(httpClient *http.Client, uploadURL string, file io.Reader, size 
 		}
 	}
 
-	resp, err := httpClient.Do(req)
+	resp, err := storage.Do(req)
 	if err != nil {
 		// The URL is presigned: its query holds a live signature.
-		return utils.WithRedirectStatus(utils.RedactURLError(err), resp)
+		return utils.WithRedirectStatus(utils.RedactURLErrorHostOnly(err), resp)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -960,7 +965,7 @@ func fetchFromURLLimited(ac *client.AlpaconClient, url string, limit int64, maxA
 
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit))
 	if err != nil {
-		return nil, fmt.Errorf("network error while downloading: %w", utils.RedactURLError(err))
+		return nil, fmt.Errorf("network error while downloading: %w", utils.RedactURLErrorHostOnly(err))
 	}
 	return data, nil
 }
@@ -968,13 +973,15 @@ func fetchFromURLLimited(ac *client.AlpaconClient, url string, limit int64, maxA
 // fetchFromURL GETs url, retrying a retryable status up to maxAttempts times,
 // and returns the 200 response; the caller closes its body.
 func fetchFromURL(ac *client.AlpaconClient, url string, maxAttempts int) (*http.Response, error) {
+	storage, err := httpclient.ForTransfer(ac.HTTPClient, url)
+	if err != nil {
+		return nil, err
+	}
 	var resp *http.Response
-	var err error
-
 	for count := range maxAttempts {
-		resp, err = ac.HTTPClient.Get(url)
+		resp, err = storage.Get(url)
 		if err != nil {
-			return nil, fmt.Errorf("network error while downloading: %w", utils.WithRedirectStatus(utils.RedactURLError(err), resp))
+			return nil, fmt.Errorf("network error while downloading: %w", utils.WithRedirectStatus(utils.RedactURLErrorHostOnly(err), resp))
 		}
 
 		if resp.StatusCode == http.StatusOK {
@@ -1469,11 +1476,16 @@ func (e fetchStatusError) RetryAfter() time.Duration                 { return e.
 func (e fetchStatusError) ErrorFields() map[string]any { return e.fields }
 func (e fetchStatusError) ErrorGate() string           { gate, _ := e.fields["gate"].(string); return gate }
 func fetchRefusal(ac *client.AlpaconClient, resp *http.Response, body []byte, attempts int) fetchStatusError {
-	result := fetchStatusError{status: resp.StatusCode, attempts: attempts, hint: utils.ParseRefusalHint(body, resp.StatusCode)}
+	result := fetchStatusError{status: resp.StatusCode, attempts: attempts}
 	retryAfter := utils.RetryAfterFromHeader(resp.Header)
 	if resp.StatusCode == http.StatusTooManyRequests {
 		result.retryAfter = retryAfter
 	}
+	// A storage refusal can echo the signed URL in any field, including a hint.
+	if resp.Request != nil && resp.Request.URL.RawQuery != "" || bytes.Contains(bytes.ToLower(body), []byte("x-amz-")) {
+		return result
+	}
+	result.hint = utils.ParseRefusalHint(body, resp.StatusCode)
 	fields, ok := utils.DecodeErrorObject(body)
 	if !ok {
 		return result

@@ -53,6 +53,31 @@ func New(insecure bool) *http.Client {
 	}
 }
 
+// ForTransfer keeps the workspace transport and its TLS settings, but a
+// storage URL is its own credential. A redirect must not disclose it in
+// Referer or acquire credentials from a cookie jar or URL userinfo.
+func ForTransfer(c *http.Client, raw string) (*http.Client, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || u.User != nil || (u.Scheme != schemeHTTP && u.Scheme != schemeHTTPS) {
+		return nil, fmt.Errorf("invalid file transfer URL")
+	}
+	transfer := *c
+	transfer.Jar = nil
+	transfer.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if req.URL.User != nil || req.Method != via[0].Method {
+			return fmt.Errorf("invalid file transfer redirect")
+		}
+		if len(via) >= maxRedirects || !redirectAllowed(via[0].URL, req.URL) {
+			return fmt.Errorf("refusing file transfer redirect to %s", req.URL.Host)
+		}
+		req.Header.Del("Referer")
+		req.Header.Del("Authorization")
+		req.Header.Del("Cookie")
+		return nil
+	}
+	return &transfer, nil
+}
+
 // StopAtCrossOrigin returns a copy of c that hands back a redirect leaving the
 // origin as the 3xx response instead of failing, so the caller can show it.
 func StopAtCrossOrigin(c *http.Client) *http.Client {

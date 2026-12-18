@@ -5,9 +5,12 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/alpacax/alpacon-cli/client"
@@ -29,7 +32,8 @@ func assertRedacted(t *testing.T, err error) {
 	assert.NotContains(t, err.Error(), "X-Amz-Signature")
 	assert.NotContains(t, err.Error(), "secret123")
 	assert.NotContains(t, err.Error(), "X-Amz-Credential")
-	assert.Contains(t, err.Error(), "bucket.example.com/obj/file.bin", "the path is kept")
+	assert.Contains(t, err.Error(), "bucket.example.com")
+	assert.NotContains(t, err.Error(), "/obj/file.bin")
 }
 
 // A transport error from a fetch or upload of a presigned URL must not print the
@@ -107,4 +111,75 @@ func TestObjectStorageUploadURLThatDoesNotParseOmitsTheSignature(t *testing.T) {
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), "secret123")
 	assert.NotContains(t, err.Error(), "X-Amz-Credential")
+}
+
+func TestSignedTransferRedirects(t *testing.T) {
+	t.Parallel()
+	for _, method := range []string{http.MethodGet, http.MethodPut} {
+		t.Run(method, func(t *testing.T) {
+			t.Parallel()
+			var hits atomic.Int32
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				hits.Add(1)
+				assert.Equal(t, method, r.Method)
+				for _, key := range []string{"Cookie", "Authorization", "Referer"} {
+					assert.Empty(t, r.Header.Values(key), key)
+				}
+				if r.URL.Path == "/object" {
+					http.SetCookie(w, &http.Cookie{Name: "extra", Value: "test"})
+					http.Redirect(w, r, "/second", http.StatusTemporaryRedirect)
+				}
+			}))
+			t.Cleanup(ts.Close)
+			c := httpclient.New(false)
+			jar, err := cookiejar.New(nil)
+			require.NoError(t, err)
+			c.Jar = jar
+			u, err := url.Parse(ts.URL)
+			require.NoError(t, err)
+			jar.SetCookies(u, []*http.Cookie{{Name: "workspace", Value: "test"}})
+			target := ts.URL + "/object?signature=test"
+			if method == http.MethodGet {
+				_, err = fetchFromURLLimited(&client.AlpaconClient{HTTPClient: c, Token: "test"}, target, 10, 1)
+			} else {
+				err = uploadToS3(c, target, strings.NewReader("abc"), 3)
+			}
+			require.NoError(t, err)
+			assert.Equal(t, int32(2), hits.Load())
+			assert.Len(t, jar.Cookies(u), 1)
+		})
+	}
+}
+
+func TestSignedTransferRefusesUserinfo(t *testing.T) {
+	t.Parallel()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/redirect" {
+			t.Error("unexpected request with URL credentials")
+			return
+		}
+		http.Redirect(w, r, "http://alice@"+r.Host+"/object", http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(ts.Close)
+	for name, target := range map[string]string{
+		"direct":   strings.Replace(ts.URL, "://", "://alice@", 1),
+		"redirect": ts.URL + "/redirect",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, err := fetchFromURL(&client.AlpaconClient{HTTPClient: ts.Client()}, target, 1)
+			require.Error(t, err)
+			assert.NotContains(t, err.Error(), "alice")
+		})
+	}
+}
+
+func TestSignedTransferReflectedURL(t *testing.T) {
+	t.Parallel()
+	ac := refusedBlobClient(http.StatusForbidden, `{"hint":"Cannot read `+presignedURL+`","detail":"`+presignedURL+`"}`)
+	_, err := fetchFromURL(ac, "https://bucket.example.com/blob", 1)
+	var refusal fetchStatusError
+	require.ErrorAs(t, err, &refusal)
+	assert.Empty(t, refusal.ErrorFields())
+	assert.Empty(t, utils.RefusalHint(err))
 }
