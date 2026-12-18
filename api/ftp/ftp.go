@@ -3,12 +3,14 @@ package ftp
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptrace"
+	"net/url"
 	"os"
 	pathpkg "path"
 	"path/filepath"
@@ -217,23 +219,54 @@ func pollTransferStatus(ac *client.AlpaconClient, kind transferKind, id api.Path
 	return false, "", &transferPendingError{utils.HintOnly(timedOut, lastThrottle)}
 }
 
-func uploadToS3(ac *client.AlpaconClient, uploadURL string, file io.Reader, size int64) error {
+// putUpload refuses a missing grant and the workspace multipart endpoint.
+// Only the storage service accepts a raw PUT.
+func putUpload(ac *client.AlpaconClient, response UploadResponse, id api.PathID, file io.Reader, size int64) error {
+	if response.UploadURL == "" {
+		if bytes.Equal(response.UploadHeaders, []byte("null")) {
+			return errors.New("unsupported upload transport: this server requires multipart uploads")
+		}
+		return errors.New("no upload URL available. Check the upload permission")
+	}
+	target, err := url.Parse(response.UploadURL)
+	base, baseErr := url.Parse(ac.BaseURL)
+	if err == nil && baseErr == nil && strings.EqualFold(target.Hostname(), base.Hostname()) && target.Path == api.IDURL(uploadAPIURL, id, "upload", nil) {
+		return errors.New("unsupported upload transport: this server requires multipart uploads")
+	}
+	var headers map[string]string
+	if len(response.UploadHeaders) > 0 {
+		if err := json.Unmarshal(response.UploadHeaders, &headers); err != nil {
+			return errors.New("invalid upload headers")
+		}
+	}
+	return uploadToS3(ac, response.UploadURL, file, size, headers)
+}
+
+func uploadToS3(ac *client.AlpaconClient, uploadURL string, file io.Reader, size int64, headers map[string]string) error {
 	storage, err := httpclient.ForTransfer(ac.HTTPClient, ac.BaseURL, uploadURL)
 	if err != nil {
 		return err
 	}
+	// A non-nil reader with length zero means unknown length to net/http.
+	if size == 0 {
+		file = http.NoBody
+	}
+	if f, ok := osFileFrom(file); ok {
+		file = readOnly{f}
+	}
 	req, err := http.NewRequest(http.MethodPut, uploadURL, file)
 	if err != nil {
-		return utils.RedactURLErrorHostOnly(err) // parse errors quote the entire presigned URL
+		return utils.RedactURLErrorHostOnly(err)
 	}
 	req.ContentLength = size
-
-	// Set GetBody so the body can be replayed on a redirect.
-	if f, ok := osFileFrom(file); ok {
-		name := f.Name()
-		req.GetBody = func() (io.ReadCloser, error) {
-			return os.Open(name)
+	for name, value := range headers {
+		if strings.HasPrefix(strings.ToLower(name), "x-amz-") {
+			req.Header.Set(name, value)
 		}
+	}
+	// Reuse the open file even if its original path changes during a redirect.
+	if f, ok := osFileFrom(file); ok {
+		req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(io.NewSectionReader(f, 0, size)), nil }
 	}
 
 	resp, err := storage.Do(req)
@@ -277,35 +310,46 @@ func (e *slotError) Error() string { return e.label + ": " + e.err.Error() }
 
 func (e *slotError) Unwrap() error { return e.err }
 
-func executeSingleUpload(ac *client.AlpaconClient, request *UploadRequest, file io.Reader, size int64) (TransferResult, error) {
-	return executeSingleUploadFrom(ac, request, func() (io.Reader, int64, func(), error) {
-		return file, size, func() {}, nil
-	})
+// snapshotFile fixes the bytes before declaring them. A local edit during
+// the create or PUT cannot change the body after its digest was computed.
+func snapshotFile(path string) (*os.File, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	snapshot, _, err := utils.SpoolToTempFile("alpacon-upload-*", func(w io.Writer) error { _, err := io.Copy(w, f); return err })
+	return snapshot, err
 }
 
-// uploadSource produces what an upload sends once the server has accepted the
-// create request, so a create the server refuses (an MFA step-up the caller
-// retries, say) costs no preparation. cleanup runs when the upload ends.
-type uploadSource func() (file io.Reader, size int64, cleanup func(), err error)
-
-// bulkUploadSource is uploadSource for several files.
+// bulkUploadSource prepares a batch after its create. Bulk requests send names only.
 type bulkUploadSource func() (files []io.Reader, sizes []int64, cleanup func(), err error)
 
-func executeSingleUploadFrom(ac *client.AlpaconClient, request *UploadRequest, open uploadSource) (TransferResult, error) {
+func executeSingleUpload(ac *client.AlpaconClient, request *UploadRequest, file io.ReadSeeker) (TransferResult, error) {
+	digest := sha256.New()
+	size, err := io.Copy(digest, file)
+	if err != nil {
+		return TransferResult{}, err
+	}
+	if _, err = file.Seek(0, io.SeekStart); err != nil {
+		return TransferResult{}, err
+	}
+	request.DeclaredSize = size
+	request.ExpectedSHA256 = fmt.Sprintf("%x", digest.Sum(nil))
 	respBody, err := ac.SendPostRequest(uploadAPIURL, request)
 	if err != nil {
 		return TransferResult{}, utils.MarkSubmission(err)
 	}
 	// The server accepted the upload; what fails after it is returned untagged,
 	// so it never uploads again.
-	return completeSingleUpload(ac, request.Server, respBody, open)
+	return completeSingleUpload(ac, request.Server, respBody, file, size)
 }
 
 // completeSingleUpload sends the file to the slot the server created, starts
 // the transfer and waits for it. Each request after the create is its own retry
 // unit (transferStep): an MFA refusal of one is retried alone. The result has
 // no FileID when the response names no usable transfer.
-func completeSingleUpload(ac *client.AlpaconClient, serverID string, respBody []byte, open uploadSource) (TransferResult, error) {
+func completeSingleUpload(ac *client.AlpaconClient, serverID string, respBody []byte, file io.Reader, size int64) (TransferResult, error) {
 	var response UploadResponse
 	if err := json.Unmarshal(respBody, &response); err != nil {
 		return TransferResult{}, err
@@ -314,23 +358,15 @@ func completeSingleUpload(ac *client.AlpaconClient, serverID string, respBody []
 	if err != nil {
 		return TransferResult{}, err
 	}
-	err = sendSingleUpload(ac, serverID, response, pathID, open)
+	err = sendSingleUpload(ac, serverID, response, pathID, file, size)
 	result := settledResult(uploadTransfer, pathID.String(), err)
 	result.serverPath, result.account = response.Path, response.Username
 	return result, utils.WithCreatedSteps(err, transferStepDone(uploadTransfer, pathID))
 }
 
-func sendSingleUpload(ac *client.AlpaconClient, serverID string, response UploadResponse, pathID api.PathID, open uploadSource) error {
-	file, size, cleanup, err := open()
-	if err != nil {
+func sendSingleUpload(ac *client.AlpaconClient, serverID string, response UploadResponse, pathID api.PathID, file io.Reader, size int64) error {
+	if err := putUpload(ac, response, pathID, file, size); err != nil {
 		return err
-	}
-	defer cleanup()
-
-	if response.UploadURL != "" {
-		if err := uploadToS3(ac, response.UploadURL, file, size); err != nil {
-			return err
-		}
 	}
 
 	triggerURL := api.IDURL(uploadAPIURL, pathID, "upload", nil)
@@ -432,10 +468,7 @@ func completeBulkUpload(ac *client.AlpaconClient, serverID string, respBody []by
 
 	uploadErrs := runConcurrent(len(responses), bulkUploadConcurrency, func(i int) error {
 		resp := responses[i]
-		if resp.UploadURL == "" {
-			return nil
-		}
-		if err := uploadToS3(ac, resp.UploadURL, files[i], sizes[i]); err != nil {
+		if err := putUpload(ac, resp, pathIDs[i], files[i], sizes[i]); err != nil {
 			return &slotError{uploadResponseLabel(resp), fmt.Errorf("failed to upload to storage: %w", err)}
 		}
 		return nil
@@ -561,16 +594,11 @@ func UploadFile(ac *client.AlpaconClient, src []string, dest, username, groupnam
 		if srv.Windows() {
 			remotePath = utils.WindowsWirePath(remotePath)
 		}
-		f, err := os.Open(src[0])
+		f, err := snapshotFile(src[0])
 		if err != nil {
 			return nil, err
 		}
-		defer func() { _ = f.Close() }()
-
-		stat, err := f.Stat()
-		if err != nil {
-			return nil, err
-		}
+		defer utils.CleanupTempFile(f)
 
 		spinner := utils.NewSpinner(fmt.Sprintf("Uploading %s...", filepath.Base(src[0])))
 		spinner.Start()
@@ -585,7 +613,7 @@ func UploadFile(ac *client.AlpaconClient, src []string, dest, username, groupnam
 			AllowOverwrite: allowOverwrite,
 			WorkSession:    workSessionID,
 		}
-		result, err := executeSingleUpload(ac, request, readOnly{f}, stat.Size())
+		result, err := executeSingleUpload(ac, request, f)
 		var into []string
 		if endsWithSeparator(typed, srv.Windows()) {
 			into = []string{request.Name}
@@ -660,17 +688,12 @@ func UploadLocalFileAs(ac *client.AlpaconClient, localPath, serverName, remotePa
 	if err != nil {
 		return err
 	}
-	f, err := os.Open(localPath)
+	f, err := snapshotFile(localPath)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = f.Close() }()
-
-	stat, err := f.Stat()
-	if err != nil {
-		return err
-	}
-	_, err = uploadToExactPath(ac, srv.ID, remoteName, remoteDir, readOnly{f}, stat.Size(), username, groupname, workSessionID, true)
+	defer utils.CleanupTempFile(f)
+	_, err = uploadToExactPath(ac, srv.ID, remoteName, remoteDir, f, username, groupname, workSessionID, true)
 	return err
 }
 
@@ -686,10 +709,10 @@ func UploadContentAs(ac *client.AlpaconClient, serverName, remotePath string, co
 		return utils.CreatedStep{}, err
 	}
 	// A bytes.Reader lets net/http replay the body on a redirect.
-	return uploadToExactPath(ac, srv.ID, remoteName, remoteDir, bytes.NewReader(content), int64(len(content)), username, groupname, workSessionID, allowOverwrite)
+	return uploadToExactPath(ac, srv.ID, remoteName, remoteDir, bytes.NewReader(content), username, groupname, workSessionID, allowOverwrite)
 }
 
-func uploadToExactPath(ac *client.AlpaconClient, serverID, remoteName, remoteDir string, body io.Reader, size int64, username, groupname, workSessionID string, allowOverwrite bool) (utils.CreatedStep, error) {
+func uploadToExactPath(ac *client.AlpaconClient, serverID, remoteName, remoteDir string, body io.ReadSeeker, username, groupname, workSessionID string, allowOverwrite bool) (utils.CreatedStep, error) {
 	request := &UploadRequest{
 		Name:           remoteName,
 		Path:           remoteDir,
@@ -699,7 +722,7 @@ func uploadToExactPath(ac *client.AlpaconClient, serverID, remoteName, remoteDir
 		AllowOverwrite: allowOverwrite,
 		WorkSession:    workSessionID,
 	}
-	result, err := executeSingleUpload(ac, request, body, size)
+	result, err := executeSingleUpload(ac, request, body)
 	if result.FileID == "" {
 		return utils.CreatedStep{}, err
 	}
@@ -820,8 +843,7 @@ func UploadFolder(ac *client.AlpaconClient, src []string, dest, username, groupn
 		}
 	}
 
-	// The zip is built only after the server accepts the create request: an
-	// attempt it refuses, such as one an MFA step-up retries, zips nothing.
+	// A single upload declares the final ZIP bytes. Bulk creates only need names.
 	if len(src) == 1 {
 		spinner := utils.NewSpinner(fmt.Sprintf("Uploading %s...", filepath.Base(src[0])))
 		spinner.Start()
@@ -837,13 +859,12 @@ func UploadFolder(ac *client.AlpaconClient, src []string, dest, username, groupn
 			AllowUnzip:     true,
 			WorkSession:    workSessionID,
 		}
-		result, err := executeSingleUploadFrom(ac, request, func() (io.Reader, int64, func(), error) {
-			zipFile, size, err := createFolderZipTempFile(src[0])
-			if err != nil {
-				return nil, 0, nil, err
-			}
-			return readOnly{zipFile}, size, func() { utils.CleanupTempFile(zipFile) }, nil
-		})
+		zipFile, _, err := createFolderZipTempFile(src[0])
+		if err != nil {
+			return nil, err
+		}
+		defer utils.CleanupTempFile(zipFile)
+		result, err := executeSingleUpload(ac, request, zipFile)
 		return uploadResults([]TransferResult{result}, src, serverName, typedDir(typed, srv.Windows()), []string{filepath.Base(src[0])}), unlessPending(err)
 	}
 

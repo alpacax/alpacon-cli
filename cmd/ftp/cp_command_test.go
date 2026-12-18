@@ -35,6 +35,10 @@ func cpSceneWithStatus(t *testing.T, createStatus int, createBody string, status
 	t.Setenv("ALPACON_WORK_SESSION", "")
 	source := filepath.Join(home, "app.conf")
 	require.NoError(t, os.WriteFile(source, []byte("listen 80"), 0o600))
+	if createStatus == http.StatusCreated {
+		storage := cmdtest.Server(t, map[string]cmdtest.Reply{"PUT /put": {Status: http.StatusOK}})
+		createBody = `{"upload_url":"` + storage.URL + `/put",` + createBody[1:]
+	}
 	ts := cmdtest.Server(t, map[string]cmdtest.Reply{
 		"GET /api/servers/servers/":                        {Status: http.StatusOK, Body: `{"count": 1, "results": [{"id": "3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47", "name": "my-server"}]}`},
 		uploadCreateRoute:                                  {Status: createStatus, Body: createBody},

@@ -1,6 +1,7 @@
 package ftp
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 
@@ -88,17 +89,18 @@ type DownloadedFile struct {
 }
 
 type UploadResponse struct {
-	ID        string              `json:"id"`
-	Name      string              `json:"name"`
-	Path      string              `json:"path"`
-	Size      *int64              `json:"size"`
-	Server    types.ServerSummary `json:"server"`
-	User      string              `json:"user"`
-	Username  string              `json:"username"`
-	Groupname string              `json:"groupname"`
-	ExpiresAt string              `json:"expires_at"`
-	UploadURL string              `json:"upload_url"`
-	Command   string              `json:"command"`
+	UploadHeaders json.RawMessage     `json:"upload_headers"`
+	ID            string              `json:"id"`
+	Name          string              `json:"name"`
+	Path          string              `json:"path"`
+	Size          *int64              `json:"size"`
+	Server        types.ServerSummary `json:"server"`
+	User          string              `json:"user"`
+	Username      string              `json:"username"`
+	Groupname     string              `json:"groupname"`
+	ExpiresAt     string              `json:"expires_at"`
+	UploadURL     string              `json:"upload_url"`
+	Command       string              `json:"command"`
 }
 
 type TransferStatusResponse struct {
@@ -109,6 +111,8 @@ type TransferStatusResponse struct {
 }
 
 type UploadRequest struct {
+	DeclaredSize   int64  `json:"declared_size"`
+	ExpectedSHA256 string `json:"expected_sha256"`
 	Name           string `json:"name"`
 	Path           string `json:"path"`
 	Server         string `json:"server"`

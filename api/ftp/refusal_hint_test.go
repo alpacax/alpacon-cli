@@ -45,7 +45,7 @@ func refusedBlobClient(status int, blob string) *client.AlpaconClient {
 }
 
 // downloadInBubble runs DownloadFileToPath on the fake clock, where the
-// command poll's tick and the fetch retries' backoff pass at once.
+// fetch retries run without a real delay.
 func downloadInBubble(t *testing.T, ac *client.AlpaconClient) error {
 	t.Helper()
 	localPath := filepath.Join(t.TempDir(), "a.txt")

@@ -335,3 +335,37 @@ func TestMintFreshness(t *testing.T) {
 		})
 	}
 }
+
+func TestDownloadScopeFallbackWaitsForApproval(t *testing.T) {
+	t.Parallel()
+	dest := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		var commands int
+		ac := &client.AlpaconClient{BaseURL: testutil.StubBaseURL, HTTPClient: testutil.StubClient(func(r *http.Request) (int, string) {
+			switch r.URL.Path {
+			case downloadAPIURL + "id/status/":
+				return 403, `{"code":"api_token_scope_missing","gate":"token_scope","missing":"downloaded_file:status"}`
+			case "/api/events/commands/cmd/":
+				commands++
+				if commands == 1 {
+					return 200, `{"id":"cmd","status":"awaiting_approval"}`
+				}
+				return 200, `{"id":"cmd","status":"completed","success":true}`
+			case downloadAPIURL + "id/download-link/":
+				assert.Equal(t, 2, commands)
+				return 200, `{"url":"https://store.example/file"}`
+			case "/file":
+				return 200, "abc"
+			default:
+				t.Error("unexpected request")
+				return 400, ""
+			}
+		})}
+		body := []byte(`{"id":"id","command":"cmd","download_link_path":"/api/webftp/downloads/id/download-link/","download_url":"https://legacy.invalid/unused"}`)
+		_, result, err := completeSingleDownload(ac, "srv", body, remoteFile{name: "file"}, dest, false)
+		require.Error(t, err)
+		assert.Equal(t, utils.APITokenScopeMissing, utils.StructuredErrorCode(err))
+		assert.Equal(t, TransferPending, result.Status)
+		assert.FileExists(t, filepath.Join(dest, "file"))
+	})
+}

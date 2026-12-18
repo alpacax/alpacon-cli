@@ -55,7 +55,7 @@ func (s *lapseStub) client() *client.AlpaconClient {
 				return http.StatusOK, `{"count": 1, "results": [{"id": "srv-id", "name": "my-server"}]}`
 			case r.Method == http.MethodPost && (r.URL.Path == uploadAPIURL || r.URL.Path == downloadAPIURL):
 				s.creates.Add(1)
-				return http.StatusCreated, `{"id": "t-1", "command": "cmd-1", "download_url": "http://stub.invalid/blob"}`
+				return http.StatusCreated, `{"id": "t-1", "upload_url":"http://stub.invalid/put", "command": "cmd-1", "download_url": "http://stub.invalid/blob"}`
 			case r.URL.Path == "/api/events/commands/cmd-1/":
 				return http.StatusOK, `{"id": "cmd-1", "status": "completed", "success": true}`
 			case r.URL.Path == "/blob":

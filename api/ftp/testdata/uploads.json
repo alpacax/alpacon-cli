@@ -1,0 +1,48 @@
+{
+  "create": {
+    "method": "POST",
+    "path": "/api/webftp/uploads/",
+    "body": {
+      "server": "10000000-0000-4000-8000-000000000001",
+      "name": "abc.txt",
+      "path": "/srv/incoming",
+      "declared_size": 3,
+      "expected_sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    }
+  },
+  "fields": {
+    "upload": {
+      "upload_url": "https://files.example/fixture/abc.txt?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Date=20261207T120000Z&X-Amz-Expires=900&X-Amz-SignedHeaders=content-length%3Bhost%3Bx-amz-checksum-sha256&X-Amz-Credential=REDACTED&X-Amz-Signature=REDACTED",
+      "upload_headers": {
+        "x-amz-checksum-sha256": "ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0="
+      }
+    },
+    "unsignedS3Upload": {
+      "upload_url": "https://files.example/fixture/abc.txt?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Date=20261207T120000Z&X-Amz-Expires=900&X-Amz-SignedHeaders=host&X-Amz-Credential=REDACTED&X-Amz-Signature=REDACTED",
+      "upload_headers": {}
+    },
+    "legacyNullUpload": {
+      "upload_url": "https://files.example/fixture/abc.txt?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Date=20261207T120000Z&X-Amz-Expires=900&X-Amz-SignedHeaders=host&X-Amz-Credential=REDACTED&X-Amz-Signature=REDACTED",
+      "upload_headers": null
+    },
+    "nonS3Upload": {
+      "upload_url": null,
+      "upload_headers": null
+    }
+  },
+  "legacy": {
+    "upload_url": "https://files.example/fixture/abc.txt?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Date=20261207T120000Z&X-Amz-Expires=900&X-Amz-SignedHeaders=host&X-Amz-Credential=REDACTED&X-Amz-Signature=REDACTED"
+  },
+  "bulk": {
+    "method": "POST",
+    "path": "/api/webftp/uploads/bulk/",
+    "body": {
+      "server": "10000000-0000-4000-8000-000000000001",
+      "path": "/srv/incoming",
+      "names": [
+        "abc.txt",
+        "empty.txt"
+      ]
+    }
+  }
+}

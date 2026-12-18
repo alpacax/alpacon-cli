@@ -65,7 +65,7 @@ func TestObjectStorageTransferErrorsOmitTheSignedQuery(t *testing.T) {
 		})
 		t.Run("upload put "+name, func(t *testing.T) {
 			t.Parallel()
-			err := uploadToS3(&client.AlpaconClient{HTTPClient: httpClient, BaseURL: testutil.StubBaseURL}, presignedURL, strings.NewReader("data"), 4)
+			err := uploadToS3(&client.AlpaconClient{HTTPClient: httpClient, BaseURL: testutil.StubBaseURL}, presignedURL, strings.NewReader("data"), 4, nil)
 			assertRedacted(t, err)
 			match(t, err)
 		})
@@ -89,7 +89,7 @@ func TestObjectStorageTransferErrorsKeepARefusedRedirectStatus(t *testing.T) {
 			return err
 		}},
 		{"upload put", func(c *http.Client) error {
-			return uploadToS3(&client.AlpaconClient{HTTPClient: c, BaseURL: testutil.StubBaseURL}, ts.URL, strings.NewReader("data"), 4)
+			return uploadToS3(&client.AlpaconClient{HTTPClient: c, BaseURL: testutil.StubBaseURL}, ts.URL, strings.NewReader("data"), 4, nil)
 		}},
 	}
 	for _, tt := range tests {
@@ -107,7 +107,7 @@ func TestObjectStorageTransferErrorsKeepARefusedRedirectStatus(t *testing.T) {
 func TestObjectStorageUploadURLThatDoesNotParseOmitsTheSignature(t *testing.T) {
 	t.Parallel()
 
-	err := uploadToS3(&client.AlpaconClient{HTTPClient: &http.Client{}, BaseURL: testutil.StubBaseURL}, presignedURL+"\n", strings.NewReader("x"), 1)
+	err := uploadToS3(&client.AlpaconClient{HTTPClient: &http.Client{}, BaseURL: testutil.StubBaseURL}, presignedURL+"\n", strings.NewReader("x"), 1, nil)
 
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), "secret123")
@@ -143,7 +143,7 @@ func TestSignedTransferRedirects(t *testing.T) {
 			if method == http.MethodGet {
 				_, err = fetchFromURLLimited(&client.AlpaconClient{HTTPClient: c, BaseURL: ts.URL, Token: "test"}, downloadSource{legacyURL: target}, 10, 1)
 			} else {
-				err = uploadToS3(&client.AlpaconClient{HTTPClient: c, BaseURL: testutil.StubBaseURL}, target, strings.NewReader("abc"), 3)
+				err = uploadToS3(&client.AlpaconClient{HTTPClient: c, BaseURL: testutil.StubBaseURL}, target, strings.NewReader("abc"), 3, nil)
 			}
 			require.NoError(t, err)
 			assert.Equal(t, int32(2), hits.Load())

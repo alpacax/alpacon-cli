@@ -35,18 +35,20 @@ func (s *transferStub) client() *client.AlpaconClient {
 		WorkspaceName: "my-workspace",
 		HTTPClient: testutil.StubClient(func(r *http.Request) (int, string) {
 			switch {
+			case r.Method == http.MethodPut && r.URL.Path == "/put":
+				return http.StatusOK, ""
 			case r.URL.Path == "/api/servers/servers/":
 				return http.StatusOK, `{"count": 1, "results": [{"id": "srv-id", "name": "my-server"}]}`
 			case r.Method == http.MethodPost && (r.URL.Path == uploadAPIURL || r.URL.Path == downloadAPIURL):
 				if s.creates.Add(1) == 1 {
 					return http.StatusForbidden, mfaRefusal
 				}
-				return http.StatusCreated, `{"id": "t-1", "command": "cmd-1", "download_url": "http://stub.invalid/blob"}`
+				return http.StatusCreated, `{"id": "t-1", "upload_url":"http://stub.invalid/put", "command": "cmd-1", "download_url": "http://stub.invalid/blob"}`
 			case r.Method == http.MethodPost && r.URL.Path == uploadBulkAPIURL:
 				if s.creates.Add(1) == 1 {
 					return http.StatusForbidden, mfaRefusal
 				}
-				return http.StatusCreated, `[{"id": "t-1"}, {"id": "t-2"}]`
+				return http.StatusCreated, `[{"id": "t-1","upload_url":"http://stub.invalid/put"}, {"id": "t-2","upload_url":"http://stub.invalid/put"}]`
 			case r.Method == http.MethodPost && r.URL.Path == downloadBulkAPIURL:
 				if s.creates.Add(1) == 1 {
 					return http.StatusForbidden, mfaRefusal
@@ -150,9 +152,7 @@ func TestUpload_MFAWaitDoesNotUploadAgainAfterAnAcceptedUpload(t *testing.T) {
 	}
 }
 
-// The same holds for a download: once the server accepted it and the file came
-// down, a status poll that fails ends the wait instead of starting a second
-// download.
+// A failed status poll after a download create must never start a second transfer.
 func TestDownload_MFAWaitDoesNotDownloadAgainAfterAnAcceptedDownload(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

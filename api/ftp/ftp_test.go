@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -119,7 +120,7 @@ func TestUploadToS3(t *testing.T) {
 	defer ts.Close()
 
 	content := []byte("test file content")
-	err := uploadToS3(&client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: testutil.StubBaseURL}, ts.URL, bytes.NewReader(content), int64(len(content)))
+	err := uploadToS3(&client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: testutil.StubBaseURL}, ts.URL, bytes.NewReader(content), int64(len(content)), nil)
 
 	require.NoError(t, err)
 	assert.Equal(t, http.MethodPut, receivedMethod)
@@ -133,7 +134,7 @@ func TestUploadToS3_Failure(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	err := uploadToS3(&client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: testutil.StubBaseURL}, ts.URL, bytes.NewReader([]byte("data")), int64(len("data")))
+	err := uploadToS3(&client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: testutil.StubBaseURL}, ts.URL, bytes.NewReader([]byte("data")), int64(len("data")), nil)
 	require.ErrorContains(t, err, "403")
 }
 
@@ -271,8 +272,8 @@ func TestExecuteBulkUpload_PollsConcurrently(t *testing.T) {
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/api/webftp/uploads/bulk/":
 			responses := []UploadResponse{
-				{ID: "id-1", Name: "file1.txt"},
-				{ID: "id-2", Name: "file2.txt"},
+				{ID: "id-1", Name: "file1.txt", UploadURL: "http://" + r.Host + "/s3/file1"},
+				{ID: "id-2", Name: "file2.txt", UploadURL: "http://" + r.Host + "/s3/file2"},
 			}
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(responses)
@@ -542,7 +543,7 @@ func TestExecuteSingleUpload(t *testing.T) {
 		AllowOverwrite: true,
 	}
 
-	_, err := executeSingleUpload(ac, request, bytes.NewReader([]byte("content1")), int64(len("content1")))
+	_, err := executeSingleUpload(ac, request, bytes.NewReader([]byte("content1")))
 	require.NoError(t, err)
 
 	assert.Equal(t, "file1.txt", uploadReq.Name)
@@ -568,7 +569,7 @@ func TestExecuteSingleUpload_TransferFailure(t *testing.T) {
 		Server: "server-id",
 	}
 
-	_, err := executeSingleUpload(ac, request, bytes.NewReader([]byte("content")), int64(len("content")))
+	_, err := executeSingleUpload(ac, request, bytes.NewReader([]byte("content")))
 	require.ErrorContains(t, err, "permission denied")
 }
 
@@ -588,7 +589,7 @@ func TestExecuteSingleUpload_WithUnzip(t *testing.T) {
 		AllowUnzip:     true,
 	}
 
-	_, err := executeSingleUpload(ac, request, bytes.NewReader([]byte("zipdata")), int64(len("zipdata")))
+	_, err := executeSingleUpload(ac, request, bytes.NewReader([]byte("zipdata")))
 	require.NoError(t, err)
 	assert.Equal(t, true, uploadReq["allow_unzip"])
 	assert.Equal(t, true, uploadReq["allow_overwrite"])
@@ -1067,7 +1068,7 @@ func TestExecuteUpload_SendsWorkSessionWhenSet(t *testing.T) {
 			},
 			execute: func(ac *client.AlpaconClient, sessionID string) error {
 				request := &UploadRequest{Name: "file1.txt", Path: "/remote/path", Server: "server-id", WorkSession: sessionID}
-				_, err := executeSingleUpload(ac, request, strings.NewReader("content"), int64(len("content")))
+				_, err := executeSingleUpload(ac, request, strings.NewReader("content"))
 				return err
 			},
 		},
@@ -1662,16 +1663,10 @@ func TestCompleteSingleUpload_RefusesAnUploadIDThatIsNotOneSegment(t *testing.T)
 	t.Parallel()
 	ts := testutil.NewNoRequestServer(t)
 	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
-	opened := false
-	open := func() (io.Reader, int64, func(), error) {
-		opened = true
-		return strings.NewReader(""), 0, func() {}, nil
-	}
-
-	_, err := completeSingleUpload(ac, "server-1", []byte(`{"id":"../x"}`), open)
-
+	file := strings.NewReader("unread")
+	_, err := completeSingleUpload(ac, "server-1", []byte(`{"id":"../x"}`), file, 6)
 	require.ErrorIs(t, err, api.ErrUnusableID)
-	assert.False(t, opened, "the file must not be read for an upload that is refused")
+	assert.Equal(t, 6, file.Len())
 }
 
 func TestCompleteSingleUpload_TriggersAndPollsTheTrimmedUploadID(t *testing.T) {
@@ -1684,12 +1679,7 @@ func TestCompleteSingleUpload_TriggersAndPollsTheTrimmedUploadID(t *testing.T) {
 	}))
 	defer ts.Close()
 	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
-	open := func() (io.Reader, int64, func(), error) {
-		return strings.NewReader(""), 0, func() {}, nil
-	}
-
-	_, err := completeSingleUpload(ac, "server-1", []byte(`{"id":" id-1 "}`), open)
-
+	_, err := completeSingleUpload(ac, "server-1", []byte(`{"id":" id-1 ","upload_url":"`+ts.URL+`/put"}`), strings.NewReader(""), 0)
 	require.NoError(t, err)
 	for _, path := range []string{"/api/webftp/uploads/id-1/upload/", "/api/webftp/uploads/id-1/status/"} {
 		_, sent := paths.Load(path)
@@ -1779,7 +1769,7 @@ func TestCompleteBulkUpload_TriggersAndPollsTheTrimmedUploadIDs(t *testing.T) {
 		return []io.Reader{strings.NewReader("")}, []int64{0}, func() {}, nil
 	}
 
-	_, err := completeBulkUpload(ac, "server-1", []byte(`[{"id":" id-1 "}]`), open)
+	_, err := completeBulkUpload(ac, "server-1", []byte(`[{"id":" id-1 ","upload_url":"`+ts.URL+`/put"}]`), open)
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"id-1"}, triggerReq.IDs)
@@ -2076,6 +2066,8 @@ func TestUploadContentAsSendsTheGivenBytesToTheExactPath(t *testing.T) {
 			mu.Lock()
 			defer mu.Unlock()
 			assert.Equal(t, content, putBody)
+			assert.Equal(t, int64(len(content)), uploadReq.DeclaredSize)
+			assert.Equal(t, fmt.Sprintf("%x", sha256.Sum256(content)), uploadReq.ExpectedSHA256)
 			assert.Equal(t, "deploy.sh", uploadReq.Name)
 			assert.Equal(t, "/opt/app/", uploadReq.Path)
 			assert.Equal(t, "srv-123", uploadReq.Server)
