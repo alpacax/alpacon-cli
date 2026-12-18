@@ -104,7 +104,6 @@ func newHTTPStatusError(response *client.RawResponse) *httpStatusError {
 func (e *httpStatusError) Error() string { return fmt.Sprintf("HTTP %d", e.status) }
 func (e *httpStatusError) Unwrap() error { return e.cause }
 
-// report is the failure as the caller reads it, marked when the write may have landed.
 func (e *httpStatusError) report(message string) error {
 	if e.outcomeUnknown {
 		return utils.MarkOutcomeUnknown(errors.New(message))
@@ -407,6 +406,9 @@ func sendAPIRequest(ac *client.AlpaconClient, opts options, request preparedRequ
 		if response != nil {
 			statusErr := newHTTPStatusError(response)
 			statusErr.cause = err
+			if response.OutcomeUnknown {
+				return nil, utils.MarkOutcomeUnknown(statusErr) // so no retry loop resends the write
+			}
 			return nil, statusErr
 		}
 		return nil, err
