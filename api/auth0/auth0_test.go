@@ -923,6 +923,35 @@ func TestRevokeToken_RefusesAnAuth0DomainThatDoesNotParse(t *testing.T) {
 	assert.ErrorContains(t, err, "invalid Auth0 domain")
 }
 
+func TestRevokeToken_CarriesAtMostTheCapOfTheErrorBody(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name     string
+		body     string
+		wantBody string
+	}{
+		{name: "normal body", body: `{"error":"invalid_request"}`, wantBody: `{"error":"invalid_request"}`},
+		{name: "oversized body", body: strings.Repeat("a", maxRevokeErrorBody+1024), wantBody: strings.Repeat("a", maxRevokeErrorBody)},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(tt.body))
+			}))
+			defer ts.Close()
+			env := &AuthEnvResponse{Auth0: Auth0Config{Method: "auth0", Domain: strings.TrimPrefix(ts.URL, "https://")}}
+
+			err := RevokeToken(ts.Client(), env, "refresh")
+
+			require.Error(t, err)
+			assert.Equal(t, "failed to revoke token. Status: 400 Bad Request, Body: "+tt.wantBody, err.Error())
+		})
+	}
+}
+
 // Serial: the refresh config is selected through HOME.
 func TestRefreshAccessTokenSerializesGoroutines(t *testing.T) {
 	server := newRefreshServer(t, func(tokenRequest) (int, string) {
