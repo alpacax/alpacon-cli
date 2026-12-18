@@ -40,10 +40,10 @@ func traceWrites(req *http.Request) (*http.Request, *writeTrace) {
 	})), t
 }
 
-// clientFor returns the client to send req with: net/http resends a dropped GET on its own,
-// so one that changes state goes through httpclient.SendOnce.
-func (t *writeTrace) clientFor(req *http.Request, c *http.Client) *http.Client {
-	if t.changesState && isSafeMethod(req.Method) {
+// clientFor returns the client to send a request with: net/http resends a dropped GET, or a write
+// carrying Idempotency-Key, on its own, so every request that changes state goes through httpclient.SendOnce.
+func (t *writeTrace) clientFor(c *http.Client) *http.Client {
+	if t.changesState {
 		return httpclient.SendOnce(c)
 	}
 	return c
@@ -65,6 +65,15 @@ func (t *writeTrace) markHopAnswer(err error, resp *http.Response) error {
 		return err
 	}
 	return utils.MarkOutcomeUnknown(err)
+}
+
+// leftUnanswered reports whether resp, handed back as is, does not answer a sent write: a redirect
+// the client did not follow, or an error from the address the write was redirected to.
+func (t *writeTrace) leftUnanswered(resp *http.Response) bool {
+	if resp.StatusCode >= http.StatusMultipleChoices && resp.StatusCode < http.StatusBadRequest {
+		return t.changesState && t.written.Load()
+	}
+	return t.answeredByHop(resp) && resp.StatusCode >= http.StatusBadRequest
 }
 
 func (t *writeTrace) answeredByHop(resp *http.Response) bool {

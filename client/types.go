@@ -48,7 +48,8 @@ type RawResponse struct {
 	Header     http.Header
 	Body       []byte
 
-	// OutcomeUnknown is set when a write was redirected and this non-2xx response came from its target.
+	// OutcomeUnknown is set when this response does not answer a sent write: a redirect left unfollowed,
+	// or a non-2xx answer from the address the write was redirected to.
 	OutcomeUnknown bool
 }
 

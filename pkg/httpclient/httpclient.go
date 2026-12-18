@@ -84,8 +84,8 @@ func RecordingLastHop(c *http.Client, hop **http.Request) *http.Client {
 	return &recording
 }
 
-// SendOnce returns a copy of c that never resends a bodyless request dropped on a reused
-// connection, each redirect hop included. Redirects are followed as c follows them.
+// SendOnce returns a copy of c that never resends a request dropped on a reused connection, each
+// redirect hop included. Redirects are followed as c follows them.
 func SendOnce(c *http.Client) *http.Client {
 	once := *c
 	base := c.Transport
@@ -114,12 +114,11 @@ func IsWorkspaceOrigin(workspaceURL string, req *http.Request) bool {
 }
 
 func (t sendOnceTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.Body != nil && req.Body != http.NoBody {
-		return t.base.RoundTrip(req)
-	}
 	sent := *req
-	sent.Body = io.NopCloser(strings.NewReader("")) // net/http resends only a request whose body it can rewind
-	sent.GetBody = nil
+	sent.GetBody = nil // net/http resends only a request whose body it can rewind
+	if req.Body == nil || req.Body == http.NoBody {
+		sent.Body = io.NopCloser(strings.NewReader(""))
+	}
 	resp, err := t.base.RoundTrip(&sent)
 	if resp != nil {
 		resp.Request = req

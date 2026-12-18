@@ -146,29 +146,52 @@ func TestPostWhoseCrossOriginRedirectIsRefusedCarriesOutcomeUnknown(t *testing.T
 	assert.True(t, utils.IsOutcomeUnknown(err), "error: %v", err)
 }
 
-func TestStateChangingGetDroppedOnAReusedConnectionIsSentOnce(t *testing.T) {
+func TestStateChangingRequestDroppedOnAReusedConnectionIsSentOnce(t *testing.T) {
 	t.Parallel()
-	var triggers atomic.Int32
-	var transferEncoding atomic.Value
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/status/" {
-			return
+	const trigger = "/api/webftp/uploads/550e8400-e29b-41d4-a716-446655440000/upload/"
+	rawPost := func(header string) func(ac *AlpaconClient) error {
+		return func(ac *AlpaconClient) error {
+			_, err := ac.SendRawRequest(http.MethodPost, trigger, strings.NewReader(`{"a":1}`), http.Header{header: []string{"key-1"}})
+			return err
 		}
-		triggers.Add(1)
-		transferEncoding.Store(len(r.TransferEncoding))
-		dropAfterReading(w, r)
-	}))
-	defer ts.Close()
-	ac := &AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
-	_, err := ac.SendGetRequest("/api/status/")
-	require.NoError(t, err)
+	}
+	tests := []struct {
+		name string
+		send func(ac *AlpaconClient) error
+	}{
+		{name: "GET marked as changing state", send: func(ac *AlpaconClient) error {
+			_, err := ac.SendGetRequestWithContext(ChangesState(context.Background()), trigger)
+			return err
+		}},
+		{name: "raw POST with Idempotency-Key", send: rawPost("Idempotency-Key")},
+		{name: "raw POST with X-Idempotency-Key", send: rawPost("X-Idempotency-Key")},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var triggers atomic.Int32
+			var transferEncoding atomic.Value
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/status/" {
+					return
+				}
+				triggers.Add(1)
+				transferEncoding.Store(len(r.TransferEncoding))
+				dropAfterReading(w, r)
+			}))
+			defer ts.Close()
+			ac := &AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+			_, err := ac.SendGetRequest("/api/status/")
+			require.NoError(t, err)
 
-	_, err = ac.SendGetRequestWithContext(ChangesState(context.Background()), "/api/webftp/uploads/550e8400-e29b-41d4-a716-446655440000/upload/")
+			err = tc.send(ac)
 
-	require.Error(t, err)
-	assert.True(t, utils.IsOutcomeUnknown(err), "error: %v", err)
-	assert.Equal(t, int32(1), triggers.Load())
-	assert.Equal(t, 0, transferEncoding.Load(), "the GET must go out without a body")
+			require.Error(t, err)
+			assert.True(t, utils.IsOutcomeUnknown(err), "error: %v", err)
+			assert.Equal(t, int32(1), triggers.Load())
+			assert.Equal(t, 0, transferEncoding.Load(), "the request must keep its framing")
+		})
+	}
 }
 
 func TestStateChangingGetFollowsARedirectAndSendsEachHopOnce(t *testing.T) {
@@ -193,6 +216,34 @@ func TestStateChangingGetFollowsARedirectAndSendsEachHopOnce(t *testing.T) {
 			require.Error(t, err)
 			assert.True(t, utils.IsOutcomeUnknown(err), "error: %v", err)
 			assert.Equal(t, int32(1), hops.Load())
+		})
+	}
+}
+
+func TestRawRequestStoppedAtACrossOriginRedirectCarriesOutcomeUnknownOnlyForAWrite(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		method string
+		want   bool
+	}{
+		{method: http.MethodPost, want: true},
+		{method: http.MethodGet, want: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.method, func(t *testing.T) {
+			t.Parallel()
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.ReadAll(r.Body)
+				http.Redirect(w, r, "https://other.example/api/notes/", http.StatusFound)
+			}))
+			defer ts.Close()
+			ac := &AlpaconClient{HTTPClient: httpclient.New(false), BaseURL: ts.URL}
+
+			response, err := ac.SendRawRequest(tc.method, "/api/notes/", nil, nil)
+
+			require.NoError(t, err)
+			assert.Equal(t, http.StatusFound, response.StatusCode)
+			assert.Equal(t, tc.want, response.OutcomeUnknown)
 		})
 	}
 }
