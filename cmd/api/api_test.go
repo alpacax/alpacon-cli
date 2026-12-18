@@ -679,6 +679,21 @@ func TestAPICommandReportsAnUnfollowedRedirectOfAWriteAsOutcomeUnknownInEachForm
 	}
 }
 
+func TestHTTPStatusErrorWithAnOutcomeUnknownCauseStatesTheWarningOnceInEachFormat(t *testing.T) {
+	t.Parallel()
+	statusErr := newHTTPStatusError(&client.RawResponse{StatusCode: http.StatusTooManyRequests, OutcomeUnknown: true})
+	statusErr.cause = utils.MarkOutcomeUnknown(io.ErrUnexpectedEOF)
+
+	failure := statusErr.failure()
+	ios, _, _ := utils.TestIOStreams()
+	var table bytes.Buffer
+	statusErr.printTable(&table, ios)
+
+	assert.Equal(t, "unexpected EOF; the request was not resent: the server may already have acted on it", failure.Message)
+	assert.True(t, utils.IsOutcomeUnknown(failure.Err), "error: %v", failure.Err)
+	assert.Equal(t, 1, strings.Count(table.String(), "the request was not resent"), "table: %s", table.String())
+}
+
 func TestAPICommand_FlagErrorKeepsCobraErrorLineAndUsage(t *testing.T) {
 	t.Parallel()
 	cases := []struct {

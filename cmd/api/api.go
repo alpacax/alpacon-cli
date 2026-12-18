@@ -132,7 +132,10 @@ func (e *httpStatusError) failure() utils.Failure {
 	if e.cause != nil {
 		message = e.cause.Error()
 	}
-	report := e.report(message)
+	report := e.cause
+	if !utils.IsOutcomeUnknown(report) {
+		report = e.report(message)
+	}
 	return utils.Failure{
 		ErrorCode:   e.errorCode(),
 		Err:         report,
@@ -145,7 +148,11 @@ func (e *httpStatusError) failure() utils.Failure {
 }
 
 func (e *httpStatusError) printTable(w io.Writer, s *utils.IOStreams) {
-	_, _ = fmt.Fprintln(w, e.report(e.Error()))
+	status := error(e)
+	if !utils.IsOutcomeUnknown(e.cause) { // a marked cause states the warning on its own line
+		status = e.report(e.Error())
+	}
+	_, _ = fmt.Fprintln(w, status)
 	if e.location != "" {
 		_, _ = fmt.Fprintf(w, "redirect to %s not followed\n", safeTerminal(e.location))
 	}
@@ -380,7 +387,9 @@ func runAPI(ac *client.AlpaconClient, opts options, request preparedRequest, std
 		}
 	}
 
-	utils.SignalResponse(response.StatusCode, response.Body, ac)
+	if !response.OutcomeUnknown { // the body answers a redirect hop, not the write
+		utils.SignalResponse(response.StatusCode, response.Body, ac)
+	}
 	if err := writeAPIResponse(opts, response, stdout); err != nil {
 		return utils.ExitCodeGeneralError, err
 	}
