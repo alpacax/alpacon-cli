@@ -503,7 +503,11 @@ func (ac *AlpaconClient) sendRequestFor(req *http.Request, workspace bool) ([]by
 		return body, status, err
 	}
 	NotifyRenewal(retry.Context())
+	landed := utils.IsOutcomeUnknown(err)
 	body, status, _, err = ac.roundTripWithStatus(retry, workspace)
+	if landed {
+		err = utils.MarkOutcomeUnknown(err) // the replay answers the redirect hop, not the write before it
+	}
 	return body, status, err
 }
 
@@ -635,7 +639,7 @@ func (ac *AlpaconClient) roundTripWithStatus(req *http.Request, workspace bool) 
 	workspaceRefusal := workspace && utils.IsRefusalStatus(resp.StatusCode) && ac.IsWorkspaceResponse(resp)
 	respBody, err := readJSONResponse(resp, trace)
 	if err != nil && (!workspaceRefusal || !hasIssuedRefusalBody(respBody, resp.StatusCode)) {
-		return nil, resp.StatusCode, hop, trace.markHopAnswer(ac.withRefusalNextFor(err, workspaceRefusal), resp)
+		return nil, resp.StatusCode, hop, trace.markUnanswered(ac.withRefusalNextFor(err, workspaceRefusal), resp)
 	}
 
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
@@ -643,7 +647,7 @@ func (ac *AlpaconClient) roundTripWithStatus(req *http.Request, workspace bool) 
 		if resp.StatusCode == http.StatusPaymentRequired {
 			apiErr = ac.rewritePlanLimitMessage(apiErr)
 		}
-		return nil, resp.StatusCode, hop, trace.markHopAnswer(ac.withRefusalNextFor(apiErr, workspaceRefusal), resp)
+		return nil, resp.StatusCode, hop, trace.markUnanswered(ac.withRefusalNextFor(apiErr, workspaceRefusal), resp)
 	}
 
 	return respBody, resp.StatusCode, hop, nil
@@ -868,8 +872,15 @@ func (ac *AlpaconClient) sendRawRequest(req *http.Request, header http.Header) (
 		}
 		setHeaderValues(retry.Header, name, values)
 	}
+	landed := response.OutcomeUnknown
 	response, _, err = ac.rawRoundTrip(retry)
-	return response, err
+	if !landed {
+		return response, err
+	}
+	if response != nil && (response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices) {
+		response.OutcomeUnknown = true // the replay answers the redirect hop, not the write before it
+	}
+	return response, utils.MarkOutcomeUnknown(err)
 }
 
 func hasHeader(header http.Header, name string) bool {

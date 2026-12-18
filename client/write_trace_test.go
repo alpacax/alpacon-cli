@@ -298,6 +298,109 @@ func TestPostRefusedBeforeSendingDoesNotCarryOutcomeUnknown(t *testing.T) {
 	assert.False(t, utils.IsOutcomeUnknown(err), "error: %v", err)
 }
 
+func TestRedirectedWriteKeepsOutcomeUnknownWhenTheRenewedHopIsRefusedAgain(t *testing.T) {
+	tests := []struct {
+		name string
+		send func(*AlpaconClient) (bool, error)
+	}{
+		{
+			name: "post",
+			send: func(ac *AlpaconClient) (bool, error) {
+				_, err := ac.SendPostRequest("/api/notes/", map[string]string{"content": "hello"})
+				return utils.IsOutcomeUnknown(err), err
+			},
+		},
+		{
+			name: "raw_post",
+			send: func(ac *AlpaconClient) (bool, error) {
+				resp, err := ac.SendRawRequest(http.MethodPost, "/api/notes/", strings.NewReader(`{"content":"hello"}`), nil)
+				return resp != nil && resp.OutcomeUnknown, err
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			renewals := stubTokenRenewal(t, "fresh")
+			var posts, gets atomic.Int32
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost {
+					posts.Add(1)
+					_, _ = io.ReadAll(r.Body)
+					http.Redirect(w, r, "/api/notes/550e8400-e29b-41d4-a716-446655440000/", http.StatusSeeOther)
+					return
+				}
+				if gets.Add(1) == 1 {
+					staleTokenHandler(w)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`{"code":"auth_mfa_required","detail":"MFA required."}`))
+			}))
+			defer ts.Close()
+			ac := newBearerTestClient(ts.URL, "stale")
+
+			unknown, err := tt.send(ac)
+
+			assert.Equal(t, int32(1), posts.Load())
+			assert.Equal(t, int32(2), gets.Load())
+			assert.Equal(t, 1, *renewals)
+			assert.True(t, unknown, "error: %v", err)
+		})
+	}
+}
+
+func TestWriteAnsweredWithARedirectNamingNoTargetCarriesOutcomeUnknown(t *testing.T) {
+	t.Parallel()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer ts.Close()
+	ac := &AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+
+	_, err := ac.SendPostRequest("/api/notes/", map[string]string{"a": "b"})
+
+	require.Error(t, err)
+	assert.True(t, utils.IsOutcomeUnknown(err), "error: %v", err)
+}
+
+func TestWriteCancelledWhileDialingLeavesNoConnectionOpen(t *testing.T) {
+	t.Parallel()
+	var opened, closed atomic.Int32
+	ts := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("the cancelled write reached the server: %s %s", r.Method, r.URL.Path)
+	}))
+	ts.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		switch state {
+		case http.StateNew:
+			opened.Add(1)
+		case http.StateClosed:
+			closed.Add(1)
+		}
+	}
+	ts.Start()
+	defer ts.Close()
+	dialing, release := make(chan struct{}), make(chan struct{})
+	transport := &http.Transport{DialContext: func(_ context.Context, network, addr string) (net.Conn, error) {
+		close(dialing)
+		<-release
+		return (&net.Dialer{}).Dial(network, addr)
+	}}
+	ac := &AlpaconClient{HTTPClient: &http.Client{Transport: transport}, BaseURL: ts.URL}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		<-dialing
+		cancel()
+	}()
+
+	_, err := ac.SendPostRequestWithContext(ctx, "/api/notes/", map[string]string{"a": "b"})
+	close(release)
+
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Eventually(t, func() bool { return opened.Load() == 1 && closed.Load() == 1 }, 2*time.Second, 10*time.Millisecond)
+}
+
 func stallAfterReading(_ http.ResponseWriter, r *http.Request, received *atomic.Bool) {
 	_, _ = io.ReadAll(r.Body)
 	received.Store(true)

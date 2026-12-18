@@ -55,13 +55,13 @@ func (t *writeTrace) markLost(err error, resp *http.Response) error {
 	if t.changesState && t.written.Load() && (resp == nil || resp.StatusCode < http.StatusBadRequest) {
 		return utils.MarkOutcomeUnknown(err)
 	}
-	return t.markHopAnswer(err, resp)
+	return t.markUnanswered(err, resp)
 }
 
-// markHopAnswer marks err outcome-unknown when resp came from the address a sent write was
-// redirected to, since that answers the follow-up, not the write.
-func (t *writeTrace) markHopAnswer(err error, resp *http.Response) error {
-	if !t.answeredByHop(resp) {
+// markUnanswered marks err outcome-unknown when resp does not answer a sent write: a redirect left
+// unfollowed, or anything from the address the write was redirected to.
+func (t *writeTrace) markUnanswered(err error, resp *http.Response) error {
+	if !t.unfollowed(resp) && !t.answeredByHop(resp) {
 		return err
 	}
 	return utils.MarkOutcomeUnknown(err)
@@ -70,10 +70,12 @@ func (t *writeTrace) markHopAnswer(err error, resp *http.Response) error {
 // leftUnanswered reports whether resp, handed back as is, does not answer a sent write: a redirect
 // the client did not follow, or an error from the address the write was redirected to.
 func (t *writeTrace) leftUnanswered(resp *http.Response) bool {
-	if resp.StatusCode >= http.StatusMultipleChoices && resp.StatusCode < http.StatusBadRequest {
-		return t.changesState && t.written.Load()
-	}
-	return t.answeredByHop(resp) && resp.StatusCode >= http.StatusBadRequest
+	return t.unfollowed(resp) || t.answeredByHop(resp) && resp.StatusCode >= http.StatusBadRequest
+}
+
+func (t *writeTrace) unfollowed(resp *http.Response) bool {
+	return t.changesState && t.written.Load() && resp != nil &&
+		resp.StatusCode >= http.StatusMultipleChoices && resp.StatusCode < http.StatusBadRequest
 }
 
 func (t *writeTrace) answeredByHop(resp *http.Response) bool {
