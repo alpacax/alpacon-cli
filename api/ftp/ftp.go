@@ -1058,8 +1058,8 @@ func fetchFromURLToFile(ac *client.AlpaconClient, link downloadSource, filePath 
 	return utils.SaveStreamAtomic(filePath, link.checkBody(resp.Body), 0600)
 }
 
-// fetchFromURLLimited reads at most limit bytes of the file at url into
-// memory, so a file far larger than the caller accepts is never read whole.
+// fetchFromURLLimited reads at most limit bytes. The caller must reject a
+// full buffer because LimitReader can stop before the integrity check sees EOF.
 func fetchFromURLLimited(ac *client.AlpaconClient, link downloadSource, limit int64, maxAttempts int) ([]byte, error) {
 	resp, err := fetchFromURL(ac, link, maxAttempts)
 	if err != nil {
@@ -1457,9 +1457,9 @@ func DownloadFileToPath(ac *client.AlpaconClient, serverName, remotePath, localP
 	return file, err
 }
 
-// DownloadFileContent reads one remote file into memory, at most limit bytes of
-// it: a caller that refuses anything larger learns so from limit+1 without the
-// whole file crossing the network or touching the disk.
+// DownloadFileContent reads at most limit bytes of one remote file into memory.
+// Pass one more than the largest acceptable size and reject any result of
+// length limit. At that length the data may be incomplete or unverified.
 func DownloadFileContent(ac *client.AlpaconClient, serverName, remotePath, username, groupname, workSessionID string, limit int64) ([]byte, error) {
 	srv, err := server.GetServerByName(ac, serverName)
 	if err != nil {

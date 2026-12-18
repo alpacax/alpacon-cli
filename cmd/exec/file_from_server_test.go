@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/alpacax/alpacon-cli/api/event"
+	"github.com/alpacax/alpacon-cli/client"
+	"github.com/alpacax/alpacon-cli/pkg/testutil"
 	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -385,4 +387,29 @@ func TestExecFileFromServerDownloadIntegrity(t *testing.T) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	assert.Equal(t, []string{"download-create", "download-fetch"}, s.steps)
+}
+
+func TestServerScriptRejectsAnExactLimitRead(t *testing.T) {
+	t.Parallel()
+	// The stub returns the last bytes and EOF on separate reads.
+	ac := &client.AlpaconClient{BaseURL: testutil.StubBaseURL, HTTPClient: testutil.StubClient(func(r *http.Request) (int, string) {
+		switch r.URL.Path {
+		case "/api/servers/servers/":
+			return 200, `{"count":1,"results":[{"id":"srv-1","name":"my-server"}]}`
+		case "/api/webftp/downloads/":
+			return 201, `{"id":"dl-1","download_url":"https://files.example/script"}`
+		case "/api/webftp/downloads/dl-1/status/":
+			return 200, `{"success":true,"integrity":"verified","size":65537,"sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}`
+		case "/script":
+			return 200, strings.Repeat("#", FileContentMaxBytes+1)
+		default:
+			t.Error("unexpected request")
+			return 400, ""
+		}
+	})}
+	parsed := RemoteExecArgs{Server: "my-server", File: &FileExecArgs{Path: "/deploy.sh", FromServer: true}}
+	content, msg, err := fetchServerScript(ac, parsed, "my-server:/deploy.sh", nil)
+	require.NoError(t, err)
+	assert.Empty(t, content)
+	assert.Contains(t, msg, "exceeds 65536 bytes")
 }

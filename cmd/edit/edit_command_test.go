@@ -293,6 +293,12 @@ func TestEditDownloadIntegrity(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("ALPACON_WORK_SESSION", "")
+	marker := filepath.Join(home, "editor-started")
+	originalEditor := localEditorRunner
+	localEditorRunner = func(_, _ string) error {
+		return os.WriteFile(marker, []byte("started"), 0600)
+	}
+	t.Cleanup(func() { localEditorRunner = originalEditor })
 	var uploads atomic.Int32
 	ts := editServer(t, http.StatusCreated, `{"success":true,"integrity":"verified","size":0}`, &uploads)
 	_, stderr, code := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command {
@@ -301,5 +307,6 @@ func TestEditDownloadIntegrity(t *testing.T) {
 	assert.Equal(t, 1, code)
 	assert.Contains(t, stderr, downloadID)
 	assert.Contains(t, stderr, "alpacon cp")
+	assert.NoFileExists(t, marker)
 	assert.Zero(t, uploads.Load())
 }
