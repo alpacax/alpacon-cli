@@ -1358,3 +1358,85 @@ func TestCpMissingStatusScopeKeepsTheCopyUnconfirmed(t *testing.T) {
 		})
 	}
 }
+
+// Serial because cpJSONScene sets HOME.
+func TestCpMintsAfterCommandWithoutDownloadStatusScope(t *testing.T) {
+	const (
+		statusPath  = "/api/webftp/downloads/" + downloadID + "/status/"
+		commandPath = "/api/events/commands/" + downloadCmdID + "/"
+		mintPath    = "/api/webftp/downloads/" + downloadID + "/download-link/"
+		legacy      = "https://legacy.example/unused"
+		notReady    = "The file is still being prepared. Check its status again."
+	)
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		table  bool
+	}{
+		{"ready", 200, `{"url":"https://files.example/minted"}`, false},
+		{"not ready table", 409, `{"code":"webftp_not_ready","detail":"generic"}`, true},
+		{"not ready json", 409, `{"code":"webftp_not_ready","detail":"generic"}`, false},
+		{"forbidden", 403, `{"code":"permission_denied"}`, false},
+		{"missing", 404, `{"code":"webftp_transfer_not_found"}`, false},
+		{"throttled", 429, `{"code":"api_rate_limited"}`, false},
+		{"unavailable", 503, `{"code":"webftp_storage_unavailable"}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls []string
+			reads := 0
+			routes := map[string]func() (int, string){
+				"POST /api/webftp/downloads/": func() (int, string) {
+					calls = append(calls, "create")
+					return 201, fmt.Sprintf(`{"id":%q,"command":%q,"download_link_path":%q,"download_url":%q}`, downloadID, downloadCmdID, mintPath, legacy)
+				},
+				"GET " + statusPath: func() (int, string) {
+					calls = append(calls, "status")
+					return 403, `{"code":"api_token_scope_missing","gate":"token_scope","missing":"downloaded_file:status"}`
+				},
+				"GET " + commandPath: func() (int, string) {
+					reads++
+					if reads == 1 {
+						calls = append(calls, "running")
+						return 200, `{"status":"running"}`
+					}
+					calls = append(calls, "completed")
+					return 200, `{"status":"completed","success":true}`
+				},
+				"POST " + mintPath: func() (int, string) { calls = append(calls, "mint"); return tc.status, tc.body },
+				"GET /minted":      func() (int, string) { calls = append(calls, "fetch"); return 200, "new bytes" },
+				"GET /unused":      func() (int, string) { calls = append(calls, "legacy"); return 200, "legacy bytes" },
+			}
+			newClient, home := cpJSONScene(t, routes)
+			run := cmdtest.RunJSON
+			if tc.table {
+				run = cmdtest.RunCaptured
+			}
+			synctest.Test(t, func(t *testing.T) {
+				stdout, stderr, code := run(func(ios *utils.IOStreams) *cobra.Command { return NewCpCmd(newClient, ios) }, "my-server:/var/log/app.log", home)
+				assert.Equal(t, 1, code, stderr)
+				assert.NotContains(t, stdout+stderr, legacy)
+				want := []string{"create", "status", "running", "completed", "mint"}
+				dest := filepath.Join(home, "app.log")
+				if tc.status == 200 {
+					want = append(want, "fetch")
+					data, err := os.ReadFile(dest)
+					require.NoError(t, err)
+					assert.Equal(t, "new bytes", string(data))
+					assert.Contains(t, stderr, utils.APITokenScopeMissing)
+				} else {
+					assert.NoFileExists(t, dest)
+					assert.NotContains(t, stderr, utils.APITokenScopeMissing)
+				}
+				assert.Equal(t, want, calls)
+				if tc.status == 409 {
+					assert.Contains(t, stderr, "download transfer "+downloadID+": "+notReady)
+					if !tc.table {
+						assert.Contains(t, stdout, downloadID)
+						assert.Contains(t, stderr, `"error_code":"webftp_not_ready"`)
+					}
+				}
+			})
+		})
+	}
+}

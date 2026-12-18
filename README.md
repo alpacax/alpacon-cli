@@ -387,7 +387,7 @@ $ alpacon edit <server>:/etc/nginx/nginx.conf    # open a remote file in your lo
 
 For a single upload, the CLI sends the byte count and SHA-256 digest of the exact file, script or ZIP it uploads. It makes a temporary copy of a local file or builds the ZIP before requesting the upload. Allow enough temporary disk space for that copy. Multi-source uploads send a list of names and may remain unverified. The CLI does not support servers that require multipart uploads.
 
-For downloads, `cp`, `edit` and `exec --file --from-server` wait for the transfer to succeed before fetching data. When the server offers short-lived links, the CLI requests a fresh link for each fetch attempt. If the server refuses a link, the download stops. Older servers supply the URL when the download starts. File transfers use HTTPS unless the workspace itself uses HTTP.
+For downloads, `cp`, `edit` and `exec --file --from-server` wait for the transfer to succeed before fetching data. When the server offers short-lived links, the CLI requests a fresh link for each fetch attempt. If the server refuses a link, the download stops. If the file is still being prepared, the error includes the transfer ID so you can check its status. Older servers supply the URL when the download starts. File transfers use HTTPS unless the workspace itself uses HTTP.
 
 If your token lacks the scope to read download status, the CLI can still save a file after the download command succeeds. The transfer remains unconfirmed and `cp` exits with code 1. Check the destination before trying again.
 

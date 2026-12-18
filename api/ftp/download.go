@@ -60,6 +60,9 @@ func (link downloadSource) url(ac *client.AlpaconClient) (string, error) {
 	}
 	body, err := ac.SendPostRequest(api.IDURL(downloadAPIURL, link.id, "download-link", nil), struct{}{})
 	if err != nil {
+		if utils.StructuredErrorCode(err) == "webftp_not_ready" {
+			return "", fmt.Errorf("download transfer %s: %w", link.id, err)
+		}
 		return "", fmt.Errorf("failed to get download link: %w", err)
 	}
 	var response downloadLink
