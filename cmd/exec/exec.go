@@ -380,6 +380,9 @@ func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 			signalArgs.WorkSessionID = selection.ID()
 			err = utils.WithSignalFields(err, commandSignalFields(err, signalArgs), alpaconClient)
 			utils.SignalRefusal(err)
+			if utils.IsOutcomeUnknown(err) { // ahead of every refusal remedy: a redirect hop's refusal says nothing of the command
+				return utils.NewExitError("failed to submit command on '%s': %s", parsed.Server, err)
+			}
 			if file == nil && isLineTooLong(err) {
 				return lineTooLongFailure(ios, stderr, err, parsed)
 			}
@@ -428,6 +431,12 @@ func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 			_, _ = stdout.Write(buf.Bytes())
 		}
 		return exitErr
+	}
+	if utils.IsOutcomeUnknown(err) { // ahead of every refusal remedy, as in the detach lane
+		if buf != nil {
+			_, _ = stdout.Write(buf.Bytes())
+		}
+		return utils.NewExitError("%s", err)
 	}
 	if file == nil && isLineTooLong(err) {
 		return lineTooLongFailure(ios, stderr, err, parsed)

@@ -1,6 +1,7 @@
 package exec
 
 import (
+	"cmp"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -397,4 +399,71 @@ func TestExecLineTooLongOnTheFileLaneIsReportedAsTheServerSaidIt(t *testing.T) {
 	assert.Equal(t, 1, exitCode, "stderr: %s", stderr)
 	assert.Contains(t, stderr, "Ensure this field has no more than 2048 characters.")
 	assert.NotContains(t, stderr, "run it as a verified file")
+}
+
+// A refusal from the redirect hop says nothing of the submission, so no refusal-specific remedy is offered.
+func TestExecRedirectedToARefusalOffersOnlyTheListing(t *testing.T) {
+	const userRefusal = `{"code":"server_username_groupname_invalid"}`
+	const hintedRefusal = `{"code":"invalid","hint":"Run the command again.","next":"/api/events/commands/"}`
+	tests := []struct {
+		name    string
+		args    []string
+		refusal string
+		status  int
+		json    bool
+	}{
+		{name: "length_streaming_lane_table", args: []string{"prod", "id"}, refusal: lineMaxLengthBody},
+		{name: "length_detach_lane_table", args: []string{"--detach", "prod", "id"}, refusal: lineMaxLengthBody},
+		{name: "length_streaming_lane_json", args: []string{"--output", "json", "prod", "id"}, refusal: lineMaxLengthBody, json: true},
+		{name: "length_detach_lane_json", args: []string{"--output", "json", "--detach", "prod", "id"}, refusal: lineMaxLengthBody, json: true},
+		{name: "execution_user_streaming_lane_table", args: []string{"prod", "id"}, refusal: userRefusal},
+		{name: "execution_user_detach_lane_json", args: []string{"--output", "json", "--detach", "prod", "id"}, refusal: userRefusal, json: true},
+		{name: "hinted_streaming_lane_table", args: []string{"prod", "id"}, refusal: hintedRefusal, status: http.StatusForbidden},
+		{name: "hinted_detach_lane_json", args: []string{"--output", "json", "--detach", "prod", "id"}, refusal: hintedRefusal, status: http.StatusForbidden, json: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var posts atomic.Int32
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == "/api/servers/servers/":
+					_, _ = w.Write([]byte(`{"count":1,"results":[{"id":"srv-1","name":"prod"}]}`))
+				case r.Method == http.MethodPost && r.URL.Path == "/api/events/commands/":
+					posts.Add(1)
+					http.Redirect(w, r, "/api/events/commands/result/", http.StatusSeeOther)
+				case r.URL.Path == "/api/events/commands/result/":
+					w.WriteHeader(cmp.Or(tt.status, http.StatusBadRequest))
+					_, _ = w.Write([]byte(tt.refusal))
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer ts.Close()
+
+			stdout, stderr, exitCode := runExecHelper(t, ts.URL, tt.args...)
+
+			assert.Equal(t, 1, exitCode, "stderr: %s", stderr)
+			assert.Empty(t, stdoutOf(stdout))
+			assert.Equal(t, int32(1), posts.Load())
+			assert.Contains(t, stderr, "the server may already have acted on it")
+			assert.Contains(t, stderr, "alpacon exec ls --server prod")
+			assert.NotContains(t, stderr, "verified file")
+			assert.NotContains(t, stderr, "--upload")
+			assert.NotContains(t, stderr, "Hint: Run the command again")
+			if !tt.json {
+				assert.Equal(t, 1, strings.Count(stderr, "Hint: "), "stderr: %s", stderr)
+				assert.Contains(t, stderr, "Hint: alpacon exec ls --server prod")
+			}
+			if tt.json {
+				var envelope struct {
+					OutcomeUnknown bool               `json:"outcome_unknown"`
+					NextActions    []utils.NextAction `json:"next_actions"`
+				}
+				require.NoError(t, json.Unmarshal([]byte(stderr), &envelope), "stderr: %s", stderr)
+				assert.True(t, envelope.OutcomeUnknown)
+				assert.Equal(t, []utils.NextAction{{Command: "alpacon exec ls --server prod", Description: "Check whether the command was submitted before running it again"}}, envelope.NextActions)
+			}
+		})
+	}
 }
