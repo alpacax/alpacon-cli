@@ -61,6 +61,8 @@ func (s *lapseStub) client() *client.AlpaconClient {
 			case r.URL.Path == "/blob":
 				s.other.Add(1)
 				return http.StatusOK, s.blob
+			case s.path == commandPollPath && r.URL.Path == "/api/webftp/downloads/t-1/status/":
+				return http.StatusForbidden, `{"code":"api_token_scope_missing","gate":"token_scope","missing":"downloaded_file:status"}`
 			case r.URL.Path == "/api/webftp/uploads/t-1/status/", r.URL.Path == "/api/webftp/downloads/t-1/status/":
 				return http.StatusOK, `{"success": true, "message": "done"}`
 			default:

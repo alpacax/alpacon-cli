@@ -68,7 +68,7 @@ func TestRedirectAllowed(t *testing.T) {
 			if tt.allow {
 				assert.NoError(t, err)
 			} else {
-				assert.EqualError(t, err, "refusing redirect from "+tt.from+" to "+tt.to)
+				assert.EqualError(t, err, "refusing redirect from "+from.URL.Scheme+"://"+from.URL.Host+" to "+to.URL.Scheme+"://"+to.URL.Host)
 			}
 		})
 	}
@@ -82,7 +82,7 @@ func TestSameOriginRedirect_ComparesWithTheFirstRequest(t *testing.T) {
 
 	err := sameOriginRedirect(next, []*http.Request{first, second})
 
-	assert.EqualError(t, err, "refusing redirect from https://ws.example.com/a to https://ws.example.com:8443/c")
+	assert.EqualError(t, err, "refusing redirect from https://ws.example.com to https://ws.example.com:8443")
 }
 
 func TestWorkspaceOriginRequiresTheWorkspaceToStartAnUpgrade(t *testing.T) {
@@ -103,7 +103,7 @@ func TestSameOriginRedirect_OmitsUserinfoQueryAndFragment(t *testing.T) {
 
 	err := sameOriginRedirect(to, []*http.Request{from})
 
-	assert.EqualError(t, err, "refusing redirect from https://ws.example.com/a to http://ws.example.com/b")
+	assert.EqualError(t, err, "refusing redirect from https://ws.example.com to http://ws.example.com")
 }
 
 func TestSameOriginRedirect_StopsAfterTenRedirects(t *testing.T) {

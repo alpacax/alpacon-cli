@@ -1330,6 +1330,9 @@ func parseAPIErrorPayload(body []byte, statusCode int) (message string, code str
 	source = stringField(parsed, "source")
 	gate, missing = parseGateAndMissing(parsed)
 	axis = stringField(parsed, "axis")
+	if text := utils.WebFTPMessage(code); text != "" {
+		return text, code, source, gate, axis, missing, true
+	}
 
 	// Environment refusals name keys and reasons in these messages. Do not render
 	// other validation fields, which may contain environment values.

@@ -28,7 +28,6 @@ type TransferResult struct {
 	FileID      string `json:"file_id"`
 	Status      string `json:"status"`
 	Message     string `json:"message,omitempty"`
-	DownloadURL string `json:"download_url,omitempty"`
 	kind        transferKind
 	cause       error
 	serverPath  string // the target path the server recorded for an upload
@@ -68,18 +67,19 @@ type DownloadRequest struct {
 }
 
 type DownloadResponse struct {
-	ID          string              `json:"id"`
-	Name        string              `json:"name"`
-	Path        string              `json:"path"`
-	Size        int                 `json:"size"`
-	Server      types.ServerSummary `json:"server"`
-	User        string              `json:"user"`
-	Username    string              `json:"username"`
-	Groupname   string              `json:"groupname"`
-	ExpiresAt   string              `json:"expires_at"`
-	UploadURL   string              `json:"upload_url"`
-	DownloadURL string              `json:"download_url"`
-	Command     string              `json:"command"`
+	ID               string              `json:"id"`
+	Name             string              `json:"name"`
+	Path             string              `json:"path"`
+	Size             *int64              `json:"size"`
+	Server           types.ServerSummary `json:"server"`
+	User             string              `json:"user"`
+	Username         string              `json:"username"`
+	Groupname        string              `json:"groupname"`
+	ExpiresAt        string              `json:"expires_at"`
+	UploadURL        string              `json:"upload_url"`
+	DownloadURL      string              `json:"download_url"`
+	DownloadLinkPath *string             `json:"download_link_path"`
+	Command          string              `json:"command"`
 }
 
 type DownloadedFile struct {
@@ -91,7 +91,7 @@ type UploadResponse struct {
 	ID        string              `json:"id"`
 	Name      string              `json:"name"`
 	Path      string              `json:"path"`
-	Size      int                 `json:"size"`
+	Size      *int64              `json:"size"`
 	Server    types.ServerSummary `json:"server"`
 	User      string              `json:"user"`
 	Username  string              `json:"username"`
@@ -102,8 +102,10 @@ type UploadResponse struct {
 }
 
 type TransferStatusResponse struct {
-	Success *bool  `json:"success"`
-	Message string `json:"message"`
+	Success   *bool  `json:"success"`
+	Message   string `json:"message"`
+	ErrorCode string `json:"error_code"`
+	Size      *int64 `json:"size"`
 }
 
 type UploadRequest struct {
@@ -141,18 +143,19 @@ type BulkDownloadRequest struct {
 }
 
 type BulkDownloadResponse struct {
-	ID          string              `json:"id"`
-	Name        string              `json:"name"`
-	Path        []string            `json:"path"`
-	Size        int                 `json:"size"`
-	Server      types.ServerSummary `json:"server"`
-	User        string              `json:"user"`
-	Username    string              `json:"username"`
-	Groupname   string              `json:"groupname"`
-	ExpiresAt   string              `json:"expires_at"`
-	UploadURL   string              `json:"upload_url"`
-	DownloadURL string              `json:"download_url"`
-	Command     string              `json:"command"`
+	ID               string              `json:"id"`
+	Name             string              `json:"name"`
+	Path             []string            `json:"path"`
+	Size             *int64              `json:"size"`
+	Server           types.ServerSummary `json:"server"`
+	User             string              `json:"user"`
+	Username         string              `json:"username"`
+	Groupname        string              `json:"groupname"`
+	ExpiresAt        string              `json:"expires_at"`
+	UploadURL        string              `json:"upload_url"`
+	DownloadURL      string              `json:"download_url"`
+	DownloadLinkPath *string             `json:"download_link_path"`
+	Command          string              `json:"command"`
 }
 
 // remoteFile is one remote path and its last element, split by the server's rules.

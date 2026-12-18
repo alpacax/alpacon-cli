@@ -185,7 +185,7 @@ func newFileDownloadServer(s *fileDownloadServer, content []byte, failure string
 			w.Header().Set("Content-Type", "application/octet-stream")
 			_, _ = w.Write(content)
 		case r.Method == http.MethodGet && r.URL.Path == "/api/webftp/downloads/dl-1/status/":
-			_, _ = w.Write([]byte(`{"success":true}`))
+			_ = json.NewEncoder(w).Encode(map[string]bool{"success": failure == "" && s.denialCode == ""})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/events/commands/":
 			body, _ := io.ReadAll(r.Body)
 			s.mu.Lock()

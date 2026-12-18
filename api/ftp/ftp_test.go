@@ -119,7 +119,7 @@ func TestUploadToS3(t *testing.T) {
 	defer ts.Close()
 
 	content := []byte("test file content")
-	err := uploadToS3(ts.Client(), ts.URL, bytes.NewReader(content), int64(len(content)))
+	err := uploadToS3(&client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: testutil.StubBaseURL}, ts.URL, bytes.NewReader(content), int64(len(content)))
 
 	require.NoError(t, err)
 	assert.Equal(t, http.MethodPut, receivedMethod)
@@ -133,7 +133,7 @@ func TestUploadToS3_Failure(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	err := uploadToS3(ts.Client(), ts.URL, bytes.NewReader([]byte("data")), int64(len("data")))
+	err := uploadToS3(&client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: testutil.StubBaseURL}, ts.URL, bytes.NewReader([]byte("data")), int64(len("data")))
 	require.ErrorContains(t, err, "403")
 }
 
@@ -688,7 +688,7 @@ func TestFetchFromURL_ClientErrorNoRetry(t *testing.T) {
 			defer ts.Close()
 
 			dest := filepath.Join(t.TempDir(), "download.bin")
-			_, err := fetchFromURLToFile(&client.AlpaconClient{HTTPClient: ts.Client()}, ts.URL, dest, 10)
+			_, err := fetchFromURLToFile(&client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}, downloadSource{legacyURL: ts.URL}, dest, 10)
 
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tt.wantErr)
@@ -716,7 +716,7 @@ func TestFetchFromURLToFile_ReadErrorKeepsExistingFile(t *testing.T) {
 	dest := filepath.Join(t.TempDir(), "download.bin")
 	require.NoError(t, os.WriteFile(dest, []byte("existing"), 0644))
 
-	written, err := fetchFromURLToFile(&client.AlpaconClient{HTTPClient: ts.Client()}, ts.URL, dest, 1)
+	written, err := fetchFromURLToFile(&client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}, downloadSource{legacyURL: ts.URL}, dest, 1)
 	require.Error(t, err)
 	assert.Equal(t, int64(len("partial")), written)
 
@@ -741,7 +741,7 @@ func TestFetchFromURLToFile_CreatesOwnerOnlyFile(t *testing.T) {
 	defer ts.Close()
 
 	dest := filepath.Join(t.TempDir(), "id_rsa")
-	written, err := fetchFromURLToFile(&client.AlpaconClient{HTTPClient: ts.Client()}, ts.URL, dest, 1)
+	written, err := fetchFromURLToFile(&client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}, downloadSource{legacyURL: ts.URL}, dest, 1)
 	require.NoError(t, err)
 	assert.Equal(t, int64(len("private key material")), written)
 
@@ -772,7 +772,7 @@ func TestSaveDownloadedURL_RecursiveUsesTempArchive(t *testing.T) {
 	existingArchive := filepath.Join(dest, "folder.zip")
 	require.NoError(t, os.WriteFile(existingArchive, []byte("existing-archive"), 0644))
 
-	savedPath, written, err := saveDownloadedURL(&client.AlpaconClient{HTTPClient: ts.Client()}, ts.URL, dest, remoteFile{path: "/remote/folder", name: "folder"}, true, 1)
+	savedPath, written, err := saveDownloadedURL(&client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}, downloadSource{legacyURL: ts.URL}, dest, remoteFile{path: "/remote/folder", name: "folder"}, true, 1)
 	require.NoError(t, err)
 	assert.Equal(t, dest, savedPath)
 	assert.Equal(t, int64(len(zipContent)), written)
@@ -823,7 +823,7 @@ func TestSaveDownloadedURL_NamesTheFileAfterTheLastRemoteElement(t *testing.T) {
 			dest := t.TempDir()
 			src := newRemoteFile(tt.remotePath, server.ServerRef{Platform: tt.platform})
 
-			savedPath, _, err := saveDownloadedURL(&client.AlpaconClient{HTTPClient: ts.Client()}, ts.URL, dest, src, false, 1)
+			savedPath, _, err := saveDownloadedURL(&client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}, downloadSource{legacyURL: ts.URL}, dest, src, false, 1)
 
 			require.NoError(t, err)
 			assert.Equal(t, filepath.Join(dest, tt.wantName), savedPath)
@@ -858,7 +858,7 @@ func TestSaveDownloadedURL_RefusesARemoteNameThatLeavesDest(t *testing.T) {
 			dest := filepath.Join(parent, "missing", "dl") + string(filepath.Separator)
 			src := newRemoteFile(tt.remotePath, server.ServerRef{Platform: tt.platform})
 
-			_, _, err := saveDownloadedURL(&client.AlpaconClient{HTTPClient: ts.Client()}, ts.URL, dest, src, false, 1)
+			_, _, err := saveDownloadedURL(&client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}, downloadSource{legacyURL: ts.URL}, dest, src, false, 1)
 
 			require.ErrorContains(t, err, "names no file to save")
 			assert.True(t, utils.IsUsageError(err), "want a usage error, got %v", err)
@@ -1529,7 +1529,7 @@ func TestFetchFromURLToFile_RetriesRetryableStatuses(t *testing.T) {
 			var written int64
 			var err error
 			synctest.Test(t, func(t *testing.T) {
-				written, err = fetchFromURLToFile(&client.AlpaconClient{HTTPClient: httpClient}, testutil.StubBaseURL, path, 3)
+				written, err = fetchFromURLToFile(&client.AlpaconClient{HTTPClient: httpClient, BaseURL: testutil.StubBaseURL}, downloadSource{legacyURL: testutil.StubBaseURL}, path, 3)
 			})
 
 			require.NoError(t, err)
@@ -1588,7 +1588,7 @@ func TestFetchFromURLToFile_StopsAtTheAttemptBudget(t *testing.T) {
 			defer ts.Close()
 
 			path := filepath.Join(t.TempDir(), "out")
-			_, err := fetchFromURLToFile(&client.AlpaconClient{HTTPClient: ts.Client()}, ts.URL, path, tt.maxAttempts)
+			_, err := fetchFromURLToFile(&client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}, downloadSource{legacyURL: ts.URL}, path, tt.maxAttempts)
 
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tt.wantErr)
@@ -1617,7 +1617,7 @@ func TestFetchFromURLToFile_StopsDrainingAStalledErrorBody(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "out")
 	errCh := make(chan error, 1)
 	go func() {
-		_, err := fetchFromURLToFile(&client.AlpaconClient{HTTPClient: ts.Client()}, ts.URL, path, 1)
+		_, err := fetchFromURLToFile(&client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}, downloadSource{legacyURL: ts.URL}, path, 1)
 		errCh <- err
 	}()
 
@@ -1953,7 +1953,7 @@ func runCompleteDownload(t *testing.T, mode downloadMode, outcome map[string]any
 			_, _, err = completeSingleDownload(ac, "server-1", postBody, remoteFile{path: "/a", name: "a"}, dest, false)
 			return
 		}
-		_, err = completeBulkDownload(ac, "server-1", postBody, []string{"/a", "/b"}, dest)
+		_, err = completeBulkDownload(ac, "server-1", postBody, dest)
 	})
 	return hit.Load(), err
 }
@@ -1981,7 +1981,8 @@ func commandOutcomeClient(t *testing.T, outcome map[string]any, fetched func()) 
 			w.Header().Set("Content-Type", "application/zip")
 			_, _ = w.Write(zipBody)
 		default:
-			_ = json.NewEncoder(w).Encode(TransferStatusResponse{Success: new(true), Message: "completed"})
+			success := (outcome["status"] == "completed" || outcome["status"] == "success") && outcome["success"] != false
+			_ = json.NewEncoder(w).Encode(TransferStatusResponse{Success: &success})
 		}
 	})
 	// In memory, so the poll's first tick runs on the synctest clock.
@@ -2011,7 +2012,7 @@ func TestCompleteDownload_RefusesAServerIDThatIsNotOneSegment(t *testing.T) {
 			t.Parallel()
 			ac := noDownloadRequestClient(t)
 
-			_, err := completeBulkDownload(ac, "server-1", []byte(tc.body), []string{"/remote/a", "/remote/b"}, t.TempDir())
+			_, err := completeBulkDownload(ac, "server-1", []byte(tc.body), t.TempDir())
 
 			require.ErrorIs(t, err, api.ErrUnusableID)
 			assert.NotErrorIs(t, err, utils.ErrInvalidID)

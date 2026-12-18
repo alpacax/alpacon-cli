@@ -6,6 +6,7 @@ import (
 	"testing"
 	"testing/synctest"
 
+	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -44,7 +45,9 @@ func TestDownload_CommandPollRefusedForMFAWaitsAndResumes(t *testing.T) {
 				_, err = DownloadFileToPath(ac, "my-server", "/home/alice/a.txt", filepath.Join(t.TempDir(), "a.txt"), "", "", "")
 			})
 
-			require.NoError(t, err)
+			require.Error(t, err)
+			assert.Equal(t, utils.APITokenScopeMissing, utils.StructuredErrorCode(err))
+			assert.True(t, isUnconfirmed(err), "%v", err)
 			assert.Equal(t, int32(1), stub.creates.Load(), "the download must be created once")
 			assert.Equal(t, tc.wantLinks, stub.links.Load())
 			assert.Equal(t, tc.wantHits, stub.hits.Load())

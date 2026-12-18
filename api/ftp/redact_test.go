@@ -15,6 +15,7 @@ import (
 
 	"github.com/alpacax/alpacon-cli/client"
 	"github.com/alpacax/alpacon-cli/pkg/httpclient"
+	"github.com/alpacax/alpacon-cli/pkg/testutil"
 	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -58,13 +59,13 @@ func TestObjectStorageTransferErrorsOmitTheSignedQuery(t *testing.T) {
 
 		t.Run("download fetch "+name, func(t *testing.T) {
 			t.Parallel()
-			_, err := fetchFromURLToFile(&client.AlpaconClient{HTTPClient: httpClient}, presignedURL, filepath.Join(t.TempDir(), "out"), 1)
+			_, err := fetchFromURLToFile(&client.AlpaconClient{HTTPClient: httpClient, BaseURL: testutil.StubBaseURL}, downloadSource{legacyURL: presignedURL}, filepath.Join(t.TempDir(), "out"), 1)
 			assertRedacted(t, err)
 			match(t, err)
 		})
 		t.Run("upload put "+name, func(t *testing.T) {
 			t.Parallel()
-			err := uploadToS3(httpClient, presignedURL, strings.NewReader("data"), 4)
+			err := uploadToS3(&client.AlpaconClient{HTTPClient: httpClient, BaseURL: testutil.StubBaseURL}, presignedURL, strings.NewReader("data"), 4)
 			assertRedacted(t, err)
 			match(t, err)
 		})
@@ -84,11 +85,11 @@ func TestObjectStorageTransferErrorsKeepARefusedRedirectStatus(t *testing.T) {
 		transfer func(*http.Client) error
 	}{
 		{"download fetch", func(c *http.Client) error {
-			_, err := fetchFromURLToFile(&client.AlpaconClient{HTTPClient: c}, ts.URL, filepath.Join(t.TempDir(), "out"), 1)
+			_, err := fetchFromURLToFile(&client.AlpaconClient{HTTPClient: c, BaseURL: ts.URL}, downloadSource{legacyURL: ts.URL}, filepath.Join(t.TempDir(), "out"), 1)
 			return err
 		}},
 		{"upload put", func(c *http.Client) error {
-			return uploadToS3(c, ts.URL, strings.NewReader("data"), 4)
+			return uploadToS3(&client.AlpaconClient{HTTPClient: c, BaseURL: testutil.StubBaseURL}, ts.URL, strings.NewReader("data"), 4)
 		}},
 	}
 	for _, tt := range tests {
@@ -106,7 +107,7 @@ func TestObjectStorageTransferErrorsKeepARefusedRedirectStatus(t *testing.T) {
 func TestObjectStorageUploadURLThatDoesNotParseOmitsTheSignature(t *testing.T) {
 	t.Parallel()
 
-	err := uploadToS3(&http.Client{}, presignedURL+"\n", strings.NewReader("x"), 1)
+	err := uploadToS3(&client.AlpaconClient{HTTPClient: &http.Client{}, BaseURL: testutil.StubBaseURL}, presignedURL+"\n", strings.NewReader("x"), 1)
 
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), "secret123")
@@ -140,9 +141,9 @@ func TestSignedTransferRedirects(t *testing.T) {
 			jar.SetCookies(u, []*http.Cookie{{Name: "workspace", Value: "test"}})
 			target := ts.URL + "/object?signature=test"
 			if method == http.MethodGet {
-				_, err = fetchFromURLLimited(&client.AlpaconClient{HTTPClient: c, Token: "test"}, target, 10, 1)
+				_, err = fetchFromURLLimited(&client.AlpaconClient{HTTPClient: c, BaseURL: ts.URL, Token: "test"}, downloadSource{legacyURL: target}, 10, 1)
 			} else {
-				err = uploadToS3(c, target, strings.NewReader("abc"), 3)
+				err = uploadToS3(&client.AlpaconClient{HTTPClient: c, BaseURL: testutil.StubBaseURL}, target, strings.NewReader("abc"), 3)
 			}
 			require.NoError(t, err)
 			assert.Equal(t, int32(2), hits.Load())
@@ -167,7 +168,7 @@ func TestSignedTransferRefusesUserinfo(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			_, err := fetchFromURL(&client.AlpaconClient{HTTPClient: ts.Client()}, target, 1)
+			_, err := fetchFromURL(&client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}, downloadSource{legacyURL: target}, 1)
 			require.Error(t, err)
 			assert.NotContains(t, err.Error(), "alice")
 		})
@@ -177,9 +178,19 @@ func TestSignedTransferRefusesUserinfo(t *testing.T) {
 func TestSignedTransferReflectedURL(t *testing.T) {
 	t.Parallel()
 	ac := refusedBlobClient(http.StatusForbidden, `{"hint":"Cannot read `+presignedURL+`","detail":"`+presignedURL+`"}`)
-	_, err := fetchFromURL(ac, "https://bucket.example.com/blob", 1)
+	_, err := fetchFromURL(ac, downloadSource{legacyURL: "https://bucket.example.com/blob"}, 1)
 	var refusal fetchStatusError
 	require.ErrorAs(t, err, &refusal)
 	assert.Empty(t, refusal.ErrorFields())
 	assert.Empty(t, utils.RefusalHint(err))
+}
+
+func TestTransferRefusesHTTPFromHTTPSWorkspace(t *testing.T) {
+	t.Parallel()
+	ac := &client.AlpaconClient{BaseURL: "https://workspace.example", HTTPClient: testutil.StubClient(func(*http.Request) (int, string) {
+		t.Error("sent a transfer over HTTP")
+		return http.StatusForbidden, ""
+	})}
+	_, err := fetchFromURL(ac, downloadSource{legacyURL: "http://storage.example/path"}, 1)
+	require.ErrorContains(t, err, "HTTPS")
 }

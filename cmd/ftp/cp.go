@@ -42,9 +42,8 @@ All inline users must name the same user; -u overrides them all.
 Use --work-session to attach this transfer to a specific work-session. This
 overrides the workspace's active work-session set via 'alpacon work-session use'.
 
-With --output json, stdout carries each transfer's file_id and status, and a
-download's download_url. A pending transfer includes a next action to check
-its status. It causes exit 1 unless another error determines the exit code.
+With --output json, stdout carries each transfer's file_id and status. A pending
+transfer includes a next action to check its status. It causes exit 1 unless another error determines the exit code.
 
 Exit code 3 indicates a WorkSession gate denial; run with --output json to
 parse a machine-readable diagnostic on stderr.

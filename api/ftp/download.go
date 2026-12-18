@@ -1,0 +1,143 @@
+package ftp
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/alpacax/alpacon-cli/api"
+	"github.com/alpacax/alpacon-cli/api/event"
+	"github.com/alpacax/alpacon-cli/client"
+	"github.com/alpacax/alpacon-cli/utils"
+)
+
+const failureWithoutReason = "the server reported the transfer failed without a reason"
+
+type transferFailure struct{ code, message string }
+
+func (e transferFailure) ErrorCode() string {
+	if utils.IsServerErrorCode(e.code) && strings.HasPrefix(e.code, "webftp_") {
+		return e.code
+	}
+	return ""
+}
+func (e transferFailure) ErrorSource() string { return "" }
+func (e transferFailure) Error() string {
+	if msg := utils.WebFTPMessage(e.code); msg != "" {
+		return msg
+	}
+	if msg := safeTransferMessage(e.message); msg != "" {
+		return msg
+	}
+	return failureWithoutReason
+}
+
+func safeTransferMessage(message string) string {
+	if mayNameURL.MatchString(message) || strings.Contains(strings.ToLower(message), "x-amz-") {
+		return ""
+	}
+	return strings.TrimSpace(utils.SanitizeTerminalBlockKeepingTabs(message))
+}
+
+type downloadSource struct {
+	id        api.PathID
+	mint      bool
+	legacyURL string
+}
+
+type downloadLink struct {
+	URL string `json:"url"`
+}
+
+// url mints immediately before each GET. Only older transfers reuse a URL.
+func (link downloadSource) url(ac *client.AlpaconClient) (string, error) {
+	if !link.mint {
+		return link.legacyURL, nil
+	}
+	body, err := ac.SendPostRequest(api.IDURL(downloadAPIURL, link.id, "download-link", nil), struct{}{})
+	if err != nil {
+		return "", fmt.Errorf("failed to get download link: %w", err)
+	}
+	var response downloadLink
+	if err := json.Unmarshal(body, &response); err != nil {
+		return "", errors.New("invalid download link response")
+	}
+	return response.URL, nil
+}
+
+func downloadReadyFile(ac *client.AlpaconClient, serverID string, id api.PathID, command string, path *string, legacy string, fetch func(downloadSource) (int64, error)) (int64, error) {
+	var cmdID api.PathID
+	if command != "" {
+		var err error
+		cmdID, err = api.RequireResponseID(command, "command")
+		if err != nil {
+			return 0, err
+		}
+	}
+	link := downloadSource{id: id, mint: path != nil}
+	if path != nil {
+		if *path != api.IDURL(downloadAPIURL, id, "download-link", nil) {
+			return 0, errors.New("the server returned an invalid download link path")
+		}
+	} else {
+		if legacy == "" {
+			return 0, errors.New("no download URL available. Check the downloaded_file:download permission")
+		}
+		link.legacyURL = legacy
+	}
+
+	timeout := event.ExecutionTimeout()
+	ready, message, statusErr := pollTransfer(ac, serverID, downloadTransfer, id, timeout, time.Time{})
+	if statusErr != nil {
+		statusErr = fmt.Errorf("download transfer status check failed: %w", statusErr)
+		_, missing := utils.ParseErrorGateAndMissing(statusErr)
+		if command == "" || utils.HTTPStatusCode(statusErr) != http.StatusForbidden || utils.StructuredErrorCode(statusErr) != utils.APITokenScopeMissing ||
+			(len(missing) > 0 && !slices.Contains(missing, "downloaded_file:status")) {
+			return 0, statusErr
+		}
+		// A token may allow the command and the file but lack status access.
+		// Keep the file on command success and still report it as unconfirmed.
+		if err := waitDownloadCommand(ac, serverID, cmdID, timeout); err != nil {
+			return 0, err
+		}
+	} else if !ready {
+		// A command can explain an uncoded failure. A failed diagnostic must
+		// never hide the transfer's own result or authorize a fetch.
+		if command != "" {
+			if detail, err := event.GetCommandByID(ac, cmdID.String()); err == nil {
+				if detail.IsRejected() {
+					return 0, detail.Rejection()
+				}
+				if message == failureWithoutReason {
+					if cause := downloadCommandFailure(detail); cause != nil {
+						return 0, cause
+					}
+				}
+			}
+		}
+		return 0, errors.New(message)
+	}
+	var written int64
+	if err := transferStep(ac, serverID, func() (err error) { written, err = fetch(link); return err }); err != nil {
+		return 0, err
+	}
+	return written, statusErr
+}
+
+func waitDownloadCommand(ac *client.AlpaconClient, serverID string, id api.PathID, timeout time.Duration) error {
+	var detail event.EventDetails
+	if err := transferStep(ac, serverID, func() (err error) {
+		detail, err = event.PollCommandExecution(ac, id)
+		if err == nil && (event.IsAwaitingApprovalStatus(detail.Status) || event.IsApprovedHandoff(detail)) {
+			detail, _, err = event.WaitCommand(ac, id.String(), detail, time.Now(), timeout, nil, nil)
+		}
+		return err
+	}); err != nil {
+		return err
+	}
+	return downloadCommandFailure(detail)
+}

@@ -56,10 +56,16 @@ func New(insecure bool) *http.Client {
 // ForTransfer keeps the workspace transport and its TLS settings, but a
 // storage URL is its own credential. A redirect must not disclose it in
 // Referer or acquire credentials from a cookie jar or URL userinfo.
-func ForTransfer(c *http.Client, raw string) (*http.Client, error) {
+func ForTransfer(c *http.Client, workspace, raw string) (*http.Client, error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Hostname() == "" || u.User != nil || (u.Scheme != schemeHTTP && u.Scheme != schemeHTTPS) {
 		return nil, fmt.Errorf("invalid file transfer URL")
+	}
+	if u.Scheme == schemeHTTP {
+		base, err := url.Parse(workspace)
+		if err != nil || base.Scheme != schemeHTTP || base.Hostname() == "" {
+			return nil, fmt.Errorf("file transfer URL must use HTTPS")
+		}
 	}
 	transfer := *c
 	transfer.Jar = nil
@@ -189,9 +195,8 @@ func effectivePort(u *url.URL) string {
 	return ""
 }
 
-// displayURL drops userinfo, query and fragment, the parts of a URL that can
-// carry a credential such as a presigned signature.
+// displayURL omits credentials in userinfo, paths, queries and fragments.
 func displayURL(u *url.URL) string {
-	shown := url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path, RawPath: u.RawPath}
+	shown := url.URL{Scheme: u.Scheme, Host: u.Host}
 	return shown.String()
 }

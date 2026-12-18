@@ -1,0 +1,337 @@
+package ftp
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/alpacax/alpacon-cli/client"
+	"github.com/alpacax/alpacon-cli/pkg/testutil"
+	"github.com/alpacax/alpacon-cli/utils"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+const fixtureID = "10000000-0000-4000-8000-000000000003"
+
+type downloadFixtures struct {
+	Released struct {
+		DownloadCreateResponses []json.RawMessage
+		Status                  json.RawMessage
+	}
+	Download json.RawMessage
+	Statuses []json.RawMessage
+	Mint     struct {
+		Request  struct{ Path string }
+		Response struct{ Body json.RawMessage }
+	}
+}
+
+func readDownloads(t *testing.T) downloadFixtures {
+	t.Helper()
+	b, err := os.ReadFile("testdata/downloads.json")
+	require.NoError(t, err)
+	var f downloadFixtures
+	require.NoError(t, json.Unmarshal(b, &f))
+	return f
+}
+
+func TestDownloadDiscovery(t *testing.T) {
+	t.Parallel()
+	f := readDownloads(t)
+	for _, tc := range []struct {
+		name   string
+		create json.RawMessage
+		mint   bool
+	}{
+		{"absent", f.Released.DownloadCreateResponses[0], false},
+		{"null", f.Released.DownloadCreateResponses[1], false},
+		{"mint only", f.Download, true},
+		{"both", fmt.Appendf(nil, `{"download_url":"https://legacy.invalid/unused",%s`, f.Download[1:]), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dest := t.TempDir()
+			synctest.Test(t, func(t *testing.T) {
+				var polls, mints, gets int
+				ac := &client.AlpaconClient{BaseURL: testutil.StubBaseURL, Token: "test"}
+				ac.HTTPClient = testutil.HandlerClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					switch r.URL.Path {
+					case downloadAPIURL + fixtureID + "/status/":
+						assert.Equal(t, http.MethodGet, r.Method)
+						polls++
+						if !tc.mint {
+							_, _ = w.Write(f.Released.Status)
+						} else if polls == 1 {
+							_, _ = w.Write(f.Statuses[0])
+						} else {
+							_, _ = w.Write(f.Statuses[1])
+						}
+					case f.Mint.Request.Path:
+						assert.Equal(t, 2, polls)
+						assert.Equal(t, http.MethodPost, r.Method)
+						assert.NotEmpty(t, r.Header.Get("Authorization"))
+						assert.Equal(t, "application/json", r.Header.Get("Content-Type"))
+						b, err := io.ReadAll(r.Body)
+						assert.NoError(t, err)
+						assert.JSONEq(t, "{}", string(b))
+						mints++
+						_, _ = w.Write(f.Mint.Response.Body)
+					case "/bucket/fixture/abc.txt":
+						gets++
+						assert.Positive(t, polls)
+						assert.Equal(t, "files.example", r.Host)
+						assert.Empty(t, r.Header.Get("Authorization"))
+						assert.Empty(t, r.Header.Get("Cookie"))
+						if tc.mint {
+							assert.Equal(t, 1, mints)
+							assert.Equal(t, "120", r.URL.Query().Get("X-Amz-Expires"))
+						} else {
+							assert.Equal(t, "86400", r.URL.Query().Get("X-Amz-Expires"))
+						}
+					default:
+						t.Errorf("unexpected request to %s", r.Host)
+						w.WriteHeader(404)
+					}
+				}))
+				body := fmt.Appendf(nil, `{"id":%q,%s`, fixtureID, tc.create[1:])
+				file, result, err := completeSingleDownload(ac, "srv", body, remoteFile{name: "abc.txt"}, dest, false)
+				require.NoError(t, err)
+				assert.Equal(t, fixtureID, result.FileID)
+				assert.FileExists(t, file.Path)
+				assert.Equal(t, 1, gets)
+				if !tc.mint {
+					assert.Zero(t, mints)
+				}
+			})
+		})
+	}
+}
+
+func TestMintRefusal(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{403, 404, 409, 429} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			t.Parallel()
+			var calls []string
+			ac := &client.AlpaconClient{BaseURL: testutil.StubBaseURL, HTTPClient: testutil.HandlerClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls = append(calls, r.URL.Path)
+				w.Header().Set("Content-Type", "application/json")
+				if r.URL.Path == downloadAPIURL+"id/status/" {
+					_, _ = io.WriteString(w, `{"success":true,"message":null}`)
+					return
+				}
+				w.Header().Set("Retry-After", "3")
+				w.WriteHeader(status)
+				_, _ = io.WriteString(w, `{"code":"permission_denied","gate":"file_acl","hint":"Check permissions."}`)
+			}))}
+			body := []byte(`{"id":"id","download_link_path":"/api/webftp/downloads/id/download-link/","download_url":"https://legacy.invalid/file"}`)
+			result, err := completeBulkDownload(ac, "srv", body, t.TempDir())
+			require.Error(t, err)
+			assert.Equal(t, []string{downloadAPIURL + "id/status/", downloadAPIURL + "id/download-link/"}, calls)
+			assert.Equal(t, status, utils.HTTPStatusCode(err))
+			assert.Equal(t, "id", result.FileID)
+			assert.Equal(t, TransferFailed, result.Status)
+			if status == 429 {
+				assert.Equal(t, 3*time.Second, utils.RetryAfter(err))
+			}
+		})
+	}
+}
+
+func TestTransferFailureCodes(t *testing.T) {
+	t.Parallel()
+	data, err := os.ReadFile("testdata/errors.json")
+	require.NoError(t, err)
+	var cases []struct {
+		Code, Message string
+		Status        int
+	}
+	require.NoError(t, json.Unmarshal(data, &cases))
+	for _, tc := range cases {
+		t.Run(tc.Code, func(t *testing.T) {
+			t.Parallel()
+			for _, async := range []bool{false, true} {
+				ac := &client.AlpaconClient{BaseURL: testutil.StubBaseURL, HTTPClient: testutil.StubClient(func(r *http.Request) (int, string) {
+					if r.Method == http.MethodPost {
+						if !async {
+							return tc.Status, fmt.Sprintf(`{"code":%q,"detail":"generic"}`, tc.Code)
+						}
+						return 201, `{"id":"id","download_url":"https://legacy.invalid/file"}`
+					}
+					assert.Equal(t, downloadAPIURL+"id/status/", r.URL.Path)
+					return 200, fmt.Sprintf(`{"success":false,"error_code":%q,"message":null}`, tc.Code)
+				})}
+				dest := filepath.Join(t.TempDir(), "file")
+				_, result, err := downloadSingleFileWithResult(ac, remoteFile{name: "file"}, dest, "srv", "", "", "file", "", false)
+				require.ErrorContains(t, err, tc.Message)
+				assert.Equal(t, tc.Code, utils.StructuredErrorCode(err))
+				if async {
+					assert.Equal(t, TransferFailed, result.Status)
+				}
+				assert.NoFileExists(t, dest)
+			}
+		})
+	}
+}
+
+func TestDownloadScopeFallback(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, code string
+		fetch      bool
+	}{
+		{"scope", utils.APITokenScopeMissing, true},
+		{"acl", utils.APITokenACLNotAllowed, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dest := filepath.Join(t.TempDir(), "file")
+			synctest.Test(t, func(t *testing.T) {
+				var calls []string
+				ac := &client.AlpaconClient{BaseURL: testutil.StubBaseURL, HTTPClient: testutil.StubClient(func(r *http.Request) (int, string) {
+					calls = append(calls, r.URL.Path)
+					switch r.URL.Path {
+					case "/api/events/commands/cmd/":
+						return 200, `{"status":"completed","success":true}`
+					case "/file":
+						return 200, "abc"
+					default:
+						return 403, fmt.Sprintf(`{"code":%q,"gate":"token_scope","missing":"downloaded_file:status"}`, tc.code)
+					}
+				})}
+				_, result, err := completeSingleDownload(ac, "srv", []byte(`{"id":"id","command":"cmd","download_url":"https://store.example/file"}`), remoteFile{name: "file"}, dest, false)
+				require.Error(t, err)
+				assert.Equal(t, tc.code, utils.StructuredErrorCode(err))
+				assert.Equal(t, TransferPending, result.Status)
+				want := []string{downloadAPIURL + "id/status/"}
+				if tc.fetch {
+					want = append(want, "/api/events/commands/cmd/", "/file")
+					assert.FileExists(t, dest)
+				} else {
+					assert.NoFileExists(t, dest)
+				}
+				assert.Equal(t, want, calls)
+			})
+		})
+	}
+}
+
+func TestDownloadFailureBeforeFetch(t *testing.T) {
+	t.Parallel()
+	f := readDownloads(t)
+	for _, tc := range []struct {
+		name   string
+		status json.RawMessage
+		want   string
+	}{
+		{"mismatch", f.Statuses[2], "File integrity verification failed."},
+		{"legacy", json.RawMessage(`{"success":false,"message":"not available"}`), "not available"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dest := t.TempDir()
+			synctest.Test(t, func(t *testing.T) {
+				ac := &client.AlpaconClient{BaseURL: testutil.StubBaseURL, HTTPClient: testutil.StubClient(func(r *http.Request) (int, string) {
+					switch r.URL.Path {
+					case downloadAPIURL + "id/status/":
+						return 200, string(tc.status)
+					case "/api/events/commands/cmd/":
+						return 200, `{"status":"completed","success":true}`
+					default:
+						t.Error("unexpected mint or fetch")
+						return 403, "{}"
+					}
+				})}
+				body := []byte(`{"id":"id","command":"cmd","download_link_path":"/api/webftp/downloads/id/download-link/","download_url":"https://legacy.invalid/file"}`)
+				_, result, err := completeSingleDownload(ac, "srv", body, remoteFile{name: "file"}, dest, false)
+				require.ErrorContains(t, err, tc.want)
+				assert.Equal(t, TransferFailed, result.Status)
+				assert.NoFileExists(t, filepath.Join(dest, "file"))
+			})
+		})
+	}
+}
+
+func TestDownloadRejectsInvalidGrantBeforePolling(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, grant, want string }{
+		{"no permission", `"download_url":null`, "downloaded_file:download"},
+		{"empty path", `"download_link_path":"","download_url":"https://legacy.invalid/file"`, "invalid download link path"},
+		{"absolute", `"download_link_path":"https://workspace.example/private"`, "invalid download link path"},
+		{"authority", `"download_link_path":"//other.example/private"`, "invalid download link path"},
+		{"other transfer", `"download_link_path":"/api/webftp/downloads/other/download-link/"`, "invalid download link path"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ac := noDownloadRequestClient(t)
+			_, err := completeBulkDownload(ac, "srv", fmt.Appendf(nil, `{"id":"id",%s}`, tc.grant), t.TempDir())
+			require.ErrorContains(t, err, tc.want)
+			assert.NotContains(t, err.Error(), "private")
+		})
+	}
+}
+
+func TestMintFreshness(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{403, 429, 503} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			t.Parallel()
+			dest := t.TempDir()
+			archive := createTestZip(t, map[string]string{"a": "ok"})
+			synctest.Test(t, func(t *testing.T) {
+				var mints, gets int
+				started := time.Now()
+				ac := &client.AlpaconClient{BaseURL: testutil.StubBaseURL, HTTPClient: testutil.HandlerClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					switch r.URL.Path {
+					case downloadAPIURL + "id/status/":
+						_, _ = io.WriteString(w, `{"success":true}`)
+					case downloadAPIURL + "id/download-link/":
+						mints++
+						_, _ = fmt.Fprintf(w, `{"url":"https://files.example/unique-object/%d"}`, mints)
+					case "/unique-object/1", "/unique-object/2":
+						gets++
+						assert.Equal(t, fmt.Sprintf("/unique-object/%d", gets), r.URL.Path)
+						assert.Equal(t, "files.example", r.Host)
+						if gets == 1 {
+							w.Header().Set("Retry-After", "5")
+							w.WriteHeader(status)
+							_, _ = io.WriteString(w, `{"hint":"unique-object","code":"auth_mfa_required"}`)
+							return
+						}
+						_, _ = w.Write(archive)
+					default:
+						t.Error("unexpected request")
+						w.WriteHeader(403)
+					}
+				}))}
+				_, err := completeBulkDownload(ac, "srv", []byte(`{"id":"id","download_link_path":"/api/webftp/downloads/id/download-link/","download_url":"https://legacy.invalid/unused"}`), dest)
+				if status == 403 {
+					require.Error(t, err)
+					assert.NotContains(t, err.Error(), "unique-object")
+					var refusal fetchStatusError
+					require.ErrorAs(t, err, &refusal)
+					assert.Empty(t, refusal.ErrorFields())
+					assert.Empty(t, utils.RefusalHint(err))
+					assert.Equal(t, 1, mints)
+				} else {
+					require.NoError(t, err)
+					assert.Equal(t, 2, mints)
+					assert.FileExists(t, filepath.Join(dest, "a"))
+					if status == 429 {
+						assert.GreaterOrEqual(t, time.Since(started), 5*time.Second)
+					}
+				}
+				assert.Equal(t, mints, gets)
+			})
+		})
+	}
+}

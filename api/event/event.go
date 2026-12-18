@@ -405,7 +405,7 @@ func getCommandByPathIDWithContext(ctx context.Context, ac *client.AlpaconClient
 // (auth_mfa_required) is returned at once as the typed error, so the caller can wait
 // for MFA and poll again; the poll only reads, so that is safe.
 func PollCommandExecution(ac *client.AlpaconClient, cmdID api.PathID) (EventDetails, error) {
-	return pollCommandExecution(ac, cmdID, execTimeout(), CommandPollTick, false, pollSeams{})
+	return pollCommandExecution(ac, cmdID, ExecutionTimeout(), CommandPollTick, false, pollSeams{})
 }
 
 // WaitCommand polls from known, read at started. A hold may last until started+timeout,
@@ -480,7 +480,7 @@ func waitCommandObserved(ac *client.AlpaconClient, pathID api.PathID, known Even
 		return d, held
 	}
 	seams := pollSeams{executionStarted: delivered, fixedRunDeadline: true, holdEnded: holdEnded, strictDeadlineRead: true, readHold: readHold, followHandoff: true}
-	runTimeout := execTimeout() // read once, so an invalid value warns once
+	runTimeout := ExecutionTimeout() // read once, so an invalid value warns once
 	seams.runTimeout = runTimeout
 	seams.initialDeadline = started.Add(timeout)
 	if delivered {
@@ -502,7 +502,8 @@ func waitCommandObserved(ac *client.AlpaconClient, pathID api.PathID, known Even
 // ErrNoCommandStatus is a command detail read that named no status, which says nothing about the command.
 var ErrNoCommandStatus = errors.New("the command detail carried no status")
 
-func execTimeout() time.Duration {
+// ExecutionTimeout is the wait budget shared by command and download polling.
+func ExecutionTimeout() time.Duration {
 	if v := os.Getenv("ALPACON_EXEC_TIMEOUT"); v != "" {
 		if d, err := time.ParseDuration(v); err == nil {
 			return d
@@ -775,7 +776,7 @@ func (s *CommandStream) run(submit commandSubmitter, out io.Writer) error {
 	// is returned untagged, so it never submits the command again.
 	listener := s.listener
 	s.listener = nil
-	return streamSubscribed(s.ac, listener, cmdResp.pathID, cmdResp.Server.ID, out, execTimeout(), nil)
+	return streamSubscribed(s.ac, listener, cmdResp.pathID, cmdResp.Server.ID, out, ExecutionTimeout(), nil)
 }
 
 func notifySubmitted(out io.Writer, commandID string) {
@@ -821,7 +822,7 @@ func StreamApprovedCommand(ac *client.AlpaconClient, held *PendingApprovalError,
 			return writePolledResult(ac, pathID, out, details)
 		}
 		if hasLeftApproval(details.Status) {
-			deadline = time.Now().Add(execTimeout())
+			deadline = time.Now().Add(ExecutionTimeout())
 		}
 	}
 	if time.Until(deadline) <= 0 {
@@ -890,7 +891,7 @@ func streamSubscribed(ac *client.AlpaconClient, listener *CommandOutputListener,
 		// The fin subscription went in after the submit, so a command that finished
 		// first sent its fin before anyone listened: read once at the start.
 		seams := pollSeams{initialDeadline: deadline, cancel: pollCancel, uncapped: true, readFirst: true, finAtRisk: listener.FinAtRisk()}
-		details, err := pollCommandExecution(ac, cmdID, execTimeout(), streamPollTick, waitApproval, seams)
+		details, err := pollCommandExecution(ac, cmdID, ExecutionTimeout(), streamPollTick, waitApproval, seams)
 		if waitApproval {
 			details, err = refreshApprovalPoll(ac, cmdID, details, err, streamPollTick, seams)
 		}
@@ -997,7 +998,7 @@ func refreshApprovalPoll(ac *client.AlpaconClient, cmdID api.PathID, details Eve
 	seams.firstReadGrace = 0
 	runTimeout := seams.runTimeout
 	if runTimeout == 0 {
-		runTimeout = execTimeout()
+		runTimeout = ExecutionTimeout()
 	}
 	details, err = pollCommandExecution(ac, cmdID, runTimeout, tick, false, seams)
 	if details.Status == "" {
@@ -1220,7 +1221,7 @@ func runCommandFallback(ac *client.AlpaconClient, submit commandSubmitter, out i
 	notifySubmitted(out, cmdResp.ID)
 	// The command exists now; a failed poll or output read is returned untagged,
 	// so it never submits the command again.
-	return runCommandFallbackFromID(ac, cmdResp.pathID, out, execTimeout(), tick, nil, cause)
+	return runCommandFallbackFromID(ac, cmdResp.pathID, out, ExecutionTimeout(), tick, nil, cause)
 }
 
 // runCommandFallbackFromID polls an already-submitted command by ID instead of
@@ -1239,7 +1240,7 @@ func runCommandFallbackFromID(ac *client.AlpaconClient, cmdID api.PathID, out io
 	if expiredApproval {
 		seams.firstReadGrace = approvalRefreshTimeout
 	}
-	details, err := pollCommandExecution(ac, cmdID, execTimeout(), tick, waitApproval, seams)
+	details, err := pollCommandExecution(ac, cmdID, ExecutionTimeout(), tick, waitApproval, seams)
 	if expiredApproval && (err != nil || details.Status == "") {
 		// The immediate read was the final refresh. Fall back to the known hold
 		// if it supplied no status.

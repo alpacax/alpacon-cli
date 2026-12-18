@@ -90,7 +90,7 @@ func TestDownloadOutcomeRequiresWorkspaceOrigin(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ac := refusedBlobClient(http.StatusForbidden, body)
-			_, err := fetchFromURL(ac, tc.origin+"/blob", 1)
+			_, err := fetchFromURL(ac, downloadSource{legacyURL: tc.origin + "/blob"}, 1)
 			var got fetchStatusError
 			require.ErrorAs(t, err, &got)
 			assert.Equal(t, []utils.NextAction{tc.want}, utils.RefusalNextActions(err))
@@ -124,7 +124,7 @@ func TestDownloadThrottleHonorsRetryAfter(t *testing.T) {
 					w.WriteHeader(http.StatusTooManyRequests)
 					_, _ = w.Write([]byte(tc.body))
 				}))}
-				_, err := fetchFromURL(ac, ac.BaseURL+"/blob", 2)
+				_, err := fetchFromURL(ac, downloadSource{legacyURL: ac.BaseURL + "/blob"}, 2)
 				require.Error(t, err)
 				assert.Equal(t, tc.action, utils.HasExecutableRefusalStep(err))
 				assert.Equal(t, 3*time.Second, utils.RetryAfter(err))
