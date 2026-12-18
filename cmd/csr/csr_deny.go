@@ -9,10 +9,12 @@ import (
 func newCsrDenyCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
 	return &cobra.Command{
 		Use:   "deny CSR_ID",
-		Short: "Deny a CSR",
+		Short: "Deny a CSR awaiting a decision",
 		Long: `
-	Rejects a Certificate Signing Request, marking it as denied and stopping any further processing 
-	or signing activities for that request
+	Rejects a Certificate Signing Request that is still awaiting a decision
+	(status 'requested') and marks it as denied.
+	A request the CA is already signing (status 'signing') cannot be denied:
+	the server refuses it with 400 'cert_request_in_progress'.
 	`,
 		Example: `alpacon csr deny 550e8400-e29b-41d4-a716-446655440000`,
 		Args:    cobra.ExactArgs(1),
