@@ -1,19 +1,19 @@
 package security
 
 const (
-	FileAclActionUpload   = "upload"
-	FileAclActionDownload = "download"
-	FileAclActionAll      = "*"
+	FileACLActionUpload   = "upload"
+	FileACLActionDownload = "download"
+	FileACLActionAll      = "*"
 )
 
-type CommandAclRequest struct {
+type CommandACLRequest struct {
 	Token     string `json:"token"`
 	Command   string `json:"command"`
 	Username  string `json:"username,omitempty"`
 	Groupname string `json:"groupname,omitempty"`
 }
 
-type CommandAclResponse struct {
+type CommandACLResponse struct {
 	ID        string `json:"id"         table:"ID"`
 	TokenName string `json:"token_name" table:"Token"`
 	Command   string `json:"command"    table:"Command"`
@@ -21,36 +21,36 @@ type CommandAclResponse struct {
 	Groupname string `json:"groupname"  table:"Groupname"`
 }
 
-type ServerAclRequest struct {
+type ServerACLRequest struct {
 	Token  string `json:"token"`
 	Server string `json:"server"` // server UUID
 }
 
-type ServerAclBulkRequest struct {
+type ServerACLBulkRequest struct {
 	Token   string   `json:"token"`
 	Servers []string `json:"servers"` // server UUIDs
 }
 
-type serverAclServer struct {
+type serverACLServer struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
 }
 
-type serverAclResponse struct {
+type serverACLResponse struct {
 	ID        string          `json:"id"`
 	Token     string          `json:"token"`
 	TokenName string          `json:"token_name"`
-	Server    serverAclServer `json:"server"`
+	Server    serverACLServer `json:"server"`
 }
 
-// ServerAclAttributes is the flat projection used for table output.
-type ServerAclAttributes struct {
+// ServerACLAttributes is the flat projection used for table output.
+type ServerACLAttributes struct {
 	ID         string `json:"id"          table:"ID"`
 	TokenName  string `json:"token_name"  table:"Token"`
 	ServerName string `json:"server_name" table:"Server"`
 }
 
-type FileAclRequest struct {
+type FileACLRequest struct {
 	Token     string `json:"token"`
 	Path      string `json:"path"`
 	Action    string `json:"action"`
@@ -58,7 +58,7 @@ type FileAclRequest struct {
 	Groupname string `json:"groupname,omitempty"`
 }
 
-type FileAclResponse struct {
+type FileACLResponse struct {
 	ID        string `json:"id"         table:"ID"`
 	TokenName string `json:"token_name" table:"Token"`
 	Path      string `json:"path"       table:"Path"`

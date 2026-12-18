@@ -7,7 +7,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func newAclServerDeleteCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
+func newACLServerDeleteCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "delete ACL_ID_OR_TOKEN",
 		Aliases: []string{"rm"},
@@ -21,7 +21,7 @@ to multiple servers at once using --servers (bulk delete).`,
   alpacon token acl server delete my-api-token --servers web-01,web-02`,
 		Args: cobra.ExactArgs(1),
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
-			return runServerAclDelete(ios, cmd, args, newClient)
+			return runServerACLDelete(ios, cmd, args, newClient)
 		}),
 	}
 	cmd.Flags().String("servers", "", "Comma-separated server names (bulk delete)")
@@ -29,7 +29,7 @@ to multiple servers at once using --servers (bulk delete).`,
 	return cmd
 }
 
-func runServerAclDelete(ios *utils.IOStreams, cmd *cobra.Command, args []string, newClient clientFactory) error {
+func runServerACLDelete(ios *utils.IOStreams, cmd *cobra.Command, args []string, newClient clientFactory) error {
 	arg := args[0]
 	serversCSV, _ := cmd.Flags().GetString("servers")
 	yes, _ := cmd.Flags().GetBool("yes")
@@ -60,7 +60,7 @@ func runServerAclDelete(ios *utils.IOStreams, cmd *cobra.Command, args []string,
 			return utils.NewExitError("%v.", err)
 		}
 
-		if err = security.BulkDeleteServerAcl(alpaconClient, security.ServerAclBulkRequest{
+		if err = security.BulkDeleteServerACL(alpaconClient, security.ServerACLBulkRequest{
 			Token:   tokenID,
 			Servers: serverIDs,
 		}); err != nil {
@@ -75,7 +75,7 @@ func runServerAclDelete(ios *utils.IOStreams, cmd *cobra.Command, args []string,
 			return err
 		}
 	}
-	if err = security.DeleteServerAcl(alpaconClient, arg); err != nil {
+	if err = security.DeleteServerACL(alpaconClient, arg); err != nil {
 		return utils.NewExitError("Failed to delete server ACL: %v.", err)
 	}
 	ios.Success("Server ACL deleted: %s", arg)

@@ -7,7 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestValidateServerAclFlags(t *testing.T) {
+func TestValidateServerACLFlags(t *testing.T) {
 	t.Parallel()
 
 	cases := []struct {
@@ -76,7 +76,7 @@ func TestValidateServerAclFlags(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			gotServerName, gotServersCSV, err := validateServerAclFlags(tc.serverName, tc.serversCSV)
+			gotServerName, gotServersCSV, err := validateServerACLFlags(tc.serverName, tc.serversCSV)
 
 			if tc.wantErr == "" {
 				require.NoError(t, err)

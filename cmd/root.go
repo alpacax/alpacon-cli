@@ -151,7 +151,7 @@ See 'alpacon work-session --help' for session lifecycle and error codes.`,
 		worksession.NewWorkSessionCmd(newClient, ios),
 		approval.NewApprovalCmd(newClient, ios),
 		kube.NewKubeCmd(newClient, ios),
-		acl.NewAclCmd(ios),
+		acl.NewACLCmd(ios),
 		newWhoamiCmd(newClient, ios),
 	)
 	return root

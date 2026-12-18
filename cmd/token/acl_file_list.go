@@ -7,7 +7,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func newAclFileListCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
+func newACLFileListCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
 	return &cobra.Command{
 		Use:     "ls TOKEN",
 		Aliases: []string{"list"},
@@ -16,12 +16,12 @@ func newAclFileListCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Com
   alpacon token acl file list my-api-token`,
 		Args: cobra.ExactArgs(1),
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
-			return runFileAclList(ios, cmd, args, newClient)
+			return runFileACLList(ios, cmd, args, newClient)
 		}),
 	}
 }
 
-func runFileAclList(ios *utils.IOStreams, _ *cobra.Command, args []string, newClient clientFactory) error {
+func runFileACLList(ios *utils.IOStreams, _ *cobra.Command, args []string, newClient clientFactory) error {
 	tokenID := args[0]
 
 	alpaconClient, err := newClient()
@@ -34,7 +34,7 @@ func runFileAclList(ios *utils.IOStreams, _ *cobra.Command, args []string, newCl
 		return utils.NewExitError("Failed to resolve token: %v.", err)
 	}
 
-	acls, err := security.GetFileAclList(alpaconClient, tokenID)
+	acls, err := security.GetFileACLList(alpaconClient, tokenID)
 	if err != nil {
 		return utils.NewExitError("Failed to retrieve file ACLs: %v.", err)
 	}

@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestAclAdd_OmitsUsername(t *testing.T) {
+func TestACLAdd_OmitsUsername(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []string{"command", "file"} {
 		t.Run(kind, func(t *testing.T) {
@@ -30,9 +30,9 @@ func TestAclAdd_OmitsUsername(t *testing.T) {
 			defer ts.Close()
 			ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 			if kind == "command" {
-				require.NoError(t, AddCommandAcl(ac, CommandAclRequest{Token: "token", Command: "uptime"}))
+				require.NoError(t, AddCommandACL(ac, CommandACLRequest{Token: "token", Command: "uptime"}))
 			} else {
-				require.NoError(t, AddFileAcl(ac, FileAclRequest{Token: "token", Path: "/tmp/*", Action: "upload"}))
+				require.NoError(t, AddFileACL(ac, FileACLRequest{Token: "token", Path: "/tmp/*", Action: "upload"}))
 			}
 		})
 	}

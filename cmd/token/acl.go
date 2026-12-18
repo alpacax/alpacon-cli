@@ -5,7 +5,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func newAclCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
+func newACLCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "acl",
 		Short: "Manage access control for API tokens",
@@ -22,13 +22,13 @@ If no ACL rule exists for a given type, that access is denied entirely.`,
 		},
 	}
 	cmd.AddCommand(
-		newAclCommandCmd(newClient, ios),
-		newAclServerCmd(newClient, ios),
-		newAclFileCmd(newClient, ios),
+		newACLCommandCmd(newClient, ios),
+		newACLServerCmd(newClient, ios),
+		newACLFileCmd(newClient, ios),
 		// Legacy top-level aliases (deprecated, hidden)
-		newAclAddCmd(newClient, ios),
-		newAclListCmd(newClient, ios),
-		newAclDeleteCmd(newClient, ios),
+		newACLAddCmd(newClient, ios),
+		newACLListCmd(newClient, ios),
+		newACLDeleteCmd(newClient, ios),
 	)
 	return cmd
 }

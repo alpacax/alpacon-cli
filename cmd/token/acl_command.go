@@ -5,7 +5,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func newAclCommandCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
+func newACLCommandCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "command",
 		Short: "Manage command ACL rules for a token",
@@ -22,9 +22,9 @@ unaffected.`,
 		},
 	}
 	cmd.AddCommand(
-		newAclCommandAddCmd(newClient, ios),
-		newAclCommandListCmd(newClient, ios),
-		newAclCommandDeleteCmd(newClient, ios),
+		newACLCommandAddCmd(newClient, ios),
+		newACLCommandListCmd(newClient, ios),
+		newACLCommandDeleteCmd(newClient, ios),
 	)
 	return cmd
 }
