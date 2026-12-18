@@ -110,8 +110,6 @@ const (
 	// and without Retry-After the window is a guess—so this errs small.
 	throttledMaxAttempts = 10
 
-	// The drain only buys connection reuse, and the shared client sets no timeout,
-	// so this bound is the retry loop's only defense against a stalled error body.
 	maxDrainedErrorBody = 8 << 10
 
 	basePollTimeout    = 30 * time.Second
@@ -258,24 +256,25 @@ func putUpload(ac *client.AlpaconClient, response UploadResponse, id api.PathID,
 	}
 	// A workspace rename can leave the trigger on another host. The same
 	// host can also serve raw storage under a different path.
-	target, err := url.Parse(response.UploadURL)
 	// URL.Path is decoded. IDURL always produces a valid escaped path.
 	triggerPath, _ := url.PathUnescape(api.IDURL(uploadAPIURL, id, "upload", nil))
-	if err == nil && target.Path == triggerPath {
-		return errors.New("unsupported upload transport: this server requires multipart uploads")
-	}
 	var headers map[string]string
 	if len(response.UploadHeaders) > 0 {
 		if err := json.Unmarshal(response.UploadHeaders, &headers); err != nil {
 			return errors.New("invalid upload headers")
 		}
 	}
-	return uploadToS3(ac, response.UploadURL, file, size, headers)
+	return uploadToS3(ac, response.UploadURL, file, size, headers, triggerPath)
 }
 
 // uploadToS3 sends the exact body and the storage headers supplied at create.
-func uploadToS3(ac *client.AlpaconClient, uploadURL string, file io.Reader, size int64, headers map[string]string) error {
-	storage, err := httpclient.ForTransfer(ac.HTTPClient, uploadURL)
+func uploadToS3(ac *client.AlpaconClient, uploadURL string, file io.Reader, size int64, headers map[string]string, triggerPath string) error {
+	storage, err := httpclient.ForTransfer(ac.HTTPClient, uploadURL, func(target *url.URL) error {
+		if target.Path == triggerPath {
+			return errors.New("unsupported upload transport: this server requires multipart uploads")
+		}
+		return nil
+	})
 	if err != nil {
 		return err
 	}
@@ -310,7 +309,7 @@ func uploadToS3(ac *client.AlpaconClient, uploadURL string, file io.Reader, size
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxDrainedErrorBody))
+		httpclient.DrainTransferError(resp.Body, maxDrainedErrorBody)
 		return fmt.Errorf("upload failed with status %d", resp.StatusCode)
 	}
 	return nil
@@ -352,9 +351,14 @@ func snapshotFile(path string) (*os.File, func(), error) {
 		return nil, nil, err
 	}
 	defer func() { _ = f.Close() }()
+	snapshot, _, cleanup, err := snapshotBody(f)
+	return snapshot, cleanup, err
+}
+
+func snapshotBody(f io.Reader) (*os.File, int64, func(), error) {
 	snapshot, err := os.CreateTemp("", "alpacon-upload-*")
 	if err != nil {
-		return nil, nil, err
+		return nil, 0, nil, err
 	}
 	// Unlink before writing so even an interrupted upload leaves no copy
 	// on systems that allow removal of an open file.
@@ -362,11 +366,15 @@ func snapshotFile(path string) (*os.File, func(), error) {
 	if os.Remove(snapshot.Name()) == nil {
 		cleanup = func() { _ = snapshot.Close() }
 	}
-	if _, err := io.Copy(snapshot, f); err != nil {
-		cleanup()
-		return nil, nil, err
+	size, err := io.Copy(snapshot, f)
+	if err == nil {
+		_, err = snapshot.Seek(0, io.SeekStart)
 	}
-	return snapshot, cleanup, nil
+	if err != nil {
+		cleanup()
+		return nil, 0, nil, err
+	}
+	return snapshot, size, cleanup, nil
 }
 
 // bulkUploadSource prepares a batch after its create. Bulk requests send names only.
@@ -521,7 +529,24 @@ func completeBulkUpload(ac *client.AlpaconClient, serverID string, respBody []by
 
 	uploadErrs := runConcurrent(len(responses), bulkUploadConcurrency, func(i int) error {
 		resp := responses[i]
-		if err := putUpload(ac, resp, pathIDs[i], files[i], sizes[i]); err != nil {
+		file := files[i]
+		if sizes[i] == 0 && resp.UploadURL != "" {
+			var first [1]byte
+			_, err := io.ReadFull(file, first[:])
+			switch err {
+			case io.EOF:
+			case nil:
+				snapshot, size, cleanup, err := snapshotBody(io.MultiReader(bytes.NewReader(first[:]), file))
+				if err != nil {
+					return &slotError{uploadResponseLabel(resp), err}
+				}
+				defer cleanup()
+				file, sizes[i] = snapshot, size
+			default:
+				return &slotError{uploadResponseLabel(resp), err}
+			}
+		}
+		if err := putUpload(ac, resp, pathIDs[i], file, sizes[i]); err != nil {
 			return &slotError{uploadResponseLabel(resp), fmt.Errorf("failed to upload to storage: %w", err)}
 		}
 		return nil
@@ -1060,7 +1085,7 @@ func fetchFromURL(ac *client.AlpaconClient, link downloadSource, maxAttempts int
 		if err != nil {
 			return nil, err
 		}
-		storage, err := httpclient.ForTransfer(ac.HTTPClient, target)
+		storage, err := httpclient.ForTransfer(ac.HTTPClient, target, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -1075,11 +1100,10 @@ func fetchFromURL(ac *client.AlpaconClient, link downloadSource, maxAttempts int
 		// Only an unsigned, workspace-local legacy endpoint can return
 		// a workspace refusal. Storage bodies can echo the signed request.
 		var body []byte
-		limited := io.LimitReader(resp.Body, maxDrainedErrorBody)
 		if !link.mint && !strings.Contains(target, "?") && ac.IsWorkspaceResponse(resp) && resp.Request.URL.RawQuery == "" {
-			body, _ = io.ReadAll(limited)
+			body, _ = io.ReadAll(io.LimitReader(resp.Body, maxDrainedErrorBody))
 		} else {
-			_, _ = io.Copy(io.Discard, limited)
+			httpclient.DrainTransferError(resp.Body, maxDrainedErrorBody)
 		}
 		_ = resp.Body.Close()
 		if utils.IsFatalClientError(resp.StatusCode) {

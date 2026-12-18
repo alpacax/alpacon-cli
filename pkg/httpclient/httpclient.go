@@ -12,8 +12,10 @@
 package httpclient
 
 import (
+	"context"
 	"crypto/tls"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -56,13 +58,23 @@ func New(insecure bool) *http.Client {
 // ForTransfer keeps the workspace transport and its TLS settings, but a
 // storage URL is its own credential. A redirect must not disclose it in
 // Referer or acquire credentials from a cookie jar or URL userinfo.
-func ForTransfer(c *http.Client, raw string) (*http.Client, error) {
+// If supplied, check applies to the initial URL and every redirect.
+func ForTransfer(c *http.Client, raw string, check func(*url.URL) error) (*http.Client, error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Hostname() == "" || u.User != nil || (u.Scheme != schemeHTTP && u.Scheme != schemeHTTPS) {
 		return nil, fmt.Errorf("invalid file transfer URL")
 	}
+	if check != nil {
+		if err := check(u); err != nil {
+			return nil, err
+		}
+	}
 	transfer := *c
 	transfer.Jar = nil
+	if transfer.Transport == nil {
+		transfer.Transport = http.DefaultTransport
+	}
+	transfer.Transport = transferTransport{transfer.Transport}
 	transfer.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		if req.URL.User != nil || req.Method != via[0].Method {
 			return fmt.Errorf("invalid file transfer redirect")
@@ -70,12 +82,52 @@ func ForTransfer(c *http.Client, raw string) (*http.Client, error) {
 		if err := sameOriginRedirect(req, via); err != nil {
 			return err
 		}
+		if check != nil {
+			if err := check(req.URL); err != nil {
+				return err
+			}
+		}
 		req.Header.Del("Referer")
 		req.Header.Del("Authorization")
 		req.Header.Del("Cookie")
 		return nil
 	}
 	return &transfer, nil
+}
+
+type transferTransport struct{ http.RoundTripper }
+
+type transferBody struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (b transferBody) Close() error {
+	defer b.cancel()
+	return b.ReadCloser.Close()
+}
+
+func (tr transferTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	ctx, cancel := context.WithCancel(req.Context())
+	resp, err := tr.RoundTripper.RoundTrip(req.WithContext(ctx))
+	if err != nil || resp.Body == nil {
+		cancel()
+		return resp, err
+	}
+	resp.Body = transferBody{resp.Body, cancel}
+	return resp, nil
+}
+
+// DrainTransferError discards up to limit bytes from a cancellable transfer
+// body for connection reuse. A byte limit alone cannot bound a stalled read.
+func DrainTransferError(body io.ReadCloser, limit int64) {
+	b, ok := body.(transferBody)
+	if !ok {
+		return
+	}
+	timer := time.AfterFunc(time.Second, b.cancel)
+	defer timer.Stop()
+	_, _ = io.Copy(io.Discard, io.LimitReader(b, limit))
 }
 
 // StopAtCrossOrigin returns a copy of c that hands back a redirect leaving the

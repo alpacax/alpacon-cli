@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/alpacax/alpacon-cli/client"
 	"github.com/alpacax/alpacon-cli/pkg/httpclient"
@@ -66,7 +68,7 @@ func TestObjectStorageTransferErrorsOmitTheSignedQuery(t *testing.T) {
 		})
 		t.Run("upload put "+name, func(t *testing.T) {
 			t.Parallel()
-			err := uploadToS3(&client.AlpaconClient{HTTPClient: httpClient, BaseURL: testutil.StubBaseURL}, presignedURL, strings.NewReader("data"), 4, nil)
+			err := uploadToS3(&client.AlpaconClient{HTTPClient: httpClient, BaseURL: testutil.StubBaseURL}, presignedURL, strings.NewReader("data"), 4, nil, "/api/webftp/uploads/id/upload/")
 			assertRedacted(t, err)
 			match(t, err)
 		})
@@ -90,7 +92,7 @@ func TestObjectStorageTransferErrorsKeepARefusedRedirectStatus(t *testing.T) {
 			return err
 		}},
 		{"upload put", func(c *http.Client) error {
-			return uploadToS3(&client.AlpaconClient{HTTPClient: c, BaseURL: testutil.StubBaseURL}, ts.URL, strings.NewReader("data"), 4, nil)
+			return uploadToS3(&client.AlpaconClient{HTTPClient: c, BaseURL: testutil.StubBaseURL}, ts.URL, strings.NewReader("data"), 4, nil, "/api/webftp/uploads/id/upload/")
 		}},
 	}
 	for _, tt := range tests {
@@ -108,7 +110,7 @@ func TestObjectStorageTransferErrorsKeepARefusedRedirectStatus(t *testing.T) {
 func TestObjectStorageUploadURLThatDoesNotParseOmitsTheSignature(t *testing.T) {
 	t.Parallel()
 
-	err := uploadToS3(&client.AlpaconClient{HTTPClient: &http.Client{}, BaseURL: testutil.StubBaseURL}, presignedURL+"\n", strings.NewReader("x"), 1, nil)
+	err := uploadToS3(&client.AlpaconClient{HTTPClient: &http.Client{}, BaseURL: testutil.StubBaseURL}, presignedURL+"\n", strings.NewReader("x"), 1, nil, "/api/webftp/uploads/id/upload/")
 
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), "secret123")
@@ -144,7 +146,7 @@ func TestSignedTransferRedirects(t *testing.T) {
 			if method == http.MethodGet {
 				_, err = fetchFromURLLimited(&client.AlpaconClient{HTTPClient: c, BaseURL: ts.URL, Token: "test"}, downloadSource{legacyURL: target}, 10, 1)
 			} else {
-				err = uploadToS3(&client.AlpaconClient{HTTPClient: c, BaseURL: "https://workspace.example", Token: "test"}, target, strings.NewReader("abc"), 3, nil)
+				err = uploadToS3(&client.AlpaconClient{HTTPClient: c, BaseURL: "https://workspace.example", Token: "test"}, target, strings.NewReader("abc"), 3, nil, "/api/webftp/uploads/id/upload/")
 			}
 			require.NoError(t, err)
 			assert.Equal(t, int32(2), hits.Load())
@@ -223,13 +225,50 @@ func TestStorageErrorBodyIsNeverRead(t *testing.T) {
 				assert.Equal(t, 403, utils.HTTPStatusCode(err))
 				assert.Empty(t, refusal.ErrorFields())
 			} else {
-				err = uploadToS3(ac, tc.target, strings.NewReader("abc"), 3, nil)
+				err = uploadToS3(ac, tc.target, strings.NewReader("abc"), 3, nil, "/api/webftp/uploads/id/upload/")
 				require.ErrorContains(t, err, "403")
 			}
 			assert.Equal(t, len(data), body.Len())
 			assert.Empty(t, utils.StructuredErrorCode(err))
 			assert.Empty(t, utils.RefusalHint(err))
 			assert.NotContains(t, err.Error(), "marker")
+		})
+	}
+}
+
+func TestStorageRefusalReturnsAfterHeaders(t *testing.T) {
+	t.Parallel()
+	for _, method := range []string{http.MethodGet, http.MethodPut} {
+		t.Run(method, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				release := make(chan struct{})
+				defer close(release)
+				server := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					_, _ = io.Copy(io.Discard, r.Body)
+					w.WriteHeader(http.StatusForbidden)
+					_, _ = io.WriteString(w, "marker")
+					w.(http.Flusher).Flush()
+					<-release
+				}))
+				ac := &client.AlpaconClient{BaseURL: testutil.StubBaseURL, HTTPClient: server.Client()}
+				result := make(chan error, 1)
+				go func() {
+					if method == http.MethodGet {
+						_, err := fetchFromURL(ac, downloadSource{legacyURL: server.URL + "/file"}, 1)
+						result <- err
+					} else {
+						result <- uploadToS3(ac, server.URL+"/file", strings.NewReader("abc"), 3, nil, "/api/webftp/uploads/id/upload/")
+					}
+				}()
+				select {
+				case err := <-result:
+					require.ErrorContains(t, err, "403")
+					assert.NotContains(t, err.Error(), "marker")
+				case <-time.After(2 * time.Second):
+					t.Error("waiting for the rest of the error body")
+				}
+			})
 		})
 	}
 }

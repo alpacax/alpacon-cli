@@ -120,7 +120,7 @@ func TestUploadToS3(t *testing.T) {
 	defer ts.Close()
 
 	content := []byte("test file content")
-	err := uploadToS3(&client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: testutil.StubBaseURL}, ts.URL, bytes.NewReader(content), int64(len(content)), nil)
+	err := uploadToS3(&client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: testutil.StubBaseURL}, ts.URL, bytes.NewReader(content), int64(len(content)), nil, "/api/webftp/uploads/id/upload/")
 
 	require.NoError(t, err)
 	assert.Equal(t, http.MethodPut, receivedMethod)
@@ -134,7 +134,7 @@ func TestUploadToS3_Failure(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	err := uploadToS3(&client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: testutil.StubBaseURL}, ts.URL, bytes.NewReader([]byte("data")), int64(len("data")), nil)
+	err := uploadToS3(&client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: testutil.StubBaseURL}, ts.URL, bytes.NewReader([]byte("data")), int64(len("data")), nil, "/api/webftp/uploads/id/upload/")
 	require.ErrorContains(t, err, "403")
 }
 

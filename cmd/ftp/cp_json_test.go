@@ -1450,9 +1450,13 @@ func TestCpPendingDownloadStopsOnCommandFailure(t *testing.T) {
 	}{
 		{"rejected", `{"status":"rejected","rejection_cause":"risk_denied"}`, false, 6},
 		{"approval denied", `{"status":"denied","denial_code":"account_not_resolved"}`, true, 6},
+		{"denied at deadline", `{"status":"denied","denial_code":"account_not_resolved"}`, true, 6},
 		{"failed", `{"status":"completed","success":false,"result":"copy stopped"}`, false, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "denied at deadline" {
+				t.Setenv("ALPACON_EXEC_TIMEOUT", "1s")
+			}
 			polls, commands := 0, 0
 			routes := downloadRoutes(func() (int, string) { polls++; return 200, pendingStatus })
 			delete(routes, "GET /storage/app.log")

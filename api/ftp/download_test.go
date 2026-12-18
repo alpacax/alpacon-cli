@@ -581,7 +581,7 @@ func TestNotReadyStatusResetsFailures(t *testing.T) {
 				return 400, ""
 			}
 		})}
-		check := pendingCommandCheck(ac, testPathID(t, "cmd"), time.Minute)
+		check := pendingCommandCheck(ac, "srv", testPathID(t, "cmd"), time.Minute)
 		ready, _, err := pollTransferStatus(ac, downloadTransfer, testPathID(t, "id"), time.Minute, pollTick, check)
 		require.NoError(t, err)
 		assert.True(t, ready)

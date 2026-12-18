@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/alpacax/alpacon-cli/client"
@@ -349,4 +350,61 @@ func TestBulkUploadRefusesTriggerOnAnotherHost(t *testing.T) {
 	require.Error(t, err)
 	require.Len(t, results, 1)
 	assert.Contains(t, results[0].Reason(), "unsupported upload transport")
+}
+
+func TestUploadRedirectDestination(t *testing.T) {
+	t.Parallel()
+	for _, code := range []int{307, 308} {
+		t.Run(http.StatusText(code), func(t *testing.T) {
+			t.Parallel()
+			var paths []string
+			ac := &client.AlpaconClient{BaseURL: testutil.StubBaseURL, HTTPClient: testutil.HandlerClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				paths = append(paths, r.URL.Path)
+				switch r.URL.Path {
+				case "/start":
+					http.Redirect(w, r, "/second", code)
+				case "/second":
+					http.Redirect(w, r, uploadAPIURL+"id/upload/?key=marker", code)
+				default:
+					w.WriteHeader(http.StatusForbidden)
+				}
+			}))}
+			_, err := completeSingleUpload(ac, "srv", []byte(`{"id":"id","upload_url":"https://files.example/start"}`), strings.NewReader("abc"), 3)
+			require.ErrorContains(t, err, "unsupported upload transport")
+			assert.Equal(t, []string{"/start", "/second"}, paths)
+			assert.NotContains(t, err.Error(), "marker")
+		})
+	}
+}
+
+func TestBulkUploadBodies(t *testing.T) {
+	t.Parallel()
+	var puts atomic.Int32
+	ac := &client.AlpaconClient{BaseURL: testutil.StubBaseURL, HTTPClient: testutil.StubClient(func(r *http.Request) (int, string) {
+		switch r.URL.Path {
+		case uploadBulkAPIURL:
+			return 201, `[{"id":"a","upload_url":"https://files.example/a"},{"id":"b","upload_url":"https://files.example/b"}]`
+		case "/a", "/b":
+			puts.Add(1)
+			want := map[string]string{"/a": "abc", "/b": ""}[r.URL.Path]
+			data, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Errorf("read body: %v", err)
+				return 500, ""
+			}
+			assert.Equal(t, want, string(data))
+			assert.Equal(t, int64(len(want)), r.ContentLength)
+			return 200, ""
+		case uploadBulkTriggerURL:
+			return 201, ""
+		case uploadAPIURL + "a/status/", uploadAPIURL + "b/status/":
+			return 200, `{"success":true}`
+		default:
+			t.Error("unexpected request")
+			return 400, ""
+		}
+	})}
+	_, err := executeBulkUpload(ac, &BulkUploadRequest{Names: []string{"a", "b"}}, []io.Reader{strings.NewReader("abc"), strings.NewReader("")}, []int64{0, 0})
+	require.NoError(t, err)
+	assert.Equal(t, int32(2), puts.Load())
 }

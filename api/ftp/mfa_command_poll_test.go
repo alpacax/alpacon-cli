@@ -6,6 +6,7 @@ import (
 	"testing"
 	"testing/synctest"
 
+	"github.com/alpacax/alpacon-cli/pkg/testutil"
 	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -71,4 +72,41 @@ func TestDownload_CommandPollRefusedAfterEveryWaitEnds(t *testing.T) {
 	require.Error(t, err)
 	assert.Equal(t, int32(1), stub.creates.Load())
 	assert.Equal(t, int32(1), stub.links.Load(), "one link for the one wait")
+}
+
+func TestDownloadApprovalSequence(t *testing.T) {
+	t.Setenv("ALPACON_NO_BROWSER", "1")
+	t.Setenv("HOME", t.TempDir())
+	stub := &lapseStub{blob: "content"}
+	ac := stub.client()
+	base := ac.HTTPClient.Transport.(testutil.StubTransport)
+	var commands, polls int
+	ac.HTTPClient = testutil.StubClient(func(r *http.Request) (int, string) {
+		switch r.URL.Path {
+		case downloadAPIURL + "t-1/status/":
+			polls++
+			if polls == 1 {
+				return 200, `{"success":null}`
+			}
+		case commandPollPath:
+			commands++
+			switch commands {
+			case 1:
+				return 200, `{"status":"awaiting_approval"}`
+			case 2:
+				return stMFA, mfaRefusal
+			}
+		}
+		return base.Respond(r)
+	})
+	dest := filepath.Join(t.TempDir(), "file")
+	synctest.Test(t, func(t *testing.T) {
+		_, err := DownloadFileToPath(ac, "my-server", "/tmp/file", dest, "", "", "")
+		require.NoError(t, err)
+	})
+	assert.FileExists(t, dest)
+	assert.Equal(t, 3, commands)
+	assert.Equal(t, 2, polls)
+	assert.Equal(t, int32(1), stub.creates.Load())
+	assert.Equal(t, int32(1), stub.links.Load())
 }

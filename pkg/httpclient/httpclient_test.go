@@ -365,7 +365,7 @@ func TestTransferRedirects(t *testing.T) {
 				}
 			}))
 			t.Cleanup(origin.Close)
-			c, err := ForTransfer(origin.Client(), origin.URL)
+			c, err := ForTransfer(origin.Client(), origin.URL, nil)
 			require.NoError(t, err)
 			req, err := http.NewRequest(method, origin.URL+"/private?key=marker", strings.NewReader("abc"))
 			require.NoError(t, err)
@@ -391,7 +391,7 @@ func TestTransferRedirects(t *testing.T) {
 						}
 						http.Redirect(w, r, target, http.StatusTemporaryRedirect)
 					}))
-					transfer, err := ForTransfer(stub, source)
+					transfer, err := ForTransfer(stub, source, nil)
 					require.NoError(t, err)
 					request, err := http.NewRequest(method, source, strings.NewReader("abc"))
 					require.NoError(t, err)
@@ -410,7 +410,7 @@ func TestTransferRedirectPolicy(t *testing.T) {
 	t.Parallel()
 	start := request(t, "https://files.example/first")
 	start.Method = http.MethodPut
-	c, err := ForTransfer(New(false), start.URL.String())
+	c, err := ForTransfer(New(false), start.URL.String(), nil)
 	require.NoError(t, err)
 	upgrade := request(t, "http://files.example/first")
 	upgrade.Method = http.MethodPut

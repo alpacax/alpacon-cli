@@ -97,7 +97,7 @@ func downloadReadyFile(ac *client.AlpaconClient, serverID string, id api.PathID,
 	// A rejected command can leave status pending forever on older servers.
 	// Observe commands only while pending. A successful command still needs
 	// transfer success, and lack of command access must not block the copy.
-	checkCommand := pendingCommandCheck(ac, cmdID, timeout)
+	checkCommand := pendingCommandCheck(ac, serverID, cmdID, timeout)
 	ready, message, statusErr := pollTransfer(ac, serverID, downloadTransfer, id, timeout, time.Time{}, checkCommand)
 	if statusErr != nil {
 		if !isUnconfirmed(statusErr) && !isTransferPending(statusErr) {
@@ -138,7 +138,7 @@ func downloadReadyFile(ac *client.AlpaconClient, serverID string, id api.PathID,
 	return written, statusErr
 }
 
-func pendingCommandCheck(ac *client.AlpaconClient, id api.PathID, timeout time.Duration) pendingCheck {
+func pendingCommandCheck(ac *client.AlpaconClient, serverID string, id api.PathID, timeout time.Duration) pendingCheck {
 	if id.String() == "" {
 		return nil
 	}
@@ -162,7 +162,7 @@ func pendingCommandCheck(ac *client.AlpaconClient, id api.PathID, timeout time.D
 			}
 			return time.Time{}, nil
 		}
-		detail, delivered, err := waitDownloadApproval(ac, id, detail, timeout)
+		detail, delivered, err := waitDownloadApproval(ac, serverID, id, detail, timeout)
 		if err != nil {
 			return time.Time{}, err
 		}
@@ -174,7 +174,7 @@ func pendingCommandCheck(ac *client.AlpaconClient, id api.PathID, timeout time.D
 	}
 }
 
-func waitDownloadApproval(ac *client.AlpaconClient, id api.PathID, detail event.EventDetails, timeout time.Duration) (event.EventDetails, time.Time, error) {
+func waitDownloadApproval(ac *client.AlpaconClient, serverID string, id api.PathID, detail event.EventDetails, timeout time.Duration) (event.EventDetails, time.Time, error) {
 	var delivered time.Time
 	if !event.IsAwaitingApprovalStatus(detail.Status) && !event.IsApprovedHandoff(detail) {
 		return detail, delivered, nil
@@ -186,7 +186,21 @@ func waitDownloadApproval(ac *client.AlpaconClient, id api.PathID, detail event.
 			delivered = time.Now()
 		}
 	}
-	detail, _, err := event.WaitCommand(ac, id.String(), detail, time.Now(), timeout, nil, observe)
+	started := time.Now()
+	err := transferStep(ac, serverID, func() error {
+		if !delivered.IsZero() {
+			started = delivered
+		}
+		var err error
+		detail, _, err = event.WaitCommand(ac, id.String(), detail, started, timeout, nil, observe)
+		return err
+	})
+	// The last approval refresh can return a terminal result with the prior timeout.
+	terminal := detail.IsRejected() || event.IsCompletedStatus(detail.Status) || detail.Status == "success" || detail.Status == "failed" ||
+		(event.IsStatusOnlyFailure(detail.Status) && !event.IsHeldStatus(detail))
+	if _, timedOut := errors.AsType[*event.ClientTimeoutError](err); timedOut && terminal {
+		err = nil
+	}
 	return detail, delivered, err
 }
 
@@ -194,11 +208,12 @@ func waitDownloadCommand(ac *client.AlpaconClient, serverID string, id api.PathI
 	var detail event.EventDetails
 	if err := transferStep(ac, serverID, func() (err error) {
 		detail, err = event.PollCommandExecution(ac, id)
-		if err == nil {
-			detail, _, err = waitDownloadApproval(ac, id, detail, timeout)
-		}
 		return err
 	}); err != nil {
+		return err
+	}
+	detail, _, err := waitDownloadApproval(ac, serverID, id, detail, timeout)
+	if err != nil {
 		return err
 	}
 	return downloadCommandFailure(detail)
