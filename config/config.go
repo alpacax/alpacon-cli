@@ -124,7 +124,8 @@ func saveConfig(config *Config) error {
 
 	file, err := os.CreateTemp(filepath.Dir(configFile), ConfigFileName+".*.tmp")
 	if err != nil {
-		return fmt.Errorf("failed to create config file: %w", err)
+		// Flattened, not wrapped: callers of saveConfig read fs.ErrNotExist as logged out.
+		return fmt.Errorf("failed to create config file: %v", err)
 	}
 	tempFile := file.Name()
 	defer func() {
@@ -149,7 +150,8 @@ func saveConfig(config *Config) error {
 	}
 
 	if err = renameConfig(tempFile, configFile); err != nil {
-		return fmt.Errorf("failed to replace config file: %w", err)
+		// Flattened for the same reason as the CreateTemp error above.
+		return fmt.Errorf("failed to replace config file: %v", err)
 	}
 
 	return nil
