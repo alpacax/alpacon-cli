@@ -8,6 +8,8 @@ import (
 
 	"github.com/alpacax/alpacon-cli/api"
 	"github.com/alpacax/alpacon-cli/client"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 type groupListItem struct {
@@ -30,17 +32,8 @@ func TestResolveGroupIDs_UUID_PassThrough(t *testing.T) {
 		"6ba7b810-9dad-11d1-80b4-00c04fd430c8",
 	}
 	got, err := resolveGroupIDs(ac, input)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(got) != 2 {
-		t.Fatalf("expected 2 IDs, got %d", len(got))
-	}
-	for i, id := range input {
-		if got[i] != id {
-			t.Errorf("index %d: expected %q, got %q", i, id, got[i])
-		}
-	}
+	require.NoError(t, err)
+	assert.Equal(t, input, got)
 }
 
 func TestResolveGroupIDs_NameResolved(t *testing.T) {
@@ -60,15 +53,8 @@ func TestResolveGroupIDs_NameResolved(t *testing.T) {
 	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
 	got, err := resolveGroupIDs(ac, []string{"dev"})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(got) != 1 {
-		t.Fatalf("expected 1 ID, got %d", len(got))
-	}
-	if got[0] != wantID {
-		t.Errorf("expected %q, got %q", wantID, got[0])
-	}
+	require.NoError(t, err)
+	assert.Equal(t, []string{wantID}, got)
 }
 
 func TestResolveGroupIDs_NameNotFound(t *testing.T) {
@@ -83,9 +69,7 @@ func TestResolveGroupIDs_NameNotFound(t *testing.T) {
 	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
 	_, err := resolveGroupIDs(ac, []string{"nonexistent-group"})
-	if err == nil {
-		t.Fatal("expected error for unknown group name, got nil")
-	}
+	assert.Error(t, err)
 }
 
 func TestResolveGroupIDs_Empty(t *testing.T) {
@@ -99,10 +83,6 @@ func TestResolveGroupIDs_Empty(t *testing.T) {
 	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
 	got, err := resolveGroupIDs(ac, []string{})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(got) != 0 {
-		t.Errorf("expected empty slice, got %d items", len(got))
-	}
+	require.NoError(t, err)
+	assert.Empty(t, got)
 }

@@ -1,6 +1,10 @@
 package webhook
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+)
 
 func TestDetectProviderFromURL(t *testing.T) {
 	t.Parallel()
@@ -21,10 +25,8 @@ func TestDetectProviderFromURL(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := detectProviderFromURL(tt.url)
-			if got != tt.expected {
-				t.Errorf("detectProviderFromURL(%q) = %q, want %q", tt.url, got, tt.expected)
-			}
+			t.Parallel()
+			assert.Equal(t, tt.expected, detectProviderFromURL(tt.url))
 		})
 	}
 }
