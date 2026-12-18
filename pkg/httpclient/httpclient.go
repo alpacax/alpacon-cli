@@ -14,7 +14,6 @@ package httpclient
 import (
 	"crypto/tls"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -36,16 +35,6 @@ const (
 )
 
 var dialer = &net.Dialer{Timeout: dialTimeout}
-
-type (
-	sendOnceTransport struct{ base *http.Transport }
-
-	// closeIdleOnClose closes the transport's connection along with the body, since nothing reuses it.
-	closeIdleOnClose struct {
-		io.ReadCloser
-		transport *http.Transport
-	}
-)
 
 // New returns a client with Go's default proxy and connection-setup bounds, TLS 1.2
 // minimum and a same-origin redirect policy; insecure skips certificate verification.
@@ -104,8 +93,10 @@ func SendOnce(c *http.Client) *http.Client {
 	if !ok {
 		return c
 	}
+	fresh := transport.Clone()
+	fresh.MaxIdleConnsPerHost = -1 // keeps no connection to reuse, yet asks no server to close one as DisableKeepAlives does
 	once := *c
-	once.Transport = sendOnceTransport{base: transport.Clone()}
+	once.Transport = fresh
 	return &once
 }
 
@@ -124,23 +115,6 @@ func IsWorkspaceOrigin(workspaceURL string, req *http.Request) bool {
 			return strings.EqualFold(base.Scheme, hop.URL.Scheme)
 		}
 	}
-}
-
-// RoundTrip sends req on a new connection, leaving keep-alive on so the server still reads a body it refuses.
-func (t sendOnceTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	t.base.CloseIdleConnections()
-	resp, err := t.base.RoundTrip(req)
-	if err != nil {
-		return nil, err
-	}
-	resp.Body = closeIdleOnClose{ReadCloser: resp.Body, transport: t.base}
-	return resp, nil
-}
-
-func (b closeIdleOnClose) Close() error {
-	err := b.ReadCloser.Close()
-	b.transport.CloseIdleConnections()
-	return err
 }
 
 // sameOriginRedirect is an http.Client CheckRedirect policy. It compares each
