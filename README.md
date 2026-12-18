@@ -790,6 +790,8 @@ Every other failure in JSON mode ends stderr with one single-line JSON object. A
 
 ### Partial list output
 
+`webftp-log` shows `unknown` when the server has no byte count yet. JSON keeps `size` as `null`. A size of `0` means the file is empty.
+
 When a paginated read fails part-way, `log`, `audit`, `webftp-log`, and `websh records` print the entries collected before the failure rather than nothing. Stdout carries the short list and stderr says how short it is. Under `--output json`, stdout carries the rows as a plain array and stderr ends with an error envelope carrying `partial.count`, the number of rows already printed, instead of a warning line. The exit code is `1`, so a script reading their output has to check the exit code before taking the list for the whole answer.
 
 ## Contributing
