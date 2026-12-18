@@ -160,6 +160,56 @@ func TestExecStatusAwaitingApprovalExits4WithJSONSignal(t *testing.T) {
 	}, got.NextActions[0])
 }
 
+func TestHeldCommandHint(t *testing.T) {
+	const (
+		id          = "8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f"
+		hint        = "This session doesn't include sudo. Ask for a session that does."
+		field       = `,"hint":"` + hint + `"`
+		message     = "Approval required—this command is held for human approval in the Alpacon web console. It runs automatically once approved."
+		wait        = "alpacon exec logs --wait " + id
+		description = "Wait for the held command to be decided; running the command again would submit it a second time"
+		approve     = "Approve it out of band in the Alpacon console (web/Slack)."
+	)
+	for _, tc := range []struct {
+		name, fields, hintLine string
+	}{
+		{"older server", "", ""},
+		{"server hint", field, hint + "\n"},
+		{"spacing", `,"hint":"  Check the request.  "`, "  Check the request.  \n"},
+		{"terminal controls", `,"hint":"\u001b[31mCheck the request.\n"`, "Check the request.\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ts := newHeldCommandServer(t, tc.fields)
+			stdout, stderr, code := runExecHelper(t, ts.URL, "--output", "table", "prod", "--", "uptime")
+			assert.Equal(t, utils.ExitCodePendingApproval, code)
+			assert.Empty(t, stdout)
+			assert.Equal(t, "Command ID: "+id+"\n"+
+				"Warning: real-time output unavailable (failed to create event session: unexpected response from server (HTTP 404, Content-Type: text/plain; charset=utf-8)); falling back to polling\n"+
+				approverBannerTitle+"\nuptime on prod is waiting for approval. Open the approval or wait for an approver.\n"+
+				ts.URL+"/commands/"+id+"\n================================\n"+
+				"Warning: "+message+"\n"+tc.hintLine+
+				"  "+wait+"  # "+description+"\n  "+approve+"\n", stderr)
+
+			stdout, stderr, code = runExecHelper(t, ts.URL, "--output", "json", "prod", "--", "uptime")
+			assert.Equal(t, utils.ExitCodePendingApproval, code)
+			if tc.hintLine != "" {
+				assert.NotContains(t, stderr, tc.hintLine)
+			}
+			assert.JSONEq(t, fmt.Sprintf(`{
+				"ok":false,"status":"pending_approval","exit_code":4,"message":%q%s,
+				"context":{},"server":{"console_url":%q},
+				"next_actions":[{"command":%q,"description":%q},{"description":%q}]
+			}`, message, tc.fields, ts.URL+"/commands/"+id, wait, description, approve), stdout)
+		})
+	}
+	t.Run("exec logs", func(t *testing.T) {
+		ts := newHeldCommandServer(t, field)
+		_, stderr, code := runExecLogsHelper(t, ts.URL, utils.OutputFormatTable, assigneeJobID)
+		assert.Equal(t, utils.ExitCodePendingApproval, code)
+		assert.Contains(t, stderr, "It runs automatically once approved.\n"+hint+"\n  alpacon exec logs --wait "+assigneeJobID)
+	})
+}
+
 func TestPausedApprovalOutputKeepsPauseAndResumeGuidance(t *testing.T) {
 	for _, tc := range []struct {
 		name string

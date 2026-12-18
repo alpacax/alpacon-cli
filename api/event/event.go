@@ -1120,7 +1120,7 @@ func drainRemainingChunks(ac *client.AlpaconClient, cmdID api.PathID, lastSeq in
 
 func pendingApprovalFromDetails(id api.PathID, d EventDetails) *PendingApprovalError {
 	return &PendingApprovalError{
-		CommandID: id.String(), Username: d.Username, ConsoleURL: d.ConsoleURL,
+		CommandID: id.String(), Username: d.Username, ConsoleURL: d.ConsoleURL, Hint: d.Hint,
 		WorkSessionID: d.WorkSessionID(), ApprovalLane: d.ApprovalLane,
 		FileSuggestion: d.FileExecutionSuggestion, ScriptBodySuggestion: d.ScriptBodySuggestion,
 		WorkSessionStatus: d.WorkSessionStatus(), WorkSessionPaused: d.WorkSessionPaused,

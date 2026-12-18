@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/alpacax/alpacon-cli/api/websh"
 	"github.com/alpacax/alpacon-cli/client"
@@ -161,6 +162,32 @@ func TestWebshCommandRefusedByTheWorkSessionGateExits3WithTheDiagnostic(t *testi
 	assert.Equal(t, utils.ExitCodeWorkSessionDenied, code)
 	assert.Contains(t, stderr, "  target server : my-server\n")
 	assert.Contains(t, banner, "whoami on my-server was refused by the work_session gate and did not run.")
+}
+
+func TestWebshCommandPrintsHeldApprovalHint(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("ALPACON_WORK_SESSION", "")
+	const id = "550e8400-e29b-41d4-a716-446655440000"
+	const hint = "This session doesn't include sudo. Ask for a session that does."
+	newClient := stubClient(func(req *http.Request) (int, string) {
+		switch req.Method + " " + req.URL.Path {
+		case "GET /api/servers/servers/":
+			return http.StatusOK, `{"results":[{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","name":"my-server"}]}`
+		case "POST /api/events/commands/":
+			return http.StatusCreated, `[{"id":"` + id + `"}]`
+		case "GET /api/events/commands/" + id + "/":
+			return http.StatusOK, `{"status":"awaiting_approval","hint":"` + hint + `"}`
+		default:
+			return http.StatusNotFound, `{}`
+		}
+	})
+
+	synctest.Test(t, func(t *testing.T) {
+		stdout, stderr, _, code := executeWebshCaptured(newClient, "--output", "table", "my-server", "uptime")
+		assert.Equal(t, utils.ExitCodePendingApproval, code)
+		assert.Empty(t, stdout)
+		assert.Contains(t, stderr, "It runs automatically once approved.\n"+hint+"\n  alpacon exec logs --wait "+id)
+	})
 }
 
 // Serial: HOME points at an empty directory so no real config is read, and

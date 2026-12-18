@@ -28,6 +28,7 @@ type pendingApprovalJSON struct {
 	Status      string             `json:"status"`
 	ExitCode    int                `json:"exit_code"`
 	Message     string             `json:"message"`
+	Hint        string             `json:"hint,omitempty"`
 	RequestID   string             `json:"request_id,omitempty"`
 	Context     pendingApprovalCtx `json:"context"`
 	Server      map[string]any     `json:"server,omitempty"`
@@ -100,7 +101,7 @@ func (s *IOStreams) PrintPendingSession(message string, session PendingSession, 
 	}
 	if session.NoApprover {
 		actions := append([]NextAction{wait, retry}, extra...)
-		s.printPending(message, ctx, nil, slices.DeleteFunc(actions, NextAction.isZero))
+		s.printPending(message, "", ctx, nil, slices.DeleteFunc(actions, NextAction.isZero))
 		return
 	}
 	s.printPendingApproval(message, ctx, nil, wait, retry, extra...)
@@ -118,8 +119,12 @@ func (s *IOStreams) PrintPendingApprovalWithError(message, requestID string, cau
 
 func (s *IOStreams) printPendingApproval(message string, ctx pendingApprovalCtx, cause error, wait, retry NextAction, extra ...NextAction) {
 	fields := serverErrorFields(cause)
+	var hint string
 	sessionStatus, mayBePaused := "", fields["work_session_paused"] == true
 	for err := range errorChain(cause) {
+		if held, ok := err.(interface{ ApprovalHint() string }); ok {
+			hint = held.ApprovalHint()
+		}
 		if state, ok := err.(interface{ CurrentWorkSessionStatus() string }); ok {
 			sessionStatus = state.CurrentWorkSessionStatus()
 			if paused, ok := err.(interface{ SessionMayBePaused() bool }); ok {
@@ -128,27 +133,28 @@ func (s *IOStreams) printPendingApproval(message string, ctx pendingApprovalCtx,
 			break
 		}
 	}
-	s.printPending(message, ctx, fields, pendingApprovalNextActions(wait, retry, sessionStatus, mayBePaused, extra...))
+	s.printPending(message, hint, ctx, fields, pendingApprovalNextActions(wait, retry, sessionStatus, mayBePaused, extra...))
 }
 
 // PrintPendingOutcome is the pending envelope with the caller's actions alone, for an open outcome
 // that may wait on no approval at all, so no console pointer is added.
 func (s *IOStreams) PrintPendingOutcome(message string, actions ...NextAction) {
-	s.printPending(message, pendingApprovalCtx{}, nil, actions)
+	s.printPending(message, "", pendingApprovalCtx{}, nil, actions)
 }
 
 // PrintPendingOutcomeWithError is PrintPendingOutcome that keeps the cause's server fields.
 func (s *IOStreams) PrintPendingOutcomeWithError(message string, cause error, actions ...NextAction) {
-	s.printPending(message, pendingApprovalCtx{}, serverErrorFields(cause), actions)
+	s.printPending(message, "", pendingApprovalCtx{}, serverErrorFields(cause), actions)
 }
 
-func (s *IOStreams) printPending(message string, ctx pendingApprovalCtx, fields map[string]any, actions []NextAction) {
+func (s *IOStreams) printPending(message, hint string, ctx pendingApprovalCtx, fields map[string]any, actions []NextAction) {
 	if s.IsJSON() {
 		envelope := pendingApprovalJSON{
 			OK:          false,
 			Status:      PendingApprovalStatus,
 			ExitCode:    ExitCodePendingApproval,
 			Message:     message,
+			Hint:        hint,
 			RequestID:   ctx.RequestID,
 			Context:     ctx,
 			Server:      fields,
@@ -163,6 +169,9 @@ func (s *IOStreams) printPending(message string, ctx pendingApprovalCtx, fields 
 	}
 
 	s.Warning("%s", message)
+	if line := SanitizeTerminalText(hint); line != "" {
+		_, _ = fmt.Fprintln(s.ErrOut, line)
+	}
 	for _, action := range actions {
 		fmt.Fprintf(s.ErrOut, "  %s\n", action.PlainText())
 	}
