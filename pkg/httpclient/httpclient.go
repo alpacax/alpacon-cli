@@ -36,6 +36,8 @@ const (
 
 var dialer = &net.Dialer{Timeout: dialTimeout}
 
+type sendOnceTransport struct{ base *http.Transport }
+
 // New returns a client with Go's default proxy and connection-setup bounds, TLS 1.2
 // minimum and a same-origin redirect policy; insecure skips certificate verification.
 func New(insecure bool) *http.Client {
@@ -93,10 +95,8 @@ func SendOnce(c *http.Client) *http.Client {
 	if !ok {
 		return c
 	}
-	fresh := transport.Clone()
-	fresh.DisableKeepAlives = true
 	once := *c
-	once.Transport = fresh
+	once.Transport = sendOnceTransport{base: transport.Clone()}
 	return &once
 }
 
@@ -115,6 +115,12 @@ func IsWorkspaceOrigin(workspaceURL string, req *http.Request) bool {
 			return strings.EqualFold(base.Scheme, hop.URL.Scheme)
 		}
 	}
+}
+
+// RoundTrip sends req on a new connection, leaving keep-alive on so the server still reads a body it refuses.
+func (t sendOnceTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	t.base.CloseIdleConnections()
+	return t.base.RoundTrip(req)
 }
 
 // sameOriginRedirect is an http.Client CheckRedirect policy. It compares each

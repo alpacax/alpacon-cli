@@ -221,6 +221,23 @@ func TestStateChangingGetFollowsARedirectAndSendsEachHopOnce(t *testing.T) {
 	}
 }
 
+func TestWriteAsksTheServerToKeepTheConnectionOpen(t *testing.T) {
+	t.Parallel()
+	var closeAsked atomic.Bool
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		closeAsked.Store(r.Close)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer ts.Close()
+	ac := &AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+
+	_, err := ac.SendPostRequest("/api/notes/", map[string]string{"a": "b"})
+
+	require.NoError(t, err)
+	assert.False(t, closeAsked.Load(), "a server told to close stops reading a body it refuses, so the client's write fails instead of returning the refusal")
+}
+
 func TestRawRequestStoppedAtACrossOriginRedirectCarriesOutcomeUnknownOnlyForAWrite(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
