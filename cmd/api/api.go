@@ -339,7 +339,7 @@ func runAPI(ac *client.AlpaconClient, opts options, request preparedRequest, std
 			}
 			response = retried
 			if response.OutcomeUnknown {
-				return newHTTPStatusError(response)
+				return utils.MarkOutcomeUnknown(newHTTPStatusError(response))
 			}
 			mfaRequired, issuedStep := refusalForMFA(response)
 			// A complete 429 or 503 arrives without an error. Tag the status so the wait can ride
