@@ -68,7 +68,7 @@ from the CLI; edits that tighten these settings or leave them unchanged are save
 			}
 
 			ios.Success("Access control settings updated.")
-			return ios.PrintJson(accessControlDetail)
+			return ios.PrintJSON(accessControlDetail)
 		}),
 	}
 }

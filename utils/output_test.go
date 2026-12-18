@@ -215,23 +215,23 @@ func TestPrintTable_TableOutput_StripsFormatChars(t *testing.T) {
 	assert.Contains(t, got, "denied approved")
 }
 
-func TestPrintJson_JSONOutput(t *testing.T) {
+func TestPrintJSON_JSONOutput(t *testing.T) {
 	compact := []byte(`{"name":"alpha","id":1}`)
 	var got string
 	withFormat("json", func() {
-		got = testutil.CaptureStdout(t, func() { require.NoError(t, PrintJson(compact)) })
+		got = testutil.CaptureStdout(t, func() { require.NoError(t, PrintJSON(compact)) })
 	})
 	assert.JSONEq(t, `{"name":"alpha","id":1}`, got)
 	assert.Contains(t, got, "\n  \"name\": \"alpha\"")
 	assert.Contains(t, got, "\n  \"id\": 1")
 }
 
-func TestPrintJson_JSONOutput_EscapesRawControlBytes(t *testing.T) {
+func TestPrintJSON_JSONOutput_EscapesRawControlBytes(t *testing.T) {
 	// A server may send these unescaped: JSON only requires escaping below U+0020.
 	body := []byte("{\"name\":\"a\u009b2K\x7fb\"}")
 	var got string
 	withFormat("json", func() {
-		got = testutil.CaptureStdout(t, func() { require.NoError(t, PrintJson(body)) })
+		got = testutil.CaptureStdout(t, func() { require.NoError(t, PrintJSON(body)) })
 	})
 	assert.Contains(t, got, `\u009b`)
 	assert.Contains(t, got, `\u007f`)
@@ -243,7 +243,7 @@ func TestPrintJson_JSONOutput_EscapesRawControlBytes(t *testing.T) {
 	assert.Equal(t, "a\u009b2K\x7fb", decoded["name"])
 }
 
-func TestPrintJson_JSONOutput_EscapesBareC1Byte(t *testing.T) {
+func TestPrintJSON_JSONOutput_EscapesBareC1Byte(t *testing.T) {
 	// json.Indent does not validate UTF-8, so a body may carry C1 as a bare byte.
 	// Multibyte runes must survive it: their continuation bytes sit in the same range.
 	tests := []struct {
@@ -258,7 +258,7 @@ func TestPrintJson_JSONOutput_EscapesBareC1Byte(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			var got string
 			withFormat("json", func() {
-				got = testutil.CaptureStdout(t, func() { require.NoError(t, PrintJson([]byte(tt.body))) })
+				got = testutil.CaptureStdout(t, func() { require.NoError(t, PrintJSON([]byte(tt.body))) })
 			})
 			assert.NotContains(t, got, "\x9b")
 
@@ -269,7 +269,7 @@ func TestPrintJson_JSONOutput_EscapesBareC1Byte(t *testing.T) {
 	}
 }
 
-func TestPrintJson_JSONOutput_EscapesFormatChars(t *testing.T) {
+func TestPrintJSON_JSONOutput_EscapesFormatChars(t *testing.T) {
 	// Escaped, not stripped: the terminal never receives a rune that reorders the
 	// line, and a decoder still reads back the value the API sent.
 	tests := []struct {
@@ -287,7 +287,7 @@ func TestPrintJson_JSONOutput_EscapesFormatChars(t *testing.T) {
 
 			var got string
 			withFormat("json", func() {
-				got = testutil.CaptureStdout(t, func() { require.NoError(t, PrintJson(body)) })
+				got = testutil.CaptureStdout(t, func() { require.NoError(t, PrintJSON(body)) })
 			})
 			assert.Contains(t, got, tt.escape)
 			assert.NotContains(t, got, tt.raw)
@@ -299,17 +299,17 @@ func TestPrintJson_JSONOutput_EscapesFormatChars(t *testing.T) {
 	}
 }
 
-func TestPrintJson_TableOutput(t *testing.T) {
+func TestPrintJSON_TableOutput(t *testing.T) {
 	compact := []byte(`{"name":"alpha","id":1}`)
 	var got string
 	withFormat("table", func() {
-		got = testutil.CaptureStdout(t, func() { require.NoError(t, PrintJson(compact)) })
+		got = testutil.CaptureStdout(t, func() { require.NoError(t, PrintJSON(compact)) })
 	})
 	assert.Contains(t, got, "\"name\": \"alpha\"")
 	assert.Contains(t, got, "\"id\": 1")
 }
 
-func TestPrintJson_ReturnsTheNotJSONFailureAndPrintsNothing(t *testing.T) {
+func TestPrintJSON_ReturnsTheNotJSONFailureAndPrintsNothing(t *testing.T) {
 	tests := []struct {
 		name   string
 		format string
@@ -327,7 +327,7 @@ func TestPrintJson_ReturnsTheNotJSONFailureAndPrintsNothing(t *testing.T) {
 
 			withFormat(tt.format, func() {
 				var err error
-				stdout = testutil.CaptureStdout(t, func() { err = PrintJson([]byte(tt.body)) })
+				stdout = testutil.CaptureStdout(t, func() { err = PrintJSON([]byte(tt.body)) })
 
 				exitErr, ok := errors.AsType[*ExitError](err)
 				require.True(t, ok, "want an ExitError, got %v", err)

@@ -89,9 +89,9 @@ func GetCSRList(ac *client.AlpaconClient, status string) ([]CSRAttributes, error
 			Name:          csr.CommonName,
 			Authority:     csr.Authority.Name,
 			DomainList:    csr.DomainList,
-			IpList:        csr.IpList,
+			IPList:        csr.IPList,
 			Status:        csr.Status,
-			RequestedIp:   csr.RequestedIp,
+			RequestedIP:   csr.RequestedIP,
 			RequestedBy:   csr.RequestedBy.Name,
 			RequestedDate: utils.RelativeTime(csr.AddedAt),
 		})
@@ -146,8 +146,8 @@ func GetAuthorityIDByName(ac *client.AlpaconClient, name string) (string, error)
 	return "", fmt.Errorf("no authority found with name %q", name)
 }
 
-func GetAuthorityDetail(ac *client.AlpaconClient, authorityId string) ([]byte, error) {
-	pathID, err := api.RequireID(authorityId, "certificate authority")
+func GetAuthorityDetail(ac *client.AlpaconClient, authorityID string) ([]byte, error) {
+	pathID, err := api.RequireID(authorityID, "certificate authority")
 	if err != nil {
 		return nil, err
 	}
@@ -163,8 +163,8 @@ func getAuthorityDetail(ac *client.AlpaconClient, pathID api.PathID) ([]byte, er
 	return body, nil
 }
 
-func GetCSRDetail(ac *client.AlpaconClient, csrId string) ([]byte, error) {
-	pathID, err := api.RequireID(csrId, "CSR")
+func GetCSRDetail(ac *client.AlpaconClient, csrID string) ([]byte, error) {
+	pathID, err := api.RequireID(csrID, "CSR")
 	if err != nil {
 		return nil, err
 	}
@@ -176,8 +176,8 @@ func GetCSRDetail(ac *client.AlpaconClient, csrId string) ([]byte, error) {
 	return body, nil
 }
 
-func GetCertificateDetail(ac *client.AlpaconClient, certId string) ([]byte, error) {
-	pathID, err := api.RequireID(certId, "certificate")
+func GetCertificateDetail(ac *client.AlpaconClient, certID string) ([]byte, error) {
+	pathID, err := api.RequireID(certID, "certificate")
 	if err != nil {
 		return nil, err
 	}
@@ -189,8 +189,8 @@ func GetCertificateDetail(ac *client.AlpaconClient, certId string) ([]byte, erro
 	return body, nil
 }
 
-func ApproveCSR(ac *client.AlpaconClient, csrId string) ([]byte, error) {
-	pathID, err := api.RequireID(csrId, "CSR")
+func ApproveCSR(ac *client.AlpaconClient, csrID string) ([]byte, error) {
+	pathID, err := api.RequireID(csrID, "CSR")
 	if err != nil {
 		return nil, err
 	}
@@ -202,8 +202,8 @@ func ApproveCSR(ac *client.AlpaconClient, csrId string) ([]byte, error) {
 	return responseBody, nil
 }
 
-func DenyCSR(ac *client.AlpaconClient, csrId string) ([]byte, error) {
-	pathID, err := api.RequireID(csrId, "CSR")
+func DenyCSR(ac *client.AlpaconClient, csrID string) ([]byte, error) {
+	pathID, err := api.RequireID(csrID, "CSR")
 	if err != nil {
 		return nil, err
 	}
@@ -215,8 +215,8 @@ func DenyCSR(ac *client.AlpaconClient, csrId string) ([]byte, error) {
 	return responseBody, nil
 }
 
-func RetryCSR(ac *client.AlpaconClient, csrId string) ([]byte, error) {
-	pathID, err := api.RequireID(csrId, "CSR")
+func RetryCSR(ac *client.AlpaconClient, csrID string) ([]byte, error) {
+	pathID, err := api.RequireID(csrID, "CSR")
 	if err != nil {
 		return nil, err
 	}
@@ -228,8 +228,8 @@ func RetryCSR(ac *client.AlpaconClient, csrId string) ([]byte, error) {
 	return responseBody, nil
 }
 
-func DeleteCSR(ac *client.AlpaconClient, csrId string) error {
-	pathID, err := api.RequireID(csrId, "CSR")
+func DeleteCSR(ac *client.AlpaconClient, csrID string) error {
+	pathID, err := api.RequireID(csrID, "CSR")
 	if err != nil {
 		return err
 	}
@@ -241,8 +241,8 @@ func DeleteCSR(ac *client.AlpaconClient, csrId string) error {
 	return nil
 }
 
-func DeleteCA(ac *client.AlpaconClient, authorityId string) error {
-	pathID, err := api.RequireID(authorityId, "certificate authority")
+func DeleteCA(ac *client.AlpaconClient, authorityID string) error {
+	pathID, err := api.RequireID(authorityID, "certificate authority")
 	if err != nil {
 		return err
 	}
@@ -282,8 +282,8 @@ func GetCertificateList(ac *client.AlpaconClient) ([]CertificateAttributes, erro
 	return certList, nil
 }
 
-func DownloadCertificateByCSR(ac *client.AlpaconClient, csrId string, filePath string) error {
-	body, err := GetCSRDetail(ac, csrId)
+func DownloadCertificateByCSR(ac *client.AlpaconClient, csrID string, filePath string) error {
+	body, err := GetCSRDetail(ac, csrID)
 	if err != nil {
 		return err
 	}
@@ -304,8 +304,8 @@ func DownloadCertificateByCSR(ac *client.AlpaconClient, csrId string, filePath s
 	return utils.SaveFile(filePath, []byte(detail.CrtText))
 }
 
-func DownloadCertificate(ac *client.AlpaconClient, certId string, filePath string) error {
-	body, err := GetCertificateDetail(ac, certId)
+func DownloadCertificate(ac *client.AlpaconClient, certID string, filePath string) error {
+	body, err := GetCertificateDetail(ac, certID)
 	if err != nil {
 		return err
 	}
@@ -324,8 +324,8 @@ func DownloadCertificate(ac *client.AlpaconClient, certId string, filePath strin
 	return nil
 }
 
-func UpdateAuthority(ac *client.AlpaconClient, authorityId string) ([]byte, error) {
-	pathID, err := api.RequireID(authorityId, "certificate authority")
+func UpdateAuthority(ac *client.AlpaconClient, authorityID string) ([]byte, error) {
+	pathID, err := api.RequireID(authorityID, "certificate authority")
 	if err != nil {
 		return nil, err
 	}
@@ -347,8 +347,8 @@ func UpdateAuthority(ac *client.AlpaconClient, authorityId string) ([]byte, erro
 	return responseBody, nil
 }
 
-func DownloadCRL(ac *client.AlpaconClient, authorityId string, filePath string) error {
-	pathID, err := api.RequireID(authorityId, "certificate authority")
+func DownloadCRL(ac *client.AlpaconClient, authorityID string, filePath string) error {
+	pathID, err := api.RequireID(authorityID, "certificate authority")
 	if err != nil {
 		return err
 	}
@@ -366,8 +366,8 @@ func DownloadCRL(ac *client.AlpaconClient, authorityId string, filePath string) 
 	return utils.SaveFile(filePath, []byte(response.CrlText))
 }
 
-func DownloadRootCertificate(ac *client.AlpaconClient, authorityId string, filePath string) error {
-	pathID, err := api.RequireID(authorityId, "certificate authority")
+func DownloadRootCertificate(ac *client.AlpaconClient, authorityID string, filePath string) error {
+	pathID, err := api.RequireID(authorityID, "certificate authority")
 	if err != nil {
 		return err
 	}

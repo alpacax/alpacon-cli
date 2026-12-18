@@ -396,7 +396,7 @@ func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 			if err != nil {
 				return utils.NewExitError("failed to marshal JSON: %s", err)
 			}
-			return ios.PrintJson(data)
+			return ios.PrintJSON(data)
 		}
 		line1, line2 := detachResultLines(resp.ID)
 		_, _ = fmt.Fprintln(stdout, line1)

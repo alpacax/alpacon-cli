@@ -21,19 +21,19 @@ func newCertDetailCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Comm
 	`,
 		Args: cobra.ExactArgs(1),
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
-			certId := args[0]
+			certID := args[0]
 
 			alpaconClient, err := newClient()
 			if err != nil {
 				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
 			}
 
-			certDetail, err := cert.GetCertificateDetail(alpaconClient, certId)
+			certDetail, err := cert.GetCertificateDetail(alpaconClient, certID)
 			if err != nil {
 				return utils.NewExitError("Failed to retrieve the certificate details: %s.", err)
 			}
 
-			return ios.PrintJson(certDetail)
+			return ios.PrintJSON(certDetail)
 		}),
 	}
 }

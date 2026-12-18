@@ -45,8 +45,8 @@ func GetRevokeRequestList(ac *client.AlpaconClient, status string, certificate s
 	return requestList, nil
 }
 
-func GetRevokeRequestDetail(ac *client.AlpaconClient, requestId string) ([]byte, error) {
-	pathID, err := api.RequireID(requestId, "revoke request")
+func GetRevokeRequestDetail(ac *client.AlpaconClient, requestID string) ([]byte, error) {
+	pathID, err := api.RequireID(requestID, "revoke request")
 	if err != nil {
 		return nil, err
 	}
@@ -73,8 +73,8 @@ func CreateRevokeRequest(ac *client.AlpaconClient, request RevokeRequestCreate) 
 	return response, nil
 }
 
-func ApproveRevokeRequest(ac *client.AlpaconClient, requestId string) ([]byte, error) {
-	pathID, err := api.RequireID(requestId, "revoke request")
+func ApproveRevokeRequest(ac *client.AlpaconClient, requestID string) ([]byte, error) {
+	pathID, err := api.RequireID(requestID, "revoke request")
 	if err != nil {
 		return nil, err
 	}
@@ -86,8 +86,8 @@ func ApproveRevokeRequest(ac *client.AlpaconClient, requestId string) ([]byte, e
 	return responseBody, nil
 }
 
-func DenyRevokeRequest(ac *client.AlpaconClient, requestId string) ([]byte, error) {
-	pathID, err := api.RequireID(requestId, "revoke request")
+func DenyRevokeRequest(ac *client.AlpaconClient, requestID string) ([]byte, error) {
+	pathID, err := api.RequireID(requestID, "revoke request")
 	if err != nil {
 		return nil, err
 	}
@@ -99,8 +99,8 @@ func DenyRevokeRequest(ac *client.AlpaconClient, requestId string) ([]byte, erro
 	return responseBody, nil
 }
 
-func RetryRevokeRequest(ac *client.AlpaconClient, requestId string) ([]byte, error) {
-	pathID, err := api.RequireID(requestId, "revoke request")
+func RetryRevokeRequest(ac *client.AlpaconClient, requestID string) ([]byte, error) {
+	pathID, err := api.RequireID(requestID, "revoke request")
 	if err != nil {
 		return nil, err
 	}
@@ -112,8 +112,8 @@ func RetryRevokeRequest(ac *client.AlpaconClient, requestId string) ([]byte, err
 	return responseBody, nil
 }
 
-func CancelRevokeRequest(ac *client.AlpaconClient, requestId string) error {
-	pathID, err := api.RequireID(requestId, "revoke request")
+func CancelRevokeRequest(ac *client.AlpaconClient, requestID string) error {
+	pathID, err := api.RequireID(requestID, "revoke request")
 	if err != nil {
 		return err
 	}

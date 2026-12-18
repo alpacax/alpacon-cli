@@ -48,7 +48,7 @@ var (
 )
 
 type mfaResponse struct {
-	MfaURL string `json:"mfa_url"`
+	MFAURL string `json:"mfa_url"`
 }
 
 type mfaCompletionResponse struct {
@@ -432,11 +432,11 @@ func fetchMFALink(ctx context.Context, ac *client.AlpaconClient, params map[stri
 		return "", fmt.Errorf("failed to parse MFA URL response: %w", err)
 	}
 	// The server answers 200 with no link once this client's MFA is already fresh.
-	if mfaResp.MfaURL == "" {
+	if mfaResp.MFAURL == "" {
 		return "", fmt.Errorf("MFA URL is empty in server response: %w", ErrNoMFALink)
 	}
 
-	return mfaResp.MfaURL, nil
+	return mfaResp.MFAURL, nil
 }
 
 func isAgentLink(link string) bool {

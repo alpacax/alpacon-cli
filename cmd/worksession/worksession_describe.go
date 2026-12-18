@@ -33,7 +33,7 @@ func newWorkSessionDescribeCmd(newClient clientFactory, ios *utils.IOStreams) *c
 				if err != nil {
 					return utils.NewEnvelopeExitError(opDescribe, err, "Failed to retrieve work session: %s.", err)
 				}
-				return ios.PrintJson(body)
+				return ios.PrintJSON(body)
 			}
 
 			session, err := wsapi.GetWorkSession(ac, args[0])

@@ -460,7 +460,7 @@ func TestGetRegistrationTokenAttributes_EmptyList(t *testing.T) {
 
 func TestGetAnsibleRegistrationGuideJSON(t *testing.T) {
 	t.Parallel()
-	want := AnsibleGuideJsonResponse{
+	want := AnsibleGuideJSONResponse{
 		RegistrationGuideMeta: RegistrationGuideMeta{
 			MethodID:         "ansible",
 			Platform:         "debian",

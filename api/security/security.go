@@ -25,8 +25,8 @@ func AddCommandAcl(ac *client.AlpaconClient, request CommandAclRequest) error {
 	return err
 }
 
-func DeleteCommandAcl(ac *client.AlpaconClient, commandAclId string) error {
-	pathID, err := api.RequireID(commandAclId, "command ACL")
+func DeleteCommandAcl(ac *client.AlpaconClient, commandAclID string) error {
+	pathID, err := api.RequireID(commandAclID, "command ACL")
 	if err != nil {
 		return err
 	}

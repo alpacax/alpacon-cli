@@ -9,7 +9,7 @@ import (
 
 type SignRequest struct {
 	DomainList []string `json:"domain_list"`
-	IpList     []string `json:"ip_list"`
+	IPList     []string `json:"ip_list"`
 	// ValidDays is omitted when zero so the server applies the CA's default_valid_days.
 	ValidDays   int    `json:"valid_days,omitempty"`
 	CsrText     string `json:"csr_text,omitempty"`
@@ -24,7 +24,7 @@ type SignRequestResponse struct {
 	IpList       []string          `json:"ip_list"`
 	ValidDays    int               `json:"valid_days"`
 	Status       string            `json:"status"`
-	RequestedIp  string            `json:"requested_ip"`
+	RequestedIP  string            `json:"requested_ip"`
 	RequestedBy  types.UserSummary `json:"requested_by"`
 	SubmitURL    string            `json:"submit_url"`
 }
@@ -119,10 +119,10 @@ type CSRResponse struct {
 	Authority   AuthoritySummary  `json:"authority"`
 	CommonName  string            `json:"common_name"`
 	DomainList  []string          `json:"domain_list"`
-	IpList      []string          `json:"ip_list"`
+	IPList      []string          `json:"ip_list"`
 	ValidDays   int               `json:"valid_days"`
 	Status      string            `json:"status"`
-	RequestedIp string            `json:"requested_ip"`
+	RequestedIP string            `json:"requested_ip"`
 	RequestedBy types.UserSummary `json:"requested_by"`
 	AddedAt     time.Time         `json:"added_at"`
 }
@@ -132,9 +132,9 @@ type CSRAttributes struct {
 	Name          string          `json:"name"` // Derived from the first domain in the CSR domain list
 	Authority     string          `json:"authority"`
 	DomainList    []string        `json:"domain_list" table:"Domain List"`
-	IpList        []string        `json:"ip_list" table:"IP List"`
+	IPList        []string        `json:"ip_list" table:"IP List"`
 	Status        string          `json:"status"`
-	RequestedIp   string          `json:"requested_ip" table:"Requested IP"`
+	RequestedIP   string          `json:"requested_ip" table:"Requested IP"`
 	RequestedBy   string          `json:"requested_by" table:"Requested By"`
 	RequestedDate utils.Timestamp `json:"requested_date" table:"Requested Date"`
 }

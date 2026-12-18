@@ -22,11 +22,11 @@ func newTokenDeleteCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Com
 	`,
 		Args: cobra.ExactArgs(1),
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
-			tokenId := args[0]
+			tokenID := args[0]
 
 			yes, _ := cmd.Flags().GetBool("yes")
 			if !yes {
-				if proceed, err := utils.Confirm("Delete API token '%s'?", tokenId); err != nil || !proceed {
+				if proceed, err := utils.Confirm("Delete API token '%s'?", tokenID); err != nil || !proceed {
 					return err
 				}
 			}
@@ -36,19 +36,19 @@ func newTokenDeleteCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Com
 				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
 			}
 
-			if !utils.IsUUID(tokenId) {
-				tokenId, err = auth.GetAPITokenIDByName(alpaconClient, tokenId)
+			if !utils.IsUUID(tokenID) {
+				tokenID, err = auth.GetAPITokenIDByName(alpaconClient, tokenID)
 				if err != nil {
 					return utils.NewExitError("Failed to delete the api token: %s.", err)
 				}
 			}
 
-			err = auth.DeleteAPIToken(alpaconClient, tokenId)
+			err = auth.DeleteAPIToken(alpaconClient, tokenID)
 			if err != nil {
 				return utils.NewExitError("Failed to delete the api token: %s.", err)
 			}
 
-			ios.Success("API token deleted: %s", tokenId)
+			ios.Success("API token deleted: %s", tokenID)
 			return nil
 		}),
 	}

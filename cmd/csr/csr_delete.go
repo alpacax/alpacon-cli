@@ -22,11 +22,11 @@ func newCsrDeleteCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Comma
 	`,
 		Args: cobra.ExactArgs(1),
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
-			csrId := args[0]
+			csrID := args[0]
 
 			yes, _ := cmd.Flags().GetBool("yes")
 			if !yes {
-				if proceed, err := utils.Confirm("Delete CSR '%s'?", csrId); err != nil || !proceed {
+				if proceed, err := utils.Confirm("Delete CSR '%s'?", csrID); err != nil || !proceed {
 					return err
 				}
 			}
@@ -36,12 +36,12 @@ func newCsrDeleteCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Comma
 				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
 			}
 
-			err = cert.DeleteCSR(alpaconClient, csrId)
+			err = cert.DeleteCSR(alpaconClient, csrID)
 			if err != nil {
 				return utils.NewExitError("Failed to delete the CSR: %s.", err)
 			}
 
-			ios.Success("CSR deleted: %s", csrId)
+			ios.Success("CSR deleted: %s", csrID)
 			return nil
 		}),
 	}

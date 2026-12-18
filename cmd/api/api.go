@@ -167,7 +167,7 @@ func (f *fieldFlag) Set(value string) error {
 	return nil
 }
 
-func NewApiCmd(newAPIClient func() (*client.AlpaconClient, error)) *cobra.Command {
+func NewAPICmd(newAPIClient func() (*client.AlpaconClient, error)) *cobra.Command {
 	var opts options
 	cmd := &cobra.Command{
 		Use:   "api ENDPOINT",

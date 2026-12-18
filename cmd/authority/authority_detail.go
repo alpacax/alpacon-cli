@@ -38,7 +38,7 @@ func newAuthorityDetailCmd(newClient clientFactory, ios *utils.IOStreams) *cobra
 				return utils.NewExitError("Failed to retrieve the authority details: %s.", err)
 			}
 
-			return ios.PrintJson(authorityDetail)
+			return ios.PrintJSON(authorityDetail)
 		}),
 	}
 }

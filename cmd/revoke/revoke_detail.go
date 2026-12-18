@@ -21,19 +21,19 @@ func newRevokeDetailCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Co
 	`,
 		Args: cobra.ExactArgs(1),
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
-			requestId := args[0]
+			requestID := args[0]
 
 			alpaconClient, err := newClient()
 			if err != nil {
 				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
 			}
 
-			requestDetail, err := cert.GetRevokeRequestDetail(alpaconClient, requestId)
+			requestDetail, err := cert.GetRevokeRequestDetail(alpaconClient, requestID)
 			if err != nil {
 				return utils.NewExitError("Failed to retrieve the revoke request details: %s.", err)
 			}
 
-			return ios.PrintJson(requestDetail)
+			return ios.PrintJSON(requestDetail)
 		}),
 	}
 }

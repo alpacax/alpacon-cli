@@ -73,16 +73,16 @@ type RegistrationGuideMeta struct {
 	AllowSudoWithMFA bool    `json:"allow_sudo_with_mfa"`
 }
 
-// RegistrationMethodGuideJsonResponse is the structured JSON response from the guide API.
-type RegistrationMethodGuideJsonResponse struct {
+// RegistrationMethodGuideJSONResponse is the structured JSON response from the guide API.
+type RegistrationMethodGuideJSONResponse struct {
 	RegistrationGuideMeta
 	TokenKey        string   `json:"token_key"`
 	InstallCommands []string `json:"install_commands"`
 	RegisterCommand string   `json:"register_command"`
 }
 
-// AnsibleGuideJsonResponse is the structured JSON response from the Ansible registration method guide API.
-type AnsibleGuideJsonResponse struct {
+// AnsibleGuideJSONResponse is the structured JSON response from the Ansible registration method guide API.
+type AnsibleGuideJSONResponse struct {
 	RegistrationGuideMeta
 	RegistrationToken string `json:"registration_token"`
 	CollectionInstall string `json:"collection_install"`

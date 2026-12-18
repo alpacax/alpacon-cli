@@ -74,7 +74,7 @@ differs from the bytes sent, a line names --body; to save the exact bytes, use
 				if err != nil {
 					return utils.NewExitError("Failed to retrieve approval request: %s.", err)
 				}
-				return ios.PrintJson(body)
+				return ios.PrintJSON(body)
 			}
 
 			req, err := approvalapi.GetApprovalRequest(ac, args[0])

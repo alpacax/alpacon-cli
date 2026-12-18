@@ -21,19 +21,19 @@ func newCsrDetailCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Comma
 	`,
 		Args: cobra.ExactArgs(1),
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
-			csrId := args[0]
+			csrID := args[0]
 
 			alpaconClient, err := newClient()
 			if err != nil {
 				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
 			}
 
-			csrDetail, err := cert.GetCSRDetail(alpaconClient, csrId)
+			csrDetail, err := cert.GetCSRDetail(alpaconClient, csrID)
 			if err != nil {
 				return utils.NewExitError("Failed to retrieve the csr details: %s.", err)
 			}
 
-			return ios.PrintJson(csrDetail)
+			return ios.PrintJSON(csrDetail)
 		}),
 	}
 }

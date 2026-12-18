@@ -305,12 +305,12 @@ func GetRegistrationTokenAttributes(ac *client.AlpaconClient) ([]RegistrationTok
 	return out, nil
 }
 
-func GetRegistrationGuideJSON(ac *client.AlpaconClient, platform, serverName, tokenID string) (RegistrationMethodGuideJsonResponse, error) {
-	return fetchRegistrationGuide[RegistrationMethodGuideJsonResponse](ac, tokenInstallGuideURL, platform, serverName, tokenID)
+func GetRegistrationGuideJSON(ac *client.AlpaconClient, platform, serverName, tokenID string) (RegistrationMethodGuideJSONResponse, error) {
+	return fetchRegistrationGuide[RegistrationMethodGuideJSONResponse](ac, tokenInstallGuideURL, platform, serverName, tokenID)
 }
 
-func GetAnsibleRegistrationGuideJSON(ac *client.AlpaconClient, platform, serverName, tokenID string) (AnsibleGuideJsonResponse, error) {
-	return fetchRegistrationGuide[AnsibleGuideJsonResponse](ac, ansibleGuideURL, platform, serverName, tokenID)
+func GetAnsibleRegistrationGuideJSON(ac *client.AlpaconClient, platform, serverName, tokenID string) (AnsibleGuideJSONResponse, error) {
+	return fetchRegistrationGuide[AnsibleGuideJSONResponse](ac, ansibleGuideURL, platform, serverName, tokenID)
 }
 
 func fetchRegistrationGuide[T any](ac *client.AlpaconClient, guideURL, platform, serverName, tokenID string) (T, error) {
