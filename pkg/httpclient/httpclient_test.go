@@ -279,3 +279,61 @@ func TestStopAtCrossOrigin_ReturnsACopy(t *testing.T) {
 	assert.Equal(t, reflect.ValueOf(stopAtCrossOrigin).Pointer(), reflect.ValueOf(got.CheckRedirect).Pointer())
 	assert.Same(t, original.Transport, got.Transport)
 }
+
+func TestRecordingLastHop_RecordsTheHopTheFinalResponseAnswers(t *testing.T) {
+	t.Parallel()
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	t.Cleanup(other.Close)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/a":
+			http.Redirect(w, r, "/b", http.StatusSeeOther)
+		case "/b":
+			http.Redirect(w, r, other.URL+"/x", http.StatusFound)
+		}
+	}))
+	t.Cleanup(ts.Close)
+	tests := []struct {
+		name     string
+		path     string
+		wantPath string
+	}{
+		{name: "no redirect", path: "/c", wantPath: "/c"},
+		{name: "same-origin redirects then a cross-origin stop", path: "/a", wantPath: "/b"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			req, err := http.NewRequest(http.MethodPost, ts.URL+tt.path, strings.NewReader("x"))
+			require.NoError(t, err)
+			hop := req
+
+			resp, err := RecordingLastHop(StopAtCrossOrigin(ts.Client()), &hop).Do(req)
+
+			require.NoError(t, err)
+			_ = resp.Body.Close()
+			assert.Equal(t, tt.wantPath, hop.URL.Path)
+			assert.Equal(t, resp.Request.URL.String(), hop.URL.String())
+		})
+	}
+}
+
+func TestRecordingLastHop_KeepsGosRedirectCapWithoutAPolicy(t *testing.T) {
+	t.Parallel()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, r.URL.Path, http.StatusFound)
+	}))
+	t.Cleanup(ts.Close)
+	plain := ts.Client()
+	req, err := http.NewRequest(http.MethodGet, ts.URL+"/loop", nil)
+	require.NoError(t, err)
+	hop := req
+
+	resp, err := RecordingLastHop(plain, &hop).Do(req)
+
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
+	require.ErrorContains(t, err, "stopped after 10 redirects")
+	assert.Nil(t, plain.CheckRedirect)
+}
