@@ -21,7 +21,7 @@ type SignRequestResponse struct {
 	Organization string            `json:"organization"`
 	CommonName   string            `json:"common_name"`
 	DomainList   []string          `json:"domain_list"`
-	IpList       []string          `json:"ip_list"`
+	IPList       []string          `json:"ip_list"`
 	ValidDays    int               `json:"valid_days"`
 	Status       string            `json:"status"`
 	RequestedIP  string            `json:"requested_ip"`

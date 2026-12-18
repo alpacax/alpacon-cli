@@ -49,7 +49,7 @@ func CreateCSR(res cert.SignRequestResponse, certPath CertificatePath) ([]byte, 
 		Subject:            subject,
 		SignatureAlgorithm: x509.SHA256WithRSA,
 		DNSNames:           res.DomainList,
-		IPAddresses:        parseNetIP(res.IpList),
+		IPAddresses:        parseNetIP(res.IPList),
 	}
 
 	privateKey, err := generateKey(certPath.PrivateKeyPath)

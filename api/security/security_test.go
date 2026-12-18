@@ -16,7 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestGetCommandAclList_Pagination(t *testing.T) {
+func TestGetCommandACLList_Pagination(t *testing.T) {
 	t.Parallel()
 	var requestCount atomic.Int32
 
@@ -30,11 +30,11 @@ func TestGetCommandAclList_Pagination(t *testing.T) {
 		page := r.URL.Query().Get("page")
 		t.Logf("request #%d: page=%s", count, page)
 
-		var results []CommandAclResponse
+		var results []CommandACLResponse
 		switch page {
 		case "1", "":
 			for i := range 100 {
-				results = append(results, CommandAclResponse{
+				results = append(results, CommandACLResponse{
 					ID:        fmt.Sprintf("acl-%d", i),
 					TokenName: "my-token",
 					Command:   fmt.Sprintf("cmd-%d", i),
@@ -42,7 +42,7 @@ func TestGetCommandAclList_Pagination(t *testing.T) {
 			}
 		case "2":
 			for i := range 50 {
-				results = append(results, CommandAclResponse{
+				results = append(results, CommandACLResponse{
 					ID:        fmt.Sprintf("acl-p2-%d", i),
 					TokenName: "my-token",
 					Command:   fmt.Sprintf("cmd-p2-%d", i),
@@ -54,7 +54,7 @@ func TestGetCommandAclList_Pagination(t *testing.T) {
 		if page == "1" || page == "" {
 			next = 2
 		}
-		resp := api.ListResponse[CommandAclResponse]{
+		resp := api.ListResponse[CommandACLResponse]{
 			Count:   150,
 			Next:    next,
 			Results: results,
@@ -69,9 +69,9 @@ func TestGetCommandAclList_Pagination(t *testing.T) {
 		BaseURL:    ts.URL,
 	}
 
-	acls, err := GetCommandAclList(ac, "token-id-1")
+	acls, err := GetCommandACLList(ac, "token-id-1")
 	if err != nil {
-		t.Fatalf("GetCommandAclList error: %v", err)
+		t.Fatalf("GetCommandACLList error: %v", err)
 	}
 
 	totalRequests := int(requestCount.Load())
@@ -83,7 +83,7 @@ func TestGetCommandAclList_Pagination(t *testing.T) {
 	}
 }
 
-func TestGetServerAclList_Pagination(t *testing.T) {
+func TestGetServerACLList_Pagination(t *testing.T) {
 	t.Parallel()
 	var requestCount atomic.Int32
 
@@ -95,24 +95,24 @@ func TestGetServerAclList_Pagination(t *testing.T) {
 		}
 
 		page := r.URL.Query().Get("page")
-		var results []serverAclResponse
+		var results []serverACLResponse
 		switch page {
 		case "1", "":
 			for i := range 100 {
-				results = append(results, serverAclResponse{
+				results = append(results, serverACLResponse{
 					ID:        fmt.Sprintf("sacl-%d", i),
 					Token:     "token-id-1",
 					TokenName: "my-token",
-					Server:    serverAclServer{ID: fmt.Sprintf("srv-%d", i), Name: fmt.Sprintf("server-%d", i)},
+					Server:    serverACLServer{ID: fmt.Sprintf("srv-%d", i), Name: fmt.Sprintf("server-%d", i)},
 				})
 			}
 		case "2":
 			for i := range 30 {
-				results = append(results, serverAclResponse{
+				results = append(results, serverACLResponse{
 					ID:        fmt.Sprintf("sacl-p2-%d", i),
 					Token:     "token-id-1",
 					TokenName: "my-token",
-					Server:    serverAclServer{ID: fmt.Sprintf("srv-p2-%d", i), Name: fmt.Sprintf("server-p2-%d", i)},
+					Server:    serverACLServer{ID: fmt.Sprintf("srv-p2-%d", i), Name: fmt.Sprintf("server-p2-%d", i)},
 				})
 			}
 		}
@@ -121,7 +121,7 @@ func TestGetServerAclList_Pagination(t *testing.T) {
 		if page == "1" || page == "" {
 			next = 2
 		}
-		resp := api.ListResponse[serverAclResponse]{
+		resp := api.ListResponse[serverACLResponse]{
 			Count:   130,
 			Next:    next,
 			Results: results,
@@ -136,9 +136,9 @@ func TestGetServerAclList_Pagination(t *testing.T) {
 		BaseURL:    ts.URL,
 	}
 
-	acls, err := GetServerAclList(ac, "token-id-1")
+	acls, err := GetServerACLList(ac, "token-id-1")
 	if err != nil {
-		t.Fatalf("GetServerAclList error: %v", err)
+		t.Fatalf("GetServerACLList error: %v", err)
 	}
 
 	if int(requestCount.Load()) != 2 {
@@ -152,7 +152,7 @@ func TestGetServerAclList_Pagination(t *testing.T) {
 	}
 }
 
-func TestGetFileAclList_Pagination(t *testing.T) {
+func TestGetFileACLList_Pagination(t *testing.T) {
 	t.Parallel()
 	var requestCount atomic.Int32
 
@@ -164,11 +164,11 @@ func TestGetFileAclList_Pagination(t *testing.T) {
 		}
 
 		page := r.URL.Query().Get("page")
-		var results []FileAclResponse
+		var results []FileACLResponse
 		switch page {
 		case "1", "":
 			for i := range 100 {
-				results = append(results, FileAclResponse{
+				results = append(results, FileACLResponse{
 					ID:        fmt.Sprintf("facl-%d", i),
 					TokenName: "my-token",
 					Path:      fmt.Sprintf("/home/deploy/%d/*", i),
@@ -177,7 +177,7 @@ func TestGetFileAclList_Pagination(t *testing.T) {
 			}
 		case "2":
 			for i := range 20 {
-				results = append(results, FileAclResponse{
+				results = append(results, FileACLResponse{
 					ID:        fmt.Sprintf("facl-p2-%d", i),
 					TokenName: "my-token",
 					Path:      "/tmp/*",
@@ -190,7 +190,7 @@ func TestGetFileAclList_Pagination(t *testing.T) {
 		if page == "1" || page == "" {
 			next = 2
 		}
-		resp := api.ListResponse[FileAclResponse]{
+		resp := api.ListResponse[FileACLResponse]{
 			Count:   120,
 			Next:    next,
 			Results: results,
@@ -205,9 +205,9 @@ func TestGetFileAclList_Pagination(t *testing.T) {
 		BaseURL:    ts.URL,
 	}
 
-	acls, err := GetFileAclList(ac, "token-id-1")
+	acls, err := GetFileACLList(ac, "token-id-1")
 	if err != nil {
-		t.Fatalf("GetFileAclList error: %v", err)
+		t.Fatalf("GetFileACLList error: %v", err)
 	}
 
 	if int(requestCount.Load()) != 2 {
@@ -226,9 +226,9 @@ func TestACLDeletesRefuseAPathTraversingIDBeforeAnyRequest(t *testing.T) {
 		name string
 		call func(ac *client.AlpaconClient) error
 	}{
-		{"DeleteCommandAcl", func(ac *client.AlpaconClient) error { return DeleteCommandAcl(ac, traversal) }},
-		{"DeleteServerAcl", func(ac *client.AlpaconClient) error { return DeleteServerAcl(ac, traversal) }},
-		{"DeleteFileAcl", func(ac *client.AlpaconClient) error { return DeleteFileAcl(ac, traversal) }},
+		{"DeleteCommandACL", func(ac *client.AlpaconClient) error { return DeleteCommandACL(ac, traversal) }},
+		{"DeleteServerACL", func(ac *client.AlpaconClient) error { return DeleteServerACL(ac, traversal) }},
+		{"DeleteFileACL", func(ac *client.AlpaconClient) error { return DeleteFileACL(ac, traversal) }},
 	}
 
 	for _, tt := range tests {
@@ -251,9 +251,9 @@ func TestACLDeletesTrimAValidIDIntoOnePathSegment(t *testing.T) {
 		call func(ac *client.AlpaconClient) error
 		want string
 	}{
-		{"DeleteCommandAcl", func(ac *client.AlpaconClient) error { return DeleteCommandAcl(ac, " 42 ") }, "DELETE /api/security/command-acl/42/"},
-		{"DeleteServerAcl", func(ac *client.AlpaconClient) error { return DeleteServerAcl(ac, " 42 ") }, "DELETE /api/security/server-acl/42/"},
-		{"DeleteFileAcl", func(ac *client.AlpaconClient) error { return DeleteFileAcl(ac, " 42 ") }, "DELETE /api/security/file-acl/42/"},
+		{"DeleteCommandACL", func(ac *client.AlpaconClient) error { return DeleteCommandACL(ac, " 42 ") }, "DELETE /api/security/command-acl/42/"},
+		{"DeleteServerACL", func(ac *client.AlpaconClient) error { return DeleteServerACL(ac, " 42 ") }, "DELETE /api/security/server-acl/42/"},
+		{"DeleteFileACL", func(ac *client.AlpaconClient) error { return DeleteFileACL(ac, " 42 ") }, "DELETE /api/security/file-acl/42/"},
 	}
 
 	for _, tt := range tests {

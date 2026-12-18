@@ -11,7 +11,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func newAclServerAddCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
+func newACLServerAddCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "add TOKEN",
 		Short: "Grant a token access to one or more servers",
@@ -23,7 +23,7 @@ Use --server for a single server or --servers for bulk operations.`,
   alpacon token acl server add my-api-token --servers web-01,web-02,web-03`,
 		Args: cobra.ExactArgs(1),
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
-			return runServerAclAdd(ios, cmd, args, newClient)
+			return runServerACLAdd(ios, cmd, args, newClient)
 		}),
 	}
 	cmd.Flags().String("server", "", "Server name (single)")
@@ -31,12 +31,12 @@ Use --server for a single server or --servers for bulk operations.`,
 	return cmd
 }
 
-func runServerAclAdd(ios *utils.IOStreams, cmd *cobra.Command, args []string, newClient clientFactory) error {
+func runServerACLAdd(ios *utils.IOStreams, cmd *cobra.Command, args []string, newClient clientFactory) error {
 	tokenArg := args[0]
 	serverName, _ := cmd.Flags().GetString("server")
 	serversCSV, _ := cmd.Flags().GetString("servers")
 
-	serverName, serversCSV, err := validateServerAclFlags(serverName, serversCSV)
+	serverName, serversCSV, err := validateServerACLFlags(serverName, serversCSV)
 	if err != nil {
 		return utils.NewUsageExitError("%s.", err)
 	}
@@ -56,7 +56,7 @@ func runServerAclAdd(ios *utils.IOStreams, cmd *cobra.Command, args []string, ne
 		if err != nil {
 			return utils.NewExitError("Failed to resolve server '%s': %v.", serverName, err)
 		}
-		if err = security.AddServerAcl(alpaconClient, security.ServerAclRequest{
+		if err = security.AddServerACL(alpaconClient, security.ServerACLRequest{
 			Token:  tokenID,
 			Server: serverID,
 		}); err != nil {
@@ -76,7 +76,7 @@ func runServerAclAdd(ios *utils.IOStreams, cmd *cobra.Command, args []string, ne
 		return utils.NewExitError("%v.", err)
 	}
 
-	if err = security.BulkAddServerAcl(alpaconClient, security.ServerAclBulkRequest{
+	if err = security.BulkAddServerACL(alpaconClient, security.ServerACLBulkRequest{
 		Token:   tokenID,
 		Servers: serverIDs,
 	}); err != nil {
@@ -86,9 +86,9 @@ func runServerAclAdd(ios *utils.IOStreams, cmd *cobra.Command, args []string, ne
 	return nil
 }
 
-// validateServerAclFlags trims both values so a whitespace-only flag counts as absent, and
+// validateServerACLFlags trims both values so a whitespace-only flag counts as absent, and
 // hands the trimmed ones back so the caller resolves the same name it validated.
-func validateServerAclFlags(serverName, serversCSV string) (string, string, error) {
+func validateServerACLFlags(serverName, serversCSV string) (string, string, error) {
 	serverName = strings.TrimSpace(serverName)
 	serversCSV = strings.TrimSpace(serversCSV)
 

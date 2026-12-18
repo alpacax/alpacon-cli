@@ -7,7 +7,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func newAclFileAddCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
+func newACLFileAddCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "add TOKEN",
 		Short: "Add a file ACL rule to a token",
@@ -23,7 +23,7 @@ Groupname semantics: "" = no group restriction, "*" = any group, exact name = ma
   alpacon token acl file add my-api-token --path "*" --action "*" --username "*" --groupname "*"`,
 		Args: cobra.ExactArgs(1),
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
-			return runFileAclAdd(ios, cmd, args, newClient)
+			return runFileACLAdd(ios, cmd, args, newClient)
 		}),
 	}
 	cmd.Flags().String("path", "", "File path pattern (supports * wildcard)")
@@ -35,14 +35,14 @@ Groupname semantics: "" = no group restriction, "*" = any group, exact name = ma
 	return cmd
 }
 
-func runFileAclAdd(ios *utils.IOStreams, cmd *cobra.Command, args []string, newClient clientFactory) error {
+func runFileACLAdd(ios *utils.IOStreams, cmd *cobra.Command, args []string, newClient clientFactory) error {
 	tokenArg := args[0]
 	path, _ := cmd.Flags().GetString("path")
 	action, _ := cmd.Flags().GetString("action")
 	username, _ := cmd.Flags().GetString("username")
 	groupname, _ := cmd.Flags().GetString("groupname")
 
-	if action != security.FileAclActionUpload && action != security.FileAclActionDownload && action != security.FileAclActionAll {
+	if action != security.FileACLActionUpload && action != security.FileACLActionDownload && action != security.FileACLActionAll {
 		return utils.NewUsageExitError("--action must be one of: upload, download, *.")
 	}
 
@@ -56,7 +56,7 @@ func runFileAclAdd(ios *utils.IOStreams, cmd *cobra.Command, args []string, newC
 		return utils.NewExitError("Failed to resolve token: %v.", err)
 	}
 
-	if err = security.AddFileAcl(alpaconClient, security.FileAclRequest{
+	if err = security.AddFileACL(alpaconClient, security.FileACLRequest{
 		Token:     tokenID,
 		Path:      path,
 		Action:    action,

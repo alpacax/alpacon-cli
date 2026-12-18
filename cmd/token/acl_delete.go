@@ -5,7 +5,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func newAclDeleteCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
+func newACLDeleteCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:        "delete ACL_ID",
 		Aliases:    []string{"rm"},
@@ -14,7 +14,7 @@ func newAclDeleteCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Comma
 		Hidden:     true,
 		Args:       cobra.ExactArgs(1),
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
-			return runCommandAclDelete(ios, cmd, args, newClient)
+			return runCommandACLDelete(ios, cmd, args, newClient)
 		}),
 	}
 	cmd.Flags().BoolP("yes", "y", false, "Skip confirmation prompt")

@@ -7,7 +7,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func newAclServerListCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
+func newACLServerListCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
 	return &cobra.Command{
 		Use:     "ls TOKEN",
 		Aliases: []string{"list"},
@@ -16,12 +16,12 @@ func newAclServerListCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.C
   alpacon token acl server list my-api-token`,
 		Args: cobra.ExactArgs(1),
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
-			return runServerAclList(ios, cmd, args, newClient)
+			return runServerACLList(ios, cmd, args, newClient)
 		}),
 	}
 }
 
-func runServerAclList(ios *utils.IOStreams, _ *cobra.Command, args []string, newClient clientFactory) error {
+func runServerACLList(ios *utils.IOStreams, _ *cobra.Command, args []string, newClient clientFactory) error {
 	tokenID := args[0]
 
 	alpaconClient, err := newClient()
@@ -34,7 +34,7 @@ func runServerAclList(ios *utils.IOStreams, _ *cobra.Command, args []string, new
 		return utils.NewExitError("Failed to resolve token: %v.", err)
 	}
 
-	acls, err := security.GetServerAclList(alpaconClient, tokenID)
+	acls, err := security.GetServerACLList(alpaconClient, tokenID)
 	if err != nil {
 		return utils.NewExitError("Failed to retrieve server ACLs: %v.", err)
 	}

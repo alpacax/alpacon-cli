@@ -13,7 +13,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func NewAclCmd(ios *utils.IOStreams) *cobra.Command {
+func NewACLCmd(ios *utils.IOStreams) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "acl",
 		Short: "Manage pre-approved commands",
