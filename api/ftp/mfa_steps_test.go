@@ -55,10 +55,10 @@ func (s *stepStub) client() *client.AlpaconClient {
 				return http.StatusOK, `{"count": 1, "results": [{"id": "srv-id", "name": "my-server"}]}`
 			case r.Method == http.MethodPost && (r.URL.Path == uploadAPIURL || r.URL.Path == downloadAPIURL || r.URL.Path == downloadBulkAPIURL):
 				s.creates.Add(1)
-				return http.StatusCreated, `{"id": "t-1", "upload_url":"http://files.example/put", "command": "cmd-1", "download_url": "http://stub.invalid/blob"}`
+				return http.StatusCreated, `{"id": "t-1", "upload_url":"http://stub.invalid/put", "command": "cmd-1", "download_url": "http://stub.invalid/blob"}`
 			case r.Method == http.MethodPost && r.URL.Path == uploadBulkAPIURL:
 				s.creates.Add(1)
-				return http.StatusCreated, `[{"id": "t-1","upload_url":"http://files.example/put"}, {"id": "t-2","upload_url":"http://files.example/put"}]`
+				return http.StatusCreated, `[{"id": "t-1","upload_url":"http://stub.invalid/put"}, {"id": "t-2","upload_url":"http://stub.invalid/put"}]`
 			case r.URL.Path == "/api/events/commands/cmd-1/":
 				return http.StatusOK, `{"id": "cmd-1", "status": "completed", "success": true}`
 			case r.URL.Path == "/blob":

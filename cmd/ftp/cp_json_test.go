@@ -91,7 +91,7 @@ func cpJSONScene(t *testing.T, routes map[string]func() (int, string)) (func() (
 func singleUploadRoutes(status func() (int, string)) map[string]func() (int, string) {
 	return map[string]func() (int, string){
 		"PUT /put":                  reply(http.StatusOK, ""),
-		"POST /api/webftp/uploads/": reply(http.StatusCreated, `{"upload_url":"http://files.example/put","id": "`+uploadID+`"}`),
+		"POST /api/webftp/uploads/": reply(http.StatusCreated, `{"upload_url":"http://stub.invalid/put","id": "`+uploadID+`"}`),
 		"GET /api/webftp/uploads/" + uploadID + "/upload/": reply(http.StatusOK, `{}`),
 		"GET /api/webftp/uploads/" + uploadID + "/status/": status,
 	}
@@ -100,7 +100,7 @@ func singleUploadRoutes(status func() (int, string)) map[string]func() (int, str
 func bulkUploadRoutes(first, second func() (int, string)) map[string]func() (int, string) {
 	return map[string]func() (int, string){
 		"PUT /put":                                               reply(http.StatusOK, ""),
-		"POST /api/webftp/uploads/bulk/":                         reply(http.StatusCreated, `[{"upload_url":"http://files.example/put","id": "`+uploadID+`", "name": "a.sh"}, {"upload_url":"http://files.example/put","id": "`+secondUploadID+`", "name": "b.sh"}]`),
+		"POST /api/webftp/uploads/bulk/":                         reply(http.StatusCreated, `[{"upload_url":"http://stub.invalid/put","id": "`+uploadID+`", "name": "a.sh"}, {"upload_url":"http://stub.invalid/put","id": "`+secondUploadID+`", "name": "b.sh"}]`),
 		"POST /api/webftp/uploads/bulk-upload/":                  reply(http.StatusOK, `{}`),
 		"GET /api/webftp/uploads/" + uploadID + "/status/":       first,
 		"GET /api/webftp/uploads/" + secondUploadID + "/status/": second,
@@ -254,8 +254,8 @@ func TestCpJSONPrintsNoResultsWhenTheServerRefusesTheCreate(t *testing.T) {
 func TestCpJSONMarksTheUntriggeredFilesWhenOneStorageUploadFails(t *testing.T) {
 	newClient, home := cpJSONScene(t, map[string]func() (int, string){
 		"POST /api/webftp/uploads/bulk/": reply(http.StatusCreated, `[
-			{"id": "`+uploadID+`", "name": "a.sh", "upload_url": "http://files.example/storage/a.sh"},
-			{"id": "`+secondUploadID+`", "name": "b.sh", "upload_url": "http://files.example/storage/b.sh"}]`),
+			{"id": "`+uploadID+`", "name": "a.sh", "upload_url": "`+testutil.StubBaseURL+`/storage/a.sh"},
+			{"id": "`+secondUploadID+`", "name": "b.sh", "upload_url": "`+testutil.StubBaseURL+`/storage/b.sh"}]`),
 		"PUT /storage/a.sh": reply(http.StatusForbidden, ``),
 		"PUT /storage/b.sh": reply(http.StatusOK, ``),
 	})
@@ -546,7 +546,7 @@ func TestCpJSONReportsTheFilePathTheServerResolvedForASingleUpload(t *testing.T)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			routes := singleUploadRoutes(reply(http.StatusOK, completeStatus))
-			routes["POST /api/webftp/uploads/"] = reply(http.StatusCreated, fmt.Sprintf(`{"upload_url":"http://files.example/put","id": %q, "path": %q}`, uploadID, tt.serverPath))
+			routes["POST /api/webftp/uploads/"] = reply(http.StatusCreated, fmt.Sprintf(`{"upload_url":"http://stub.invalid/put","id": %q, "path": %q}`, uploadID, tt.serverPath))
 			newClient, home := cpJSONScene(t, routes)
 			source := writeSource(t, home, "a.sh")
 
@@ -821,7 +821,7 @@ func TestCpJSONReportsEachPathTheServerResolvedForABulkUpload(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			done := reply(http.StatusOK, completeStatus)
 			routes := bulkUploadRoutes(done, done)
-			routes["POST /api/webftp/uploads/bulk/"] = reply(http.StatusCreated, fmt.Sprintf(`[{"upload_url":"http://files.example/put","id": %q, "name": "a.sh", "path": %q}, {"upload_url":"http://files.example/put","id": %q, "name": "b.sh", "path": %q}]`, uploadID, tt.first, secondUploadID, tt.second))
+			routes["POST /api/webftp/uploads/bulk/"] = reply(http.StatusCreated, fmt.Sprintf(`[{"upload_url":"http://stub.invalid/put","id": %q, "name": "a.sh", "path": %q}, {"upload_url":"http://stub.invalid/put","id": %q, "name": "b.sh", "path": %q}]`, uploadID, tt.first, secondUploadID, tt.second))
 			newClient, home := cpJSONScene(t, routes)
 
 			stdout, stderr, code := runCpJSON(newClient, "-u", "alice", writeSource(t, home, "a.sh"), writeSource(t, home, "b.sh"), "my-server:~")
@@ -845,7 +845,7 @@ func TestCpJSONReadsNoPermissionErrorInAFileName(t *testing.T) {
 		reply(http.StatusOK, `{"success": false, "message": "No space left on device"}`),
 		reply(http.StatusOK, completeStatus),
 	)
-	routes["POST /api/webftp/uploads/bulk/"] = reply(http.StatusCreated, fmt.Sprintf(`[{"upload_url":"http://files.example/put","id": %q, "name": %q}, {"upload_url":"http://files.example/put","id": %q, "name": "b.sh"}]`, uploadID, name, secondUploadID))
+	routes["POST /api/webftp/uploads/bulk/"] = reply(http.StatusCreated, fmt.Sprintf(`[{"upload_url":"http://stub.invalid/put","id": %q, "name": %q}, {"upload_url":"http://stub.invalid/put","id": %q, "name": "b.sh"}]`, uploadID, name, secondUploadID))
 	newClient, home := cpJSONScene(t, routes)
 
 	_, stderr, code := runCpJSON(newClient, writeSource(t, home, name), writeSource(t, home, "b.sh"), "my-server:/tmp/")
@@ -868,10 +868,10 @@ func TestCopyAdviceNamesNoCommandForABackslashPath(t *testing.T) {
 // chosen here, so a new transfer path that loses the account fails this table.
 func TestCpJSONNamesTheAccountOfEveryHomeRelativeRemotePath(t *testing.T) {
 	uploadCreate := func(account string) string {
-		return `{"upload_url":"http://files.example/put","id": "` + uploadID + `", "username": "` + account + `"}`
+		return `{"upload_url":"http://stub.invalid/put","id": "` + uploadID + `", "username": "` + account + `"}`
 	}
 	bulkCreate := func(account string) string {
-		return `[{"upload_url":"http://files.example/put","id": "` + uploadID + `", "name": "a", "username": "` + account + `"}, {"upload_url":"http://files.example/put","id": "` + secondUploadID + `", "name": "b", "username": "` + account + `"}]`
+		return `[{"upload_url":"http://stub.invalid/put","id": "` + uploadID + `", "name": "a", "username": "` + account + `"}, {"upload_url":"http://stub.invalid/put","id": "` + secondUploadID + `", "name": "b", "username": "` + account + `"}]`
 	}
 	done := reply(http.StatusOK, completeStatus)
 	shapes := []struct {
@@ -1213,7 +1213,7 @@ func TestCpJSONNamesNoCheckCommandForAPathTheRemoteShellWouldSplit(t *testing.T)
 func TestCpJSONPointsAPendingTransferWithoutAUUIDAtTheWebConsole(t *testing.T) {
 	newClient, home := cpJSONScene(t, map[string]func() (int, string){
 		"PUT /put":                            reply(http.StatusOK, ""),
-		"POST /api/webftp/uploads/":           reply(http.StatusCreated, `{"upload_url":"http://files.example/put","id": "t-1"}`),
+		"POST /api/webftp/uploads/":           reply(http.StatusCreated, `{"upload_url":"http://stub.invalid/put","id": "t-1"}`),
 		"GET /api/webftp/uploads/t-1/upload/": reply(http.StatusOK, `{}`),
 		"GET /api/webftp/uploads/t-1/status/": reply(http.StatusOK, pendingStatus),
 	})

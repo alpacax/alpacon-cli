@@ -13,7 +13,6 @@ import (
 
 	"github.com/alpacax/alpacon-cli/client"
 	"github.com/alpacax/alpacon-cli/pkg/cmdtest"
-	"github.com/alpacax/alpacon-cli/pkg/testutil"
 	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
@@ -187,7 +186,7 @@ func windowsEditServer(t *testing.T, download, upload *map[string]any, counts *e
 				return
 			}
 			w.WriteHeader(http.StatusCreated)
-			_, _ = w.Write([]byte(`{"id": "` + downloadID + `", "name": "report.txt", "upload_url": "http://` + testutil.StorageHost(r.Host) + `/s3/report.txt"}`))
+			_, _ = w.Write([]byte(`{"id": "` + downloadID + `", "name": "report.txt", "upload_url": "http://` + r.Host + `/s3/report.txt"}`))
 		case route == "PUT /s3/report.txt":
 			w.WriteHeader(http.StatusOK)
 		case strings.HasSuffix(r.URL.Path, "/status/"):

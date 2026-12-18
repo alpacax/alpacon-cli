@@ -192,8 +192,8 @@ func bulkStatusRefusalServer(t *testing.T, refusalFor func(id string) string) *c
 		case r.Method == http.MethodPost && r.URL.Path == uploadBulkAPIURL:
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode([]UploadResponse{
-				{ID: "id-1", Name: "a.txt", UploadURL: "http://" + testutil.StorageHost(r.Host) + "/s3/a"},
-				{ID: "id-2", Name: "b.txt", UploadURL: "http://" + testutil.StorageHost(r.Host) + "/s3/b"},
+				{ID: "id-1", Name: "a.txt", UploadURL: "http://" + r.Host + "/s3/a"},
+				{ID: "id-2", Name: "b.txt", UploadURL: "http://" + r.Host + "/s3/b"},
 			})
 		case r.Method == http.MethodPut:
 			w.WriteHeader(http.StatusOK)

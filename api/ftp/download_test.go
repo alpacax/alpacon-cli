@@ -11,6 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/alpacax/alpacon-cli/api/event"
 	"github.com/alpacax/alpacon-cli/client"
 	"github.com/alpacax/alpacon-cli/pkg/testutil"
 	"github.com/alpacax/alpacon-cli/utils"
@@ -431,4 +432,159 @@ func TestTransferFailureSanitizesUnknownErrors(t *testing.T) {
 			assert.Equal(t, tc.want, failure.Error())
 		})
 	}
+}
+
+func TestDownloadApprovalDeadline(t *testing.T) {
+	// The command and the transfer wait use the same execution timeout.
+	t.Setenv("ALPACON_EXEC_TIMEOUT", "30m")
+	for _, tc := range []struct {
+		name string
+		held bool
+		slow bool
+	}{
+		{"late approval", false, false},
+		{"undecided", true, false},
+		{"limited from delivery", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				const approval = 29*time.Minute + 50*time.Second
+				var polls int
+				var delivered time.Duration
+				ac := &client.AlpaconClient{BaseURL: testutil.StubBaseURL, HTTPClient: testutil.StubClient(func(r *http.Request) (int, string) {
+					elapsed := time.Since(start)
+					switch r.URL.Path {
+					case downloadAPIURL + "id/status/":
+						polls++
+						if elapsed < approval+20*time.Second || tc.slow {
+							return 200, `{"success":null}`
+						}
+						return 200, `{"success":true}`
+					case "/api/events/commands/cmd/":
+						if tc.held || elapsed < approval {
+							return 200, `{"status":"awaiting_approval"}`
+						}
+						if elapsed < approval+20*time.Second {
+							if delivered == 0 {
+								delivered = elapsed
+							}
+							return 200, `{"status":"delivered"}`
+						}
+						return 200, `{"status":"completed","success":true}`
+					default:
+						t.Errorf("unexpected request %s", r.URL.Path)
+						return 400, ""
+					}
+				})}
+				var fetched bool
+				_, err := downloadReadyFile(ac, "srv", testPathID(t, "id"), "cmd", nil, "https://store.example/file", func(downloadSource) (int64, error) { fetched = true; return 3, nil })
+				if tc.held {
+					var timeout *event.ClientTimeoutError
+					require.ErrorAs(t, err, &timeout)
+					assert.False(t, timeout.DuringRun())
+					assert.Equal(t, 1, polls)
+					assert.False(t, fetched)
+					return
+				}
+				assert.Equal(t, approval, delivered)
+				if tc.slow {
+					require.Error(t, err)
+					assert.True(t, isTransferPending(err), "%v", err)
+					assert.InDelta(t, (approval + 30*time.Minute).Seconds(), time.Since(start).Seconds(), 3)
+					assert.False(t, fetched)
+					return
+				}
+				require.NoError(t, err)
+				assert.Equal(t, 2, polls)
+				assert.True(t, fetched)
+			})
+		})
+	}
+}
+
+func TestPendingCommandReadAfterRefusal(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		status int
+		code   string
+		reads  int
+	}{
+		{"scope", 403, "api_token_scope_missing", 1},
+		{"permission", 403, "permission_denied", 1},
+		{"hidden", 404, "not_found", 1},
+		{"MFA", 403, "auth_mfa_required", 2},
+		{"transient", 503, "service_unavailable", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				var polls, reads int
+				ac := &client.AlpaconClient{BaseURL: testutil.StubBaseURL, HTTPClient: testutil.StubClient(func(r *http.Request) (int, string) {
+					switch r.URL.Path {
+					case downloadAPIURL + "id/status/":
+						polls++
+						if polls <= 2 {
+							return 200, `{"success":null}`
+						}
+						return 200, `{"success":true}`
+					case "/api/events/commands/cmd/":
+						reads++
+						if reads == 1 {
+							return tc.status, fmt.Sprintf(`{"code":%q}`, tc.code)
+						}
+						return 200, `{"status":"completed","success":false,"result":"copy stopped"}`
+					default:
+						t.Error("unexpected request")
+						return 400, ""
+					}
+				})}
+				var fetched bool
+				_, err := downloadReadyFile(ac, "srv", testPathID(t, "id"), "cmd", nil, "https://store.example/file", func(downloadSource) (int64, error) { fetched = true; return 3, nil })
+				assert.Equal(t, tc.reads, reads)
+				if tc.reads == 1 {
+					require.NoError(t, err)
+					assert.True(t, fetched)
+				} else {
+					require.EqualError(t, err, "copy stopped")
+					assert.False(t, fetched)
+				}
+			})
+		})
+	}
+}
+
+func TestNotReadyStatusResetsFailures(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var polls, reads int
+		ac := &client.AlpaconClient{BaseURL: testutil.StubBaseURL, HTTPClient: testutil.StubClient(func(r *http.Request) (int, string) {
+			switch r.URL.Path {
+			case downloadAPIURL + "id/status/":
+				polls++
+				switch {
+				case polls < utils.MaxConsecutivePollFailures:
+					return 503, `{"code":"webftp_storage_unavailable"}`
+				case polls <= 2*utils.MaxConsecutivePollFailures:
+					return 409, `{"code":"webftp_not_ready"}`
+				case polls < 3*utils.MaxConsecutivePollFailures:
+					return 503, `{"code":"webftp_storage_unavailable"}`
+				default:
+					return 200, `{"success":true}`
+				}
+			case "/api/events/commands/cmd/":
+				reads++
+				return 200, `{"status":"running"}`
+			default:
+				t.Error("unexpected request")
+				return 400, ""
+			}
+		})}
+		check := pendingCommandCheck(ac, testPathID(t, "cmd"), time.Minute)
+		ready, _, err := pollTransferStatus(ac, downloadTransfer, testPathID(t, "id"), time.Minute, pollTick, check)
+		require.NoError(t, err)
+		assert.True(t, ready)
+		assert.Equal(t, utils.MaxConsecutivePollFailures+1, reads)
+	})
 }

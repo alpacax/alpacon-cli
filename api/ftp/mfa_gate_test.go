@@ -162,7 +162,7 @@ func (s *bulkGateStub) client() *client.AlpaconClient {
 		if i > 0 {
 			slots.WriteString(`,`)
 		}
-		fmt.Fprintf(&slots, `{"id": "t-%d","upload_url":"http://files.example/put"}`, i)
+		fmt.Fprintf(&slots, `{"id": "t-%d","upload_url":"http://stub.invalid/put"}`, i)
 	}
 	slots.WriteString(`]`)
 	return &client.AlpaconClient{

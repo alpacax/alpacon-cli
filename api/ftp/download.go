@@ -138,35 +138,56 @@ func downloadReadyFile(ac *client.AlpaconClient, serverID string, id api.PathID,
 	return written, statusErr
 }
 
-func pendingCommandCheck(ac *client.AlpaconClient, id api.PathID, timeout time.Duration) func() error {
+func pendingCommandCheck(ac *client.AlpaconClient, id api.PathID, timeout time.Duration) pendingCheck {
 	if id.String() == "" {
 		return nil
 	}
 	done := false
-	return func() error {
+	return func() (time.Time, error) {
 		if done {
-			return nil
+			return time.Time{}, nil
 		}
 		detail, err := event.GetCommandByID(ac, id.String())
 		if err != nil {
-			done = !utils.IsTransientRequestError(err)
-			return nil
+			// Missing command visibility is permanent for this token. A later
+			// poll can still see a rejection after an MFA or network error.
+			switch utils.HTTPStatusCode(err) {
+			case http.StatusNotFound:
+				done = true
+			case http.StatusForbidden:
+				switch utils.StructuredErrorCode(err) {
+				case "", utils.APITokenScopeMissing, "permission_denied":
+					done = true
+				}
+			}
+			return time.Time{}, nil
 		}
-		detail, err = waitDownloadApproval(ac, id, detail, timeout)
-		if err != nil || event.IsRunningStatus(detail.Status) || detail.Status == "" {
-			return nil
+		detail, delivered, err := waitDownloadApproval(ac, id, detail, timeout)
+		if err != nil {
+			return time.Time{}, err
+		}
+		if event.IsRunningStatus(detail.Status) || detail.Status == "" {
+			return delivered, nil
 		}
 		done = true
-		return downloadCommandFailure(detail)
+		return delivered, downloadCommandFailure(detail)
 	}
 }
 
-func waitDownloadApproval(ac *client.AlpaconClient, id api.PathID, detail event.EventDetails, timeout time.Duration) (event.EventDetails, error) {
+func waitDownloadApproval(ac *client.AlpaconClient, id api.PathID, detail event.EventDetails, timeout time.Duration) (event.EventDetails, time.Time, error) {
+	var delivered time.Time
 	if !event.IsAwaitingApprovalStatus(detail.Status) && !event.IsApprovedHandoff(detail) {
-		return detail, nil
+		return detail, delivered, nil
 	}
-	detail, _, err := event.WaitCommand(ac, id.String(), detail, time.Now(), timeout, nil, nil)
-	return detail, err
+	// The first delivered read starts the run, even if WaitCommand only
+	// returns much later. A fast run may first be seen at completion.
+	observe := func(d event.EventDetails, held bool) {
+		if delivered.IsZero() && !held && !event.IsUndispatchedStatus(d.Status) {
+			delivered = time.Now()
+		}
+	}
+	detail, _, err := event.WaitCommand(ac, id.String(), detail, time.Now(), timeout, nil, observe)
+	return detail, delivered, err
 }
 
 func waitDownloadCommand(ac *client.AlpaconClient, serverID string, id api.PathID, timeout time.Duration) error {
@@ -174,7 +195,7 @@ func waitDownloadCommand(ac *client.AlpaconClient, serverID string, id api.PathI
 	if err := transferStep(ac, serverID, func() (err error) {
 		detail, err = event.PollCommandExecution(ac, id)
 		if err == nil {
-			detail, err = waitDownloadApproval(ac, id, detail, timeout)
+			detail, _, err = waitDownloadApproval(ac, id, detail, timeout)
 		}
 		return err
 	}); err != nil {

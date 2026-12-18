@@ -111,10 +111,10 @@ func TestUploadTransportDiscovery(t *testing.T) {
 	t.Parallel()
 	f := readUploads(t)
 	for name, fields := range map[string]string{
-		"local":                string(f.Fields["nonS3Upload"]),
-		"workspace":            `{"upload_url":"http://stub.invalid/api/webftp/uploads/id/upload/"}`,
-		"no grant":             `{"upload_url":null}`,
-		"workspace other path": `{"upload_url":"http://STUB.invalid:80/different"}`,
+		"local":      string(f.Fields["nonS3Upload"]),
+		"workspace":  `{"upload_url":"http://stub.invalid/api/webftp/uploads/id/upload/"}`,
+		"no grant":   `{"upload_url":null}`,
+		"other host": `{"upload_url":"https://other.example/api/webftp/uploads/id/upload/?key=marker"}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -152,7 +152,7 @@ func TestUploadEmptyAndArchive(t *testing.T) {
 				case uploadAPIURL:
 					create, _ = io.ReadAll(r.Body)
 					w.WriteHeader(201)
-					_, _ = fmt.Fprintf(w, `{"id":"id","upload_url":"http://%s/store"}`, testutil.StorageHost(r.Host))
+					_, _ = fmt.Fprintf(w, `{"id":"id","upload_url":"http://%s/store"}`, r.Host)
 				case "/store":
 					if !folder {
 						assert.Equal(t, "0", r.Header.Get("Content-Length"))
@@ -333,4 +333,20 @@ func TestUploadSnapshotHasNoDirectoryEntry(t *testing.T) {
 	require.NoError(t, err)
 	defer cleanup()
 	assert.NoFileExists(t, f.Name())
+}
+
+func TestBulkUploadRefusesTriggerOnAnotherHost(t *testing.T) {
+	t.Parallel()
+	ac := &client.AlpaconClient{BaseURL: testutil.StubBaseURL, HTTPClient: testutil.StubClient(func(r *http.Request) (int, string) {
+		t.Errorf("unexpected %s to %s", r.Method, r.Host)
+		return 403, ""
+	})}
+	body := []byte(`[{"id":"file 1","upload_url":"https://other.example/api/webftp/uploads/file%201/upload/"}]`)
+	open := func() ([]io.Reader, []int64, func(), error) {
+		return []io.Reader{strings.NewReader("abc")}, []int64{3}, func() {}, nil
+	}
+	results, err := completeBulkUpload(ac, "srv", body, open)
+	require.Error(t, err)
+	require.Len(t, results, 1)
+	assert.Contains(t, results[0].Reason(), "unsupported upload transport")
 }

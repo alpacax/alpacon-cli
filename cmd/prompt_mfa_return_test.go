@@ -78,7 +78,7 @@ func TestCommandsReturnMFAFailureWithoutRewording(t *testing.T) {
 						}
 					case tc.accept && r.Method == http.MethodPost && r.URL.Path == "/api/webftp/uploads/":
 						w.WriteHeader(http.StatusCreated)
-						_, _ = fmt.Fprintf(w, `{"id":%q,"upload_url":"http://%s/put"}`, exitUserUUID, testutil.StorageHost(r.Host))
+						_, _ = fmt.Fprintf(w, `{"id":%q,"upload_url":"http://%s/put"}`, exitUserUUID, r.Host)
 					case tc.accept && r.Method == http.MethodPut && r.URL.Path == "/put":
 						w.WriteHeader(http.StatusOK)
 					case tc.accept && r.Method == http.MethodPost && r.URL.Path == "/api/webftp/downloads/":

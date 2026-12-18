@@ -67,7 +67,7 @@ func ForTransfer(c *http.Client, raw string) (*http.Client, error) {
 		if req.URL.User != nil || req.Method != via[0].Method {
 			return fmt.Errorf("invalid file transfer redirect")
 		}
-		if err := capRedirects(req, via); err != nil {
+		if err := sameOriginRedirect(req, via); err != nil {
 			return err
 		}
 		req.Header.Del("Referer")
@@ -76,16 +76,6 @@ func ForTransfer(c *http.Client, raw string) (*http.Client, error) {
 		return nil
 	}
 	return &transfer, nil
-}
-
-// SameEndpoint compares hostnames and effective ports, including implicit defaults.
-func SameEndpoint(first, second string) bool {
-	a, err := url.Parse(first)
-	if err != nil || a.Hostname() == "" {
-		return false
-	}
-	b, err := url.Parse(second)
-	return err == nil && strings.EqualFold(a.Hostname(), b.Hostname()) && effectivePort(a) == effectivePort(b)
 }
 
 // StopAtCrossOrigin returns a copy of c that hands back a redirect leaving the

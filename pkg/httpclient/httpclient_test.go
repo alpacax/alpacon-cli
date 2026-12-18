@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alpacax/alpacon-cli/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -346,7 +347,12 @@ func TestTransferRedirects(t *testing.T) {
 		t.Run(method, func(t *testing.T) {
 			t.Parallel()
 			var reached atomic.Bool
-			storage := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			origin := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/private" {
+					http.Redirect(w, r, "/final", http.StatusTemporaryRedirect)
+					return
+				}
+				assert.Equal(t, "/final", r.URL.Path)
 				reached.Store(true)
 				assert.Equal(t, method, r.Method)
 				if method == http.MethodPut {
@@ -357,10 +363,6 @@ func TestTransferRedirects(t *testing.T) {
 				for _, key := range []string{"Cookie", "Authorization", "Referer"} {
 					assert.Empty(t, r.Header.Values(key), key)
 				}
-			}))
-			t.Cleanup(storage.Close)
-			origin := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				http.Redirect(w, r, storage.URL+"/final", http.StatusTemporaryRedirect)
 			}))
 			t.Cleanup(origin.Close)
 			c, err := ForTransfer(origin.Client(), origin.URL)
@@ -374,6 +376,32 @@ func TestTransferRedirects(t *testing.T) {
 			require.NoError(t, err)
 			_ = resp.Body.Close()
 			assert.True(t, reached.Load(), "redirect reached storage: %v", reached.Load())
+
+			for name, target := range map[string]string{
+				"another host": "https://other.example/path",
+				"downgrade":    "http://files.example/path",
+			} {
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+					const source = "https://files.example/start"
+					stub := testutil.HandlerClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						if r.URL.Path != "/start" {
+							t.Error("followed a refused storage redirect")
+							return
+						}
+						http.Redirect(w, r, target, http.StatusTemporaryRedirect)
+					}))
+					transfer, err := ForTransfer(stub, source)
+					require.NoError(t, err)
+					request, err := http.NewRequest(method, source, strings.NewReader("abc"))
+					require.NoError(t, err)
+					response, err := transfer.Do(request)
+					if response != nil {
+						_ = response.Body.Close()
+					}
+					require.ErrorContains(t, err, "refusing redirect")
+				})
+			}
 		})
 	}
 }
@@ -384,16 +412,21 @@ func TestTransferRedirectPolicy(t *testing.T) {
 	start.Method = http.MethodPut
 	c, err := ForTransfer(New(false), start.URL.String())
 	require.NoError(t, err)
+	upgrade := request(t, "http://files.example/first")
+	upgrade.Method = http.MethodPut
+	next := request(t, "https://files.example/path")
+	next.Method = http.MethodPut
+	require.NoError(t, c.CheckRedirect(next, []*http.Request{upgrade}))
 	for _, tc := range []struct {
 		name, method, target string
 		hops                 int
 		refuse               bool
 	}{
-		{"another host", "PUT", "https://other.example/path", 1, false},
-		{"method change", "GET", "https://other.example/path", 1, true},
-		{"userinfo", "PUT", "https://alice@other.example/path", 1, true},
-		{"ninth hop", "PUT", "https://other.example/path", 9, false},
-		{"tenth hop", "PUT", "https://other.example/path", 10, true},
+		{"another port", "PUT", "https://files.example:8443/path", 1, true},
+		{"method change", "GET", "https://files.example/path", 1, true},
+		{"userinfo", "PUT", "https://alice@files.example/path", 1, true},
+		{"ninth hop", "PUT", "https://files.example/path", 9, false},
+		{"tenth hop", "PUT", "https://files.example/path", 10, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

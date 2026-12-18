@@ -3,6 +3,7 @@ package ftp
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/cookiejar"
@@ -196,21 +197,39 @@ func TestTransferAcceptsHTTPFromHTTPSWorkspace(t *testing.T) {
 	assert.Equal(t, "abc", string(body))
 }
 
-type unreadableStorageError struct{ t *testing.T }
-
-func (b unreadableStorageError) Read([]byte) (int, error) {
-	b.t.Error("read storage error body")
-	return 0, errors.New("unexpected read")
-}
-func (unreadableStorageError) Close() error { return nil }
-
+// Storage error bytes can be drained for connection reuse but must never
+// be interpreted as a workspace refusal, even without a signed query.
 func TestStorageErrorBodyIsNeverRead(t *testing.T) {
 	t.Parallel()
-	ac := &client.AlpaconClient{BaseURL: testutil.StubBaseURL, Token: "test", HTTPClient: testutil.StubClient(nil)}
-	ac.HTTPClient.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		return &http.Response{StatusCode: 403, Body: unreadableStorageError{t}, Request: r}, nil
-	})
-	_, err := fetchFromURL(ac, downloadSource{legacyURL: presignedURL}, 1)
-	require.Error(t, err)
-	assert.Equal(t, 403, utils.HTTPStatusCode(err))
+	for _, tc := range []struct{ name, method, target string }{
+		{"signed", "GET", presignedURL},
+		{"legacy without query", "GET", "https://store.example/file"},
+		{"upload", "PUT", presignedURL},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			data := `{"code":"auth_mfa_required","hint":"marker","detail":"marker"}`
+			body := strings.NewReader(data + strings.Repeat(" ", maxDrainedErrorBody))
+			ac := &client.AlpaconClient{BaseURL: testutil.StubBaseURL, Token: "test", HTTPClient: testutil.StubClient(nil)}
+			ac.HTTPClient.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				assert.Equal(t, tc.method, r.Method)
+				return &http.Response{StatusCode: 403, Body: io.NopCloser(body), Request: r}, nil
+			})
+			var err error
+			if tc.method == "GET" {
+				_, err = fetchFromURL(ac, downloadSource{legacyURL: tc.target}, 1)
+				var refusal fetchStatusError
+				require.ErrorAs(t, err, &refusal)
+				assert.Equal(t, 403, utils.HTTPStatusCode(err))
+				assert.Empty(t, refusal.ErrorFields())
+			} else {
+				err = uploadToS3(ac, tc.target, strings.NewReader("abc"), 3, nil)
+				require.ErrorContains(t, err, "403")
+			}
+			assert.Equal(t, len(data), body.Len())
+			assert.Empty(t, utils.StructuredErrorCode(err))
+			assert.Empty(t, utils.RefusalHint(err))
+			assert.NotContains(t, err.Error(), "marker")
+		})
+	}
 }

@@ -17,7 +17,6 @@ import (
 	"github.com/alpacax/alpacon-cli/api/event"
 	"github.com/alpacax/alpacon-cli/client"
 	"github.com/alpacax/alpacon-cli/cmd/worksession"
-	"github.com/alpacax/alpacon-cli/pkg/testutil"
 	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -138,7 +137,7 @@ func fileUploadHandler(s *fileUploadServer, status string) http.Handler {
 			}
 			s.record("upload-create")
 			w.WriteHeader(http.StatusCreated)
-			_, _ = w.Write([]byte(`{"id":"upload-1","upload_url":"http://` + testutil.StorageHost(r.Host) + `/s3/deploy.sh"}`))
+			_, _ = w.Write([]byte(`{"id":"upload-1","upload_url":"http://` + r.Host + `/s3/deploy.sh"}`))
 		case r.Method == http.MethodPut && r.URL.Path == "/s3/deploy.sh":
 			body, _ := io.ReadAll(r.Body)
 			s.mu.Lock()
