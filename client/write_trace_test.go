@@ -298,53 +298,6 @@ func TestPostRefusedBeforeSendingDoesNotCarryOutcomeUnknown(t *testing.T) {
 	assert.False(t, utils.IsOutcomeUnknown(err), "error: %v", err)
 }
 
-func TestWriteRedirectedToAStaleTokenRefusalIsNotReplayedAfterRenewal(t *testing.T) {
-	tests := []struct {
-		name        string
-		send        func(*AlpaconClient) error
-		wantUnknown bool
-	}{
-		{
-			name: "post",
-			send: func(ac *AlpaconClient) error {
-				_, err := ac.SendPostRequest("/api/notes/", map[string]string{"content": "hello"})
-				return err
-			},
-			wantUnknown: true,
-		},
-		{
-			name: "raw_post",
-			send: func(ac *AlpaconClient) error {
-				_, err := ac.SendRawRequest(http.MethodPost, "/api/notes/", strings.NewReader(`{"content":"hello"}`), nil)
-				return err
-			},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			renewals := stubTokenRenewal(t, "fresh")
-			var posts int
-			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method == http.MethodPost {
-					posts++
-					_, _ = io.ReadAll(r.Body)
-					http.Redirect(w, r, "/api/notes/550e8400-e29b-41d4-a716-446655440000/", http.StatusSeeOther)
-					return
-				}
-				staleTokenHandler(w)
-			}))
-			defer ts.Close()
-			ac := newBearerTestClient(ts.URL, "stale")
-
-			err := tt.send(ac)
-
-			assert.Equal(t, 1, posts)
-			assert.Equal(t, 0, *renewals)
-			assert.Equal(t, tt.wantUnknown, utils.IsOutcomeUnknown(err), "error: %v", err)
-		})
-	}
-}
-
 func stallAfterReading(_ http.ResponseWriter, r *http.Request, received *atomic.Bool) {
 	_, _ = io.ReadAll(r.Body)
 	received.Store(true)

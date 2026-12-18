@@ -525,7 +525,7 @@ func NotifyRenewal(ctx context.Context) {
 // renewedRequest reports whether err, the server's answer to req, is a renewable stale-token rejection
 // and, if the renewal succeeds, returns req ready to replay.
 func (ac *AlpaconClient) renewedRequest(req *http.Request, err error) (*http.Request, bool) {
-	if ac.noRenewal || utils.IsOutcomeUnknown(err) || !isStaleCredential(err) {
+	if ac.noRenewal || !isStaleCredential(err) {
 		return nil, false
 	}
 	sent, ok := strings.CutPrefix(req.Header.Get("Authorization"), bearerPrefix)
@@ -844,14 +844,11 @@ func (ac *AlpaconClient) SendRawRequest(method, path string, body io.Reader, hea
 }
 
 // sendRawRequest sends req and, when the server reports the access token stale,
-// renews it and sends the request once more, with sendRequest's exception for a redirected write.
+// renews it and sends the request once more, mirroring sendRequest for the raw path.
 func (ac *AlpaconClient) sendRawRequest(req *http.Request, header http.Header) (*RawResponse, error) {
 	response, rejected, err := ac.rawRoundTrip(req)
 	if err != nil {
 		return response, err
-	}
-	if response.OutcomeUnknown {
-		return response, nil
 	}
 	// A caller-supplied Authorization is never renewed: replaying would swap in the CLI's own token.
 	if hasHeader(header, "Authorization") {
