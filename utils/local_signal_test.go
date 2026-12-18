@@ -63,6 +63,7 @@ func TestSignalRefusalClassification(t *testing.T) {
 		{"unknown gate", &signalRefusalStub{gate: "future_gate"}, "", ""},
 		{"network gate", &signalRefusalStub{gate: "network"}, "", ""},
 		{"gate refusal", &signalRefusalStub{code: "refused", gate: "risk"}, localsignal.Denied, "ses-1"},
+		{"gate refusal of a redirect hop", MarkOutcomeUnknown(&signalRefusalStub{code: "refused", gate: "risk"}), "", ""},
 		{"expired approval code", &signalRefusalStub{code: "approval_expired", gate: "approval"}, "", ""},
 		{"cancelled approval code", &signalRefusalStub{code: "approval_cancelled", gate: "approval"}, "", ""},
 		{"expired approval envelope code", &signalRefusalStub{gate: "approval", payload: map[string]any{"code": "approval_expired"}}, "", ""},

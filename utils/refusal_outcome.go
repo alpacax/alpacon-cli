@@ -103,6 +103,9 @@ func ParseRefusalOutcome(fields map[string]any, status int) RefusalOutcome {
 func commandStatusPath(id string) string { return "/api/events/commands/" + id + "/" }
 
 func refusalOutcome(err error) RefusalOutcome {
+	if IsOutcomeUnknown(err) { // a redirect hop's refusal says nothing of the write before it
+		return RefusalOutcome{}
+	}
 	for e := range codeChain(err) {
 		if carrier, ok := e.(interface{ ErrorRefusalOutcome() RefusalOutcome }); ok {
 			return carrier.ErrorRefusalOutcome()

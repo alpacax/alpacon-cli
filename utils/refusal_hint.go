@@ -83,6 +83,9 @@ func RefusalHint(err error) string {
 // than one item was refused, can carry more than one; the same hint on several
 // of them counts once.
 func refusalHints(err error) []string {
+	if IsOutcomeUnknown(err) { // a redirect hop's hint says nothing of the write before it
+		return nil
+	}
 	var hints []string
 	seen := map[string]bool{}
 	for e := range errorChain(err) {
@@ -143,6 +146,9 @@ func ParseRefusalNext(body []byte, statusCode int) string {
 // used an API token, or "" when there is none or it is not a path safe to hand
 // to `alpacon api` as one shell word.
 func refusalNext(err error) (next string, underAPIToken bool) {
+	if IsOutcomeUnknown(err) {
+		return "", false
+	}
 	for e := range errorChain(err) {
 		carrier, ok := e.(nextCarrier)
 		if !ok {
@@ -183,7 +189,7 @@ func legacyRefusalNextActions(err error) []NextAction {
 		actions = append(actions, NextAction{Command: "alpacon api " + next, Description: refusalNextDescription})
 	}
 	gate, _ := ParseErrorGateAndMissing(err)
-	if wait := RetryAfter(err); wait > 0 && gate != "" && gate != GatePlan {
+	if wait := RetryAfter(err); wait > 0 && gate != "" && gate != GatePlan && !IsOutcomeUnknown(err) {
 		actions = append(actions, NextAction{Description: fmt.Sprintf("Retry after %ds", retryAfterSeconds(wait))})
 	}
 	actions = append(actions, heldNextActions(err)...)
