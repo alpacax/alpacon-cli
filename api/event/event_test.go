@@ -1332,7 +1332,7 @@ func TestSubmitCommandWhoseResponseIsLostIsNotResentAndNamesTheListingToCheck(t 
 			})
 		case r.Method == http.MethodPost && strings.Contains(r.URL.Path, "/api/events/commands/"):
 			posts.Add(1)
-			dropAfterReadingCommand(w, r)
+			testutil.DropAfterReading(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -1350,7 +1350,7 @@ func TestSubmitCommandWhoseResponseIsLostIsNotResentAndNamesTheListingToCheck(t 
 
 func TestPostCommandWhoseServerNameNoShellCanQuoteNamesTheUnfilteredListing(t *testing.T) {
 	t.Parallel()
-	ts := httptest.NewServer(http.HandlerFunc(dropAfterReadingCommand))
+	ts := httptest.NewServer(http.HandlerFunc(testutil.DropAfterReading))
 	defer ts.Close()
 	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
@@ -1359,16 +1359,6 @@ func TestPostCommandWhoseServerNameNoShellCanQuoteNamesTheUnfilteredListing(t *t
 	require.Error(t, err)
 	assert.True(t, utils.IsOutcomeUnknown(err), "error: %v", err)
 	assert.Equal(t, []utils.NextAction{{Command: "alpacon exec ls", Description: "Check whether the command was submitted before running it again"}}, utils.RefusalNextActions(err))
-}
-
-func dropAfterReadingCommand(w http.ResponseWriter, r *http.Request) {
-	_, _ = io.ReadAll(r.Body)
-	conn, _, err := w.(http.Hijacker).Hijack()
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	_ = conn.Close()
 }
 
 func TestPostCommandWhoseCreatedBodyIsCutShortCarriesOutcomeUnknownAndTheCheck(t *testing.T) {

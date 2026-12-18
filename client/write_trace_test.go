@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -43,10 +44,10 @@ func TestRequestFailureCarriesOutcomeUnknownOnlyWhenAWriteMayHaveLandedWithItsRe
 		send        func(*AlpaconClient) error
 		wantUnknown bool
 	}{
-		{name: "patch_whose_connection_drops_before_the_response", handler: dropAfterReading, send: patch, wantUnknown: true},
-		{name: "raw_post_whose_connection_drops_before_the_response", handler: dropAfterReading, send: rawPost, wantUnknown: true},
+		{name: "patch_whose_connection_drops_before_the_response", handler: testutil.DropAfterReading, send: patch, wantUnknown: true},
+		{name: "raw_post_whose_connection_drops_before_the_response", handler: testutil.DropAfterReading, send: rawPost, wantUnknown: true},
 		{name: "post_whose_2xx_body_is_cut_off", handler: cutBodyAfterReading(http.StatusCreated), send: post, wantUnknown: true},
-		{name: "get_marked_as_changing_state_whose_connection_drops", handler: dropAfterReading, send: stateChangingGet, wantUnknown: true},
+		{name: "get_marked_as_changing_state_whose_connection_drops", handler: testutil.DropAfterReading, send: stateChangingGet, wantUnknown: true},
 		{name: "post_whose_4xx_body_is_cut_off", handler: cutBodyAfterReading(http.StatusBadRequest), send: post},
 		{name: "post_answered_with_a_gateway_timeout", handler: gatewayTimeoutAfterReading, send: post},
 		{name: "post_answered_in_full_with_an_unexpected_content_type", handler: htmlAfterReading, send: post},
@@ -68,7 +69,7 @@ func TestRequestFailureCarriesOutcomeUnknownOnlyWhenAWriteMayHaveLandedWithItsRe
 
 func TestRawWriteWhoseResponseIsLostKeepsOutcomeUnknownAndHidesTheQueryValue(t *testing.T) {
 	t.Parallel()
-	ts := httptest.NewServer(http.HandlerFunc(dropAfterReading))
+	ts := httptest.NewServer(http.HandlerFunc(testutil.DropAfterReading))
 	defer ts.Close()
 	ac := &AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
@@ -77,6 +78,54 @@ func TestRawWriteWhoseResponseIsLostKeepsOutcomeUnknownAndHidesTheQueryValue(t *
 	require.Error(t, err)
 	assert.True(t, utils.IsOutcomeUnknown(err), "error: %v", err)
 	assert.NotContains(t, err.Error(), "s3cret-value")
+}
+
+func TestRawGetToTheUploadTriggerIsTreatedAsAWrite(t *testing.T) {
+	t.Parallel()
+	const trigger = "/api/webftp/uploads/550e8400-e29b-41d4-a716-446655440000/upload/"
+	const status = "/api/webftp/uploads/550e8400-e29b-41d4-a716-446655440000/status/"
+	redirectToMFARefusal := func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/result/" {
+			http.Redirect(w, r, "/result/", http.StatusSeeOther)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"code":"auth_mfa_required"}`))
+	}
+	tests := []struct {
+		name        string
+		path        string
+		handler     http.HandlerFunc
+		wantUnknown bool
+	}{
+		{name: "trigger_whose_connection_drops", path: trigger, handler: testutil.DropAfterReading, wantUnknown: true},
+		{name: "trigger_redirected_to_an_mfa_refusal", path: trigger, handler: redirectToMFARefusal, wantUnknown: true},
+		{name: "trigger_without_its_trailing_slash_whose_connection_drops", path: strings.TrimSuffix(trigger, "/"), handler: testutil.DropAfterReading, wantUnknown: true},
+		{name: "status_read_whose_connection_drops", path: status, handler: testutil.DropAfterReading},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var sent atomic.Int32
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == tt.path {
+					sent.Add(1)
+				}
+				tt.handler(w, r)
+			}))
+			defer ts.Close()
+			ac := &AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+
+			response, err := ac.SendRawRequest(http.MethodGet, tt.path, nil, nil)
+
+			unknown := utils.IsOutcomeUnknown(err) || response != nil && response.OutcomeUnknown
+			assert.Equal(t, tt.wantUnknown, unknown, "error: %v", err)
+			if tt.wantUnknown {
+				assert.Equal(t, int32(1), sent.Load())
+			}
+		})
+	}
 }
 
 func TestRequestTimingOutAfterSendingCarriesOutcomeUnknownOnlyForAWrite(t *testing.T) {
@@ -126,13 +175,12 @@ func TestRequestTimingOutAfterSendingCarriesOutcomeUnknownOnlyForAWrite(t *testi
 
 func TestPostRedirectedToAnUnreachableAddressCarriesOutcomeUnknown(t *testing.T) {
 	t.Parallel()
-	target := "http://" + closedListenerAddr(t)
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.ReadAll(r.Body)
-		http.Redirect(w, r, target, http.StatusSeeOther)
+		http.Redirect(w, r, "http://"+unreachableAddr+"/api/notes/", http.StatusSeeOther)
 	}))
 	defer ts.Close()
-	ac := &AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+	ac := &AlpaconClient{HTTPClient: &http.Client{Transport: refusingDialsTo(ts.Client().Transport.(*http.Transport))}, BaseURL: ts.URL}
 
 	_, err := ac.SendPostRequest("/api/notes/", map[string]string{"content": "hello"})
 
@@ -191,7 +239,7 @@ func TestStateChangingRequestDroppedOnAReusedConnectionIsSentOnce(t *testing.T) 
 				}
 				triggers.Add(1)
 				transferEncoding.Store(len(r.TransferEncoding))
-				dropAfterReading(w, r)
+				testutil.DropAfterReading(w, r)
 			}))
 			defer ts.Close()
 			ac := &AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
@@ -220,7 +268,7 @@ func TestStateChangingGetFollowsARedirectAndSendsEachHopOnce(t *testing.T) {
 					return
 				}
 				hops.Add(1)
-				dropAfterReading(w, r)
+				testutil.DropAfterReading(w, r)
 			}))
 			defer ts.Close()
 			ac := &AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
@@ -303,7 +351,7 @@ func TestRawRequestStoppedAtACrossOriginRedirectCarriesOutcomeUnknownOnlyForAWri
 
 func TestPostRefusedBeforeSendingDoesNotCarryOutcomeUnknown(t *testing.T) {
 	t.Parallel()
-	ac := &AlpaconClient{HTTPClient: &http.Client{}, BaseURL: "http://" + closedListenerAddr(t)}
+	ac := &AlpaconClient{HTTPClient: &http.Client{Transport: refusingDialsTo(&http.Transport{})}, BaseURL: "http://" + unreachableAddr}
 
 	_, err := ac.SendPostRequest("/api/notes/", map[string]string{"content": "hello"})
 
@@ -420,16 +468,6 @@ func stallAfterReading(_ http.ResponseWriter, r *http.Request, received *atomic.
 	<-r.Context().Done()
 }
 
-func dropAfterReading(w http.ResponseWriter, r *http.Request) {
-	_, _ = io.ReadAll(r.Body)
-	conn, _, err := w.(http.Hijacker).Hijack()
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	_ = conn.Close()
-}
-
 func cutBodyAfterReading(status int) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.ReadAll(r.Body)
@@ -452,11 +490,20 @@ func gatewayTimeoutAfterReading(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusGatewayTimeout)
 }
 
-func closedListenerAddr(t *testing.T) string {
-	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	addr := ln.Addr().String()
-	require.NoError(t, ln.Close())
-	return addr
+// unreachableAddr is the address refusingDialsTo refuses; the .invalid name never resolves elsewhere.
+const unreachableAddr = "unreachable.invalid:80"
+
+func refusingDialsTo(base *http.Transport) *http.Transport {
+	transport := base.Clone()
+	dial := transport.DialContext
+	if dial == nil {
+		dial = (&net.Dialer{}).DialContext
+	}
+	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr == unreachableAddr {
+			return nil, &net.OpError{Op: "dial", Net: network, Err: syscall.ECONNREFUSED}
+		}
+		return dial(ctx, network, addr)
+	}
+	return transport
 }

@@ -844,7 +844,7 @@ func (ac *AlpaconClient) SendRawRequest(method, path string, body io.Reader, hea
 	// A caller-supplied header does not replace the declaration: an agent could
 	// otherwise send itself as a person through a raw request.
 	aiagent.FromEnvironment().SetHeaders(req.Header)
-	return ac.sendRawRequest(req, header)
+	return ac.sendRawRequest(withKnownWrites(req), header)
 }
 
 // sendRawRequest sends req and, when the server reports the access token stale,

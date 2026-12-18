@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptrace"
+	"regexp"
 	"sync/atomic"
 
 	"github.com/alpacax/alpacon-cli/pkg/httpclient"
@@ -24,6 +25,17 @@ type (
 // resending one that was already sent.
 func ChangesState(ctx context.Context) context.Context {
 	return context.WithValue(ctx, stateChangeKey{}, true)
+}
+
+// uploadTrigger is the GET that hands an uploaded file to the server; a path missing its slash is
+// redirected to it, and that hop must not be treated as a read.
+var uploadTrigger = regexp.MustCompile(`^/api/webftp/uploads/[^/]+/upload/?$`)
+
+func withKnownWrites(req *http.Request) *http.Request {
+	if req.Method == http.MethodGet && uploadTrigger.MatchString(req.URL.Path) {
+		return req.WithContext(ChangesState(req.Context()))
+	}
+	return req
 }
 
 func traceWrites(req *http.Request) (*http.Request, *writeTrace) {
