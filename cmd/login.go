@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"strings"
@@ -93,8 +94,7 @@ with the saved target as the default. Non-interactive login requires a HOST or
 				if err := validateInteractiveLoginTargetPrompt(!ios.AgentMode() && utils.IsInteractiveShell()); err != nil {
 					return utils.NewUsageExitError("%s", err.Error())
 				}
-				cfg, _ := config.LoadConfig()
-				workspaceURL, workspaceName, baseDomain, err = promptForLoginTarget(cfg)
+				workspaceURL, workspaceName, baseDomain, err = promptForLoginTarget(loadLoginPromptDefaults(ios))
 				if err != nil {
 					return utils.NewExitError("%s", err.Error())
 				}
@@ -214,6 +214,16 @@ func persistWorkspaceEnv(ios *utils.IOStreams, workspaceURL string, envInfo *aut
 	case err != nil:
 		ios.Warning("Could not save the workspace identity and Kubernetes support: %s. Run 'alpacon login' again if workspace or kube commands fail.", err)
 	}
+}
+
+// loadLoginPromptDefaults reads the saved login the prompts offer as defaults. An unreadable
+// config only warns and offers none, since logging in is how it gets replaced.
+func loadLoginPromptDefaults(ios *utils.IOStreams) config.Config {
+	cfg, err := config.LoadConfig()
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		ios.Warning("Could not read the saved login, so no defaults are offered: %s", err)
+	}
+	return cfg
 }
 
 func promptForLoginTarget(cfg config.Config) (workspaceURL, workspaceName, baseDomain string, err error) {
