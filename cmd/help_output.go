@@ -69,10 +69,10 @@ next_actions (its url is a page a person opens, such as an MFA link),
 partial.count (rows already on stdout), context.work_session_id (the work
 session the failed command created or waited on), context.created (the
 uploads or downloads the server had already created, so check them before
-running the command again), and outcome_unknown (true when a write was sent
-but its own answer was lost, was a redirect the CLI did not follow, or came
-only from a redirect target; it was not resent, so check whether it landed
-before running it again).
+running the command again), and outcome_unknown (true when a workspace API
+write was sent but its own answer was lost, was a redirect the CLI did not
+follow, or was an error from the address it was redirected to; it was not
+resent, so check whether it landed before running it again).
 
 error_code is the server's code when it sent one, otherwise the CLI's own:
 usage_error, confirmation_required, not_logged_in, network_error,
