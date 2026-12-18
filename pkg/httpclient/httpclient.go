@@ -82,7 +82,8 @@ func RecordingLastHop(c *http.Client, hop **http.Request) *http.Client {
 }
 
 // SendOnce returns a copy of c that sends each request and redirect hop on a new connection, where
-// net/http never resends one that dropped. Redirects are followed as c follows them.
+// net/http never resends one that dropped. Redirects are followed as c follows them. A client whose
+// transport is not an *http.Transport, as New always builds, is returned unchanged.
 func SendOnce(c *http.Client) *http.Client {
 	base := c.Transport
 	if base == nil {
