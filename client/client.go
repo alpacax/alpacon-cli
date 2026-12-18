@@ -481,8 +481,9 @@ func readJSONResponse(resp *http.Response) ([]byte, error) {
 //
 // The renewal belongs here rather than in each polling loop because only the
 // process-wide credential is stale, not the request: the server rejects a
-// stale token before the request is handled, so the first attempt changed
-// nothing and the replay is the same request rather than a second one. A
+// stale token before the request is handled, so the rejected request changed
+// nothing and the replay is the same request rather than a second one. After a
+// redirect the rejected request is the last hop, so that hop is what replays. A
 // client built at startup and held for a half-hour approval wait would
 // otherwise never re-enter the refresh that NewAlpaconAPIClient runs once.
 func (ac *AlpaconClient) sendRequest(req *http.Request) ([]byte, error) {
@@ -496,19 +497,20 @@ func (ac *AlpaconClient) sendRequestWithStatus(req *http.Request) ([]byte, int, 
 }
 
 func (ac *AlpaconClient) sendRequestFor(req *http.Request, workspace bool) ([]byte, int, error) {
-	body, status, err := ac.roundTripWithStatus(req, workspace)
-	retry, ok := ac.renewedRequest(req, err)
+	body, status, rejected, err := ac.roundTripWithStatus(req, workspace)
+	retry, ok := ac.renewedRequest(rejected, err)
 	if !ok {
 		return body, status, err
 	}
 	NotifyRenewal(retry.Context())
-	return ac.roundTripWithStatus(retry, workspace)
+	body, status, _, err = ac.roundTripWithStatus(retry, workspace)
+	return body, status, err
 }
 
 type renewalNoticeKey struct{}
 
-// WithRenewalNotice returns a context carrying notice. The client calls notice before retrying
-// with a renewed access token. A redirect target may have issued the rejection.
+// WithRenewalNotice returns a context carrying notice. The client calls notice before it resends the
+// request the server rejected—after a redirect, the last hop—with a renewed access token.
 func WithRenewalNotice(ctx context.Context, notice func()) context.Context {
 	return context.WithValue(ctx, renewalNoticeKey{}, notice)
 }
@@ -520,8 +522,8 @@ func NotifyRenewal(ctx context.Context) {
 	}
 }
 
-// renewedRequest reports whether err is a renewable stale-token rejection and,
-// if the renewal succeeds, returns the request to replay.
+// renewedRequest reports whether err, the server's answer to req, is a renewable stale-token rejection
+// and, if the renewal succeeds, returns req ready to replay.
 func (ac *AlpaconClient) renewedRequest(req *http.Request, err error) (*http.Request, bool) {
 	if ac.noRenewal || !isStaleCredential(err) {
 		return nil, false
@@ -617,12 +619,12 @@ func replayableClone(req *http.Request) (*http.Request, bool) {
 	return clone, true
 }
 
-// roundTripWithStatus returns the response body and HTTP status, including the
-// status on a failure when the server sent a response.
-func (ac *AlpaconClient) roundTripWithStatus(req *http.Request, workspace bool) ([]byte, int, error) {
+// roundTripWithStatus returns the response body, the HTTP status, kept on a failure when a response came back,
+// and the request that response answers (see answeredRequest), or req when Do failed.
+func (ac *AlpaconClient) roundTripWithStatus(req *http.Request, workspace bool) ([]byte, int, *http.Request, error) {
 	resp, err := ac.HTTPClient.Do(req)
 	if err != nil {
-		return nil, redirectRefusedStatus(resp), utils.WithRedirectStatus(utils.RedactURLError(err), resp)
+		return nil, redirectRefusedStatus(resp), req, utils.WithRedirectStatus(utils.RedactURLError(err), resp)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	warnWorkSessionRequiredSoon(resp.Header)
@@ -630,7 +632,7 @@ func (ac *AlpaconClient) roundTripWithStatus(req *http.Request, workspace bool) 
 	workspaceRefusal := workspace && utils.IsRefusalStatus(resp.StatusCode) && ac.IsWorkspaceResponse(resp)
 	respBody, err := readJSONResponse(resp)
 	if err != nil && (!workspaceRefusal || !hasIssuedRefusalBody(respBody, resp.StatusCode)) {
-		return nil, resp.StatusCode, ac.withRefusalNextFor(err, workspaceRefusal)
+		return nil, resp.StatusCode, answeredRequest(req, resp), ac.withRefusalNextFor(err, workspaceRefusal)
 	}
 
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
@@ -638,10 +640,20 @@ func (ac *AlpaconClient) roundTripWithStatus(req *http.Request, workspace bool) 
 		if resp.StatusCode == http.StatusPaymentRequired {
 			apiErr = ac.rewritePlanLimitMessage(apiErr)
 		}
-		return nil, resp.StatusCode, ac.withRefusalNextFor(apiErr, workspaceRefusal)
+		return nil, resp.StatusCode, answeredRequest(req, resp), ac.withRefusalNextFor(apiErr, workspaceRefusal)
 	}
 
-	return respBody, resp.StatusCode, nil
+	return respBody, resp.StatusCode, answeredRequest(req, resp), nil
+}
+
+// answeredRequest returns the request resp answers—the last hop after a redirect—or req when resp records none.
+// The hop keeps its Response, so IsWorkspaceOrigin still walks a replay's chain back to req.
+func answeredRequest(req *http.Request, resp *http.Response) *http.Request {
+	if resp.Request == nil {
+		return req
+	}
+	// Under http.Client.Timeout the hop carries a deadline context that closing resp cancels.
+	return resp.Request.WithContext(req.Context())
 }
 
 func hasIssuedRefusalBody(body []byte, status int) bool {
@@ -841,7 +853,7 @@ func (ac *AlpaconClient) SendRawRequest(method, path string, body io.Reader, hea
 // sendRawRequest sends req and, when the server reports the access token stale,
 // renews it and sends the request once more, mirroring sendRequest for the raw path.
 func (ac *AlpaconClient) sendRawRequest(req *http.Request, header http.Header) (*RawResponse, error) {
-	response, err := ac.rawRoundTrip(req)
+	response, rejected, err := ac.rawRoundTrip(req)
 	if err != nil {
 		return response, err
 	}
@@ -853,7 +865,7 @@ func (ac *AlpaconClient) sendRawRequest(req *http.Request, header http.Header) (
 	if response.StatusCode == http.StatusUnauthorized {
 		authErr = withStatus(checkAuthStatus(response.StatusCode, response.Body), response.StatusCode)
 	}
-	retry, ok := ac.renewedRequest(req, authErr)
+	retry, ok := ac.renewedRequest(rejected, authErr)
 	if !ok {
 		return response, nil
 	}
@@ -863,7 +875,8 @@ func (ac *AlpaconClient) sendRawRequest(req *http.Request, header http.Header) (
 		}
 		setHeaderValues(retry.Header, name, values)
 	}
-	return ac.rawRoundTrip(retry)
+	response, _, err = ac.rawRoundTrip(retry)
+	return response, err
 }
 
 func hasHeader(header http.Header, name string) bool {
@@ -928,19 +941,20 @@ func hasRawSpaceOrBadEscape(query string) bool {
 	return false
 }
 
-func (ac *AlpaconClient) rawRoundTrip(req *http.Request) (*RawResponse, error) {
+// rawRoundTrip sends req and returns the response with the request it answers (see answeredRequest), or req when Do failed.
+func (ac *AlpaconClient) rawRoundTrip(req *http.Request) (*RawResponse, *http.Request, error) {
 	resp, err := httpclient.StopAtCrossOrigin(ac.HTTPClient).Do(req)
 	if err != nil {
-		return nil, utils.WithRedirectStatus(err, resp)
+		return nil, req, utils.WithRedirectStatus(err, resp)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	warnWorkSessionRequiredSoon(resp.Header)
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil && resp.StatusCode != http.StatusTooManyRequests {
-		return nil, err
+		return nil, answeredRequest(req, resp), err
 	}
 	response := &RawResponse{Status: resp.Status, StatusCode: resp.StatusCode, Proto: resp.Proto, Header: resp.Header.Clone(), Body: respBody}
-	return response, withRetryAfter(withStatus(err, resp.StatusCode), resp.Header)
+	return response, answeredRequest(req, resp), withRetryAfter(withStatus(err, resp.StatusCode), resp.Header)
 }
 
 // SendGetRequest sends a GET request to the workspace.

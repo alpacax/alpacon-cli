@@ -1544,6 +1544,109 @@ func TestSendGetRequest_StillCodedAfterRenewalDoesNotLoop(t *testing.T) {
 	assert.Equal(t, 2, requests)
 }
 
+type recordedHop struct{ method, path, token, body string }
+
+// staleAfterRedirectServer answers each path's first request 401 auth_token_missing, except that /api/trigger/
+// redirects to /api/status/ with status redirect when it is nonzero; the returned func lists every hop received.
+func staleAfterRedirectServer(t *testing.T, redirect int) (*httptest.Server, func() []recordedHop) {
+	t.Helper()
+	var mu sync.Mutex
+	var hops []recordedHop
+	hits := map[string]int{}
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		hops = append(hops, recordedHop{r.Method, r.URL.Path, r.Header.Get("Authorization"), string(body)})
+		hits[r.URL.Path]++
+		first := hits[r.URL.Path] == 1
+		mu.Unlock()
+		switch {
+		case r.URL.Path == "/api/trigger/" && redirect != 0:
+			http.Redirect(w, r, "/api/status/", redirect)
+			return
+		case first:
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"code": "auth_token_missing"}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status": "done"}`))
+	}))
+	t.Cleanup(ts.Close)
+	return ts, func() []recordedHop {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]recordedHop(nil), hops...)
+	}
+}
+
+// The server may have acted on a trigger it answered with a redirect, so a 401 on the target replays only
+// that hop; a 401 on the trigger itself replays the trigger.
+func TestSendRequest_RenewalReplaysOnlyTheHopTheServerRejected(t *testing.T) {
+	tests := []struct {
+		name     string
+		redirect int
+		want     []recordedHop
+	}{
+		{
+			name:     "see other then a stale status",
+			redirect: http.StatusSeeOther,
+			want: []recordedHop{
+				{http.MethodPost, "/api/trigger/", "Bearer stale", `{"a":1}`},
+				{http.MethodGet, "/api/status/", "Bearer stale", ""},
+				{http.MethodGet, "/api/status/", "Bearer fresh", ""},
+			},
+		},
+		{
+			name:     "temporary redirect then a stale target",
+			redirect: http.StatusTemporaryRedirect,
+			want: []recordedHop{
+				{http.MethodPost, "/api/trigger/", "Bearer stale", `{"a":1}`},
+				{http.MethodPost, "/api/status/", "Bearer stale", `{"a":1}`},
+				{http.MethodPost, "/api/status/", "Bearer fresh", `{"a":1}`},
+			},
+		},
+		{
+			name: "stale trigger",
+			want: []recordedHop{
+				{http.MethodPost, "/api/trigger/", "Bearer stale", `{"a":1}`},
+				{http.MethodPost, "/api/trigger/", "Bearer fresh", `{"a":1}`},
+			},
+		},
+	}
+	sends := map[string]func(*AlpaconClient) (int, []byte, error){
+		"json": func(ac *AlpaconClient) (int, []byte, error) {
+			body, status, err := ac.SendPostRequestWithStatus("/api/trigger/", map[string]int{"a": 1})
+			return status, body, err
+		},
+		"raw": func(ac *AlpaconClient) (int, []byte, error) {
+			resp, err := ac.SendRawRequest(http.MethodPost, "/api/trigger/", strings.NewReader(`{"a":1}`), nil)
+			if err != nil {
+				return 0, nil, err
+			}
+			return resp.StatusCode, resp.Body, nil
+		},
+	}
+	for _, tt := range tests {
+		for kind, send := range sends {
+			t.Run(tt.name+" "+kind, func(t *testing.T) {
+				renewals := stubTokenRenewal(t, "fresh")
+				ts, hops := staleAfterRedirectServer(t, tt.redirect)
+				ac := newBearerTestClient(ts.URL, "stale")
+
+				status, body, err := send(ac)
+
+				require.NoError(t, err)
+				assert.Equal(t, http.StatusOK, status)
+				assert.JSONEq(t, `{"status": "done"}`, string(body))
+				assert.Equal(t, 1, *renewals)
+				assert.Equal(t, tt.want, hops())
+			})
+		}
+	}
+}
+
 // A service token or a legacy API key has no refresh token behind it, so a
 // renewal would spend an Auth0 round trip to fail.
 func TestSendRequest_LegacyTokenIsNotRenewed(t *testing.T) {

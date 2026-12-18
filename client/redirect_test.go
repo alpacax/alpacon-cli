@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/alpacax/alpacon-cli/config"
+	"github.com/alpacax/alpacon-cli/pkg/httpclient"
 	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -222,4 +223,50 @@ func TestNewAlpaconAPIClient_FollowsUpgradeToHTTPS(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, []recordedRequest{{Authorization: "Bearer " + redirectAccessToken}}, secure.received())
+}
+
+// A hop replayed after a renewal keeps the redirect that created it, so a refusal on the replay
+// still traces back to the workspace's own http origin and keeps its refusal fields.
+func TestSendGetRequest_RefusalOnARenewedUpgradeHopKeepsItsOutcome(t *testing.T) {
+	const host = "workspace.example.test"
+	renewals := stubTokenRenewal(t, "fresh")
+	var tokens []string
+	secure := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tokens = append(tokens, r.Header.Get("Authorization"))
+		w.Header().Set("Content-Type", "application/json")
+		if len(tokens) == 1 {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, `{"code": "auth_token_missing"}`)
+			return
+		}
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, `{"code":"permission_denied","hint":"See your roles.","reason_class":"execution_order","next_step":{"kind":"stop"}}`)
+	}))
+	t.Cleanup(secure.Close)
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "https://"+host+r.URL.Path, http.StatusMovedPermanently)
+	}))
+	t.Cleanup(plain.Close)
+	ac := newBearerTestClient("http://"+host, "stale")
+	ac.HTTPClient = httpclient.New(true)
+	transport, ok := ac.HTTPClient.Transport.(*http.Transport)
+	require.True(t, ok, "transport is %T", ac.HTTPClient.Transport)
+	dialer := &net.Dialer{}
+	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		switch addr {
+		case host + ":80":
+			addr = plain.Listener.Addr().String()
+		case host + ":443":
+			addr = secure.Listener.Addr().String()
+		}
+		return dialer.DialContext(ctx, network, addr)
+	}
+
+	_, err := ac.SendGetRequest("/api/servers/servers/")
+
+	require.Error(t, err)
+	assert.Equal(t, http.StatusForbidden, utils.HTTPStatusCode(err))
+	assert.True(t, utils.HasRefusalOutcome(err), "a refusal from the workspace keeps its outcome: %v", err)
+	assert.Equal(t, 1, *renewals)
+	assert.Equal(t, []string{"Bearer stale", "Bearer fresh"}, tokens)
 }
