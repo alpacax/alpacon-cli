@@ -503,9 +503,9 @@ func (ac *AlpaconClient) sendRequestFor(req *http.Request, workspace bool) ([]by
 		return body, status, err
 	}
 	NotifyRenewal(retry.Context())
-	landed := utils.IsOutcomeUnknown(err)
+	mayHaveLanded := utils.IsOutcomeUnknown(err)
 	body, status, _, err = ac.roundTripWithStatus(retry, workspace)
-	if landed {
+	if mayHaveLanded {
 		err = utils.MarkOutcomeUnknown(err) // the replay answers the redirect hop, not the write before it
 	}
 	return body, status, err
@@ -872,9 +872,9 @@ func (ac *AlpaconClient) sendRawRequest(req *http.Request, header http.Header) (
 		}
 		setHeaderValues(retry.Header, name, values)
 	}
-	landed := response.OutcomeUnknown
+	mayHaveLanded := response.OutcomeUnknown
 	response, _, err = ac.rawRoundTrip(retry)
-	if !landed {
+	if !mayHaveLanded {
 		return response, err
 	}
 	if response != nil && (response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices) {
@@ -951,7 +951,7 @@ func (ac *AlpaconClient) rawRoundTrip(req *http.Request) (*RawResponse, *http.Re
 	hop := traced
 	resp, err := httpclient.RecordingLastHop(trace.clientFor(httpclient.StopAtCrossOrigin(ac.HTTPClient)), &hop).Do(traced)
 	if err != nil {
-		return nil, req, utils.WithRedirectStatus(trace.markLost(err, resp), resp)
+		return nil, req, utils.WithRedirectStatus(trace.markLost(utils.RedactURLError(err), resp), resp)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	warnWorkSessionRequiredSoon(resp.Header)

@@ -66,6 +66,19 @@ func TestRequestFailureCarriesOutcomeUnknownOnlyWhenAWriteMayHaveLandedWithItsRe
 	}
 }
 
+func TestRawWriteWhoseResponseIsLostKeepsOutcomeUnknownAndHidesTheQueryValue(t *testing.T) {
+	t.Parallel()
+	ts := httptest.NewServer(http.HandlerFunc(dropAfterReading))
+	defer ts.Close()
+	ac := &AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+
+	_, err := ac.SendRawRequest(http.MethodPost, "/api/notes/?token=s3cret-value", strings.NewReader(`{"content":"hello"}`), nil)
+
+	require.Error(t, err)
+	assert.True(t, utils.IsOutcomeUnknown(err), "error: %v", err)
+	assert.NotContains(t, err.Error(), "s3cret-value")
+}
+
 func TestRequestTimingOutAfterSendingCarriesOutcomeUnknownOnlyForAWrite(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
