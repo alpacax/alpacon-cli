@@ -26,6 +26,9 @@ const rfc8628PollIntervalSeconds = 5
 // conversion from overflowing, including on 32-bit int.
 const maxDeviceCodeLifetimeSeconds = math.MaxInt32 / 2
 
+// maxRevokeErrorBody bounds the failed revoke's body read so a large body is never pulled into memory.
+const maxRevokeErrorBody = 8 << 10
+
 const (
 	envPath        = "/api/auth/env"
 	deviceCodePath = "/oauth/device/code"
@@ -484,7 +487,7 @@ func RevokeToken(httpClient *http.Client, envInfo *AuthEnvResponse, refreshToken
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		bodyBytes, _ := io.ReadAll(resp.Body)
+		bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, maxRevokeErrorBody))
 		return fmt.Errorf("failed to revoke token. Status: %s, Body: %s", resp.Status, string(bodyBytes))
 	}
 
