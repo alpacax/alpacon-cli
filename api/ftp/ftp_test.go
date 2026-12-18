@@ -99,7 +99,7 @@ func TestPollTransferStatus(t *testing.T) {
 				BaseURL:    ts.URL,
 			}
 
-			success, message, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, testPollTick)
+			success, message, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, testPollTick, nil)
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantSuccess, success)
 			assert.Equal(t, tt.wantMessage, message)
@@ -151,8 +151,8 @@ func TestExecuteBulkUpload(t *testing.T) {
 		case r.Method == http.MethodPost && r.URL.Path == "/api/webftp/uploads/bulk/":
 			_ = json.NewDecoder(r.Body).Decode(&bulkReq)
 			responses := []UploadResponse{
-				{ID: "id-1", Name: "file1.txt", UploadURL: "http://" + r.Host + "/s3/file1"},
-				{ID: "id-2", Name: "file2.txt", UploadURL: "http://" + r.Host + "/s3/file2"},
+				{ID: "id-1", Name: "file1.txt", UploadURL: "http://" + testutil.StorageHost(r.Host) + "/s3/file1"},
+				{ID: "id-2", Name: "file2.txt", UploadURL: "http://" + testutil.StorageHost(r.Host) + "/s3/file2"},
 			}
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(responses)
@@ -219,8 +219,8 @@ func TestExecuteBulkUpload_UploadsConcurrently(t *testing.T) {
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/api/webftp/uploads/bulk/":
 			responses := []UploadResponse{
-				{ID: "id-1", Name: "file1.txt", UploadURL: "http://" + r.Host + "/s3/file1"},
-				{ID: "id-2", Name: "file2.txt", UploadURL: "http://" + r.Host + "/s3/file2"},
+				{ID: "id-1", Name: "file1.txt", UploadURL: "http://" + testutil.StorageHost(r.Host) + "/s3/file1"},
+				{ID: "id-2", Name: "file2.txt", UploadURL: "http://" + testutil.StorageHost(r.Host) + "/s3/file2"},
 			}
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(responses)
@@ -272,8 +272,8 @@ func TestExecuteBulkUpload_PollsConcurrently(t *testing.T) {
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/api/webftp/uploads/bulk/":
 			responses := []UploadResponse{
-				{ID: "id-1", Name: "file1.txt", UploadURL: "http://" + r.Host + "/s3/file1"},
-				{ID: "id-2", Name: "file2.txt", UploadURL: "http://" + r.Host + "/s3/file2"},
+				{ID: "id-1", Name: "file1.txt", UploadURL: "http://" + testutil.StorageHost(r.Host) + "/s3/file1"},
+				{ID: "id-2", Name: "file2.txt", UploadURL: "http://" + testutil.StorageHost(r.Host) + "/s3/file2"},
 			}
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(responses)
@@ -338,7 +338,7 @@ func TestExecuteBulkUpload_SendsOverwriteAndUnzipOptions(t *testing.T) {
 			t.Parallel()
 			var body map[string]any
 			ac := newUploadTestClient(t, "/api/webftp/uploads/bulk/", func(host string) any {
-				return []UploadResponse{{ID: "id-1", Name: tt.file, UploadURL: "http://" + host + tt.storagePath}}
+				return []UploadResponse{{ID: "id-1", Name: tt.file, UploadURL: "http://" + testutil.StorageHost(host) + tt.storagePath}}
 			}, TransferStatusResponse{Success: new(true)}, &body)
 			request := &BulkUploadRequest{
 				Names:          []string{tt.file},
@@ -509,7 +509,7 @@ func TestExecuteSingleUpload(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(UploadResponse{
 				ID:        "single-id-1",
 				Name:      "file1.txt",
-				UploadURL: "http://" + r.Host + "/s3/file1",
+				UploadURL: "http://" + testutil.StorageHost(r.Host) + "/s3/file1",
 			})
 
 		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/s3/"):
@@ -560,7 +560,7 @@ func TestExecuteSingleUpload(t *testing.T) {
 func TestExecuteSingleUpload_TransferFailure(t *testing.T) {
 	t.Parallel()
 	ac := newUploadTestClient(t, "/api/webftp/uploads/", func(host string) any {
-		return UploadResponse{ID: "single-id-1", Name: "file1.txt", UploadURL: "http://" + host + "/s3/file1"}
+		return UploadResponse{ID: "single-id-1", Name: "file1.txt", UploadURL: "http://" + testutil.StorageHost(host) + "/s3/file1"}
 	}, TransferStatusResponse{Success: new(false), Message: "permission denied"}, nil)
 
 	request := &UploadRequest{
@@ -578,7 +578,7 @@ func TestExecuteSingleUpload_WithUnzip(t *testing.T) {
 	var uploadReq map[string]any
 
 	ac := newUploadTestClient(t, "/api/webftp/uploads/", func(host string) any {
-		return UploadResponse{ID: "single-id-1", Name: "folder.zip", UploadURL: "http://" + host + "/s3/folder"}
+		return UploadResponse{ID: "single-id-1", Name: "folder.zip", UploadURL: "http://" + testutil.StorageHost(host) + "/s3/folder"}
 	}, TransferStatusResponse{Success: new(true)}, &uploadReq)
 
 	request := &UploadRequest{
@@ -598,7 +598,7 @@ func TestExecuteSingleUpload_WithUnzip(t *testing.T) {
 func TestExecuteBulkUpload_TransferFailure(t *testing.T) {
 	t.Parallel()
 	ac := newUploadTestClient(t, "/api/webftp/uploads/bulk/", func(host string) any {
-		return []UploadResponse{{ID: "id-1", Name: "file1.txt", UploadURL: "http://" + host + "/s3/file1"}}
+		return []UploadResponse{{ID: "id-1", Name: "file1.txt", UploadURL: "http://" + testutil.StorageHost(host) + "/s3/file1"}}
 	}, TransferStatusResponse{Success: new(false), Message: "disk full"}, nil)
 
 	request := &BulkUploadRequest{
@@ -623,7 +623,7 @@ func TestExecuteBulkUpload_MismatchedResponseCount(t *testing.T) {
 			// Return 1 response for 2 files
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode([]UploadResponse{
-				{ID: "id-1", Name: "file1.txt", UploadURL: "http://" + r.Host + "/s3/file1"},
+				{ID: "id-1", Name: "file1.txt", UploadURL: "http://" + testutil.StorageHost(r.Host) + "/s3/file1"},
 			})
 		}
 	}))
@@ -659,7 +659,7 @@ func TestPollTransferStatus_Timeout(t *testing.T) {
 		BaseURL:    ts.URL,
 	}
 
-	success, _, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 50*time.Millisecond, testPollTick)
+	success, _, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 50*time.Millisecond, testPollTick, nil)
 	require.Error(t, err)
 	assert.False(t, success)
 	assert.Contains(t, err.Error(), "timed out")
@@ -1064,7 +1064,7 @@ func TestExecuteUpload_SendsWorkSessionWhenSet(t *testing.T) {
 		{
 			name: "single upload", path: "/api/webftp/uploads/", sessionID: "ws-uuid-123",
 			response: func(host string) any {
-				return UploadResponse{ID: "single-id-1", Name: "file1.txt", UploadURL: "http://" + host + "/s3/file1"}
+				return UploadResponse{ID: "single-id-1", Name: "file1.txt", UploadURL: "http://" + testutil.StorageHost(host) + "/s3/file1"}
 			},
 			execute: func(ac *client.AlpaconClient, sessionID string) error {
 				request := &UploadRequest{Name: "file1.txt", Path: "/remote/path", Server: "server-id", WorkSession: sessionID}
@@ -1075,7 +1075,7 @@ func TestExecuteUpload_SendsWorkSessionWhenSet(t *testing.T) {
 		{
 			name: "bulk upload", path: "/api/webftp/uploads/bulk/", sessionID: "ws-uuid-789",
 			response: func(host string) any {
-				return []UploadResponse{{ID: "id-1", Name: "file1.txt", UploadURL: "http://" + host + "/s3/file1"}}
+				return []UploadResponse{{ID: "id-1", Name: "file1.txt", UploadURL: "http://" + testutil.StorageHost(host) + "/s3/file1"}}
 			},
 			execute: func(ac *client.AlpaconClient, sessionID string) error {
 				request := &BulkUploadRequest{Names: []string{"file1.txt"}, Path: "/remote/path", Server: "server-id", WorkSession: sessionID}
@@ -1134,7 +1134,7 @@ func TestUploadLocalFileAsUsesRemoteBasenameAndDirectory(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(UploadResponse{
 				ID:        "upload-1",
 				Name:      "app.conf",
-				UploadURL: "http://" + r.Host + "/s3/app.conf",
+				UploadURL: "http://" + testutil.StorageHost(r.Host) + "/s3/app.conf",
 			})
 		case r.Method == http.MethodPut && r.URL.Path == "/s3/app.conf":
 			body, _ := io.ReadAll(r.Body)
@@ -1251,7 +1251,7 @@ func TestPollTransferStatus_BacksOffThenSucceeds(t *testing.T) {
 	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
 	start := time.Now()
-	success, message, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, testPollTick)
+	success, message, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, testPollTick, nil)
 	elapsed := time.Since(start)
 
 	require.NoError(t, err)
@@ -1281,7 +1281,7 @@ func TestPollTransferStatus_PollsWhileSuccessIsNull(t *testing.T) {
 
 	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
-	success, message, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, testPollTick)
+	success, message, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, testPollTick, nil)
 
 	require.NoError(t, err)
 	assert.False(t, success)
@@ -1302,7 +1302,7 @@ func TestPollTransferStatus_FatalErrorNoRetry(t *testing.T) {
 
 	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
-	success, _, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, testPollTick)
+	success, _, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, testPollTick, nil)
 
 	require.Error(t, err)
 	assert.False(t, success)
@@ -1328,7 +1328,7 @@ func TestPollTransferStatus_ThrottleMidTransferDoesNotEndWait(t *testing.T) {
 
 	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
-	success, message, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, testPollTick)
+	success, message, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, testPollTick, nil)
 
 	require.NoError(t, err)
 	assert.True(t, success)
@@ -1359,7 +1359,7 @@ func TestPollTransferStatus_ThrottleBudgetIsBounded(t *testing.T) {
 	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
 	start := time.Now()
-	success, _, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), timeout, tick)
+	success, _, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), timeout, tick, nil)
 	elapsed := time.Since(start)
 
 	require.ErrorContains(t, err, "timed out")
@@ -1379,7 +1379,7 @@ func TestPollTransferStatus_ConsecutiveFailuresEndWait(t *testing.T) {
 
 	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
-	success, _, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, time.Millisecond)
+	success, _, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, time.Millisecond, nil)
 
 	require.ErrorContains(t, err, "failed to check transfer status")
 	assert.False(t, success)
@@ -1406,7 +1406,7 @@ func TestPollTransferStatus_SuccessfulPollResetsFailureCount(t *testing.T) {
 
 	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
-	success, message, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, time.Millisecond)
+	success, message, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, time.Millisecond, nil)
 
 	require.NoError(t, err)
 	assert.True(t, success)
@@ -1430,7 +1430,7 @@ func TestPollTransferStatus_ThrottlesDoNotCountAsFailures(t *testing.T) {
 
 	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
-	success, message, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, time.Millisecond)
+	success, message, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, time.Millisecond, nil)
 
 	require.NoError(t, err)
 	assert.True(t, success)
@@ -1454,7 +1454,7 @@ func TestPollTransferStatus_ThrottleDoesNotResetFailureCount(t *testing.T) {
 
 	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
-	success, _, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, time.Millisecond)
+	success, _, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, time.Millisecond, nil)
 
 	require.ErrorContains(t, err, "failed to check transfer status")
 	assert.False(t, success)
@@ -1473,7 +1473,7 @@ func TestPollTransferStatus_ParseFailureReturnsEmptyMessage(t *testing.T) {
 
 	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
-	success, message, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, testPollTick)
+	success, message, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, testPollTick, nil)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to parse transfer status response")
@@ -1496,7 +1496,7 @@ func TestPollTransferStatus_TimesOut(t *testing.T) {
 
 	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
-	success, _, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 50*time.Millisecond, pollTick)
+	success, _, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 50*time.Millisecond, pollTick, nil)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "timed out")
@@ -1679,7 +1679,7 @@ func TestCompleteSingleUpload_TriggersAndPollsTheTrimmedUploadID(t *testing.T) {
 	}))
 	defer ts.Close()
 	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
-	_, err := completeSingleUpload(ac, "server-1", []byte(`{"id":" id-1 ","upload_url":"`+ts.URL+`/put"}`), strings.NewReader(""), 0)
+	_, err := completeSingleUpload(ac, "server-1", []byte(`{"id":" id-1 ","upload_url":"`+testutil.StorageHost(ts.URL)+`/put"}`), strings.NewReader(""), 0)
 	require.NoError(t, err)
 	for _, path := range []string{"/api/webftp/uploads/id-1/upload/", "/api/webftp/uploads/id-1/status/"} {
 		_, sent := paths.Load(path)
@@ -1769,7 +1769,7 @@ func TestCompleteBulkUpload_TriggersAndPollsTheTrimmedUploadIDs(t *testing.T) {
 		return []io.Reader{strings.NewReader("")}, []int64{0}, func() {}, nil
 	}
 
-	_, err := completeBulkUpload(ac, "server-1", []byte(`[{"id":" id-1 ","upload_url":"`+ts.URL+`/put"}]`), open)
+	_, err := completeBulkUpload(ac, "server-1", []byte(`[{"id":" id-1 ","upload_url":"`+testutil.StorageHost(ts.URL)+`/put"}]`), open)
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"id-1"}, triggerReq.IDs)
@@ -2039,7 +2039,7 @@ func TestUploadContentAsSendsTheGivenBytesToTheExactPath(t *testing.T) {
 					w.WriteHeader(http.StatusCreated)
 					_ = json.NewEncoder(w).Encode(UploadResponse{
 						ID:        "upload-1",
-						UploadURL: "http://" + r.Host + "/s3/deploy.sh",
+						UploadURL: "http://" + testutil.StorageHost(r.Host) + "/s3/deploy.sh",
 					})
 				case r.Method == http.MethodPut && r.URL.Path == "/s3/deploy.sh":
 					body, _ := io.ReadAll(r.Body)

@@ -85,7 +85,7 @@ func TestDownloadOutcomeRequiresWorkspaceOrigin(t *testing.T) {
 		want         utils.NextAction
 	}{
 		{"workspace", testutil.StubBaseURL, utils.NextAction{Command: "alpacon exec logs " + job, Argv: []string{"alpacon", "exec", "logs", job}}},
-		{"external storage", "https://store.example", utils.NextAction{Description: "Read the status."}},
+		{"external storage", "https://store.example", utils.NextAction{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -93,13 +93,15 @@ func TestDownloadOutcomeRequiresWorkspaceOrigin(t *testing.T) {
 			_, err := fetchFromURL(ac, downloadSource{legacyURL: tc.origin + "/blob"}, 1)
 			var got fetchStatusError
 			require.ErrorAs(t, err, &got)
+			if tc.origin != testutil.StubBaseURL {
+				assert.Empty(t, utils.RefusalNextActions(err))
+				assert.Empty(t, got.ErrorFields())
+				return
+			}
 			assert.Equal(t, []utils.NextAction{tc.want}, utils.RefusalNextActions(err))
 			encoded, marshalErr := json.Marshal(got.ErrorFields())
 			require.NoError(t, marshalErr)
 			assert.NotContains(t, string(encoded), "CANARY")
-			if tc.origin != testutil.StubBaseURL {
-				assert.JSONEq(t, `{"code":"permission_denied","hint":"Read the status."}`, string(encoded))
-			}
 		})
 	}
 }
@@ -171,7 +173,7 @@ func TestPollTransferStatus_TimeoutWhileThrottledKeepsTheHint(t *testing.T) {
 	var err error
 	_, stderr := testutil.CaptureOutput(t, func() {
 		synctest.Test(t, func(t *testing.T) {
-			_, _, err = pollTransferStatus(ac, downloadTransfer, testPathID(t, "t-1"), 2*time.Second, 100*time.Millisecond)
+			_, _, err = pollTransferStatus(ac, downloadTransfer, testPathID(t, "t-1"), 2*time.Second, 100*time.Millisecond, nil)
 		})
 	})
 	require.Error(t, err, "stderr: %s", stderr)
@@ -190,8 +192,8 @@ func bulkStatusRefusalServer(t *testing.T, refusalFor func(id string) string) *c
 		case r.Method == http.MethodPost && r.URL.Path == uploadBulkAPIURL:
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode([]UploadResponse{
-				{ID: "id-1", Name: "a.txt", UploadURL: "http://" + r.Host + "/s3/a"},
-				{ID: "id-2", Name: "b.txt", UploadURL: "http://" + r.Host + "/s3/b"},
+				{ID: "id-1", Name: "a.txt", UploadURL: "http://" + testutil.StorageHost(r.Host) + "/s3/a"},
+				{ID: "id-2", Name: "b.txt", UploadURL: "http://" + testutil.StorageHost(r.Host) + "/s3/b"},
 			})
 		case r.Method == http.MethodPut:
 			w.WriteHeader(http.StatusOK)

@@ -43,12 +43,12 @@ func (s *transferStub) client() *client.AlpaconClient {
 				if s.creates.Add(1) == 1 {
 					return http.StatusForbidden, mfaRefusal
 				}
-				return http.StatusCreated, `{"id": "t-1", "upload_url":"http://stub.invalid/put", "command": "cmd-1", "download_url": "http://stub.invalid/blob"}`
+				return http.StatusCreated, `{"id": "t-1", "upload_url":"http://files.example/put", "command": "cmd-1", "download_url": "http://stub.invalid/blob"}`
 			case r.Method == http.MethodPost && r.URL.Path == uploadBulkAPIURL:
 				if s.creates.Add(1) == 1 {
 					return http.StatusForbidden, mfaRefusal
 				}
-				return http.StatusCreated, `[{"id": "t-1","upload_url":"http://stub.invalid/put"}, {"id": "t-2","upload_url":"http://stub.invalid/put"}]`
+				return http.StatusCreated, `[{"id": "t-1","upload_url":"http://files.example/put"}, {"id": "t-2","upload_url":"http://files.example/put"}]`
 			case r.Method == http.MethodPost && r.URL.Path == downloadBulkAPIURL:
 				if s.creates.Add(1) == 1 {
 					return http.StatusForbidden, mfaRefusal

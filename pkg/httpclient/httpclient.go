@@ -4,7 +4,7 @@
 //
 // Go's default redirect policy re-attaches Authorization whenever the
 // destination hostname matches, whatever the scheme or port, and replays a
-// request body on a 307 or 308 to any host. This client follows a redirect
+// request body on a 307 or 308 to any host. The workspace client follows a redirect
 // only while it stays on the origin of the request that started the chain.
 //
 // It lives outside package client because api/auth0 needs it and package
@@ -56,16 +56,10 @@ func New(insecure bool) *http.Client {
 // ForTransfer keeps the workspace transport and its TLS settings, but a
 // storage URL is its own credential. A redirect must not disclose it in
 // Referer or acquire credentials from a cookie jar or URL userinfo.
-func ForTransfer(c *http.Client, workspace, raw string) (*http.Client, error) {
+func ForTransfer(c *http.Client, raw string) (*http.Client, error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Hostname() == "" || u.User != nil || (u.Scheme != schemeHTTP && u.Scheme != schemeHTTPS) {
 		return nil, fmt.Errorf("invalid file transfer URL")
-	}
-	if u.Scheme == schemeHTTP {
-		base, err := url.Parse(workspace)
-		if err != nil || base.Scheme != schemeHTTP || base.Hostname() == "" {
-			return nil, fmt.Errorf("file transfer URL must use HTTPS")
-		}
 	}
 	transfer := *c
 	transfer.Jar = nil
@@ -73,8 +67,8 @@ func ForTransfer(c *http.Client, workspace, raw string) (*http.Client, error) {
 		if req.URL.User != nil || req.Method != via[0].Method {
 			return fmt.Errorf("invalid file transfer redirect")
 		}
-		if len(via) >= maxRedirects || !redirectAllowed(via[0].URL, req.URL) {
-			return fmt.Errorf("refusing file transfer redirect to %s", req.URL.Host)
+		if err := capRedirects(req, via); err != nil {
+			return err
 		}
 		req.Header.Del("Referer")
 		req.Header.Del("Authorization")
@@ -82,6 +76,16 @@ func ForTransfer(c *http.Client, workspace, raw string) (*http.Client, error) {
 		return nil
 	}
 	return &transfer, nil
+}
+
+// SameEndpoint compares hostnames and effective ports, including implicit defaults.
+func SameEndpoint(first, second string) bool {
+	a, err := url.Parse(first)
+	if err != nil || a.Hostname() == "" {
+		return false
+	}
+	b, err := url.Parse(second)
+	return err == nil && strings.EqualFold(a.Hostname(), b.Hostname()) && effectivePort(a) == effectivePort(b)
 }
 
 // StopAtCrossOrigin returns a copy of c that hands back a redirect leaving the

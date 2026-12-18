@@ -55,3 +55,11 @@ func (t handlerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	resp.Request = req
 	return resp, nil
 }
+
+// StorageHost gives a loopback or pipe server a separate hostname for object storage.
+func StorageHost(host string) string {
+	if "http://"+host == PipeServerURL {
+		return "files.example"
+	}
+	return strings.Replace(host, "127.0.0.1", "localhost", 1)
+}

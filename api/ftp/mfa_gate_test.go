@@ -69,7 +69,7 @@ func runGatePolls(t *testing.T, ac *client.AlpaconClient) []error {
 	var wg sync.WaitGroup
 	for i := range gatePolls {
 		wg.Go(func() {
-			_, _, errs[i] = pollTransfer(ac, "srv-id", uploadTransfer, pathID, 30*time.Second, time.Time{})
+			_, _, errs[i] = pollTransfer(ac, "srv-id", uploadTransfer, pathID, 30*time.Second, time.Time{}, nil)
 		})
 	}
 	wg.Wait()
@@ -162,7 +162,7 @@ func (s *bulkGateStub) client() *client.AlpaconClient {
 		if i > 0 {
 			slots.WriteString(`,`)
 		}
-		fmt.Fprintf(&slots, `{"id": "t-%d","upload_url":"http://stub.invalid/put"}`, i)
+		fmt.Fprintf(&slots, `{"id": "t-%d","upload_url":"http://files.example/put"}`, i)
 	}
 	slots.WriteString(`]`)
 	return &client.AlpaconClient{
@@ -272,7 +272,7 @@ func TestPollTransfer_ProbeRidesThroughATransientError(t *testing.T) {
 
 	var err error
 	synctest.Test(t, func(t *testing.T) {
-		_, _, err = pollTransfer(ac, "srv-id", uploadTransfer, testPathID(t, "t-1"), 30*time.Second, time.Time{})
+		_, _, err = pollTransfer(ac, "srv-id", uploadTransfer, testPathID(t, "t-1"), 30*time.Second, time.Time{}, nil)
 	})
 
 	require.NoError(t, err)

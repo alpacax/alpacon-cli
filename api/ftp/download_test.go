@@ -53,13 +53,13 @@ func TestDownloadDiscovery(t *testing.T) {
 		{"absent", f.Released.DownloadCreateResponses[0], false},
 		{"null", f.Released.DownloadCreateResponses[1], false},
 		{"mint only", f.Download, true},
-		{"both", fmt.Appendf(nil, `{"download_url":"https://legacy.invalid/unused",%s`, f.Download[1:]), true},
+		{"both", fmt.Appendf(nil, `{"command":"cmd","download_url":"https://legacy.invalid/unused",%s`, f.Download[1:]), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			dest := t.TempDir()
 			synctest.Test(t, func(t *testing.T) {
-				var polls, mints, gets int
+				var polls, mints, gets, commandReads int
 				ac := &client.AlpaconClient{BaseURL: testutil.StubBaseURL, Token: "test"}
 				ac.HTTPClient = testutil.HandlerClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					w.Header().Set("Content-Type", "application/json")
@@ -74,6 +74,10 @@ func TestDownloadDiscovery(t *testing.T) {
 						} else {
 							_, _ = w.Write(f.Statuses[1])
 						}
+					case "/api/events/commands/cmd/":
+						commandReads++
+						w.WriteHeader(http.StatusForbidden)
+						_, _ = io.WriteString(w, `{"code":"api_token_scope_missing"}`)
 					case f.Mint.Request.Path:
 						assert.Equal(t, 2, polls)
 						assert.Equal(t, http.MethodPost, r.Method)
@@ -107,6 +111,9 @@ func TestDownloadDiscovery(t *testing.T) {
 				assert.Equal(t, fixtureID, result.FileID)
 				assert.FileExists(t, file.Path)
 				assert.Equal(t, 1, gets)
+				if tc.name == "both" {
+					assert.Equal(t, 1, commandReads)
+				}
 				if !tc.mint {
 					assert.Zero(t, mints)
 				}
@@ -174,6 +181,7 @@ func TestTransferFailureCodes(t *testing.T) {
 				require.ErrorContains(t, err, tc.Message)
 				assert.Equal(t, tc.Code, utils.StructuredErrorCode(err))
 				if async {
+					require.EqualError(t, err, tc.Message)
 					assert.Equal(t, TransferFailed, result.Status)
 				}
 				assert.NoFileExists(t, dest)
@@ -239,11 +247,17 @@ func TestDownloadFailureBeforeFetch(t *testing.T) {
 			t.Parallel()
 			dest := t.TempDir()
 			synctest.Test(t, func(t *testing.T) {
+				var polls, commands int
 				ac := &client.AlpaconClient{BaseURL: testutil.StubBaseURL, HTTPClient: testutil.StubClient(func(r *http.Request) (int, string) {
 					switch r.URL.Path {
 					case downloadAPIURL + "id/status/":
+						polls++
+						if polls == 1 {
+							return 200, string(f.Statuses[0])
+						}
 						return 200, string(tc.status)
 					case "/api/events/commands/cmd/":
+						commands++
 						return 200, `{"status":"completed","success":true}`
 					default:
 						t.Error("unexpected mint or fetch")
@@ -253,6 +267,8 @@ func TestDownloadFailureBeforeFetch(t *testing.T) {
 				body := []byte(`{"id":"id","command":"cmd","download_link_path":"/api/webftp/downloads/id/download-link/","download_url":"https://legacy.invalid/file"}`)
 				_, result, err := completeSingleDownload(ac, "srv", body, remoteFile{name: "file"}, dest, false)
 				require.ErrorContains(t, err, tc.want)
+				assert.Equal(t, 2, polls)
+				assert.Positive(t, commands)
 				assert.Equal(t, TransferFailed, result.Status)
 				assert.NoFileExists(t, filepath.Join(dest, "file"))
 			})
@@ -368,4 +384,51 @@ func TestDownloadScopeFallbackWaitsForApproval(t *testing.T) {
 		assert.Equal(t, TransferPending, result.Status)
 		assert.FileExists(t, filepath.Join(dest, "file"))
 	})
+}
+
+func TestStatusReadRetriesTransientWebFTPErrors(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		code   string
+		status int
+	}{
+		{"webftp_storage_unavailable", 503}, {"webftp_not_ready", 409},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				var calls int
+				ac := &client.AlpaconClient{BaseURL: testutil.StubBaseURL, HTTPClient: testutil.StubClient(func(r *http.Request) (int, string) {
+					calls++
+					assert.Equal(t, "GET", r.Method)
+					assert.Equal(t, downloadAPIURL+"id/status/", r.URL.Path)
+					if calls == 1 {
+						return tc.status, fmt.Sprintf(`{"code":%q}`, tc.code)
+					}
+					return 200, `{"success":true}`
+				})}
+				ready, _, err := pollTransferStatus(ac, downloadTransfer, testPathID(t, "id"), time.Minute, time.Second, nil)
+				require.NoError(t, err)
+				assert.True(t, ready)
+				assert.Equal(t, 2, calls)
+			})
+		})
+	}
+}
+
+func TestTransferFailureSanitizesUnknownErrors(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, code, message, wantCode, want string }{
+		{"unknown", "webftp_new", "copy failed", "webftp_new", "copy failed"},
+		{"unrelated", "auth_mfa_required", "copy failed", "", "copy failed"},
+		{"url", "webftp_new", "see https://files.example/secret", "webftp_new", failureWithoutReason},
+		{"signature", "webftp_new", "X-Amz-Signature=marker", "webftp_new", failureWithoutReason},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			failure := transferFailure{code: tc.code, message: tc.message}
+			assert.Equal(t, tc.wantCode, utils.StructuredErrorCode(failure))
+			assert.Equal(t, tc.want, failure.Error())
+		})
+	}
 }

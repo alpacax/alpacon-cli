@@ -3,6 +3,7 @@ package httpclient
 import (
 	"context"
 	"crypto/tls"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -32,6 +33,7 @@ func TestRedirectAllowed(t *testing.T) {
 		name  string
 		from  string
 		to    string
+		want  string
 		allow bool
 	}{
 		{name: "same origin", from: "https://ws.example.com/a", to: "https://ws.example.com/a/", allow: true},
@@ -45,16 +47,16 @@ func TestRedirectAllowed(t *testing.T) {
 		{name: "http upgrades to https on the same explicit port", from: "http://ws.example.com:8080/a", to: "https://ws.example.com:8080/a", allow: true},
 		{name: "IPv6 http upgrades to https", from: "http://[::1]/a", to: "https://[::1]/a", allow: true},
 
-		{name: "https downgrades to http", from: "https://ws.example.com/a", to: "http://ws.example.com/a"},
-		{name: "https downgrades to http on the same explicit port", from: "https://ws.example.com:8443/a", to: "http://ws.example.com:8443/a"},
-		{name: "http upgrades to https on another port", from: "http://ws.example.com/a", to: "https://ws.example.com:8443/a"},
-		{name: "same scheme on another port", from: "https://ws.example.com/a", to: "https://ws.example.com:8443/a"},
-		{name: "explicit port dropped", from: "https://ws.example.com:8443/a", to: "https://ws.example.com/a"},
-		{name: "another host", from: "https://ws.example.com/a", to: "https://other.example.com/a"},
-		{name: "subdomain", from: "https://example.com/a", to: "https://ws.example.com/a"},
-		{name: "IPv6 another port", from: "https://[::1]:8443/a", to: "https://[::1]:9443/a"},
-		{name: "IPv4 to IPv6 loopback", from: "https://127.0.0.1/a", to: "https://[::1]/a"},
-		{name: "non-http scheme", from: "https://ws.example.com/a", to: "ftp://ws.example.com/a"},
+		{name: "https downgrades to http", from: "https://ws.example.com/a", to: "http://ws.example.com/a", want: "refusing redirect from https://ws.example.com to http://ws.example.com"},
+		{name: "https downgrades to http on the same explicit port", from: "https://ws.example.com:8443/a", to: "http://ws.example.com:8443/a", want: "refusing redirect from https://ws.example.com:8443 to http://ws.example.com:8443"},
+		{name: "http upgrades to https on another port", from: "http://ws.example.com/a", to: "https://ws.example.com:8443/a", want: "refusing redirect from http://ws.example.com to https://ws.example.com:8443"},
+		{name: "same scheme on another port", from: "https://ws.example.com/a", to: "https://ws.example.com:8443/a", want: "refusing redirect from https://ws.example.com to https://ws.example.com:8443"},
+		{name: "explicit port dropped", from: "https://ws.example.com:8443/a", to: "https://ws.example.com/a", want: "refusing redirect from https://ws.example.com:8443 to https://ws.example.com"},
+		{name: "another host", from: "https://ws.example.com/a", to: "https://other.example.com/a", want: "refusing redirect from https://ws.example.com to https://other.example.com"},
+		{name: "subdomain", from: "https://example.com/a", to: "https://ws.example.com/a", want: "refusing redirect from https://example.com to https://ws.example.com"},
+		{name: "IPv6 another port", from: "https://[::1]:8443/a", to: "https://[::1]:9443/a", want: "refusing redirect from https://[::1]:8443 to https://[::1]:9443"},
+		{name: "IPv4 to IPv6 loopback", from: "https://127.0.0.1/a", to: "https://[::1]/a", want: "refusing redirect from https://127.0.0.1 to https://[::1]"},
+		{name: "non-http scheme", from: "https://ws.example.com/a", to: "ftp://ws.example.com/a", want: "refusing redirect from https://ws.example.com to ftp://ws.example.com"},
 	}
 
 	for _, tt := range tests {
@@ -68,7 +70,7 @@ func TestRedirectAllowed(t *testing.T) {
 			if tt.allow {
 				assert.NoError(t, err)
 			} else {
-				assert.EqualError(t, err, "refusing redirect from "+from.URL.Scheme+"://"+from.URL.Host+" to "+to.URL.Scheme+"://"+to.URL.Host)
+				assert.EqualError(t, err, tt.want)
 			}
 		})
 	}
@@ -336,4 +338,77 @@ func TestRecordingLastHop_KeepsGosRedirectCapWithoutAPolicy(t *testing.T) {
 	}
 	require.ErrorContains(t, err, "stopped after 10 redirects")
 	assert.Nil(t, plain.CheckRedirect)
+}
+
+func TestTransferRedirects(t *testing.T) {
+	t.Parallel()
+	for _, method := range []string{http.MethodGet, http.MethodPut} {
+		t.Run(method, func(t *testing.T) {
+			t.Parallel()
+			var reached atomic.Bool
+			storage := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				reached.Store(true)
+				assert.Equal(t, method, r.Method)
+				if method == http.MethodPut {
+					body, err := io.ReadAll(r.Body)
+					assert.NoError(t, err)
+					assert.Equal(t, "abc", string(body))
+				}
+				for _, key := range []string{"Cookie", "Authorization", "Referer"} {
+					assert.Empty(t, r.Header.Values(key), key)
+				}
+			}))
+			t.Cleanup(storage.Close)
+			origin := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, storage.URL+"/final", http.StatusTemporaryRedirect)
+			}))
+			t.Cleanup(origin.Close)
+			c, err := ForTransfer(origin.Client(), origin.URL)
+			require.NoError(t, err)
+			req, err := http.NewRequest(method, origin.URL+"/private?key=marker", strings.NewReader("abc"))
+			require.NoError(t, err)
+			req.Header.Set("Cookie", "session=test")
+			req.Header.Set("Authorization", "Bearer test")
+			req.Header.Set("Referer", "https://files.example/private")
+			resp, err := c.Do(req)
+			require.NoError(t, err)
+			_ = resp.Body.Close()
+			assert.True(t, reached.Load(), "redirect reached storage: %v", reached.Load())
+		})
+	}
+}
+
+func TestTransferRedirectPolicy(t *testing.T) {
+	t.Parallel()
+	start := request(t, "https://files.example/first")
+	start.Method = http.MethodPut
+	c, err := ForTransfer(New(false), start.URL.String())
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name, method, target string
+		hops                 int
+		refuse               bool
+	}{
+		{"another host", "PUT", "https://other.example/path", 1, false},
+		{"method change", "GET", "https://other.example/path", 1, true},
+		{"userinfo", "PUT", "https://alice@other.example/path", 1, true},
+		{"ninth hop", "PUT", "https://other.example/path", 9, false},
+		{"tenth hop", "PUT", "https://other.example/path", 10, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			next := request(t, tc.target)
+			next.Method = tc.method
+			next.Header = http.Header{"Referer": {"secret"}, "Authorization": {"test"}, "Cookie": {"test"}}
+			via := make([]*http.Request, tc.hops)
+			via[0] = start
+			err := c.CheckRedirect(next, via)
+			if tc.refuse {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Empty(t, next.Header)
+		})
+	}
 }

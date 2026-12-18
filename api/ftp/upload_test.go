@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -110,10 +111,10 @@ func TestUploadTransportDiscovery(t *testing.T) {
 	t.Parallel()
 	f := readUploads(t)
 	for name, fields := range map[string]string{
-		"local":     string(f.Fields["nonS3Upload"]),
-		"workspace": `{"upload_url":"http://stub.invalid/api/webftp/uploads/id/upload/"}`,
-		"no grant":  `{"upload_url":null}`,
-		"missing":   `{"name":"abc.txt"}`,
+		"local":                string(f.Fields["nonS3Upload"]),
+		"workspace":            `{"upload_url":"http://stub.invalid/api/webftp/uploads/id/upload/"}`,
+		"no grant":             `{"upload_url":null}`,
+		"workspace other path": `{"upload_url":"http://STUB.invalid:80/different"}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -128,7 +129,9 @@ func TestUploadTransportDiscovery(t *testing.T) {
 			require.Error(t, err)
 			assert.Equal(t, "id", result.FileID)
 			assert.Equal(t, TransferFailed, result.Status)
-			if name == "local" || name == "workspace" {
+			if name == "no grant" {
+				assert.ErrorContains(t, err, "Check the upload permission")
+			} else {
 				assert.ErrorContains(t, err, "unsupported")
 			}
 		})
@@ -149,8 +152,11 @@ func TestUploadEmptyAndArchive(t *testing.T) {
 				case uploadAPIURL:
 					create, _ = io.ReadAll(r.Body)
 					w.WriteHeader(201)
-					_, _ = fmt.Fprintf(w, `{"id":"id","upload_url":"http://%s/store"}`, r.Host)
+					_, _ = fmt.Fprintf(w, `{"id":"id","upload_url":"http://%s/store"}`, testutil.StorageHost(r.Host))
 				case "/store":
+					if !folder {
+						assert.Equal(t, "0", r.Header.Get("Content-Length"))
+					}
 					assert.Empty(t, r.TransferEncoding)
 					put, _ = io.ReadAll(r.Body)
 					assert.Equal(t, fmt.Sprint(len(put)), r.Header.Get("Content-Length"))
@@ -181,10 +187,13 @@ func TestUploadEmptyAndArchive(t *testing.T) {
 			}
 			require.NoError(t, json.Unmarshal(create, &body))
 			require.NotNil(t, body.Size)
+			require.NotNil(t, put)
 			if folder {
 				assert.True(t, bytes.HasPrefix(put, []byte("PK")), "zip length %d", len(put))
 			} else {
 				assert.Empty(t, put)
+				assert.Equal(t, int64(0), *body.Size)
+				assert.Equal(t, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", body.Digest)
 			}
 			assert.Equal(t, int64(len(put)), *body.Size)
 			assert.Equal(t, fmt.Sprintf("%x", sha256.Sum256(put)), body.Digest)
@@ -212,4 +221,116 @@ func TestBulkUploadCompatibility(t *testing.T) {
 	})}
 	_, err := executeBulkUpload(ac, &BulkUploadRequest{Server: "10000000-0000-4000-8000-000000000001", Path: "/srv/incoming", Names: []string{"abc.txt", "empty.txt"}}, nil, nil)
 	require.Error(t, err)
+}
+
+func TestSingleUploadRewindsBeforeDeclaring(t *testing.T) {
+	t.Parallel()
+	f := readUploads(t)
+	r := strings.NewReader("abc")
+	_, err := r.Seek(2, io.SeekStart)
+	require.NoError(t, err)
+	var posted bool
+	ac := &client.AlpaconClient{BaseURL: testutil.StubBaseURL, HTTPClient: testutil.StubClient(func(r *http.Request) (int, string) {
+		posted = true
+		assert.Equal(t, "POST", r.Method)
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode: %v", err)
+			return 500, ""
+		}
+		for _, key := range []string{"declared_size", "expected_sha256"} {
+			assert.Equal(t, f.Create.Body[key], body[key])
+		}
+		return 403, "{}"
+	})}
+	_, err = executeSingleUpload(ac, &UploadRequest{Name: "abc.txt"}, r)
+	require.Error(t, err)
+	assert.True(t, posted)
+}
+
+func TestBulkUploadSignedHeaders(t *testing.T) {
+	t.Parallel()
+	f := readUploads(t)
+	var puts int
+	storage := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		puts++
+		assert.Equal(t, "PUT", r.Method)
+		body, err := io.ReadAll(r.Body)
+		assert.NoError(t, err)
+		assert.Equal(t, "abc", string(body))
+		assert.Equal(t, "ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=", r.Header.Get("x-amz-checksum-sha256"))
+		assert.Empty(t, r.Header.Get("Authorization"))
+		assert.Empty(t, r.Header.Get("Cookie"))
+	}))
+
+	var triggered bool
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case uploadBulkAPIURL:
+			assert.NotEmpty(t, r.Header.Get("Authorization"))
+			response := strings.Replace(string(f.Fields["upload"]), "https://files.example", storage.URL, 1)
+			w.WriteHeader(201)
+			_, _ = fmt.Fprintf(w, `[{"id":"id",%s]`, response[1:])
+		case uploadBulkTriggerURL:
+			triggered = true
+			w.WriteHeader(201)
+		case uploadAPIURL + "id/status/":
+			_, _ = io.WriteString(w, `{"success":true}`)
+		default:
+			t.Error("unexpected request")
+			w.WriteHeader(400)
+		}
+	}))
+	ac := &client.AlpaconClient{BaseURL: ts.URL, Token: "test", HTTPClient: ts.Client()}
+	_, err := executeBulkUpload(ac, &BulkUploadRequest{Names: []string{"abc.txt"}}, []io.Reader{strings.NewReader("abc")}, []int64{3})
+	ts.Close()
+	storage.Close()
+	assert.Equal(t, 1, puts)
+	require.NoError(t, err)
+	assert.True(t, triggered)
+}
+
+func TestLegacyUploadWithoutPut(t *testing.T) {
+	t.Parallel()
+	for name, body := range map[string]string{
+		"omitted":                 `{"id":"id"}`,
+		"empty string":            `{"id":"id","upload_url":""}`,
+		"empty with null headers": `{"id":"id","upload_url":"","upload_headers":null}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var calls []string
+			ac := &client.AlpaconClient{BaseURL: testutil.StubBaseURL, HTTPClient: testutil.StubClient(func(r *http.Request) (int, string) {
+				calls = append(calls, r.Method+" "+r.URL.Path)
+				switch r.URL.Path {
+				case uploadAPIURL:
+					return 201, body
+				case uploadAPIURL + "id/upload/":
+					return 200, "{}"
+				case uploadAPIURL + "id/status/":
+					return 200, `{"success":true}`
+				default:
+					t.Error("unexpected request")
+					return 400, ""
+				}
+			})}
+			_, err := executeSingleUpload(ac, &UploadRequest{Name: "file"}, strings.NewReader(""))
+			require.NoError(t, err)
+			assert.Equal(t, []string{"POST /api/webftp/uploads/", "GET /api/webftp/uploads/id/upload/", "GET /api/webftp/uploads/id/status/"}, calls)
+		})
+	}
+}
+
+func TestUploadSnapshotHasNoDirectoryEntry(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows keeps open files named")
+	}
+	src := filepath.Join(t.TempDir(), "source")
+	require.NoError(t, os.WriteFile(src, []byte("abc"), 0600))
+	f, cleanup, err := snapshotFile(src)
+	require.NoError(t, err)
+	defer cleanup()
+	assert.NoFileExists(t, f.Name())
 }

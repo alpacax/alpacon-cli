@@ -76,7 +76,7 @@ func TestObjectStorageTransferErrorsOmitTheSignedQuery(t *testing.T) {
 func TestObjectStorageTransferErrorsKeepARefusedRedirectStatus(t *testing.T) {
 	t.Parallel()
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, presignedURL, http.StatusTemporaryRedirect)
+		http.Redirect(w, r, strings.Replace(presignedURL, "://", "://alice@", 1), http.StatusTemporaryRedirect)
 	}))
 	t.Cleanup(ts.Close)
 
@@ -143,7 +143,7 @@ func TestSignedTransferRedirects(t *testing.T) {
 			if method == http.MethodGet {
 				_, err = fetchFromURLLimited(&client.AlpaconClient{HTTPClient: c, BaseURL: ts.URL, Token: "test"}, downloadSource{legacyURL: target}, 10, 1)
 			} else {
-				err = uploadToS3(&client.AlpaconClient{HTTPClient: c, BaseURL: testutil.StubBaseURL}, target, strings.NewReader("abc"), 3, nil)
+				err = uploadToS3(&client.AlpaconClient{HTTPClient: c, BaseURL: "https://workspace.example", Token: "test"}, target, strings.NewReader("abc"), 3, nil)
 			}
 			require.NoError(t, err)
 			assert.Equal(t, int32(2), hits.Load())
@@ -185,12 +185,32 @@ func TestSignedTransferReflectedURL(t *testing.T) {
 	assert.Empty(t, utils.RefusalHint(err))
 }
 
-func TestTransferRefusesHTTPFromHTTPSWorkspace(t *testing.T) {
+func TestTransferAcceptsHTTPFromHTTPSWorkspace(t *testing.T) {
 	t.Parallel()
-	ac := &client.AlpaconClient{BaseURL: "https://workspace.example", HTTPClient: testutil.StubClient(func(*http.Request) (int, string) {
-		t.Error("sent a transfer over HTTP")
-		return http.StatusForbidden, ""
+	ac := &client.AlpaconClient{BaseURL: "https://workspace.example", Token: "test", HTTPClient: testutil.StubClient(func(r *http.Request) (int, string) {
+		assert.Empty(t, r.Header.Get("Authorization"))
+		return 200, "abc"
 	})}
-	_, err := fetchFromURL(ac, downloadSource{legacyURL: "http://storage.example/path"}, 1)
-	require.ErrorContains(t, err, "HTTPS")
+	body, err := fetchFromURLLimited(ac, downloadSource{legacyURL: "http://storage.example/path"}, 10, 1)
+	require.NoError(t, err)
+	assert.Equal(t, "abc", string(body))
+}
+
+type unreadableStorageError struct{ t *testing.T }
+
+func (b unreadableStorageError) Read([]byte) (int, error) {
+	b.t.Error("read storage error body")
+	return 0, errors.New("unexpected read")
+}
+func (unreadableStorageError) Close() error { return nil }
+
+func TestStorageErrorBodyIsNeverRead(t *testing.T) {
+	t.Parallel()
+	ac := &client.AlpaconClient{BaseURL: testutil.StubBaseURL, Token: "test", HTTPClient: testutil.StubClient(nil)}
+	ac.HTTPClient.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 403, Body: unreadableStorageError{t}, Request: r}, nil
+	})
+	_, err := fetchFromURL(ac, downloadSource{legacyURL: presignedURL}, 1)
+	require.Error(t, err)
+	assert.Equal(t, 403, utils.HTTPStatusCode(err))
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/alpacax/alpacon-cli/api/event"
 	"github.com/alpacax/alpacon-cli/api/server"
 	"github.com/alpacax/alpacon-cli/client"
+	"github.com/alpacax/alpacon-cli/pkg/testutil"
 	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -46,7 +47,7 @@ func uploadCaptureServer(t *testing.T, platform string, got *UploadRequest, crea
 				return
 			}
 			w.WriteHeader(http.StatusCreated)
-			_ = json.NewEncoder(w).Encode(UploadResponse{ID: "upload-1", Name: got.Name, UploadURL: "http://" + r.Host + "/s3/file"})
+			_ = json.NewEncoder(w).Encode(UploadResponse{ID: "upload-1", Name: got.Name, UploadURL: "http://" + testutil.StorageHost(r.Host) + "/s3/file"})
 		case r.Method == http.MethodPut && r.URL.Path == "/s3/file":
 			w.WriteHeader(http.StatusOK)
 		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/status/"):

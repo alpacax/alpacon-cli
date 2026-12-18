@@ -71,7 +71,7 @@ type DownloadResponse struct {
 	ID               string              `json:"id"`
 	Name             string              `json:"name"`
 	Path             string              `json:"path"`
-	Size             *int64              `json:"size"`
+	Size             int                 `json:"size"`
 	Server           types.ServerSummary `json:"server"`
 	User             string              `json:"user"`
 	Username         string              `json:"username"`
@@ -89,11 +89,12 @@ type DownloadedFile struct {
 }
 
 type UploadResponse struct {
+	nullUploadURL bool
 	UploadHeaders json.RawMessage     `json:"upload_headers"`
 	ID            string              `json:"id"`
 	Name          string              `json:"name"`
 	Path          string              `json:"path"`
-	Size          *int64              `json:"size"`
+	Size          int                 `json:"size"`
 	Server        types.ServerSummary `json:"server"`
 	User          string              `json:"user"`
 	Username      string              `json:"username"`
@@ -103,11 +104,31 @@ type UploadResponse struct {
 	Command       string              `json:"command"`
 }
 
+// UnmarshalJSON distinguishes a withheld upload URL (null) from a legacy
+// response with no PUT step (an omitted field or an empty string).
+func (r *UploadResponse) UnmarshalJSON(data []byte) error {
+	type wire UploadResponse
+	var response wire
+	if err := json.Unmarshal(data, &response); err != nil {
+		return err
+	}
+	*r = UploadResponse(response)
+	if r.UploadURL == "" {
+		grant := struct {
+			URL *string `json:"upload_url"`
+		}{URL: new(string)}
+		if err := json.Unmarshal(data, &grant); err != nil {
+			return err
+		}
+		r.nullUploadURL = grant.URL == nil
+	}
+	return nil
+}
+
 type TransferStatusResponse struct {
 	Success   *bool  `json:"success"`
 	Message   string `json:"message"`
 	ErrorCode string `json:"error_code"`
-	Size      *int64 `json:"size"`
 }
 
 type UploadRequest struct {
@@ -150,7 +171,7 @@ type BulkDownloadResponse struct {
 	ID               string              `json:"id"`
 	Name             string              `json:"name"`
 	Path             []string            `json:"path"`
-	Size             *int64              `json:"size"`
+	Size             int                 `json:"size"`
 	Server           types.ServerSummary `json:"server"`
 	User             string              `json:"user"`
 	Username         string              `json:"username"`
