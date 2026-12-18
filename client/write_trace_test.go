@@ -238,6 +238,28 @@ func TestWriteAsksTheServerToKeepTheConnectionOpen(t *testing.T) {
 	assert.False(t, closeAsked.Load(), "a server told to close stops reading a body it refuses, so the client's write fails instead of returning the refusal")
 }
 
+func TestWriteLeavesNoConnectionOpenOnceAnswered(t *testing.T) {
+	t.Parallel()
+	var closed atomic.Int32
+	ts := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	ts.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateClosed {
+			closed.Add(1)
+		}
+	}
+	ts.Start()
+	defer ts.Close()
+	ac := &AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+
+	_, err := ac.SendPostRequest("/api/notes/", map[string]string{"a": "b"})
+
+	require.NoError(t, err)
+	assert.Eventually(t, func() bool { return closed.Load() == 1 }, 2*time.Second, 10*time.Millisecond)
+}
+
 func TestRawRequestStoppedAtACrossOriginRedirectCarriesOutcomeUnknownOnlyForAWrite(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
