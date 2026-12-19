@@ -111,7 +111,7 @@ func (e *CommandStatusError) Error() string {
 // ended on it, so it still prints. Only the hint is kept, not the refusal: its
 // code must not turn a timeout into that refusal (a work-session gate, say).
 type ClientTimeoutError struct {
-	// A stream can end before the first status read. Only a confirmed run carries a follow-up.
+	// A pending delivery carries the ID for follow-up. Only a confirmed run carries a status.
 	CommandID     string
 	CommandStatus string
 	hint          string

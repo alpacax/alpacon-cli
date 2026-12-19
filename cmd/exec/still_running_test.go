@@ -98,6 +98,29 @@ func TestExecChecksForARunningCommandBeforeAShortWaitEnds(t *testing.T) {
 	}
 }
 
+func TestExecDeliveryRollsBackAtTheDeadline(t *testing.T) {
+	t.Setenv("ALPACON_EXEC_TIMEOUT", "5ms")
+	for _, format := range []string{utils.OutputFormatTable, utils.OutputFormatJSON} {
+		t.Run(format, func(t *testing.T) {
+			handler, posts, reads := commandWaitHandler(t, `{"status":"delivered"}`, ok(handoffJob))
+			stdout, stderr, code, elapsed := runExecCommandInBubble(t, handler, "", format, "my-server", "--", "uptime")
+			assert.Equal(t, int64(1), posts.Load())
+			assert.Equal(t, int64(2), reads.Load())
+			assert.Equal(t, 5*time.Millisecond, elapsed)
+			assert.Equal(t, 1, code)
+			assert.Empty(t, stdout)
+			assert.Contains(t, stderr, "[client_timeout]")
+			assert.Contains(t, stderr, "alpacon exec logs "+logsWaitJobID)
+			assert.NotContains(t, stderr, "command failed")
+			assert.NotContains(t, stderr, "still running")
+			if format == utils.OutputFormatJSON {
+				assert.Contains(t, stderr, `"error_code":"cli_error"`)
+				assert.Contains(t, stderr, `"command_id":"`+logsWaitJobID+`"`)
+			}
+		})
+	}
+}
+
 func TestExecWaitEndingKeepsOnlyRemoteOutputOnRedirectedStdout(t *testing.T) {
 	const output = "first line\npartial line"
 	installSubmittingStream(t, submittedRun{
@@ -184,7 +207,7 @@ func TestExecDetachIgnoresZeroTimeout(t *testing.T) {
 }
 
 func TestNonpositiveExecTimeoutSendsNoRequests(t *testing.T) {
-	for _, value := range []string{"0", "-5m"} {
+	for _, value := range []string{"0", "-5m", " 0s ", " -5m "} {
 		t.Run(value, func(t *testing.T) {
 			t.Setenv("ALPACON_EXEC_TIMEOUT", value)
 			for _, tc := range []struct {

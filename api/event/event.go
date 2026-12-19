@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/alpacax/alpacon-cli/api"
@@ -508,17 +509,21 @@ func waitCommandObserved(ac *client.AlpaconClient, pathID api.PathID, known Even
 // ErrNoCommandStatus is a command detail read that named no status, which says nothing about the command.
 var ErrNoCommandStatus = errors.New("the command detail carried no status")
 
+func execTimeoutValue() string {
+	return strings.TrimSpace(os.Getenv("ALPACON_EXEC_TIMEOUT"))
+}
+
 // ValidateExecTimeout rejects nonpositive waits before submission. Leave parse
 // errors to execTimeout so the wait still warns and uses its default.
 func ValidateExecTimeout() error {
-	if d, err := time.ParseDuration(os.Getenv("ALPACON_EXEC_TIMEOUT")); err == nil && d <= 0 {
+	if d, err := time.ParseDuration(execTimeoutValue()); err == nil && d <= 0 {
 		return utils.MarkUsageError(errors.New("ALPACON_EXEC_TIMEOUT must be a positive duration (e.g. 30m or 1h)"))
 	}
 	return nil
 }
 
 func execTimeout() time.Duration {
-	if v := os.Getenv("ALPACON_EXEC_TIMEOUT"); v != "" {
+	if v := execTimeoutValue(); v != "" {
 		if d, err := time.ParseDuration(v); err == nil {
 			return d
 		}
@@ -527,11 +532,10 @@ func execTimeout() time.Duration {
 	return 30 * time.Minute
 }
 
-// isPollWaitStatus reports a status the poll keeps waiting on: running, or—when
-// resuming through an approval hold—the hold itself and the transient "error"
-// status the server reports between approval and delivery to the agent.
+// isPollWaitStatus keeps a stream open through execution, pending delivery
+// after approval and, when requested, the approval hold itself.
 func isPollWaitStatus(details EventDetails, waitApproval bool) bool {
-	return IsRunningStatus(details.ExecutionStatus()) || (waitApproval && IsHeldStatus(details))
+	return IsRunningStatus(details.ExecutionStatus()) || IsApprovedHandoff(details) || (waitApproval && IsHeldStatus(details))
 }
 
 // IsHeldStatus reports an approval hold, the transient error status after an approval included.
@@ -701,7 +705,7 @@ func pollCommandExecution(ac *client.AlpaconClient, pathID api.PathID, timeout, 
 		if !finalRead && !seams.executionStarted && started && (firstRun || renew) {
 			deadline = seams.Now().Add(timeout)
 		}
-		waiting := IsRunningStatus(response.Status) || (waitApproval && approvalHold)
+		waiting := IsRunningStatus(response.Status) || (waitApproval && approvalHold) || (!seams.transfer && IsApprovedHandoff(response))
 		retryingDelivery := seams.followHandoff && seenRunning && approvalHold && !IsAwaitingApprovalStatus(response.Status)
 		if (!waiting && !retryingDelivery) ||
 			((waitApproval || retryingDelivery) && approvalHold && seams.holdEnded != nil && seams.holdEnded(response)) {
@@ -1051,7 +1055,12 @@ func streamPollError(cmdID api.PathID, details EventDetails, err error, approval
 		timeout.CommandID, timeout.CommandStatus = cmdID.String(), details.Status
 		return timeout
 	}
-	if timedOut && approval != nil && !hasLeftApproval(approval.setup.Status) {
+	waitApproval := approval != nil && !hasLeftApproval(approval.setup.Status)
+	if timedOut && IsApprovedHandoff(details) && (timeout.DuringRun() || !waitApproval) {
+		timeout.CommandID = cmdID.String()
+		return timeout
+	}
+	if timedOut && waitApproval {
 		switch {
 		case details.Status == "":
 			return approval.held

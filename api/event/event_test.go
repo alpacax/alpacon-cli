@@ -1418,6 +1418,24 @@ func TestExecTimeout_EnvVar(t *testing.T) {
 	assert.Equal(t, time.Hour, execTimeout())
 }
 
+func TestExecTimeoutWithSurroundingSpaces(t *testing.T) {
+	for _, tc := range []struct {
+		name, value string
+		want        time.Duration
+	}{
+		{"duration", " 45m ", 45 * time.Minute},
+		{"blank", "  ", 30 * time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("ALPACON_EXEC_TIMEOUT", tc.value)
+			_, stderr := testutil.CaptureOutput(t, func() {
+				assert.Equal(t, tc.want, execTimeout())
+			})
+			assert.Empty(t, stderr)
+		})
+	}
+}
+
 func TestExecTimeout_InvalidEnvFallsBackToDefault(t *testing.T) {
 	t.Setenv("ALPACON_EXEC_TIMEOUT", "not-a-duration")
 	assert.Equal(t, 30*time.Minute, execTimeout())
@@ -4309,6 +4327,21 @@ func TestNotifySettledReachesAnObserverBehindAWrappingWriter(t *testing.T) {
 	notifySettled(unwrappingWriter{w: unwrappingWriter{w: recorder}}, details)
 
 	assert.Equal(t, []EventDetails{details}, recorder.settled)
+}
+
+func TestStreamWaitsForDeliveryAfterApproval(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		ac := newStreamingServers(t, streamingServerConfig{
+			cmdID: "cmd-1", serverID: "srv-1", wsFinFor: "cmd-1",
+			heldPolls: 2, heldStatus: "error", heldFields: `,"verification_status":"approved"`,
+			terminal: EventDetails{Status: "completed", Success: new(true), Result: "done"},
+		})
+		var out bytes.Buffer
+		err := awaitStream(t, startStream(t, ac, "cmd-1", "srv-1", &out, false))
+		require.NoError(t, err)
+		assert.Equal(t, "done", out.String())
+	})
 }
 
 func TestStreamReadsTheResultAtTheExecutionDeadline(t *testing.T) {

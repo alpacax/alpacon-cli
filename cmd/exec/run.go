@@ -1403,6 +1403,7 @@ func clientTimeoutFailure(clientTimeout *event.ClientTimeoutError, then ...utils
 		ErrorCode:   utils.ErrorCodeCLI,
 		Message:     "[client_timeout] " + event.DescribePhase("client_timeout"),
 		Operation:   "command",
+		CommandID:   utils.SanitizeTerminalText(clientTimeout.CommandID),
 		NextActions: append(utils.RefusalNextActions(clientTimeout), then...),
 	}
 	return utils.NewFailureExitError(failure, func(w io.Writer, s *utils.IOStreams) {

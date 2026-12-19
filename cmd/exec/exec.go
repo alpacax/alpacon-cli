@@ -477,6 +477,9 @@ func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 		_, _ = stdout.Write(buf.Bytes())
 	}
 	if timeout, ok := errors.AsType[*event.ClientTimeoutError](err); ok && timeout.CommandID != "" {
+		if timeout.CommandStatus == "" {
+			return clientTimeoutFailure(timeout, utils.ExecLogsAction(timeout.CommandID, "Check whether the approved command has started"))
+		}
 		return utils.NewCommandRunningExitError(timeout.CommandID, timeout.CommandStatus, timeout)
 	}
 	if err == nil && buf != nil {
