@@ -165,7 +165,7 @@ func authorizationFailureMessage(err error) string {
 	case err == auth0.ErrDeviceCodeDenied:
 		return "authorization for the command pre-approval ledger was declined in the browser. Run the command again to retry"
 	case errors.Is(err, auth0.ErrDeviceCodeDenied):
-		return err.Error()
+		return strings.Replace(err.Error(), "'alpacon login'", "the original command", 1)
 	case errors.Is(err, auth0.ErrDeviceCodeTimedOut), errors.Is(err, auth0.ErrDeviceCodeExpired):
 		return "authorization for the command pre-approval ledger timed out before it was confirmed in the browser. Run the command again to retry"
 	default:
