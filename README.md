@@ -207,6 +207,8 @@ For Auth0 and MFA authentication the CLI opens the auth URL in your default brow
 
 If Auth0 refuses browser sign-in during `alpacon login` or `alpacon acl`, the CLI tells you when to use your original sign-in method or verify your email address. If you've been signed out or you signed out other devices, sign in again in your browser. Then rerun the original command. An `alpacon acl` command requests its own authorization for the command pre-approval ledger. The CLI omits Auth0's raw error description from device authorization failures.
 
+If Auth0 couldn't send the verification email, wait a moment and rerun the original command.
+
 ## Shell completion
 
 The Homebrew formula and the deb and rpm packages install completion for bash, zsh, and fish, so you do not run `alpacon completion` yourself. Your shell still has to load it: bash needs the bash-completion package, zsh needs `compinit` in your `~/.zshrc`, and a Homebrew install needs your shell set up as [Homebrew's shell completion guide](https://docs.brew.sh/Shell-Completion) describes. For any other install, or for PowerShell, load the script yourself:

@@ -294,6 +294,8 @@ func mapAuth0Error(err error) error {
 		switch {
 		case oauthErr.Desc == "Sign in with your original sign-in method.":
 			return utils.Reword(ErrDeviceCodeDenied, "this email is already used by another Alpacon account. Run 'alpacon login' again and sign in the way you first signed up, such as with Google or a password")
+		case oauthErr.Desc == "Please verify your email address. We could not send the verification email just now, so please try again shortly.":
+			return utils.Reword(ErrDeviceCodeDenied, "we couldn't send the verification email. Run 'alpacon login' again shortly")
 		case strings.HasPrefix(oauthErr.Desc, "Please verify your email address."):
 			return utils.Reword(ErrDeviceCodeDenied, "your email address isn't verified yet. Verify it, then run 'alpacon login' again")
 		case oauthErr.Desc == "signed_out":

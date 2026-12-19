@@ -778,6 +778,7 @@ func TestPollForToken_DenialMessages(t *testing.T) {
 	const (
 		original   = "Sign in with your original sign-in method."
 		verify     = "Please verify your email address."
+		notSent    = "Please verify your email address. We could not send the verification email just now, so please try again shortly."
 		unverified = "your email address isn't verified yet. Verify it, then run 'alpacon login' again"
 		generic    = "authentication was denied. You may have cancelled the browser prompt"
 	)
@@ -790,6 +791,10 @@ func TestPollForToken_DenialMessages(t *testing.T) {
 			want: "this email is already used by another Alpacon account. Run 'alpacon login' again and sign in the way you first signed up, such as with Google or a password"},
 		{name: "original method must match exactly", body: oauthErrorBody("access_denied", original+" Extra detail"), want: generic},
 		{name: "unverified email", body: oauthErrorBody("access_denied", verify), want: unverified},
+		{name: "verification email sent", body: oauthErrorBody("access_denied", verify+" We have sent you a verification email."), want: unverified},
+		{name: "verification email not sent", body: oauthErrorBody("access_denied", notSent),
+			want: "we couldn't send the verification email. Run 'alpacon login' again shortly"},
+		{name: "delivery failure must match exactly", body: oauthErrorBody("access_denied", notSent+" "), want: unverified},
 		{name: "unverified email with details", body: oauthErrorBody("access_denied", verify+" Sent to alice@example.com"), want: unverified},
 		{name: "signed out", body: `{"error":"access_denied","error_description":"signed_out"}`,
 			want: "you've been signed out. Sign in again in your browser, then run 'alpacon login' again"},
