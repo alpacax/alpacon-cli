@@ -46,6 +46,7 @@ func cpSceneWithStatus(t *testing.T, createStatus int, createBody string, status
 
 // Serial: cpScene sets HOME.
 func TestCpUploadsTheFile(t *testing.T) {
+	t.Setenv("ALPACON_EXEC_TIMEOUT", "0") // an upload waits for no command
 	ts, source := cpScene(t, http.StatusCreated, `{"id": "`+uploadID+`"}`)
 
 	_, stderr, code := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command { return NewCpCmd(ts.Factory(), ios) }, source, "my-server:/etc/app/")
@@ -53,6 +54,23 @@ func TestCpUploadsTheFile(t *testing.T) {
 	assert.Equal(t, 0, code, stderr)
 	assert.Equal(t, 1, ts.Hits(uploadCreateRoute))
 	assert.Equal(t, 1, ts.Hits(uploadTriggerRoute))
+}
+
+func TestCpRejectsNonpositiveTimeoutBeforeDownload(t *testing.T) {
+	for _, value := range []string{"0", "-5m"} {
+		t.Run(value, func(t *testing.T) {
+			t.Setenv("ALPACON_EXEC_TIMEOUT", value)
+			ts, _ := cpScene(t, http.StatusForbidden, `{"detail":"denied"}`)
+			stdout, stderr, code := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command {
+				return NewCpCmd(ts.Factory(), ios)
+			}, "my-server:/etc/app.conf", t.TempDir())
+			assert.Equal(t, utils.ExitCodeUsageError, code, stderr)
+			assert.Empty(t, stdout)
+			assert.Contains(t, stderr, "ALPACON_EXEC_TIMEOUT must be a positive duration (e.g. 30m or 1h)")
+			assert.Zero(t, ts.Hits("GET /api/servers/servers/"))
+			assert.Zero(t, ts.Hits("POST /api/webftp/downloads/"))
+		})
+	}
 }
 
 // Serial: cpSceneWithStatus sets HOME.

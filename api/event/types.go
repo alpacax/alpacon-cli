@@ -111,8 +111,11 @@ func (e *CommandStatusError) Error() string {
 // ended on it, so it still prints. Only the hint is kept, not the refusal: its
 // code must not turn a timeout into that refusal (a work-session gate, say).
 type ClientTimeoutError struct {
-	hint string
-	run  bool
+	// A stream can end before the first status read. Only a confirmed run carries a follow-up.
+	CommandID     string
+	CommandStatus string
+	hint          string
+	run           bool
 }
 
 func (e *ClientTimeoutError) ErrorHint() string { return e.hint }
@@ -456,6 +459,21 @@ func PhaseHint(phase string) string {
 	return ""
 }
 
+// AwaitingLateResult reports an acknowledgement without a timely result, both
+// on the original detail and after ExecutionStatus has labeled it running.
+func (d EventDetails) AwaitingLateResult() bool {
+	return (d.Status == "stuck" || d.Status == "running") && d.ErrorPhase != nil && *d.ErrorPhase == "agent_timeout"
+}
+
+// ExecutionStatus treats an acknowledged command as running while the server
+// still accepts a late result. Transfers keep the original status.
+func (d EventDetails) ExecutionStatus() string {
+	if d.AwaitingLateResult() {
+		return "running"
+	}
+	return d.Status
+}
+
 // IsRunningStatus reports whether status represents an in-progress (non-terminal) command.
 func IsRunningStatus(status string) bool {
 	switch status {
@@ -498,9 +516,8 @@ func IsDeniedStatus(status string) bool {
 	return status == "denied"
 }
 
-// IsStatusOnlyFailure reports the terminal failures whose whole outcome is a
-// line about the status: the command never reached a result worth printing. A new
-// status-only terminal state goes here, not at a caller.
+// IsStatusOnlyFailure reports failures with no printable result. For shell
+// commands use ExecutionStatus first, since the phase can change the outcome.
 func IsStatusOnlyFailure(status string) bool {
 	return status == "stuck" || status == "error" || status == "cancelled"
 }

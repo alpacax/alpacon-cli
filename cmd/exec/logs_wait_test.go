@@ -175,14 +175,14 @@ func TestExecLogsWaitReportsResumeWhenAnApprovedJobCarriesAPauseMarker(t *testin
 	}
 }
 
-func TestExecLogsWaitReportsARunPastTheExecTimeoutAsAClientTimeout(t *testing.T) {
+func TestExecLogsWaitReportsARunPastTheExecTimeoutAsStillRunning(t *testing.T) {
 	t.Setenv("ALPACON_EXEC_TIMEOUT", "300ms")
 	ts, _ := newJobServer(t, ok(runningJob))
 
 	_, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatTable, "--wait", logsWaitJobID)
 
-	assert.Equal(t, 1, exitCode)
-	assert.Contains(t, stderr, "[client_timeout]")
+	assert.Equal(t, utils.ExitCodeCommandRunning, exitCode)
+	assert.Contains(t, stderr, "still running")
 	assert.NotContains(t, stderr, "could not be read", "every read succeeded; the run is still going")
 }
 
@@ -319,19 +319,22 @@ func TestExecLogsWaitNamesTheJobWhenTheRunOutlastsTheExecTimeout(t *testing.T) {
 	t.Setenv("ALPACON_EXEC_TIMEOUT", "300ms")
 	ts, _ := newJobServer(t, ok(runningJob))
 
-	_, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatJSON, "--wait", logsWaitJobID)
+	stdout, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatJSON, "--wait", logsWaitJobID)
 
-	assert.Equal(t, 1, exitCode)
-	lines := strings.Split(strings.TrimSpace(stderr), "\n")
+	assert.Equal(t, utils.ExitCodeCommandRunning, exitCode, "stderr: %s", stderr)
+	assert.NotContains(t, stderr, "client_timeout")
 	var got struct {
-		ErrorCode   string             `json:"error_code"`
+		Status      string             `json:"status"`
+		CommandID   string             `json:"command_id"`
 		Message     string             `json:"message"`
 		NextActions []utils.NextAction `json:"next_actions"`
 	}
-	require.NoError(t, json.Unmarshal([]byte(lines[len(lines)-1]), &got), "stderr: %s", stderr)
-	assert.Contains(t, got.Message, "[client_timeout]")
+	require.NoError(t, json.Unmarshal([]byte(stdout), &got))
+	assert.Equal(t, "running", got.Status)
+	assert.Equal(t, logsWaitJobID, got.CommandID)
+	assert.Contains(t, got.Message, "still running")
 	require.NotEmpty(t, got.NextActions)
-	assert.Equal(t, "alpacon exec logs "+logsWaitJobID, got.NextActions[len(got.NextActions)-1].Command)
+	assert.Equal(t, "alpacon exec logs --wait "+logsWaitJobID, got.NextActions[len(got.NextActions)-1].Command)
 }
 
 func TestExecLogsWaitFollowsAVerifyingCommandInAnEndedSessionToItsResult(t *testing.T) {
@@ -988,8 +991,8 @@ func TestExecLogsWaitCountsTheFirstReadAgainstTheRunDeadline(t *testing.T) {
 
 	_, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatTable, "--wait", logsWaitJobID)
 
-	assert.Equal(t, utils.ExitCodeGeneralError, exitCode, "stderr: %s", stderr)
-	assert.Contains(t, stderr, "client_timeout")
+	assert.Equal(t, utils.ExitCodeCommandRunning, exitCode, "stderr: %s", stderr)
+	assert.Contains(t, stderr, "still running")
 	assert.Less(t, time.Since(start), 1200*time.Millisecond, "the run wait gets what the first read left of ALPACON_EXEC_TIMEOUT")
 }
 

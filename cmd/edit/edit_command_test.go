@@ -55,6 +55,16 @@ func editServer(t *testing.T, createStatus int, uploads *atomic.Int32) *httptest
 	return ts
 }
 
+func TestEditRejectsZeroTimeoutBeforeDownload(t *testing.T) {
+	t.Setenv("ALPACON_EXEC_TIMEOUT", "0")
+	ts := cmdtest.Server(t, nil)
+	_, stderr, code := cmdtest.RunJSON(func(ios *utils.IOStreams) *cobra.Command {
+		return NewEditCmd(ts.Factory(), ios)
+	}, "--editor", "vi", "my-server:/etc/app.conf")
+	assert.Equal(t, utils.ExitCodeUsageError, code, stderr)
+	assert.Contains(t, stderr, "ALPACON_EXEC_TIMEOUT must be a positive duration (e.g. 30m or 1h)")
+}
+
 // Serial: it sets HOME, which the auth method and WorkSession lookups read.
 func TestEditLeavesAnUnchangedFileAlone(t *testing.T) {
 	home := t.TempDir()

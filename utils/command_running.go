@@ -2,7 +2,7 @@ package utils
 
 import "fmt"
 
-// commandRunningCtx carries the server's own status, so a caller can tell queued from running.
+// commandRunningCtx tells a queued command from one already running.
 type commandRunningCtx struct {
 	CommandID     string `json:"command_id"`
 	CommandStatus string `json:"command_status"`
@@ -18,6 +18,33 @@ type commandRunningJSON struct {
 	CommandID   string            `json:"command_id"`
 	Context     commandRunningCtx `json:"context"`
 	NextActions []NextAction      `json:"next_actions,omitempty"`
+}
+
+// CommandWaitEnded reports an unfinished command without mixing any streamed output into the status object.
+func (s *IOStreams) CommandWaitEnded(commandID, status string, timeout error) error {
+	follow := ExecLogsWaitAction(commandID, "Wait for this command to finish")
+	id := SanitizeTerminalText(commandID)
+	message := fmt.Sprintf("Command %s is still running and may still finish. Do not run it again.", id)
+	if s.IsJSON() {
+		result := commandRunningJSON{
+			OK: true, Status: CommandRunningStatus, ExitCode: ExitCodeCommandRunning,
+			Message: message, CommandID: id,
+			Context:     commandRunningCtx{CommandID: id, CommandStatus: status},
+			NextActions: append([]NextAction{follow}, RefusalNextActions(timeout)...),
+		}
+		if err := PrintJSONValue(s.Out, result); err != nil {
+			return NewExitError("write the running status: %s", err)
+		}
+	} else {
+		_, _ = fmt.Fprintln(s.ErrOut, message)
+		if follow.Command != "" {
+			_, _ = fmt.Fprintln(s.ErrOut, follow.Command)
+		} else {
+			_, _ = fmt.Fprintln(s.ErrOut, follow.Description)
+		}
+		s.PrintRefusalHints(s.ErrOut, timeout)
+	}
+	return NewSilentExitError(ExitCodeCommandRunning)
 }
 
 // PrintCommandRunning reports a command that has not finished: a {"status":"running", ...}

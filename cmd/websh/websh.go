@@ -201,6 +201,12 @@ To send a literal metacharacter, wrap the argument in quotes:
 
 Executing a command (SERVER followed by COMMAND) runs through the same executor
 as 'alpacon exec'—identical output, exit codes, and sudo-approval handling.
+ALPACON_EXEC_TIMEOUT sets how long the CLI waits without hearing that the command
+is running (default 30m). Use a positive duration such as 45m. Zero or a
+negative duration exits 2 before submission. If the CLI cannot parse the
+duration, it warns and uses 30m. If the wait ends while the command is still
+running, the CLI exits 10. Follow it with 'alpacon exec logs --wait JOB_ID'.
+With --output json, the running object on stdout includes this command.
 Command execution does not accept exec-only flags such as --detach, --wait, or --wait-approval.
 
 Exit code 3 indicates a WorkSession gate denial; run with --output json to

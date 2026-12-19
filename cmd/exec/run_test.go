@@ -1650,8 +1650,8 @@ func TestCommandResultFailureReportsAStatusOnlyFailureInJSON(t *testing.T) {
 		},
 		{
 			name:     "status beside a phase",
-			err:      &event.CommandStatusError{Status: "stuck", ErrorPhase: "agent_timeout"},
-			wantJSON: `{"ok":false,"exit_code":1,"error_code":"remote_command_failed","message":"[agent_timeout] agent acknowledged the command but did not return a result in time (status=stuck)","context":{"operation":"command"}}`,
+			err:      &event.CommandStatusError{Status: "stuck", ErrorPhase: "agent_disconnected"},
+			wantJSON: `{"ok":false,"exit_code":1,"error_code":"remote_command_failed","message":"[agent_disconnected] agent never acknowledged the command (likely disconnected) (status=stuck)","context":{"operation":"command"}}`,
 		},
 	}
 	for _, tt := range tests {

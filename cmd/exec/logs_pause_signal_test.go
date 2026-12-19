@@ -372,7 +372,7 @@ func TestExecLogsWaitSaysWhenAHeldCommandStartsRunning(t *testing.T) {
 
 	_, stderr, exitCode, _ := runExecCommandInBubble(t, handler, "logs", utils.OutputFormatTable, "--wait", "--timeout", "10s", logsWaitJobID)
 
-	assert.Equal(t, utils.ExitCodeGeneralError, exitCode, "stderr: %s", stderr)
+	assert.Equal(t, utils.ExitCodeCommandRunning, exitCode, "stderr: %s", stderr)
 	assert.Contains(t, stderr, "Waiting for the command to finish...")
 }
 

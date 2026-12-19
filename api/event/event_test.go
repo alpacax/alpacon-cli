@@ -3171,13 +3171,14 @@ func TestRunCommandStreaming_TerminalStatusErrors(t *testing.T) {
 			},
 		},
 		{
-			name:     "stuck status with phase carries phase identifier",
+			name:     "acknowledged command outlasts the wait",
 			terminal: EventDetails{Status: "stuck", ErrorPhase: new("agent_timeout")},
 			check: func(t *testing.T, err error) {
 				t.Helper()
-				require.Error(t, err)
-				assert.Contains(t, err.Error(), "[agent_timeout]")
-				assert.Contains(t, err.Error(), "status=stuck")
+				var timeout *ClientTimeoutError
+				require.ErrorAs(t, err, &timeout)
+				assert.Equal(t, "cmd-uuid", timeout.CommandID)
+				assert.Equal(t, "running", timeout.CommandStatus)
 			},
 		},
 		{
@@ -4307,4 +4308,40 @@ func TestNotifySettledReachesAnObserverBehindAWrappingWriter(t *testing.T) {
 	notifySettled(unwrappingWriter{w: unwrappingWriter{w: recorder}}, details)
 
 	assert.Equal(t, []EventDetails{details}, recorder.settled)
+}
+
+func TestStreamWaitsForResultAfterAcknowledgementTimeout(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		approved  bool
+		wantPosts int32
+	}{
+		{"fin before result", false, 1},
+		{"approval setup", true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				var posts atomic.Int32
+				cfg := streamingServerConfig{
+					cmdID: "cmd-1", serverID: "srv-1", wsFinFor: "cmd-1", submits: &posts,
+					completedBeforeSubscription: tc.approved,
+					heldPolls:                   2, heldStatus: "stuck", heldFields: `,"error_phase":"agent_timeout"`,
+					terminal: EventDetails{Status: "completed", Result: "done"},
+				}
+				ac := newStreamingServers(t, cfg)
+				var out bytes.Buffer
+				var err error
+				if tc.approved {
+					err = StreamApprovedCommand(ac, &PendingApprovalError{CommandID: cfg.cmdID}, &out, time.Minute)
+				} else {
+					err = RunCommandStreaming(ac, "srv", "uptime", "", "", nil, "", "", &out)
+				}
+				assert.Equal(t, tc.wantPosts, posts.Load())
+				require.NoError(t, err)
+				assert.Equal(t, "done", out.String())
+			})
+		})
+	}
 }
