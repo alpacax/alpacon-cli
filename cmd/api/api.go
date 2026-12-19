@@ -173,11 +173,21 @@ func NewAPICmd(newAPIClient func() (*client.AlpaconClient, error)) *cobra.Comman
 		Use:   "api ENDPOINT",
 		Short: "Send a request to the Alpacon API",
 		Long: "Send a request to the Alpacon API. ENDPOINT is a path on the current workspace—an absolute URL is refused.\n" +
-			"Fields (-f/-F) go to the query string for GET, and to a JSON body otherwise. A non-2xx response's body is still printed\n" +
-			"to stdout, while `HTTP <code>` (an error envelope under --output json) goes to stderr and the command exits 1.\n" +
+			"Without -X, the method is POST with -f, -F, or --input and GET otherwise.\n" +
+			"Use -X GET to send fields in the query string. The same applies to HEAD and requests with --input.\n" +
+			"Otherwise, fields form the JSON body.\n\n" +
+			"A non-2xx response's body is still printed to stdout, while `HTTP <code>` (an error envelope under --output json)\n" +
+			"goes to stderr and the command exits 1.\n" +
 			"An MFA-required response opens the workspace MFA link and retries once MFA completes, like other commands—unless\n" +
 			"the request carries its own -H Authorization header.",
-		Example: "  alpacon api /api/iam/users/\n  alpacon api -X POST -F name=my-server /api/servers/servers/\n  alpacon api -i /api/iam/users/-/",
+		Example: `  alpacon api /api/iam/users/
+  alpacon api -i /api/iam/users/-/
+
+  # Use -X GET to filter by name
+  alpacon api -X GET -f name=my-server /api/servers/servers/
+
+  # Without -X, fields imply POST
+  alpacon api -F name=my-server /api/servers/servers/`,
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
 			if len(args) != 1 {
 				return utils.NewUsageExitError("expected one ENDPOINT")
@@ -205,7 +215,7 @@ func NewAPICmd(newAPIClient func() (*client.AlpaconClient, error)) *cobra.Comman
 			return nil
 		}),
 	}
-	cmd.Flags().StringVarP(&opts.Method, "method", "X", "GET", "HTTP method")
+	cmd.Flags().StringVarP(&opts.Method, "method", "X", "", "HTTP method (POST with -f, -F, or --input, otherwise GET)")
 	cmd.Flags().VarP(&fieldFlag{fields: &opts.Fields}, "raw-field", "f", "String field (key=value)")
 	cmd.Flags().VarP(&fieldFlag{fields: &opts.Fields, typed: true}, "field", "F", "Typed field (key=value)")
 	cmd.Flags().StringArrayVarP(&opts.Headers, "header", "H", nil, "Request header (key:value; Host, Transfer-Encoding, Trailer, Content-Length unsupported)")
