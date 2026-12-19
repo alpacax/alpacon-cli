@@ -982,13 +982,14 @@ func TestPollCommandExecution_RunningDoesNotRefillThrottleBudget(t *testing.T) {
 		}))
 		defer ts.Close()
 
-		seams, _ := fakePollClock()
+		seams, delays := fakePollClock()
 		ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
-		_, err := pollCommandExecution(ac, testPathID(t, "cmd-1"), 50*time.Second, time.Second, false, seams)
-		var timeout *ClientTimeoutError
-		require.ErrorAs(t, err, &timeout)
-		// The first 429 spent the whole allowance. The second must expire before another read.
-		assert.Equal(t, int32(4), reads.Load())
+		details, err := pollCommandExecution(ac, testPathID(t, "cmd-1"), 50*time.Second, time.Second, false, seams)
+		require.NoError(t, err)
+		// The first 429 spent the allowance. The second gets only the 40s left before the final read.
+		assert.Equal(t, []time.Duration{time.Second, time.Second, 60 * time.Second, 10 * time.Second, 40 * time.Second}, delays())
+		assert.Equal(t, int32(5), reads.Load())
+		assert.Equal(t, "completed", details.Status)
 	})
 }
 
@@ -1415,6 +1416,24 @@ func TestExecTimeout_Default(t *testing.T) {
 func TestExecTimeout_EnvVar(t *testing.T) {
 	t.Setenv("ALPACON_EXEC_TIMEOUT", "1h")
 	assert.Equal(t, time.Hour, ExecutionTimeout())
+}
+
+func TestExecTimeoutWithSurroundingSpaces(t *testing.T) {
+	for _, tc := range []struct {
+		name, value string
+		want        time.Duration
+	}{
+		{"duration", " 45m ", 45 * time.Minute},
+		{"blank", "  ", 30 * time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("ALPACON_EXEC_TIMEOUT", tc.value)
+			_, stderr := testutil.CaptureOutput(t, func() {
+				assert.Equal(t, tc.want, ExecutionTimeout())
+			})
+			assert.Empty(t, stderr)
+		})
+	}
 }
 
 func TestExecTimeout_InvalidEnvFallsBackToDefault(t *testing.T) {
@@ -3171,13 +3190,14 @@ func TestRunCommandStreaming_TerminalStatusErrors(t *testing.T) {
 			},
 		},
 		{
-			name:     "stuck status with phase carries phase identifier",
+			name:     "acknowledged command outlasts the wait",
 			terminal: EventDetails{Status: "stuck", ErrorPhase: new("agent_timeout")},
 			check: func(t *testing.T, err error) {
 				t.Helper()
-				require.Error(t, err)
-				assert.Contains(t, err.Error(), "[agent_timeout]")
-				assert.Contains(t, err.Error(), "status=stuck")
+				var timeout *ClientTimeoutError
+				require.ErrorAs(t, err, &timeout)
+				assert.Equal(t, "cmd-uuid", timeout.CommandID)
+				assert.Equal(t, "running", timeout.CommandStatus)
 			},
 		},
 		{
@@ -4307,4 +4327,100 @@ func TestNotifySettledReachesAnObserverBehindAWrappingWriter(t *testing.T) {
 	notifySettled(unwrappingWriter{w: unwrappingWriter{w: recorder}}, details)
 
 	assert.Equal(t, []EventDetails{details}, recorder.settled)
+}
+
+func TestStreamWaitsForDeliveryAfterApproval(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		ac := newStreamingServers(t, streamingServerConfig{
+			cmdID: "cmd-1", serverID: "srv-1", wsFinFor: "cmd-1",
+			heldPolls: 2, heldStatus: "error", heldFields: `,"verification_status":"approved"`,
+			terminal: EventDetails{Status: "completed", Success: new(true), Result: "done"},
+		})
+		var out bytes.Buffer
+		err := awaitStream(t, startStream(t, ac, "cmd-1", "srv-1", &out, false))
+		require.NoError(t, err)
+		assert.Equal(t, "done", out.String())
+	})
+}
+
+func TestStreamReadsTheResultAtTheExecutionDeadline(t *testing.T) {
+	t.Setenv("ALPACON_EXEC_TIMEOUT", "500ms")
+	for _, tc := range []struct {
+		name      string
+		approved  bool
+		wantPosts int32
+	}{
+		{"no finish event", false, 1},
+		{"approval setup uses the remaining wait", true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				reads := newDetailReads()
+				var posts atomic.Int32
+				cfg := streamingServerConfig{
+					cmdID: "cmd-1", serverID: "srv-1", submits: &posts, onDetail: reads.record,
+					runningFor: 100 * time.Millisecond,
+					terminal:   EventDetails{Status: "completed", Success: new(true), Result: "done"},
+				}
+				if tc.approved {
+					cfg.runningPolls = 1
+					cfg.runningFor = 0
+					cfg.onSubscribe = func(kind, _ string) {
+						if kind == string(EventTypeCommandOutput) {
+							time.Sleep(500 * time.Millisecond)
+						}
+					}
+				}
+				ac := newStreamingServers(t, cfg)
+				var out bytes.Buffer
+				var err error
+				if tc.approved {
+					err = StreamApprovedCommand(ac, &PendingApprovalError{CommandID: cfg.cmdID}, &out, time.Minute)
+				} else {
+					err = RunCommandStreaming(ac, "srv", "uptime", "", "", nil, "", "", &out)
+				}
+				assert.Equal(t, tc.wantPosts, posts.Load())
+				assert.Equal(t, []time.Duration{0, 500 * time.Millisecond}, reads.snapshot())
+				require.NoError(t, err)
+				assert.Equal(t, "done", out.String())
+			})
+		})
+	}
+}
+
+func TestStreamWaitsForResultAfterAcknowledgementTimeout(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		approved  bool
+		wantPosts int32
+	}{
+		{"fin before result", false, 1},
+		{"approval setup", true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				var posts atomic.Int32
+				cfg := streamingServerConfig{
+					cmdID: "cmd-1", serverID: "srv-1", wsFinFor: "cmd-1", submits: &posts,
+					completedBeforeSubscription: tc.approved,
+					heldPolls:                   2, heldStatus: "stuck", heldFields: `,"error_phase":"agent_timeout"`,
+					terminal: EventDetails{Status: "completed", Result: "done"},
+				}
+				ac := newStreamingServers(t, cfg)
+				var out bytes.Buffer
+				var err error
+				if tc.approved {
+					err = StreamApprovedCommand(ac, &PendingApprovalError{CommandID: cfg.cmdID}, &out, time.Minute)
+				} else {
+					err = RunCommandStreaming(ac, "srv", "uptime", "", "", nil, "", "", &out)
+				}
+				assert.Equal(t, tc.wantPosts, posts.Load())
+				require.NoError(t, err)
+				assert.Equal(t, "done", out.String())
+			})
+		})
+	}
 }

@@ -11,6 +11,8 @@ var CommandName string
 // cliErrorCtx is the error envelope's context; operation mirrors the key of the mutation success outputs.
 type cliErrorCtx struct {
 	Operation     string        `json:"operation"`
+	CommandID     string        `json:"command_id,omitempty"`
+	CommandStatus string        `json:"command_status,omitempty"`
 	WorkSessionID string        `json:"work_session_id,omitempty"` // a session the failed operation left behind
 	Created       []CreatedStep `json:"created,omitempty"`         // what the server had already created before the failure
 }

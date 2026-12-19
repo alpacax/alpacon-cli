@@ -232,7 +232,7 @@ func pendingCommandCheck(ac *client.AlpaconClient, serverID string, id api.PathI
 }
 
 func downloadCommandPoll(ac *client.AlpaconClient, serverID string, id api.PathID) event.CommandPoll {
-	return event.CommandPoll{Client: ac, ID: id, RunRead: func(read func() error) error {
+	return event.CommandPoll{Client: ac, ID: id, Transfer: true, RunRead: func(read func() error) error {
 		return runTransferStep(ac, serverID, time.Time{}, func() error {
 			err := read()
 			if errors.Is(err, context.DeadlineExceeded) {

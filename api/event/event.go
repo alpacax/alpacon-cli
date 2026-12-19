@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/alpacax/alpacon-cli/api"
@@ -85,8 +86,10 @@ type SettlementObserver interface {
 // loop still running.
 type pollSeams struct {
 	runRead          func(func() error) error
+	transfer         bool      // download commands keep their original status and timeout
 	initialDeadline  time.Time // setup may have spent part of the initial wait
 	executionStarted bool      // the final approval read already observed execution
+	runningAtSetup   bool      // stream setup saw execution before the first poll
 	cancel           <-chan struct{}
 	// finAtRisk, for a poll beside a stream, closes once that stream may have lost
 	// the fin. Until then the poll reads every finDeliverablePollTick.
@@ -102,7 +105,7 @@ type pollSeams struct {
 	fixedRunDeadline bool          // the first running read sets the execution deadline; later ones keep it
 	// holdEnded, when set, ends an approval wait on a held read the command can no longer leave.
 	holdEnded          func(EventDetails) bool
-	strictDeadlineRead bool                                    // a failed or statusless deadline read fails the wait, and an undispatched one keeps the approval deadline
+	strictDeadlineRead bool                                    // require a status at the approval deadline
 	readHold           func(EventDetails) (EventDetails, bool) // normalizes each read and reports whether it is held
 	runTimeout         time.Duration                           // the run's ALPACON_EXEC_TIMEOUT when the caller already read it
 	followHandoff      bool                                    // a run read back at the approved handoff keeps the run deadline
@@ -141,6 +144,9 @@ func (s pollSeams) readCommand(ac *client.AlpaconClient, id api.PathID, remainin
 }
 
 func (s pollSeams) observeRead(d EventDetails) (EventDetails, bool) {
+	if !s.transfer {
+		d.Status = d.ExecutionStatus()
+	}
 	if s.readHold != nil {
 		return s.readHold(d)
 	}
@@ -436,22 +442,23 @@ func getCommandByPathIDWithContext(ctx context.Context, ac *client.AlpaconClient
 
 // CommandPoll keeps the command deadline and approval state across read retries.
 type CommandPoll struct {
-	Client *client.AlpaconClient
-	ID     api.PathID
+	Client   *client.AlpaconClient
+	ID       api.PathID
+	Transfer bool // keep the original status and deadline for downloads
 	// RunRead wraps one detail request, including the final deadline read.
 	RunRead func(func() error) error
 }
 
 // PollExecution waits for the command to finish or enter an approval hold.
 func (p CommandPoll) PollExecution() (EventDetails, error) {
-	return pollCommandExecution(p.Client, p.ID, ExecutionTimeout(), CommandPollTick, false, pollSeams{runRead: p.RunRead})
+	return pollCommandExecution(p.Client, p.ID, ExecutionTimeout(), CommandPollTick, false, pollSeams{runRead: p.RunRead, transfer: p.Transfer})
 }
 
-// PollCommandExecution polls with the default timeout and tick. An MFA refusal
+// PollCommandExecution polls a transfer command with the default timeout and tick. An MFA refusal
 // (auth_mfa_required) is returned at once as the typed error, so the caller can wait
 // for MFA and poll again; the poll only reads, so that is safe.
 func PollCommandExecution(ac *client.AlpaconClient, cmdID api.PathID) (EventDetails, error) {
-	return (CommandPoll{Client: ac, ID: cmdID}).PollExecution()
+	return (CommandPoll{Client: ac, ID: cmdID, Transfer: true}).PollExecution()
 }
 
 // WaitCommand polls from known, read at started. A hold may last until started+timeout,
@@ -511,6 +518,9 @@ func (p CommandPoll) waitCommandObserved(known EventDetails, started time.Time, 
 		delivered = delivered || leftApproval
 		return d, held
 	}
+	if !p.Transfer {
+		known.Status = known.ExecutionStatus()
+	}
 	known, _ = normalize(known)
 	holdSeen = holdSeen || IsHeldStatus(known)
 	var holdEnded func(EventDetails) bool
@@ -530,7 +540,7 @@ func (p CommandPoll) waitCommandObserved(known EventDetails, started time.Time, 
 		}
 		return d, held
 	}
-	seams := pollSeams{runRead: p.RunRead, executionStarted: delivered, fixedRunDeadline: true, holdEnded: holdEnded, strictDeadlineRead: true, readHold: readHold, followHandoff: true}
+	seams := pollSeams{runRead: p.RunRead, transfer: p.Transfer, executionStarted: delivered, fixedRunDeadline: true, holdEnded: holdEnded, strictDeadlineRead: true, readHold: readHold, followHandoff: true}
 	runTimeout := ExecutionTimeout() // read once, so an invalid value warns once
 	seams.runTimeout = runTimeout
 	seams.initialDeadline = started.Add(timeout)
@@ -553,9 +563,22 @@ func (p CommandPoll) waitCommandObserved(known EventDetails, started time.Time, 
 // ErrNoCommandStatus is a command detail read that named no status, which says nothing about the command.
 var ErrNoCommandStatus = errors.New("the command detail carried no status")
 
+func execTimeoutValue() string {
+	return strings.TrimSpace(os.Getenv("ALPACON_EXEC_TIMEOUT"))
+}
+
+// ValidateExecTimeout rejects nonpositive waits before submission. Leave parse
+// errors to ExecutionTimeout so the wait still warns and uses its default.
+func ValidateExecTimeout() error {
+	if d, err := time.ParseDuration(execTimeoutValue()); err == nil && d <= 0 {
+		return utils.MarkUsageError(errors.New("ALPACON_EXEC_TIMEOUT must be a positive duration (e.g. 30m or 1h)"))
+	}
+	return nil
+}
+
 // ExecutionTimeout is the wait budget shared by command and download polling.
 func ExecutionTimeout() time.Duration {
-	if v := os.Getenv("ALPACON_EXEC_TIMEOUT"); v != "" {
+	if v := execTimeoutValue(); v != "" {
 		if d, err := time.ParseDuration(v); err == nil {
 			return d
 		}
@@ -564,11 +587,10 @@ func ExecutionTimeout() time.Duration {
 	return 30 * time.Minute
 }
 
-// isPollWaitStatus reports a status the poll keeps waiting on: running, or—when
-// resuming through an approval hold—the hold itself and the transient "error"
-// status the server reports between approval and delivery to the agent.
+// isPollWaitStatus keeps a stream open through execution, pending delivery
+// after approval and, when requested, the approval hold itself.
 func isPollWaitStatus(details EventDetails, waitApproval bool) bool {
-	return IsRunningStatus(details.Status) || (waitApproval && IsHeldStatus(details))
+	return IsRunningStatus(details.ExecutionStatus()) || IsApprovedHandoff(details) || (waitApproval && IsHeldStatus(details))
 }
 
 // IsHeldStatus reports an approval hold, the transient error status after an approval included.
@@ -605,7 +627,9 @@ func IsApprovedHandoff(details EventDetails) bool {
 func pollCommandExecution(ac *client.AlpaconClient, pathID api.PathID, timeout, tick time.Duration, waitApproval bool, seams pollSeams) (EventDetails, error) {
 	var response EventDetails
 	seenRunning := seams.executionStarted
+	lateResultShown := false
 	executionAfterApproval := seenRunning
+	running := !seams.transfer && (seams.runningAtSetup || seams.executionStarted)
 
 	started := seams.Now()
 	deadline := seams.initialDeadline
@@ -656,10 +680,11 @@ func pollCommandExecution(ac *client.AlpaconClient, pathID api.PathID, timeout, 
 			grace = seams.firstReadGrace
 			readFirst = false
 		}
+		checkAtDeadline := running || executionAfterApproval
 		var finalRead bool
 		current, timedOut, recoveryFailed, err := seams.readCommand(ac, pathID, func() time.Duration {
 			remaining := max(deadline.Sub(seams.Now()), grace)
-			if remaining <= 0 && executionAfterApproval {
+			if remaining <= 0 && checkAtDeadline {
 				finalRead = true // An MFA retry can be the final read.
 				return approvalRefreshTimeout
 			}
@@ -668,8 +693,12 @@ func pollCommandExecution(ac *client.AlpaconClient, pathID api.PathID, timeout, 
 		if recoveryFailed {
 			return response, err
 		}
+		// A failed final read leaves the last running status in effect. A gate denial still wins.
+		if finalRead && running && (err != nil || current.Status == "") && !utils.IsWorkSessionRefusal(err) {
+			return response, &ClientTimeoutError{hint: cmp.Or(utils.RefusalHint(err), lastRefusalHint), run: true}
+		}
 		if err != nil && timedOut {
-			if executionAfterApproval && !finalRead {
+			if checkAtDeadline && !finalRead {
 				continue
 			}
 			if finalRead && seams.strictDeadlineRead {
@@ -711,6 +740,7 @@ func pollCommandExecution(ac *client.AlpaconClient, pathID api.PathID, timeout, 
 		var approvalHold bool
 		response, approvalHold = seams.observeRead(current)
 
+		running = !seams.transfer && hasLeftApproval(response.Status)
 		started := hasLeftApproval(response.Status) || (!waitApproval && IsRunningStatus(response.Status))
 		firstRun := !seenRunning && started
 		if firstRun {
@@ -719,10 +749,17 @@ func pollCommandExecution(ac *client.AlpaconClient, pathID api.PathID, timeout, 
 			waitApproval = false
 			budget = utils.NewThrottleBudget(timeout)
 		}
-		if !seams.executionStarted && started && (firstRun || !seams.fixedRunDeadline) {
+		// An acknowledgement timeout leaves the command open but cannot renew the wait forever.
+		lateResult := !seams.transfer && current.AwaitingLateResult()
+		if lateResult && !lateResultShown && seams.readHold == nil {
+			utils.Stdio.Progress("The command is still running. Waiting for its result...")
+			lateResultShown = true
+		}
+		renew := !seams.fixedRunDeadline && IsRunningStatus(current.Status)
+		if !finalRead && !seams.executionStarted && started && (firstRun || renew) {
 			deadline = seams.Now().Add(timeout)
 		}
-		waiting := IsRunningStatus(response.Status) || (waitApproval && approvalHold)
+		waiting := IsRunningStatus(response.Status) || (waitApproval && approvalHold) || (!seams.transfer && IsApprovedHandoff(response))
 		retryingDelivery := seams.followHandoff && seenRunning && approvalHold && !IsAwaitingApprovalStatus(response.Status)
 		if (!waiting && !retryingDelivery) ||
 			((waitApproval || retryingDelivery) && approvalHold && seams.holdEnded != nil && seams.holdEnded(response)) {
@@ -864,6 +901,7 @@ func StreamApprovedCommand(ac *client.AlpaconClient, held *PendingApprovalError,
 	details, readErr := getCommandByPathIDWithContext(ctx, ac, pathID)
 	cancel()
 	if readErr == nil {
+		details.Status = details.ExecutionStatus()
 		approval.setup = details
 	}
 	if readErr == nil && details.Status != "" {
@@ -875,7 +913,7 @@ func StreamApprovedCommand(ac *client.AlpaconClient, held *PendingApprovalError,
 			deadline = time.Now().Add(ExecutionTimeout())
 		}
 	}
-	if time.Until(deadline) <= 0 {
+	if time.Until(deadline) <= 0 && !hasLeftApproval(details.Status) {
 		listener.Stop()
 		details, err := refreshApprovalPoll(ac, pathID, details, &ClientTimeoutError{}, CommandPollTick, pollSeams{})
 		if err != nil {
@@ -941,6 +979,7 @@ func streamSubscribed(ac *client.AlpaconClient, listener *CommandOutputListener,
 		// The fin subscription went in after the submit, so a command that finished
 		// first sent its fin before anyone listened: read once at the start.
 		seams := pollSeams{initialDeadline: deadline, cancel: pollCancel, uncapped: true, readFirst: true, finAtRisk: listener.FinAtRisk()}
+		seams.runningAtSetup = approval != nil && !waitApproval
 		details, err := pollCommandExecution(ac, cmdID, ExecutionTimeout(), streamPollTick, waitApproval, seams)
 		if waitApproval {
 			details, err = refreshApprovalPoll(ac, cmdID, details, err, streamPollTick, seams)
@@ -1058,13 +1097,22 @@ func refreshApprovalPoll(ac *client.AlpaconClient, cmdID api.PathID, details Eve
 	return details, err
 }
 
-// streamPollError keeps an approval hold pending (exit 4) if it times out before
-// execution starts. An execution timeout or poll failure uses the normal error path (exit 1).
+// streamPollError distinguishes a pending approval, an unfinished run and a failed read.
 func streamPollError(cmdID api.PathID, details EventDetails, err error, approval *streamApproval, finish func(EventDetails) error) error {
-	if _, timedOut := errors.AsType[*ClientTimeoutError](err); timedOut && approval != nil && !hasLeftApproval(approval.setup.Status) {
-		if details.Status == "" {
-			details = approval.setup
-		}
+	timeout, timedOut := errors.AsType[*ClientTimeoutError](err)
+	if timedOut && approval != nil && details.Status == "" {
+		details = approval.setup
+	}
+	if timedOut && hasLeftApproval(details.Status) {
+		timeout.CommandID, timeout.CommandStatus = cmdID.String(), details.Status
+		return timeout
+	}
+	waitApproval := approval != nil && !hasLeftApproval(approval.setup.Status)
+	if timedOut && IsApprovedHandoff(details) && (timeout.DuringRun() || !waitApproval) {
+		timeout.CommandID = cmdID.String()
+		return timeout
+	}
+	if timedOut && waitApproval {
 		switch {
 		case details.Status == "":
 			return approval.held
@@ -1283,7 +1331,9 @@ func runCommandFallbackFromID(ac *client.AlpaconClient, cmdID api.PathID, out io
 	finish := func(details EventDetails) error {
 		return writePolledResult(ac, cmdID, out, details)
 	}
-	seams := pollSeams{initialDeadline: time.Now().Add(timeout), readFirst: approval != nil}
+	// Even a wait shorter than the first poll interval needs a chance to learn the status.
+	seams := pollSeams{initialDeadline: time.Now().Add(timeout), readFirst: approval != nil || timeout <= tick}
+	seams.runningAtSetup = approval != nil && !waitApproval
 	expiredApproval := waitApproval && timeout <= 0
 	if expiredApproval {
 		seams.firstReadGrace = approvalRefreshTimeout

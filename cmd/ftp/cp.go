@@ -43,6 +43,10 @@ All inline users must name the same user; -u overrides them all.
 Use --work-session to attach this transfer to a specific work-session. This
 overrides the workspace's active work-session set via 'alpacon work-session use'.
 
+A download waits for a command. If ALPACON_EXEC_TIMEOUT is zero or negative,
+it exits 2 before the download. If the CLI cannot parse the duration, it warns
+and uses the default of 30m. An upload doesn't use this setting.
+
 With --output json, stdout carries each transfer's file_id and status. A pending
 transfer includes a next action to check its status. It causes exit 1 unless
 another error determines the exit code.
@@ -106,6 +110,12 @@ This is client guidance; personal-token enforcement depends on the server versio
 
 			if err := plan.validate(); err != nil {
 				return utils.NewUsageExitError("%s", err.Error())
+			}
+			// Only a download waits for a command.
+			if !plan.isUpload() {
+				if err := event.ValidateExecTimeout(); err != nil {
+					return utils.NewUsageExitError("%s", err)
+				}
 			}
 
 			var files *ftp.PreparedUpload

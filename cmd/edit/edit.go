@@ -62,6 +62,9 @@ func NewEditCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
 changes back to the original path when the editor exits.
 
 The command uses the same WebFTP transport and permission behavior as 'alpacon cp'.
+If ALPACON_EXEC_TIMEOUT is zero or negative, edit exits 2 before downloading
+the file. If the CLI cannot parse the duration, it warns and uses 30m when
+waiting for the download command.
 Use -u/--username and -g/--groupname the same way you would with 'alpacon cp'.
 Interactive browser login requires an active WorkSession with the webftp scope.
 Exit code 3 indicates a WorkSession gate denial; run with --output json to
@@ -87,6 +90,9 @@ redirections, or '&&' will not work.`,
 
 			target, err := parseEditTarget(args[0], usernameFlag)
 			if err != nil {
+				return utils.NewUsageExitError("%s", err)
+			}
+			if err := event.ValidateExecTimeout(); err != nil {
 				return utils.NewUsageExitError("%s", err)
 			}
 			editorFlag = explicitEditor(editorFlag)

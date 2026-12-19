@@ -18,6 +18,43 @@ import (
 
 const commandPollPath = "/api/events/commands/cmd-1/"
 
+func TestDownloadKeepsAgentTimeoutStatus(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		approvalHold bool
+		wantReads    int
+	}{
+		{"direct", false, 1},
+		{"after approval", true, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ac := (&lapseStub{}).client()
+				defer mfaGates.Delete(mfaGateKey{ac: ac, serverID: "srv"})
+				var reads int
+				ac.HTTPClient = testutil.StubClient(func(r *http.Request) (int, string) {
+					assert.Equal(t, commandPollPath, r.URL.Path)
+					reads++
+					if tc.approvalHold && reads == 1 {
+						return 200, `{"status":"awaiting_approval"}`
+					}
+					if reads == tc.wantReads {
+						return 200, `{"status":"stuck","error_phase":"agent_timeout"}`
+					}
+					return 200, `{"status":"completed"}`
+				})
+				err := waitDownloadCommand(ac, "srv", testPathID(t, "cmd-1"), time.Minute)
+				var status *event.CommandStatusError
+				require.ErrorAs(t, err, &status)
+				assert.Equal(t, "stuck", status.Status)
+				assert.Equal(t, "agent_timeout", status.ErrorPhase)
+				assert.Equal(t, tc.wantReads, reads)
+			})
+		})
+	}
+}
+
 // A download's command poll refused for MFA reaches the transfer's MFA wait
 // instead of backing off silently until the poll's own timeout: one link, the
 // poll runs again after the wait, and the download is never created twice.

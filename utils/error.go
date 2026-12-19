@@ -241,8 +241,7 @@ const (
 	// under --output json when a command is parked awaiting its purpose.
 	PurposeRequiredStatus = "purpose_required"
 
-	// CommandRunningStatus is the stable machine-readable status string `exec logs` emits under
-	// --output json for a command that has not finished. It exits 0: nothing failed or is held.
+	// CommandRunningStatus identifies an unfinished command on a single exec logs read.
 	CommandRunningStatus = "running"
 
 	// ExitCodeUpdateAvailable is the process exit code for `alpacon update --check` finding a newer
@@ -255,6 +254,9 @@ const (
 	// scripts and AI agents hand the link to the person and run the command again once they are
 	// done, rather than fixing the command line or giving up.
 	ExitCodeMFARequired = 9
+
+	// ExitCodeCommandRunning means the CLI stopped waiting while the command was still running.
+	ExitCodeCommandRunning = 10
 )
 
 type ErrorResponse struct {
