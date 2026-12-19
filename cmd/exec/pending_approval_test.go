@@ -525,17 +525,17 @@ func TestPausedApprovalSurvivesFailedTimeoutRefresh(t *testing.T) {
 	}
 }
 
-// TestExecIntentDeviationPrintsSelfServiceHint pins the denial-code hint to the
-// pending-approval path, which exits 4 before commandResultFailure. Without an
-// explicit print, the reviewer-free way out of an intent deviation (re-declaring
-// the session intent) never reaches the user.
-func TestExecIntentDeviationPrintsSelfServiceHint(t *testing.T) {
+// TestExecIntentDeviationWithholdsTheDenialHint pins that the pending-approval
+// path, which exits 4 before commandResultFailure, prints no denial-code hint
+// for an intent deviation: its only way out is the reviewer, which the pending
+// message already names.
+func TestExecIntentDeviationWithholdsTheDenialHint(t *testing.T) {
 	stdout, stderr := runIntentDeviationHelper(t)
 
-	assert.Contains(t, stderr, "work-session update [SESSION_ID] --title")
-	assert.Contains(t, stderr, "may need an approval of its own")
+	assert.NotContains(t, stderr, "off-purpose")
+	assert.NotContains(t, stderr, "--title")
 
-	// The hint rides on stderr, so the machine signal on stdout stays parseable.
+	// The machine signal on stdout stays parseable.
 	var got struct {
 		Status string `json:"status"`
 	}
@@ -543,17 +543,17 @@ func TestExecIntentDeviationPrintsSelfServiceHint(t *testing.T) {
 	assert.Equal(t, utils.PendingApprovalStatus, got.Status)
 }
 
-// TestExecIntentDeviationPrintsSelfServiceHintAfterWaitTimeout covers the other
+// TestExecIntentDeviationWithholdsTheDenialHintAfterWaitTimeout covers the other
 // way into pendingApprovalFailure: a --wait that ran out of window returns the
-// last denial to the same handler, so the self-service hint must survive the
-// wait rather than only reaching the user on the no-wait path.
-func TestExecIntentDeviationPrintsSelfServiceHintAfterWaitTimeout(t *testing.T) {
+// last denial to the same handler, which must withhold the hint there too.
+func TestExecIntentDeviationWithholdsTheDenialHintAfterWaitTimeout(t *testing.T) {
 	// Shorter than the poll interval, so the window closes on the timer without
 	// the loop re-attempting the command.
 	_, stderr := runIntentDeviationHelper(t, "--wait-approval", "1ms")
 
 	assert.Contains(t, stderr, "Approval wait timed out")
-	assert.Contains(t, stderr, "work-session update [SESSION_ID] --title")
+	assert.NotContains(t, stderr, "off-purpose")
+	assert.NotContains(t, stderr, "--title")
 }
 
 // TestExecWaitTimeoutCarriesTheApprovalRequestID checks through a subprocess that the request id

@@ -55,18 +55,16 @@ func TestSudoDenialHint(t *testing.T) {
 			wantContains: []string{"MFA", "work-session update", "may require approval"},
 		},
 		{
-			// The command is judged against both the session title and its description, but only a
-			// title edit applies at once: a description edit on an approved or active session
-			// queues for an approval of its own, which is the wait this path exists to skip.
-			name: "intent-deviation offers only the edit that skips the wait",
+			// Restating the session's purpose queues an approval of its own, so the reviewer is the
+			// only way out and the hint must not offer a purpose edit as one.
+			name: "intent-deviation says to wait for the reviewer",
 			code: "SUDO_INTENT_DEVIATION",
 			wantContains: []string{
 				"approval request",
-				"work-session update [SESSION_ID] --title",
-				"may need an approval of its own",
+				"Re-run after a reviewer approves it",
+				"itself queued for approval",
 			},
-			// A queued edit must not read as part of the reviewer-free command.
-			wantNotContains: []string{`--description "`},
+			wantNotContains: []string{`--description "`, "--title"},
 		},
 		{
 			// Checked before the approval branch split, so no work session or
@@ -233,22 +231,18 @@ func TestPendingSudoDenial(t *testing.T) {
 		{
 			// One command line can run several sudo calls and carry a denial line for
 			// each. The pending path classifies on the pendingApproval codes alone, so
-			// its hint must come from the code that made it pending—not from the
-			// terminal no-policy denial that sits earlier in the table.
-			name:             "answers with the pending code, not an earlier terminal one",
-			output:           denialLine("SUDO_NO_WORKSESSION_POLICY") + denialLine("SUDO_INTENT_DEVIATION"),
-			wantPending:      true,
-			wantHintContains: "--title",
+			// it must not answer with the terminal no-policy denial that sits earlier in
+			// the table, and the pending code's only way out is the wait.
+			name:        "withholds an earlier terminal code's hint on the pending path",
+			output:      denialLine("SUDO_NO_WORKSESSION_POLICY") + denialLine("SUDO_INTENT_DEVIATION"),
+			wantPending: true,
 		},
 		{
-			// Both codes classify the same, so answering with the one that has no way
-			// past the wait would drop the only guidance the user can act on. The
-			// approval-required entry sits earlier in the table, so a scan that took
-			// the first pending match would lose the hint on this output.
-			name:             "prefers the self-service code over another pending one",
-			output:           denialLine("SUDO_APPROVAL_REQUIRED") + denialLine("SUDO_INTENT_DEVIATION"),
-			wantPending:      true,
-			wantHintContains: "--title",
+			// Neither code names a way past the reviewer, so the caller's own
+			// "re-run after approval" message is the whole answer.
+			name:        "withholds the hint when every pending code waits on a reviewer",
+			output:      denialLine("SUDO_APPROVAL_REQUIRED") + denialLine("SUDO_INTENT_DEVIATION"),
+			wantPending: true,
 		},
 		{
 			// pendingApprovalFailure's own message already says "re-run after
@@ -573,8 +567,8 @@ func TestSudoDenialHintDefersToTheServerHint(t *testing.T) {
 	}
 }
 
-// The pending classification decides the wait, so a server hint withholds only
-// the self-service sentence, never the pending signal.
+// The pending classification decides the wait, so a server hint never
+// withholds the pending signal.
 func TestPendingSudoDenialDefersToTheServerHint(t *testing.T) {
 	t.Parallel()
 	const serverHint = "This command does not match its work session's declared purpose, so it waits on an approval request whose state can be read on it.\n"
@@ -582,10 +576,6 @@ func TestPendingSudoDenialDefersToTheServerHint(t *testing.T) {
 	hint, pending := pendingSudoDenial(utils.Stdio, denialLine("SUDO_INTENT_DEVIATION")+serverHint)
 	assert.True(t, pending)
 	assert.Empty(t, hint)
-
-	hint, pending = pendingSudoDenial(utils.Stdio, denialLine("SUDO_INTENT_DEVIATION"))
-	assert.True(t, pending)
-	assert.Contains(t, hint, "--title")
 }
 
 // TestRemoteFailureReportDefersToTheServerHint drives what commandResultFailure
