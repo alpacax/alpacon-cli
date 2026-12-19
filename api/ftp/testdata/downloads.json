@@ -1,0 +1,67 @@
+{
+  "released": {
+    "downloadCreateResponses": [
+      {
+        "download_url": "https://files.example/bucket/fixture/abc.txt?response-content-disposition=attachment&response-content-type=application%2Foctet-stream&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Date=20261207T120000Z&X-Amz-Expires=86400&X-Amz-SignedHeaders=host&X-Amz-Credential=REDACTED&X-Amz-Signature=REDACTED"
+      },
+      {
+        "download_url": "https://files.example/bucket/fixture/abc.txt?response-content-disposition=attachment&response-content-type=application%2Foctet-stream&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Date=20261207T120000Z&X-Amz-Expires=86400&X-Amz-SignedHeaders=host&X-Amz-Credential=REDACTED&X-Amz-Signature=REDACTED",
+        "download_link_path": null
+      }
+    ],
+    "status": {
+      "success": true,
+      "message": null
+    }
+  },
+  "download": {
+    "download_link_path": "/api/webftp/downloads/10000000-0000-4000-8000-000000000003/download-link/"
+  },
+  "statuses": [
+    {
+      "success": null,
+      "message": null,
+      "error_code": null,
+      "size": null,
+      "integrity": "unverified",
+      "sha256": null,
+      "available_until": null
+    },
+    {
+      "success": true,
+      "message": null,
+      "error_code": null,
+      "size": 0,
+      "integrity": "verified",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "available_until": "2026-12-07T13:00:00Z"
+    },
+    {
+      "success": false,
+      "message": "File integrity verification failed. Start a new transfer.",
+      "error_code": "webftp_checksum_mismatch",
+      "size": 3,
+      "integrity": "mismatch",
+      "sha256": null,
+      "available_until": null
+    }
+  ],
+  "mint": {
+    "request": {
+      "method": "POST",
+      "path": "/api/webftp/downloads/10000000-0000-4000-8000-000000000003/download-link/",
+      "body": {}
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "Cache-Control": "no-store"
+      },
+      "body": {
+        "url": "https://files.example/bucket/fixture/abc.txt?response-content-disposition=attachment&response-content-type=application%2Foctet-stream&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Date=20261207T125800Z&X-Amz-Expires=120&X-Amz-SignedHeaders=host&X-Amz-Credential=REDACTED&X-Amz-Signature=REDACTED",
+        "link_expires_at": "2026-12-07T13:00:00Z",
+        "available_until": "2026-12-07T13:00:00Z"
+      }
+    }
+  }
+}

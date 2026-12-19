@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -98,10 +99,10 @@ func TestPollTransferStatus(t *testing.T) {
 				BaseURL:    ts.URL,
 			}
 
-			success, message, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, testPollTick)
+			status, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, testPollTick, nil)
 			require.NoError(t, err)
-			assert.Equal(t, tt.wantSuccess, success)
-			assert.Equal(t, tt.wantMessage, message)
+			assert.Equal(t, tt.wantSuccess, status.succeeded())
+			assert.Equal(t, tt.wantMessage, status.Message)
 		})
 	}
 }
@@ -119,7 +120,7 @@ func TestUploadToS3(t *testing.T) {
 	defer ts.Close()
 
 	content := []byte("test file content")
-	err := uploadToS3(ts.Client(), ts.URL, bytes.NewReader(content), int64(len(content)))
+	err := uploadToS3(&client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: testutil.StubBaseURL}, ts.URL, bytes.NewReader(content), int64(len(content)), nil, "/api/webftp/uploads/id/upload/")
 
 	require.NoError(t, err)
 	assert.Equal(t, http.MethodPut, receivedMethod)
@@ -133,7 +134,7 @@ func TestUploadToS3_Failure(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	err := uploadToS3(ts.Client(), ts.URL, bytes.NewReader([]byte("data")), int64(len("data")))
+	err := uploadToS3(&client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: testutil.StubBaseURL}, ts.URL, bytes.NewReader([]byte("data")), int64(len("data")), nil, "/api/webftp/uploads/id/upload/")
 	require.ErrorContains(t, err, "403")
 }
 
@@ -271,8 +272,8 @@ func TestExecuteBulkUpload_PollsConcurrently(t *testing.T) {
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/api/webftp/uploads/bulk/":
 			responses := []UploadResponse{
-				{ID: "id-1", Name: "file1.txt"},
-				{ID: "id-2", Name: "file2.txt"},
+				{ID: "id-1", Name: "file1.txt", UploadURL: "http://" + r.Host + "/s3/file1"},
+				{ID: "id-2", Name: "file2.txt", UploadURL: "http://" + r.Host + "/s3/file2"},
 			}
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(responses)
@@ -542,7 +543,7 @@ func TestExecuteSingleUpload(t *testing.T) {
 		AllowOverwrite: true,
 	}
 
-	_, err := executeSingleUpload(ac, request, bytes.NewReader([]byte("content1")), int64(len("content1")))
+	_, err := executeSingleUpload(ac, request, bytes.NewReader([]byte("content1")))
 	require.NoError(t, err)
 
 	assert.Equal(t, "file1.txt", uploadReq.Name)
@@ -568,7 +569,7 @@ func TestExecuteSingleUpload_TransferFailure(t *testing.T) {
 		Server: "server-id",
 	}
 
-	_, err := executeSingleUpload(ac, request, bytes.NewReader([]byte("content")), int64(len("content")))
+	_, err := executeSingleUpload(ac, request, bytes.NewReader([]byte("content")))
 	require.ErrorContains(t, err, "permission denied")
 }
 
@@ -588,7 +589,7 @@ func TestExecuteSingleUpload_WithUnzip(t *testing.T) {
 		AllowUnzip:     true,
 	}
 
-	_, err := executeSingleUpload(ac, request, bytes.NewReader([]byte("zipdata")), int64(len("zipdata")))
+	_, err := executeSingleUpload(ac, request, bytes.NewReader([]byte("zipdata")))
 	require.NoError(t, err)
 	assert.Equal(t, true, uploadReq["allow_unzip"])
 	assert.Equal(t, true, uploadReq["allow_overwrite"])
@@ -658,9 +659,9 @@ func TestPollTransferStatus_Timeout(t *testing.T) {
 		BaseURL:    ts.URL,
 	}
 
-	success, _, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 50*time.Millisecond, testPollTick)
+	status, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 50*time.Millisecond, testPollTick, nil)
 	require.Error(t, err)
-	assert.False(t, success)
+	assert.False(t, status.succeeded())
 	assert.Contains(t, err.Error(), "timed out")
 }
 
@@ -688,7 +689,7 @@ func TestFetchFromURL_ClientErrorNoRetry(t *testing.T) {
 			defer ts.Close()
 
 			dest := filepath.Join(t.TempDir(), "download.bin")
-			_, err := fetchFromURLToFile(&client.AlpaconClient{HTTPClient: ts.Client()}, ts.URL, dest, 10)
+			_, err := fetchFromURLToFile(&client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}, downloadSource{legacyURL: ts.URL}, dest, 10)
 
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tt.wantErr)
@@ -716,7 +717,7 @@ func TestFetchFromURLToFile_ReadErrorKeepsExistingFile(t *testing.T) {
 	dest := filepath.Join(t.TempDir(), "download.bin")
 	require.NoError(t, os.WriteFile(dest, []byte("existing"), 0644))
 
-	written, err := fetchFromURLToFile(&client.AlpaconClient{HTTPClient: ts.Client()}, ts.URL, dest, 1)
+	written, err := fetchFromURLToFile(&client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}, downloadSource{legacyURL: ts.URL}, dest, 1)
 	require.Error(t, err)
 	assert.Equal(t, int64(len("partial")), written)
 
@@ -741,7 +742,7 @@ func TestFetchFromURLToFile_CreatesOwnerOnlyFile(t *testing.T) {
 	defer ts.Close()
 
 	dest := filepath.Join(t.TempDir(), "id_rsa")
-	written, err := fetchFromURLToFile(&client.AlpaconClient{HTTPClient: ts.Client()}, ts.URL, dest, 1)
+	written, err := fetchFromURLToFile(&client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}, downloadSource{legacyURL: ts.URL}, dest, 1)
 	require.NoError(t, err)
 	assert.Equal(t, int64(len("private key material")), written)
 
@@ -772,7 +773,7 @@ func TestSaveDownloadedURL_RecursiveUsesTempArchive(t *testing.T) {
 	existingArchive := filepath.Join(dest, "folder.zip")
 	require.NoError(t, os.WriteFile(existingArchive, []byte("existing-archive"), 0644))
 
-	savedPath, written, err := saveDownloadedURL(&client.AlpaconClient{HTTPClient: ts.Client()}, ts.URL, dest, remoteFile{path: "/remote/folder", name: "folder"}, true, 1)
+	savedPath, written, err := saveDownloadedURL(&client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}, downloadSource{legacyURL: ts.URL}, dest, remoteFile{path: "/remote/folder", name: "folder"}, true, 1)
 	require.NoError(t, err)
 	assert.Equal(t, dest, savedPath)
 	assert.Equal(t, int64(len(zipContent)), written)
@@ -823,7 +824,7 @@ func TestSaveDownloadedURL_NamesTheFileAfterTheLastRemoteElement(t *testing.T) {
 			dest := t.TempDir()
 			src := newRemoteFile(tt.remotePath, server.ServerRef{Platform: tt.platform})
 
-			savedPath, _, err := saveDownloadedURL(&client.AlpaconClient{HTTPClient: ts.Client()}, ts.URL, dest, src, false, 1)
+			savedPath, _, err := saveDownloadedURL(&client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}, downloadSource{legacyURL: ts.URL}, dest, src, false, 1)
 
 			require.NoError(t, err)
 			assert.Equal(t, filepath.Join(dest, tt.wantName), savedPath)
@@ -858,7 +859,7 @@ func TestSaveDownloadedURL_RefusesARemoteNameThatLeavesDest(t *testing.T) {
 			dest := filepath.Join(parent, "missing", "dl") + string(filepath.Separator)
 			src := newRemoteFile(tt.remotePath, server.ServerRef{Platform: tt.platform})
 
-			_, _, err := saveDownloadedURL(&client.AlpaconClient{HTTPClient: ts.Client()}, ts.URL, dest, src, false, 1)
+			_, _, err := saveDownloadedURL(&client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}, downloadSource{legacyURL: ts.URL}, dest, src, false, 1)
 
 			require.ErrorContains(t, err, "names no file to save")
 			assert.True(t, utils.IsUsageError(err), "want a usage error, got %v", err)
@@ -1067,7 +1068,7 @@ func TestExecuteUpload_SendsWorkSessionWhenSet(t *testing.T) {
 			},
 			execute: func(ac *client.AlpaconClient, sessionID string) error {
 				request := &UploadRequest{Name: "file1.txt", Path: "/remote/path", Server: "server-id", WorkSession: sessionID}
-				_, err := executeSingleUpload(ac, request, strings.NewReader("content"), int64(len("content")))
+				_, err := executeSingleUpload(ac, request, strings.NewReader("content"))
 				return err
 			},
 		},
@@ -1250,12 +1251,12 @@ func TestPollTransferStatus_BacksOffThenSucceeds(t *testing.T) {
 	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
 	start := time.Now()
-	success, message, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, testPollTick)
+	status, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, testPollTick, nil)
 	elapsed := time.Since(start)
 
 	require.NoError(t, err)
-	assert.True(t, success)
-	assert.Equal(t, "done", message)
+	assert.True(t, status.succeeded())
+	assert.Equal(t, "done", status.Message)
 	assert.Equal(t, int32(3), calls.Load())
 	assert.GreaterOrEqual(t, elapsed, 2*testPollTick, "two waits should sum to at least two ticks")
 }
@@ -1280,11 +1281,11 @@ func TestPollTransferStatus_PollsWhileSuccessIsNull(t *testing.T) {
 
 	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
-	success, message, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, testPollTick)
+	status, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, testPollTick, nil)
 
 	require.NoError(t, err)
-	assert.False(t, success)
-	assert.Equal(t, "Permission denied", message)
+	assert.False(t, status.succeeded())
+	assert.Equal(t, "Permission denied", status.Message)
 	assert.Equal(t, int32(3), calls.Load(), "a null success must be polled again, not read as a result")
 }
 
@@ -1301,10 +1302,10 @@ func TestPollTransferStatus_FatalErrorNoRetry(t *testing.T) {
 
 	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
-	success, _, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, testPollTick)
+	status, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, testPollTick, nil)
 
 	require.Error(t, err)
-	assert.False(t, success)
+	assert.False(t, status.succeeded())
 	assert.Equal(t, int32(1), calls.Load(), "fatal error must not be retried")
 }
 
@@ -1327,11 +1328,11 @@ func TestPollTransferStatus_ThrottleMidTransferDoesNotEndWait(t *testing.T) {
 
 	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
-	success, message, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, testPollTick)
+	status, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, testPollTick, nil)
 
 	require.NoError(t, err)
-	assert.True(t, success)
-	assert.Equal(t, "done", message)
+	assert.True(t, status.succeeded())
+	assert.Equal(t, "done", status.Message)
 	assert.Equal(t, int32(3), calls.Load())
 }
 
@@ -1358,11 +1359,11 @@ func TestPollTransferStatus_ThrottleBudgetIsBounded(t *testing.T) {
 	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
 	start := time.Now()
-	success, _, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), timeout, tick)
+	status, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), timeout, tick, nil)
 	elapsed := time.Since(start)
 
 	require.ErrorContains(t, err, "timed out")
-	assert.False(t, success)
+	assert.False(t, status.succeeded())
 	assert.Greater(t, elapsed, timeout, "a 429 must extend the deadline")
 	assert.Less(t, elapsed, utils.ThrottleCeiling(timeout, tick))
 }
@@ -1378,10 +1379,10 @@ func TestPollTransferStatus_ConsecutiveFailuresEndWait(t *testing.T) {
 
 	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
-	success, _, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, time.Millisecond)
+	status, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, time.Millisecond, nil)
 
 	require.ErrorContains(t, err, "failed to check transfer status")
-	assert.False(t, success)
+	assert.False(t, status.succeeded())
 	assert.Equal(t, int32(utils.MaxConsecutivePollFailures), calls.Load())
 }
 
@@ -1405,11 +1406,11 @@ func TestPollTransferStatus_SuccessfulPollResetsFailureCount(t *testing.T) {
 
 	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
-	success, message, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, time.Millisecond)
+	status, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, time.Millisecond, nil)
 
 	require.NoError(t, err)
-	assert.True(t, success)
-	assert.Equal(t, "done", message)
+	assert.True(t, status.succeeded())
+	assert.Equal(t, "done", status.Message)
 	assert.Equal(t, int32(2*failuresBeforeCap+2), calls.Load())
 }
 
@@ -1429,11 +1430,11 @@ func TestPollTransferStatus_ThrottlesDoNotCountAsFailures(t *testing.T) {
 
 	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
-	success, message, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, time.Millisecond)
+	status, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, time.Millisecond, nil)
 
 	require.NoError(t, err)
-	assert.True(t, success)
-	assert.Equal(t, "done", message)
+	assert.True(t, status.succeeded())
+	assert.Equal(t, "done", status.Message)
 }
 
 func TestPollTransferStatus_ThrottleDoesNotResetFailureCount(t *testing.T) {
@@ -1453,10 +1454,10 @@ func TestPollTransferStatus_ThrottleDoesNotResetFailureCount(t *testing.T) {
 
 	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
-	success, _, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, time.Millisecond)
+	status, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, time.Millisecond, nil)
 
 	require.ErrorContains(t, err, "failed to check transfer status")
-	assert.False(t, success)
+	assert.False(t, status.succeeded())
 	assert.Equal(t, int32(utils.MaxConsecutivePollFailures+1), calls.Load())
 }
 
@@ -1472,12 +1473,12 @@ func TestPollTransferStatus_ParseFailureReturnsEmptyMessage(t *testing.T) {
 
 	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
-	success, message, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, testPollTick)
+	status, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, testPollTick, nil)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to parse transfer status response")
-	assert.False(t, success)
-	assert.Empty(t, message)
+	assert.False(t, status.succeeded())
+	assert.Empty(t, status.Message)
 }
 
 func TestPollTransferStatus_TimesOut(t *testing.T) {
@@ -1495,11 +1496,11 @@ func TestPollTransferStatus_TimesOut(t *testing.T) {
 
 	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
-	success, _, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 50*time.Millisecond, pollTick)
+	status, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 50*time.Millisecond, pollTick, nil)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "timed out")
-	assert.False(t, success)
+	assert.False(t, status.succeeded())
 	assert.Equal(t, int32(1), calls.Load())
 }
 
@@ -1529,7 +1530,7 @@ func TestFetchFromURLToFile_RetriesRetryableStatuses(t *testing.T) {
 			var written int64
 			var err error
 			synctest.Test(t, func(t *testing.T) {
-				written, err = fetchFromURLToFile(&client.AlpaconClient{HTTPClient: httpClient}, testutil.StubBaseURL, path, 3)
+				written, err = fetchFromURLToFile(&client.AlpaconClient{HTTPClient: httpClient, BaseURL: testutil.StubBaseURL}, downloadSource{legacyURL: testutil.StubBaseURL}, path, 3)
 			})
 
 			require.NoError(t, err)
@@ -1588,7 +1589,7 @@ func TestFetchFromURLToFile_StopsAtTheAttemptBudget(t *testing.T) {
 			defer ts.Close()
 
 			path := filepath.Join(t.TempDir(), "out")
-			_, err := fetchFromURLToFile(&client.AlpaconClient{HTTPClient: ts.Client()}, ts.URL, path, tt.maxAttempts)
+			_, err := fetchFromURLToFile(&client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}, downloadSource{legacyURL: ts.URL}, path, tt.maxAttempts)
 
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tt.wantErr)
@@ -1617,7 +1618,7 @@ func TestFetchFromURLToFile_StopsDrainingAStalledErrorBody(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "out")
 	errCh := make(chan error, 1)
 	go func() {
-		_, err := fetchFromURLToFile(&client.AlpaconClient{HTTPClient: ts.Client()}, ts.URL, path, 1)
+		_, err := fetchFromURLToFile(&client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}, downloadSource{legacyURL: ts.URL}, path, 1)
 		errCh <- err
 	}()
 
@@ -1662,16 +1663,10 @@ func TestCompleteSingleUpload_RefusesAnUploadIDThatIsNotOneSegment(t *testing.T)
 	t.Parallel()
 	ts := testutil.NewNoRequestServer(t)
 	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
-	opened := false
-	open := func() (io.Reader, int64, func(), error) {
-		opened = true
-		return strings.NewReader(""), 0, func() {}, nil
-	}
-
-	_, err := completeSingleUpload(ac, "server-1", []byte(`{"id":"../x"}`), open)
-
+	file := strings.NewReader("unread")
+	_, err := completeSingleUpload(ac, "server-1", []byte(`{"id":"../x"}`), file, 6)
 	require.ErrorIs(t, err, api.ErrUnusableID)
-	assert.False(t, opened, "the file must not be read for an upload that is refused")
+	assert.Equal(t, 6, file.Len())
 }
 
 func TestCompleteSingleUpload_TriggersAndPollsTheTrimmedUploadID(t *testing.T) {
@@ -1684,12 +1679,7 @@ func TestCompleteSingleUpload_TriggersAndPollsTheTrimmedUploadID(t *testing.T) {
 	}))
 	defer ts.Close()
 	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
-	open := func() (io.Reader, int64, func(), error) {
-		return strings.NewReader(""), 0, func() {}, nil
-	}
-
-	_, err := completeSingleUpload(ac, "server-1", []byte(`{"id":" id-1 "}`), open)
-
+	_, err := completeSingleUpload(ac, "server-1", []byte(`{"id":" id-1 ","upload_url":"`+ts.URL+`/put"}`), strings.NewReader(""), 0)
 	require.NoError(t, err)
 	for _, path := range []string{"/api/webftp/uploads/id-1/upload/", "/api/webftp/uploads/id-1/status/"} {
 		_, sent := paths.Load(path)
@@ -1779,7 +1769,7 @@ func TestCompleteBulkUpload_TriggersAndPollsTheTrimmedUploadIDs(t *testing.T) {
 		return []io.Reader{strings.NewReader("")}, []int64{0}, func() {}, nil
 	}
 
-	_, err := completeBulkUpload(ac, "server-1", []byte(`[{"id":" id-1 "}]`), open)
+	_, err := completeBulkUpload(ac, "server-1", []byte(`[{"id":" id-1 ","upload_url":"`+ts.URL+`/put"}]`), open)
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"id-1"}, triggerReq.IDs)
@@ -1953,7 +1943,7 @@ func runCompleteDownload(t *testing.T, mode downloadMode, outcome map[string]any
 			_, _, err = completeSingleDownload(ac, "server-1", postBody, remoteFile{path: "/a", name: "a"}, dest, false)
 			return
 		}
-		_, err = completeBulkDownload(ac, "server-1", postBody, []string{"/a", "/b"}, dest)
+		_, err = completeBulkDownload(ac, "server-1", postBody, dest)
 	})
 	return hit.Load(), err
 }
@@ -1981,7 +1971,8 @@ func commandOutcomeClient(t *testing.T, outcome map[string]any, fetched func()) 
 			w.Header().Set("Content-Type", "application/zip")
 			_, _ = w.Write(zipBody)
 		default:
-			_ = json.NewEncoder(w).Encode(TransferStatusResponse{Success: new(true), Message: "completed"})
+			success := (outcome["status"] == "completed" || outcome["status"] == "success") && outcome["success"] != false
+			_ = json.NewEncoder(w).Encode(TransferStatusResponse{Success: &success})
 		}
 	})
 	// In memory, so the poll's first tick runs on the synctest clock.
@@ -2011,7 +2002,7 @@ func TestCompleteDownload_RefusesAServerIDThatIsNotOneSegment(t *testing.T) {
 			t.Parallel()
 			ac := noDownloadRequestClient(t)
 
-			_, err := completeBulkDownload(ac, "server-1", []byte(tc.body), []string{"/remote/a", "/remote/b"}, t.TempDir())
+			_, err := completeBulkDownload(ac, "server-1", []byte(tc.body), t.TempDir())
 
 			require.ErrorIs(t, err, api.ErrUnusableID)
 			assert.NotErrorIs(t, err, utils.ErrInvalidID)
@@ -2075,6 +2066,8 @@ func TestUploadContentAsSendsTheGivenBytesToTheExactPath(t *testing.T) {
 			mu.Lock()
 			defer mu.Unlock()
 			assert.Equal(t, content, putBody)
+			assert.Equal(t, int64(len(content)), uploadReq.DeclaredSize)
+			assert.Equal(t, fmt.Sprintf("%x", sha256.Sum256(content)), uploadReq.ExpectedSHA256)
 			assert.Equal(t, "deploy.sh", uploadReq.Name)
 			assert.Equal(t, "/opt/app/", uploadReq.Path)
 			assert.Equal(t, "srv-123", uploadReq.Server)

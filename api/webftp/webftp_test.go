@@ -185,5 +185,5 @@ func TestGetWebFTPLogList_JSONKeepsFailureMessage(t *testing.T) {
 	require.NoError(t, err)
 	body, err := json.Marshal(logs)
 	require.NoError(t, err)
-	assert.JSONEq(t, `[{"server":"","file_name":"a.txt","action":"upload","size":0,"success":false,"user":"","remote_ip":"","message":"permission denied","added_at":"2026-11-07T09:30:45Z"}]`, string(body))
+	assert.JSONEq(t, `[{"server":"","file_name":"a.txt","action":"upload","size":null,"success":false,"user":"","remote_ip":"","message":"permission denied","added_at":"2026-11-07T09:30:45Z"}]`, string(body))
 }

@@ -568,9 +568,10 @@ func TestDetectedAgentRefusedForMFAAfterTheUploadNamesTheUpload(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			storage := cmdtest.Server(t, map[string]cmdtest.Reply{"PUT /put": {Status: http.StatusOK}})
 			server := cmdtest.Server(t, map[string]cmdtest.Reply{
 				"GET /api/servers/servers/":                        {Status: http.StatusOK, Body: `{"results":[{"id":"550e8400-e29b-41d4-a716-446655440000","name":"my-server"}]}`},
-				"POST /api/webftp/uploads/":                        {Status: http.StatusCreated, Body: `{"id":"` + uploadID + `"}`},
+				"POST /api/webftp/uploads/":                        {Status: http.StatusCreated, Body: `{"id":"` + uploadID + `","upload_url":"` + storage.URL + `/put"}`},
 				"GET /api/webftp/uploads/" + uploadID + "/upload/": {Status: http.StatusForbidden, Body: tt.refusal},
 				"GET /api/auth0/mfa/":                              {Status: http.StatusOK, Body: `{"mfa_url":"https://auth.example.com/mfa?ticket=t1"}`},
 			})
@@ -595,9 +596,10 @@ func TestDetectedAgentRefusedForMFAAfterTheUploadNamesTheUpload(t *testing.T) {
 
 func TestDetectedAgentRefusedForMFAOnTheUploadStatusNamesTheStatusCheck(t *testing.T) {
 	const uploadID = "3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47"
+	storage := cmdtest.Server(t, map[string]cmdtest.Reply{"PUT /put": {Status: http.StatusOK}})
 	server := cmdtest.Server(t, map[string]cmdtest.Reply{
 		"GET /api/servers/servers/":                        {Status: http.StatusOK, Body: `{"results":[{"id":"550e8400-e29b-41d4-a716-446655440000","name":"my-server"}]}`},
-		"POST /api/webftp/uploads/":                        {Status: http.StatusCreated, Body: `{"id":"` + uploadID + `"}`},
+		"POST /api/webftp/uploads/":                        {Status: http.StatusCreated, Body: `{"id":"` + uploadID + `","upload_url":"` + storage.URL + `/put"}`},
 		"GET /api/webftp/uploads/" + uploadID + "/upload/": {Status: http.StatusOK, Body: `{}`},
 		"GET /api/webftp/uploads/" + uploadID + "/status/": {Status: http.StatusForbidden, Body: `{"code":"auth_mfa_required","source":"webftp"}`},
 		"GET /api/auth0/mfa/":                              {Status: http.StatusServiceUnavailable, Body: `{}`},

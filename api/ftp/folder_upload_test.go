@@ -15,9 +15,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// A folder is zipped only after the server accepts the create, so an MFA-refused attempt
-// costs no zip. An unreadable folder shows the order: zipping first would fail on it.
-func TestUploadFolder_RefusedCreateZipsNothing(t *testing.T) {
+// A single create needs the archive digest. A bulk create only needs names.
+func TestUploadFolder_OnlySingleUploadsZipBeforeCreate(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("needs a folder this process cannot read")
 	}
@@ -36,6 +36,9 @@ func TestUploadFolder_RefusedCreateZipsNothing(t *testing.T) {
 				WorkspaceName: "my-workspace",
 				HTTPClient: testutil.StubClient(func(r *http.Request) (int, string) {
 					if r.Method == http.MethodPost {
+						if len(src) == 1 {
+							t.Error("created an upload before preparing its ZIP")
+						}
 						return http.StatusForbidden, mfaRefusal
 					}
 					return http.StatusOK, `{"count": 1, "results": [{"id": "srv-id", "name": "my-server"}]}`
@@ -45,6 +48,10 @@ func TestUploadFolder_RefusedCreateZipsNothing(t *testing.T) {
 			_, err := UploadFolder(ac, src, "my-server:/tmp/", "", "", false, "")
 
 			require.Error(t, err)
+			if len(src) == 1 {
+				assert.ErrorIs(t, err, os.ErrPermission)
+				return
+			}
 			assert.Equal(t, utils.AuthMFARequired, utils.StructuredErrorCode(err), "the refusal, not a zip failure: %v", err)
 		})
 	}
