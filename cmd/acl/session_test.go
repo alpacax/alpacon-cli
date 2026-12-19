@@ -257,9 +257,16 @@ func TestErrorMessage_UnreachableSignerNamesTheOverride(t *testing.T) {
 
 func TestAuthorizationFailureMessage_KeepsAccountDenial(t *testing.T) {
 	t.Parallel()
-	const reason = "your email address isn't verified yet. Verify it, then run 'alpacon login' again"
-	err := utils.Reword(auth0.ErrDeviceCodeDenied, reason)
-	assert.Equal(t, reason, authorizationFailureMessage(err))
+	for _, tt := range []struct{ name, reason string }{
+		{"unverified email", "your email address isn't verified yet. Verify it, then run 'alpacon login' again"},
+		{"signed out", "you've been signed out. Sign in again in your browser, then run 'alpacon login' again"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			err := utils.Reword(auth0.ErrDeviceCodeDenied, tt.reason)
+			assert.Equal(t, tt.reason, authorizationFailureMessage(err))
+		})
+	}
 }
 
 func TestAuthorizationFailureMessage(t *testing.T) {

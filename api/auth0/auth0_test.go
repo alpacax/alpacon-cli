@@ -791,13 +791,16 @@ func TestPollForToken_DenialMessages(t *testing.T) {
 		{name: "original method must match exactly", body: oauthErrorBody("access_denied", original+" Extra detail"), want: generic},
 		{name: "unverified email", body: oauthErrorBody("access_denied", verify), want: unverified},
 		{name: "unverified email with details", body: oauthErrorBody("access_denied", verify+" Sent to alice@example.com"), want: unverified},
+		{name: "signed out", body: `{"error":"access_denied","error_description":"signed_out"}`,
+			want: "you've been signed out. Sign in again in your browser, then run 'alpacon login' again"},
+		{name: "sign-out check unavailable", body: oauthErrorBody("access_denied", "signed_out_check_unavailable"), want: generic},
 		{name: "unknown description", body: oauthErrorBody("access_denied", "Refused for alice@example.com"), want: generic},
 		{name: "no description", body: `{"error":"access_denied"}`, want: generic},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			server := newRefreshServer(t, func(tokenRequest) (int, string) {
-				return http.StatusBadRequest, tt.body
+				return http.StatusForbidden, tt.body
 			})
 			orig := deviceTokenClient
 			t.Cleanup(func() { deviceTokenClient = orig })

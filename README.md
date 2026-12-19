@@ -205,7 +205,7 @@ An installation that logged in before this identifier existed holds a refresh to
 
 For Auth0 and MFA authentication the CLI opens the auth URL in your default browser; this is skipped automatically in SSH sessions and headless environments. To force it off, use `--no-browser` or set `ALPACON_NO_BROWSER=1`. The same env var also suppresses MFA browser prompts triggered by other commands.
 
-If Auth0 refuses browser sign-in during `alpacon login` or `alpacon acl`, the CLI tells you when to use your original sign-in method or verify your email address. In either case, run `alpacon login` again. The CLI omits Auth0's raw error description from device authorization failures.
+If Auth0 refuses browser sign-in during `alpacon login` or `alpacon acl`, the CLI tells you when to use your original sign-in method, verify your email address, or sign in again in your browser after a sign-out. Then run `alpacon login` again. The CLI omits Auth0's raw error description from device authorization failures.
 
 ## Shell completion
 
