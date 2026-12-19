@@ -44,7 +44,7 @@ var (
 )
 
 // oauthError is the only refresh failure safe to retry with another scope; any other
-// may have consumed the refresh token. mapAuth0Error matches on Error(), so keep its format.
+// may have consumed the refresh token.
 type oauthError struct {
 	Code       string
 	Desc       string
@@ -284,14 +284,30 @@ var (
 )
 
 func mapAuth0Error(err error) error {
-	errStr := err.Error()
-	switch {
-	case strings.Contains(errStr, "access_denied"):
+	var oauthErr *oauthError
+	if !errors.As(err, &oauthErr) {
+		return err
+	}
+	// A description can include account details. Only show the CLI's own guidance.
+	switch oauthErr.Code {
+	case "access_denied":
+		switch {
+		case oauthErr.Desc == "Sign in with your original sign-in method.":
+			return utils.Reword(ErrDeviceCodeDenied, "this email is already used by another Alpacon account. Run 'alpacon login' again and sign in the way you first signed up, such as with Google or a password")
+		case oauthErr.Desc == "Please verify your email address. We could not send the verification email just now, so please try again shortly.":
+			return utils.Reword(ErrDeviceCodeDenied, "we couldn't send the verification email. Run 'alpacon login' again shortly")
+		case strings.HasPrefix(oauthErr.Desc, "Please verify your email address."):
+			return utils.Reword(ErrDeviceCodeDenied, "your email address isn't verified yet. Verify it, then run 'alpacon login' again")
+		case oauthErr.Desc == "signed_out":
+			return utils.Reword(ErrDeviceCodeDenied, "you've been signed out. Sign in again in your browser, then run 'alpacon login' again")
+		case oauthErr.Desc == "You signed out other devices. Sign in again to approve this one.":
+			return utils.Reword(ErrDeviceCodeDenied, "you signed out other devices. Sign in again in your browser, then run 'alpacon login' again")
+		}
 		return ErrDeviceCodeDenied
-	case strings.Contains(errStr, "expired_token"):
+	case "expired_token":
 		return ErrDeviceCodeExpired
 	default:
-		return err
+		return fmt.Errorf("error response from authentication server: %s", oauthErr.Code)
 	}
 }
 
