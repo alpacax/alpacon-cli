@@ -298,6 +298,8 @@ func mapAuth0Error(err error) error {
 			return utils.Reword(ErrDeviceCodeDenied, "your email address isn't verified yet. Verify it, then run 'alpacon login' again")
 		case oauthErr.Desc == "signed_out":
 			return utils.Reword(ErrDeviceCodeDenied, "you've been signed out. Sign in again in your browser, then run 'alpacon login' again")
+		case oauthErr.Desc == "You signed out other devices. Sign in again to approve this one.":
+			return utils.Reword(ErrDeviceCodeDenied, "you signed out other devices. Sign in again in your browser, then run 'alpacon login' again")
 		}
 		return ErrDeviceCodeDenied
 	case "expired_token":

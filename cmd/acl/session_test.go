@@ -260,6 +260,7 @@ func TestAuthorizationFailureMessage_KeepsAccountDenial(t *testing.T) {
 	for _, tt := range []struct{ name, reason string }{
 		{"unverified email", "your email address isn't verified yet. Verify it, then run 'alpacon login' again"},
 		{"signed out", "you've been signed out. Sign in again in your browser, then run 'alpacon login' again"},
+		{"signed out other devices", "you signed out other devices. Sign in again in your browser, then run 'alpacon login' again"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
