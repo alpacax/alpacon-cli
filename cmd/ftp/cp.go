@@ -26,6 +26,7 @@ type clientFactory = func() (*client.AlpaconClient, error)
 
 var (
 	selectWorkSession  = worksession.Select
+	prepareUploadFiles = ftp.PrepareUploadFiles
 	uploadCopyObject   = uploadObject
 	downloadCopyObject = downloadObject
 )
@@ -107,6 +108,15 @@ This is client guidance; personal-token enforcement depends on the server versio
 				return utils.NewUsageExitError("%s", err.Error())
 			}
 
+			var files *ftp.PreparedUpload
+			if plan.isUpload() && !recursive {
+				files, err = prepareUploadFiles(sources)
+				if err != nil {
+					return utils.NewEnvelopeExitError(utils.OperationWebFTP, err, "%s", err)
+				}
+				defer files.Close()
+			}
+
 			authMethod := config.ResolveAuthMethod()
 
 			alpaconClient, err := newClient()
@@ -156,7 +166,7 @@ This is client guidance; personal-token enforcement depends on the server versio
 				}
 				if upload {
 					copyObject = func() (string, []ftp.TransferResult, error) {
-						return uploadCopyObject(alpaconClient, sources, dest, username, groupname, recursive, allowOverwrite, sel.ID())
+						return uploadCopyObject(alpaconClient, sources, dest, username, groupname, files, recursive, allowOverwrite, sel.ID())
 					}
 				}
 				serverName, copied, err := copyObject()
@@ -371,7 +381,7 @@ func namesItsOwnFix(err error) bool {
 
 // uploadObject returns the destination server name so the caller can report
 // errors against it without parsing dest a second time.
-func uploadObject(client *client.AlpaconClient, src []string, dest, username, groupname string, recursive, allowOverwrite bool, workSessionID string) (_ string, _ []ftp.TransferResult, err error) {
+func uploadObject(client *client.AlpaconClient, src []string, dest, username, groupname string, files *ftp.PreparedUpload, recursive, allowOverwrite bool, workSessionID string) (_ string, _ []ftp.TransferResult, err error) {
 	serverName, remotePath, err := utils.SplitPath(dest)
 	if err != nil {
 		return "", nil, err
@@ -381,7 +391,7 @@ func uploadObject(client *client.AlpaconClient, src []string, dest, username, gr
 	if recursive {
 		results, err = ftp.UploadFolder(client, src, dest, username, groupname, allowOverwrite, workSessionID)
 	} else {
-		results, err = ftp.UploadFile(client, src, dest, username, groupname, allowOverwrite, workSessionID)
+		results, err = files.Upload(client, dest, username, groupname, allowOverwrite, workSessionID)
 	}
 	transferErr := err
 	defer func() { err = keepTransferSteps(err, transferErr) }()

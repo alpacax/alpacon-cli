@@ -1493,3 +1493,25 @@ func TestCpJSONDownloadIntegrity(t *testing.T) {
 	assert.Contains(t, envelope.Message, downloadID)
 	assert.Contains(t, envelope.Message, "alpacon cp")
 }
+
+func TestCpUploadPreparation(t *testing.T) {
+	original := prepareUploadFiles
+	t.Cleanup(func() { prepareUploadFiles = original })
+	for _, paths := range [][]string{{"a"}, {"a", "b"}} {
+		t.Run(fmt.Sprint(len(paths)), func(t *testing.T) {
+			msg := utils.WebFTPMessage("webftp_file_too_large")
+			prepareUploadFiles = func(got []string) (*ftp.PreparedUpload, error) {
+				assert.Equal(t, paths, got)
+				return nil, errors.New(msg)
+			}
+			newClient := func() (*client.AlpaconClient, error) {
+				t.Error("unexpected client creation")
+				return nil, errors.New("unexpected client creation")
+			}
+			out, stderr, code := runCpJSON(newClient, append(paths, "my-server:/tmp/")...)
+			assert.Empty(t, out)
+			assert.Equal(t, 1, code)
+			assert.Contains(t, stderr, msg)
+		})
+	}
+}

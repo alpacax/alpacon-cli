@@ -330,7 +330,10 @@ func TestUploadSnapshotHasNoDirectoryEntry(t *testing.T) {
 	}
 	src := filepath.Join(t.TempDir(), "source")
 	require.NoError(t, os.WriteFile(src, []byte("abc"), 0600))
-	f, cleanup, err := snapshotFile(src)
+	files, err := PrepareUploadFiles([]string{src})
+	require.NoError(t, err)
+	defer files.Close()
+	f, cleanup, err := files.singleFile()
 	require.NoError(t, err)
 	defer cleanup()
 	assert.NoFileExists(t, f.Name())
@@ -382,6 +385,8 @@ func TestBulkUploadBodies(t *testing.T) {
 	var puts atomic.Int32
 	ac := &client.AlpaconClient{BaseURL: testutil.StubBaseURL, HTTPClient: testutil.StubClient(func(r *http.Request) (int, string) {
 		switch r.URL.Path {
+		case "/api/servers/servers/":
+			return 200, `{"count":1,"results":[{"id":"srv","name":"my-server"}]}`
 		case uploadBulkAPIURL:
 			return 201, `[{"id":"a","upload_url":"https://files.example/a"},{"id":"b","upload_url":"https://files.example/b"}]`
 		case "/a", "/b":
@@ -404,7 +409,104 @@ func TestBulkUploadBodies(t *testing.T) {
 			return 400, ""
 		}
 	})}
-	_, err := executeBulkUpload(ac, &BulkUploadRequest{Names: []string{"a", "b"}}, []io.Reader{strings.NewReader("abc"), strings.NewReader("")}, []int64{0, 0})
+	dir := t.TempDir()
+	paths := []string{filepath.Join(dir, "a"), filepath.Join(dir, "b")}
+	require.NoError(t, os.WriteFile(paths[0], []byte("abc"), 0600))
+	require.NoError(t, os.WriteFile(paths[1], nil, 0600))
+	files, err := prepareUploadFiles(paths, 3, func(*os.File) (int64, error) { return 0, nil })
+	require.NoError(t, err)
+	defer files.Close()
+	_, err = files.Upload(ac, "my-server:/tmp/", "", "", false, "")
 	require.NoError(t, err)
 	assert.Equal(t, int32(2), puts.Load())
+}
+
+func TestUploadPreparation(t *testing.T) {
+	t.Parallel()
+	assert.Equal(t, int64(5368709120), uploadSizeLimit)
+	for _, tc := range []struct {
+		name    string
+		lengths []int
+	}{
+		{"single", []int{9}},
+		{"batch", []int{8, 64}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			var paths []string
+			for i, length := range tc.lengths {
+				path := filepath.Join(dir, fmt.Sprint(i))
+				require.NoError(t, os.WriteFile(path, bytes.Repeat([]byte("x"), length), 0600))
+				paths = append(paths, path)
+			}
+			var requests atomic.Int32
+			ac := &client.AlpaconClient{BaseURL: testutil.StubBaseURL, HTTPClient: testutil.StubClient(func(*http.Request) (int, string) {
+				requests.Add(1)
+				return 400, ""
+			})}
+			files, err := prepareUploadFiles(paths, 8, func(*os.File) (int64, error) { return 0, nil })
+			if err == nil {
+				defer files.Close()
+				_, err = files.Upload(ac, "my-server:/tmp/", "", "", false, "")
+			}
+			assert.Zero(t, requests.Load())
+			require.EqualError(t, err, "This file exceeds the 5,368,709,120-byte transfer limit.")
+		})
+	}
+}
+
+func TestUploadBoundary(t *testing.T) {
+	t.Parallel()
+	src := bytes.NewReader(bytes.Repeat([]byte("x"), 64))
+	_, err := snapshotLimited(src, 8)
+	require.ErrorIs(t, err, errUploadTooLarge)
+	assert.Equal(t, int64(9), src.Size()-int64(src.Len()))
+}
+
+func TestSingleUploadSource(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		size int64
+		body string
+	}{
+		{"empty", 0, ""},
+		{"measured", 0, "abc"},
+		{"known", 4, "abcd"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), "a")
+			require.NoError(t, os.WriteFile(path, []byte(tc.body), 0600))
+			files, err := prepareUploadFiles([]string{path}, 3, func(*os.File) (int64, error) { return tc.size, nil })
+			require.NoError(t, err)
+			defer files.Close()
+			var calls int
+			ac := &client.AlpaconClient{BaseURL: testutil.StubBaseURL, HTTPClient: testutil.StubClient(func(r *http.Request) (int, string) {
+				switch r.URL.Path {
+				case "/api/servers/servers/":
+					return 200, `{"count":1,"results":[{"id":"srv","name":"my-server"}]}`
+				case uploadAPIURL:
+					var req UploadRequest
+					if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+						t.Error(err)
+						return 400, ""
+					}
+					assert.Equal(t, int64(len(tc.body)), req.DeclaredSize)
+					assert.Equal(t, fmt.Sprintf("%x", sha256.Sum256([]byte(tc.body))), req.ExpectedSHA256)
+					calls++
+					return 403, "{}"
+				default:
+					t.Error("unexpected request")
+					return 400, ""
+				}
+			})}
+			for range 2 {
+				_, err := files.Upload(ac, "my-server:/tmp/", "", "", false, "")
+				require.Error(t, err)
+			}
+			assert.Equal(t, 2, calls)
+		})
+	}
 }

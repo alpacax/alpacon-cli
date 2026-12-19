@@ -887,7 +887,10 @@ func TestUploadObject_ReturnsTheMissingSourceAdvice(t *testing.T) {
 	}
 	source := t.TempDir() + "/missing.txt"
 
-	server, _, err := uploadObject(ac, []string{source}, "my-server:/tmp/", "", "", false, true, "")
+	files, err := prepareUploadFiles([]string{source})
+	require.NoError(t, err)
+	defer files.Close()
+	server, _, err := uploadObject(ac, []string{source}, "my-server:/tmp/", "", "", files, false, true, "")
 
 	var exitErr *utils.ExitError
 	require.ErrorAs(t, err, &exitErr)
@@ -914,7 +917,10 @@ func TestCopyKeepsADriveRefusalWhoseTextReadsLikeAnotherFailure(t *testing.T) {
 		copy func() (string, error)
 	}{
 		{name: "upload", copy: func() (string, error) {
-			name, _, err := uploadObject(ac, []string{local}, "win-server:C:permission denied", "", "", false, false, "")
+			files, err := prepareUploadFiles([]string{local})
+			require.NoError(t, err)
+			defer files.Close()
+			name, _, err := uploadObject(ac, []string{local}, "win-server:C:permission denied", "", "", files, false, false, "")
 			return name, err
 		}},
 		{name: "download", copy: func() (string, error) {

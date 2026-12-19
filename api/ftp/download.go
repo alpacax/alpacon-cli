@@ -1,6 +1,7 @@
 package ftp
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -39,6 +40,11 @@ func (e transferFailure) Error() string {
 	}
 	return failureWithoutReason
 }
+
+// commandReadFailure keeps an expired poll deadline out of the MFA retry loop.
+type commandReadFailure struct{ error }
+
+func (e commandReadFailure) Unwrap() error { return e.error }
 
 func safeTransferMessage(message string) string {
 	if mayNameURL.MatchString(message) || strings.Contains(strings.ToLower(message), "x-amz-") {
@@ -225,6 +231,18 @@ func pendingCommandCheck(ac *client.AlpaconClient, serverID string, id api.PathI
 	}
 }
 
+func downloadCommandPoll(ac *client.AlpaconClient, serverID string, id api.PathID) event.CommandPoll {
+	return event.CommandPoll{Client: ac, ID: id, RunRead: func(read func() error) error {
+		return runTransferStep(ac, serverID, time.Time{}, func() error {
+			err := read()
+			if errors.Is(err, context.DeadlineExceeded) {
+				return commandReadFailure{err}
+			}
+			return err
+		}, nil, true)
+	}}
+}
+
 func waitDownloadApproval(ac *client.AlpaconClient, serverID string, id api.PathID, detail event.EventDetails, timeout time.Duration) (event.EventDetails, time.Time, error) {
 	var delivered time.Time
 	if !event.IsAwaitingApprovalStatus(detail.Status) && !event.IsApprovedHandoff(detail) {
@@ -237,15 +255,7 @@ func waitDownloadApproval(ac *client.AlpaconClient, serverID string, id api.Path
 			delivered = time.Now()
 		}
 	}
-	started := time.Now()
-	err := transferStep(ac, serverID, func() error {
-		if !delivered.IsZero() {
-			started = delivered
-		}
-		var err error
-		detail, _, err = event.WaitCommand(ac, id.String(), detail, started, timeout, nil, observe)
-		return err
-	})
+	detail, _, err := downloadCommandPoll(ac, serverID, id).Wait(detail, time.Now(), timeout, nil, observe)
 	// The last approval refresh can return a terminal result with the prior timeout.
 	terminal := detail.IsRejected() || event.IsCompletedStatus(detail.Status) || detail.Status == "success" || detail.Status == "failed" ||
 		(event.IsStatusOnlyFailure(detail.Status) && !event.IsHeldStatus(detail))
@@ -256,14 +266,11 @@ func waitDownloadApproval(ac *client.AlpaconClient, serverID string, id api.Path
 }
 
 func waitDownloadCommand(ac *client.AlpaconClient, serverID string, id api.PathID, timeout time.Duration) error {
-	var detail event.EventDetails
-	if err := transferStep(ac, serverID, func() (err error) {
-		detail, err = event.PollCommandExecution(ac, id)
-		return err
-	}); err != nil {
+	detail, err := downloadCommandPoll(ac, serverID, id).PollExecution()
+	if err != nil {
 		return err
 	}
-	detail, _, err := waitDownloadApproval(ac, serverID, id, detail, timeout)
+	detail, _, err = waitDownloadApproval(ac, serverID, id, detail, timeout)
 	if err != nil {
 		return err
 	}
