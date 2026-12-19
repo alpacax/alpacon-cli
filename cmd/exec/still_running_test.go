@@ -41,7 +41,7 @@ func TestAcknowledgedCommandWait(t *testing.T) {
 				t.Run(path.name, func(t *testing.T) {
 					for _, format := range []string{utils.OutputFormatTable, utils.OutputFormatJSON} {
 						t.Run(format, func(t *testing.T) {
-							handler, posts, reads := commandWaitHandler(t, acknowledgedJob, tc.body)
+							handler, posts, reads := commandWaitHandler(t, acknowledgedJob, ok(tc.body))
 							stdout, stderr, code, elapsed := runExecCommandInBubble(t, handler, path.sub, format, path.args...)
 							assert.Equal(t, path.wantPosts, posts.Load())
 							assert.Greater(t, reads.Load(), int64(1))
@@ -66,14 +66,36 @@ func TestAcknowledgedCommandWait(t *testing.T) {
 }
 
 func TestExecChecksForARunningCommandBeforeAShortWaitEnds(t *testing.T) {
-	t.Setenv("ALPACON_EXEC_TIMEOUT", "5ms") // less than the first polling interval
-	handler, posts, reads := commandWaitHandler(t, runningJob, runningJob)
-	stdout, stderr, code, _ := runExecCommandInBubble(t, handler, "", utils.OutputFormatJSON, "my-server", "--", "uptime")
-	assert.Equal(t, int64(1), posts.Load())
-	assert.Equal(t, int64(1), reads.Load())
-	assert.Equal(t, 10, code)
-	assert.Contains(t, stderr, "real-time output unavailable (failed to create event session:")
-	assertCommandWaitEnded(t, utils.OutputFormatJSON, stdout, stderr)
+	const wait = 5 * time.Millisecond // less than the first polling interval
+	t.Setenv("ALPACON_EXEC_TIMEOUT", wait.String())
+	for _, tc := range []struct {
+		name    string
+		last    jobRead
+		code    int
+		output  string
+		elapsed time.Duration
+	}{
+		{"finished", ok(finishedJob), 0, "hello", wait},
+		{"remote failure", ok(`{"status":"completed","success":false,"exit_code":23,"result":"partial"}`), 23, "partial", wait},
+		{"running", ok(runningJob), 10, "", wait},
+		{"gate denied", jobRead{code: http.StatusForbidden, body: `{"code":"work_session_required","source":"command","detail":"WorkSession required"}`}, utils.ExitCodeWorkSessionDenied, "", wait},
+		{"unavailable", jobRead{code: http.StatusServiceUnavailable, body: `{"detail":"unavailable"}`}, 10, "", wait},
+		{"unanswered", jobRead{unanswered: true}, 10, "", wait + time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handler, posts, reads := commandWaitHandler(t, runningJob, tc.last)
+			stdout, stderr, code, elapsed := runExecCommandInBubble(t, handler, "", utils.OutputFormatJSON, "my-server", "--", "uptime")
+			assert.Equal(t, int64(1), posts.Load())
+			assert.Equal(t, int64(2), reads.Load())
+			assert.Equal(t, tc.elapsed, elapsed)
+			assert.Equal(t, tc.code, code, "stderr: %s", stderr)
+			assert.Equal(t, tc.output, stdout)
+			assert.Contains(t, stderr, "real-time output unavailable (failed to create event session:")
+			if tc.code == 10 {
+				assertCommandWaitEnded(t, utils.OutputFormatJSON, stdout, stderr)
+			}
+		})
+	}
 }
 
 func TestExecWaitEndingKeepsOnlyRemoteOutputOnRedirectedStdout(t *testing.T) {
@@ -82,17 +104,17 @@ func TestExecWaitEndingKeepsOnlyRemoteOutputOnRedirectedStdout(t *testing.T) {
 		id: logsWaitJobID, output: output,
 		err: &event.ClientTimeoutError{CommandID: logsWaitJobID, CommandStatus: "running"},
 	})
-	handler, _, _ := commandWaitHandler(t, runningJob, runningJob)
+	handler, _, _ := commandWaitHandler(t, runningJob, ok(runningJob))
 	stdout, stderr, code, _ := runExecCommandInBubble(t, handler, "", utils.OutputFormatJSON, "my-server", "cat", "file")
 	assert.Equal(t, 10, code, stderr)
 	assert.Equal(t, output, stdout)
 	assertCommandWaitEnvelope(t, stderr)
 }
 
-func commandWaitHandler(t *testing.T, first, last string) (http.Handler, *atomic.Int64, *atomic.Int64) {
+func commandWaitHandler(t *testing.T, first string, last jobRead) (http.Handler, *atomic.Int64, *atomic.Int64) {
 	t.Helper()
 	var posts atomic.Int64
-	job, reads := jobReadHandler(ok(first), ok(last))
+	job, reads := jobReadHandler(ok(first), last)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.Method + " " + r.URL.Path {
@@ -146,7 +168,7 @@ func TestExecDetachIgnoresZeroTimeout(t *testing.T) {
 	t.Setenv("ALPACON_EXEC_TIMEOUT", "0")
 	for _, format := range []string{utils.OutputFormatTable, utils.OutputFormatJSON} {
 		t.Run(format, func(t *testing.T) {
-			handler, posts, reads := commandWaitHandler(t, runningJob, runningJob)
+			handler, posts, reads := commandWaitHandler(t, runningJob, ok(runningJob))
 			stdout, stderr, code, _ := runExecCommandInBubble(t, handler, "", format, "--detach", "my-server", "--", "uptime")
 			assert.Equal(t, int64(1), posts.Load())
 			assert.Zero(t, reads.Load())
