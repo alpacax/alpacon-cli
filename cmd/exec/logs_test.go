@@ -75,10 +75,10 @@ func TestLogsCommandOutcome(t *testing.T) {
 			wantExitCode:       1,
 		},
 		{
-			name:               "stuck with agent_timeout phase",
-			details:            event.EventDetails{ID: "job-1", Status: "stuck", ErrorPhase: new("agent_timeout")},
+			name:               "stuck with agent_disconnected phase",
+			details:            event.EventDetails{ID: "job-1", Status: "stuck", ErrorPhase: new("agent_disconnected")},
 			wantStdoutLine:     "",
-			wantStderrContains: []string{"agent_timeout", "status=stuck"},
+			wantStderrContains: []string{"agent_disconnected", "status=stuck"},
 			wantExitCode:       1,
 		},
 		{
@@ -443,6 +443,18 @@ func TestExecLogsTellsRunningFromFinishedWithNoOutput(t *testing.T) {
 		name, body, wantStdout, wantStderr string
 		json, stdoutIsJSON, finished       bool
 	}{
+		{
+			name:         "acknowledged timeout under json prints the status object",
+			body:         acknowledgedJob,
+			json:         true,
+			stdoutIsJSON: true,
+			wantStdout:   runningObject("running"),
+		},
+		{
+			name:       "acknowledged timeout in table mode keeps the stderr sentence",
+			body:       acknowledgedJob,
+			wantStderr: "command is still running (status: running).\nRun `alpacon exec logs " + jobID + "` again to check later.\n",
+		},
 		{
 			name:         "running under json prints the status object",
 			body:         `{"id":"` + jobID + `","status":"running"}`,

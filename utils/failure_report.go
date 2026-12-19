@@ -14,6 +14,8 @@ type Failure struct {
 	Err            error
 	Message        string
 	Operation      string
+	CommandID      string
+	CommandStatus  string
 	WorkSessionID  string
 	RemoteExitCode *int
 	Partial        *PartialInfo
@@ -28,6 +30,8 @@ type Failure struct {
 
 func (f Failure) envelope() JSONErrorEnvelope[cliErrorCtx] {
 	env := newFailureEnvelope(f.ExitCode, f.ErrorCode, f.Operation, f.Err, f.Message)
+	env.Context.CommandID = f.CommandID
+	env.Context.CommandStatus = f.CommandStatus
 	env.Context.WorkSessionID = f.WorkSessionID
 	if len(env.Context.Created) == 0 {
 		env.Context.Created = f.Created

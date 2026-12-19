@@ -19,6 +19,7 @@ var exitCodes = []exitCode{
 	{utils.ExitCodePurposeRequired, "purpose required: answer what the command is for"},
 	{utils.ExitCodeUpdateAvailable, "a newer release exists"},
 	{utils.ExitCodeMFARequired, "MFA required: finish MFA in a browser, then run the command again"},
+	{utils.ExitCodeCommandRunning, "command still running (command_still_running): follow it with alpacon exec logs --wait JOB_ID"},
 }
 
 type exitCode struct {
@@ -71,10 +72,16 @@ session the failed command created or waited on), and context.created (the
 uploads or downloads the server had already created, so check them before
 running the command again).
 
+For exit 10, check error_code on the last line of stderr. When the CLI
+stops waiting, command_still_running includes context.command_id,
+context.command_status and a follow-up command in next_actions. Stdout
+keeps the remote output. A remote command that exits 10 itself reports
+remote_command_failed.
+
 error_code is the server's code when it sent one, otherwise the CLI's own:
 usage_error, confirmation_required, not_logged_in, network_error,
-not_approved, mfa_required, cli_error, remote_command_failed,
-local_command_failed, purpose_refused, or http_<status>.
+not_approved, mfa_required, cli_error, command_still_running,
+remote_command_failed, local_command_failed, purpose_refused, or http_<status>.
 
 Exit codes:
 ` + exitCodeLines(),
