@@ -31,6 +31,7 @@ const (
 	ErrorCodeNotApproved          = "not_approved"
 	ErrorCodeMFARequired          = "mfa_required"
 	ErrorCodeCLI                  = "cli_error"
+	ErrorCodeCommandStillRunning  = "command_still_running"
 	ErrorCodeRemoteCommandFailed  = "remote_command_failed" // a remote command ended in failure
 	ErrorCodeLocalCommandFailed   = "local_command_failed"  // tunnel's local command exited non-zero
 	ErrorCodePurposeRefused       = "purpose_refused"

@@ -47,8 +47,8 @@ run again after a sudo approval or an MFA step-up gets its own line. Pass the ID
 'alpacon exec logs', or find it in the ID column of 'alpacon exec ls'. --detach
 prints the ID on stdout instead: "Job submitted: <id>", or an object whose job_id
 field holds it under --output json. Under --output json and without --detach, a
-command still running when the wait ends or held for approval or purpose prints
-its status object on stdout in place of output.
+command held for approval or purpose prints its status object on stdout in
+place of output.
 
 ALPACON_EXEC_TIMEOUT sets how long the CLI waits without hearing that the command
 is running (default 30m). It never stops the remote command. Use a positive
@@ -212,9 +212,10 @@ not somebody else's to grant. --output json emits {"status":"purpose_required",
 ...} on stdout, carrying the command id and what makes a purpose useful.
 Exit code 10 means the CLI stopped waiting while the command was still running.
 Do not run it again. Follow it with 'alpacon exec logs --wait JOB_ID'.
-Table output gives this advice on stderr. With --output json, the running
-object on stdout includes command_id, message and the command in next_actions.
-If the remote command itself exits 10, stderr carries remote_exit_code instead.
+With --output json, check error_code on the last line of stderr. A wait that
+ends first reports command_still_running with context.command_id and a
+follow-up command in next_actions. Stdout keeps the remote output received
+so far. A remote command that exits 10 itself reports remote_command_failed.
 The server rejects a command whose command line carries a credential—a
 -p/--password flag, a KEY=VALUE secret such as PGPASSWORD=..., or a
 user:pass@host connection string—before it runs, with exit code 1. Pass the
@@ -421,7 +422,7 @@ func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 		return nil
 	}
 
-	// Buffer JSON output so a pending or running status can take its place on stdout.
+	// Buffer remote output so a pending approval or purpose demand can take its place under --output json.
 	sink := stdout
 	var buf *bytes.Buffer
 	if ios.IsJSON() {
@@ -467,9 +468,6 @@ func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 	if failure := pendingApprovalFailure(ios, stderr, err, parsed); failure != nil {
 		return failure
 	}
-	if timeout, ok := errors.AsType[*event.ClientTimeoutError](err); ok && timeout.CommandID != "" {
-		return ios.CommandWaitEnded(timeout.CommandID, timeout.CommandStatus, timeout)
-	}
 	// The command never ran, so under --output json nothing reaches stdout: the
 	// buffer holds only the server's own wording of the refusal.
 	if failure := useFileExecutionFailure(ios, stderr, err, parsed); failure != nil {
@@ -477,6 +475,9 @@ func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 	}
 	if buf != nil {
 		_, _ = stdout.Write(buf.Bytes())
+	}
+	if timeout, ok := errors.AsType[*event.ClientTimeoutError](err); ok && timeout.CommandID != "" {
+		return utils.NewCommandRunningExitError(timeout.CommandID, timeout.CommandStatus, timeout)
 	}
 	if err == nil && buf != nil {
 		utils.FprintSudoGrantNotice(stderr, out.settledGrant())

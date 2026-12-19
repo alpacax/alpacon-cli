@@ -241,7 +241,7 @@ const (
 	// under --output json when a command is parked awaiting its purpose.
 	PurposeRequiredStatus = "purpose_required"
 
-	// CommandRunningStatus identifies an unfinished command on a read or when a wait ends.
+	// CommandRunningStatus identifies an unfinished command on a single exec logs read.
 	CommandRunningStatus = "running"
 
 	// ExitCodeUpdateAvailable is the process exit code for `alpacon update --check` finding a newer

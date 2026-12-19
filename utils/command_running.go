@@ -1,6 +1,9 @@
 package utils
 
-import "fmt"
+import (
+	"fmt"
+	"io"
+)
 
 // commandRunningCtx tells a queued command from one already running.
 type commandRunningCtx struct {
@@ -20,31 +23,25 @@ type commandRunningJSON struct {
 	NextActions []NextAction      `json:"next_actions,omitempty"`
 }
 
-// CommandWaitEnded reports an unfinished command without mixing any streamed output into the status object.
-func (s *IOStreams) CommandWaitEnded(commandID, status string, timeout error) error {
+// NewCommandRunningExitError reports the end of a wait without changing the command's output.
+func NewCommandRunningExitError(commandID, status string, timeout error) error {
 	follow := ExecLogsWaitAction(commandID, "Wait for this command to finish")
 	id := SanitizeTerminalText(commandID)
 	message := fmt.Sprintf("Command %s is still running and may still finish. Do not run it again.", id)
-	if s.IsJSON() {
-		result := commandRunningJSON{
-			OK: true, Status: CommandRunningStatus, ExitCode: ExitCodeCommandRunning,
-			Message: message, CommandID: id,
-			Context:     commandRunningCtx{CommandID: id, CommandStatus: status},
-			NextActions: append([]NextAction{follow}, RefusalNextActions(timeout)...),
-		}
-		if err := PrintJSONValue(s.Out, result); err != nil {
-			return NewExitError("write the running status: %s", err)
-		}
-	} else {
-		_, _ = fmt.Fprintln(s.ErrOut, message)
+	return NewFailureExitError(Failure{
+		ExitCode: ExitCodeCommandRunning, ErrorCode: ErrorCodeCommandStillRunning,
+		Operation: OperationCommand, Message: message,
+		CommandID: id, CommandStatus: SanitizeTerminalText(status),
+		NextActions: append([]NextAction{follow}, RefusalNextActions(timeout)...),
+	}, func(w io.Writer, s *IOStreams) {
+		_, _ = fmt.Fprintln(w, message)
 		if follow.Command != "" {
-			_, _ = fmt.Fprintln(s.ErrOut, follow.Command)
+			_, _ = fmt.Fprintln(w, follow.Command)
 		} else {
-			_, _ = fmt.Fprintln(s.ErrOut, follow.Description)
+			_, _ = fmt.Fprintln(w, follow.Description)
 		}
-		s.PrintRefusalHints(s.ErrOut, timeout)
-	}
-	return NewSilentExitError(ExitCodeCommandRunning)
+		s.PrintRefusalHints(w, timeout)
+	})
 }
 
 // PrintCommandRunning reports a command that has not finished: a {"status":"running", ...}

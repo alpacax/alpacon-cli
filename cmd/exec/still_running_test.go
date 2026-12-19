@@ -4,10 +4,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/alpacax/alpacon-cli/api/event"
 	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -74,6 +76,19 @@ func TestExecChecksForARunningCommandBeforeAShortWaitEnds(t *testing.T) {
 	assertCommandWaitEnded(t, utils.OutputFormatJSON, stdout, stderr)
 }
 
+func TestExecWaitEndingKeepsOnlyRemoteOutputOnRedirectedStdout(t *testing.T) {
+	const output = "first line\npartial line"
+	installSubmittingStream(t, submittedRun{
+		id: logsWaitJobID, output: output,
+		err: &event.ClientTimeoutError{CommandID: logsWaitJobID, CommandStatus: "running"},
+	})
+	handler, _, _ := commandWaitHandler(t, runningJob, runningJob)
+	stdout, stderr, code, _ := runExecCommandInBubble(t, handler, "", utils.OutputFormatJSON, "my-server", "cat", "file")
+	assert.Equal(t, 10, code, stderr)
+	assert.Equal(t, output, stdout)
+	assertCommandWaitEnvelope(t, stderr)
+}
+
 func commandWaitHandler(t *testing.T, first, last string) (http.Handler, *atomic.Int64, *atomic.Int64) {
 	t.Helper()
 	var posts atomic.Int64
@@ -101,24 +116,30 @@ func commandWaitHandler(t *testing.T, first, last string) (http.Handler, *atomic
 
 func assertCommandWaitEnded(t *testing.T, format, stdout, stderr string) {
 	t.Helper()
-	const message = "Command " + logsWaitJobID + " is still running and may still finish. Do not run it again."
-	const follow = "alpacon exec logs --wait " + logsWaitJobID
-	assert.NotContains(t, stderr+stdout, "stuck")
-	assert.NotContains(t, stderr+stdout, "command failed")
+	assert.Empty(t, stdout)
+	assert.NotContains(t, stderr, "stuck")
+	assert.NotContains(t, stderr, "command failed")
 	assert.NotContains(t, stderr, "client_timeout")
-	if format == utils.OutputFormatTable {
-		assert.Contains(t, stderr, message+"\n"+follow+"\n")
-		assert.Empty(t, stdout)
+	if format == utils.OutputFormatJSON {
+		assertCommandWaitEnvelope(t, stderr)
 		return
 	}
-	assert.NotContains(t, stderr, message)
-	assert.NotContains(t, stderr, follow)
+	const message = "Command " + logsWaitJobID + " is still running and may still finish. Do not run it again."
+	const follow = "alpacon exec logs --wait " + logsWaitJobID
+	assert.Contains(t, stderr, message+"\n"+follow+"\n")
+}
+
+func assertCommandWaitEnvelope(t *testing.T, stderr string) {
+	t.Helper()
+	lines := strings.Split(strings.TrimSuffix(stderr, "\n"), "\n")
+	assert.Equal(t, 1, strings.Count(stderr, "Do not run it again."))
+	assert.Equal(t, 1, strings.Count(stderr, "alpacon exec logs --wait "+logsWaitJobID))
 	assert.JSONEq(t, `{
-		"ok": true, "status":"running", "exit_code":10,
-		"command_id":"`+logsWaitJobID+`", "message":"`+message+`",
-		"context":{"command_id":"`+logsWaitJobID+`","command_status":"running"},
-		"next_actions":[{"command":"`+follow+`","description":"Wait for this command to finish"}]
-	}`, stdout)
+		"ok":false, "exit_code":10, "error_code":"command_still_running",
+		"message":"Command `+logsWaitJobID+` is still running and may still finish. Do not run it again.",
+		"context":{"operation":"command","command_id":"`+logsWaitJobID+`","command_status":"running"},
+		"next_actions":[{"command":"alpacon exec logs --wait `+logsWaitJobID+`","description":"Wait for this command to finish"}]
+	}`, lines[len(lines)-1])
 }
 
 func TestExecDetachIgnoresZeroTimeout(t *testing.T) {

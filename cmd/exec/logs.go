@@ -39,8 +39,10 @@ such as 45m or 1h. Zero or a negative duration exits 2 before the first
 --wait request. If the CLI cannot parse the duration, it warns and uses 30m.
 If the wait ends while the command is still running, the CLI exits 10.
 Do not run the command again. Use 'alpacon exec logs --wait JOB_ID' to follow it.
-Table output gives this advice on stderr. With --output json, the running
-object on stdout includes the message and the command in next_actions.
+With --output json, check error_code on the last line of stderr. A wait that
+ends first reports command_still_running with context.command_id and a
+follow-up command in next_actions. A remote command that exits 10 itself
+reports remote_command_failed.
 If the server refuses the command before delivery, the CLI exits 6.
 If the WorkSession gate refuses a status read, the CLI
 exits 3 and leaves the job in place. The CLI exits 4 when the initial wait
@@ -48,9 +50,9 @@ ends before delivery or when a held command's work session has ended.
 Without --wait, an approved command that has yet to start also exits 4.
 
 A finished command's output goes to stdout as raw text, under --output json
-too. Under --output json, a running command prints a {"status":"running", ...}
-object with command_id on stdout and exits 0 on a single check or 10 when the
-wait ends. A hold prints {"status":"pending_approval", ...} with exit 4 or
+too. Without --wait, a single check under --output json prints a
+{"status":"running", ...} object with command_id on stdout and exits 0
+while the command runs. A hold prints {"status":"pending_approval", ...} with exit 4 or
 {"status":"purpose_required", ...} with exit 7. So exit 0 with a running
 object means not finished, and exit 0 with anything else, an empty stdout
 included, is the finished command's output—unless that output is itself such
@@ -248,7 +250,7 @@ same keys.`,
 					return utils.NewSilentExitError(utils.ExitCodePendingApproval)
 				}
 				if waitTimedOut && event.IsRunningStatus(details.Status) && !event.IsUndispatchedStatus(details.Status) {
-					return ios.CommandWaitEnded(jobID, details.Status, clientTimeout)
+					return utils.NewCommandRunningExitError(jobID, details.Status, clientTimeout)
 				}
 				if waitTimedOut && (clientTimeout.DuringRun() || event.IsRunningStatus(details.Status)) {
 					then := []utils.NextAction{utils.ExecLogsAction(jobID, "Check the command again, or wait on it with a larger ALPACON_EXEC_TIMEOUT; it was not cancelled")}
