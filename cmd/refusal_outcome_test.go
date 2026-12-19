@@ -345,6 +345,36 @@ func TestExecLogsFollowsIssuedPredecessor(t *testing.T) {
 	assert.Equal(t, int32(1), submits.Load())
 }
 
+// Websh command mode shares exec's path: a held plan step reads the previous step's command and
+// exits 10 with its state, and the held command is sent once.
+func TestWebshHeldPlanStepReportsThePreviousStep(t *testing.T) {
+	const held = `{"code":"command_execution_plan_step_waiting","decision":"held","reason_class":"execution_order","next_step":` + refusalStep + `}`
+	server := cmdtest.Server(t, map[string]cmdtest.Reply{
+		"GET /api/servers/servers/":  {Status: http.StatusOK, Body: `{"count":1,"results":[{"id":"550e8400-e29b-41d4-a716-446655440000","name":"my-server"}]}`},
+		"POST /api/events/commands/": {Status: http.StatusConflict, Body: held},
+		"POST /api/events/sessions/": {Status: http.StatusForbidden},
+		"GET " + refusalDetail:       {Status: http.StatusOK, Body: `{"id":"` + refusalCommandID + `","status":"completed","success":true,"exit_code":0}`},
+	})
+	stdout, stderr, code := runRefusalCommand(t, server.URL, "--output", "json", "websh", "my-server", "id")
+	assert.Equal(t, utils.ExitCodePlanStepWaiting, code, stderr)
+	var report struct {
+		Status          string `json:"status"`
+		PreviousCommand struct {
+			ID       string `json:"id"`
+			Finished bool   `json:"finished"`
+			ExitCode *int   `json:"exit_code"`
+		} `json:"previous_command"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(stdout), &report), stdout)
+	assert.Equal(t, utils.PlanStepWaitingStatus, report.Status)
+	assert.Equal(t, refusalCommandID, report.PreviousCommand.ID)
+	assert.True(t, report.PreviousCommand.Finished, "previous command must read as finished: %s", stdout)
+	require.NotNil(t, report.PreviousCommand.ExitCode)
+	assert.Zero(t, *report.PreviousCommand.ExitCode)
+	assert.Equal(t, 1, server.Hits("POST /api/events/commands/"))
+	assert.Equal(t, 1, server.Hits("GET "+refusalDetail))
+}
+
 func execRefusalServer(t *testing.T, status int, body string) *cmdtest.Fake {
 	t.Helper()
 	return cmdtest.Server(t, map[string]cmdtest.Reply{

@@ -630,8 +630,13 @@ func (ac *AlpaconClient) roundTripWithStatus(req *http.Request, workspace bool) 
 	defer func() { _ = resp.Body.Close() }()
 	warnWorkSessionRequiredSoon(resp.Header)
 
-	workspaceRefusal := workspace && utils.IsRefusalStatus(resp.StatusCode) && ac.IsWorkspaceResponse(resp)
 	respBody, err := readJSONResponse(resp)
+	// Only a 409 needs its body to tell whether it is a refusal; every other status answers alone.
+	var fields map[string]any
+	if resp.StatusCode == http.StatusConflict {
+		fields, _ = utils.DecodeErrorObject(respBody)
+	}
+	workspaceRefusal := workspace && utils.IsRefusalResponse(resp.StatusCode, fields) && ac.IsWorkspaceResponse(resp)
 	if err != nil && (!workspaceRefusal || !hasIssuedRefusalBody(respBody, resp.StatusCode)) {
 		return nil, resp.StatusCode, hop, ac.withRefusalNextFor(err, workspaceRefusal)
 	}
@@ -664,7 +669,7 @@ func (ac *AlpaconClient) withRefusalNextFor(err error, workspace bool) error {
 	}
 	ae.origin = ac.LocalSignalOrigin()
 	ae.nextUnderAPIToken = ac.AccessToken() == "" && ac.Token != ""
-	if utils.IsRefusalStatus(ae.statusCode) && workspace {
+	if workspace {
 		fields, _ := utils.DecodeErrorObject(ae.body)
 		ae.outcome = utils.ParseRefusalOutcome(fields, ae.statusCode)
 	}
@@ -1258,7 +1263,8 @@ func parseAPIError(body []byte, statusCode int) error {
 	err.body = body
 	// codeOnlyMessage's sentence gives way to the server's hint, and its bare
 	// default to a refusal that names its gate or what it was missing.
-	if code != "" && utils.IsRefusalStatus(statusCode) && message == codeOnlyMessage(code) {
+	fields, _ := utils.DecodeErrorObject(body)
+	if code != "" && utils.IsRefusalResponse(statusCode, fields) && message == codeOnlyMessage(code) {
 		_, known := codeSentence(code)
 		if err.hint != "" || (!known && (gate != "" || len(missing) > 0)) {
 			err.message = refusalMessage(statusCode, code, gate, missing)
@@ -1330,6 +1336,7 @@ func parseAPIErrorPayload(body []byte, statusCode int) (message string, code str
 	source = stringField(parsed, "source")
 	gate, missing = parseGateAndMissing(parsed)
 	axis = stringField(parsed, "axis")
+	refusal := utils.IsRefusalResponse(statusCode, parsed)
 
 	// Environment refusals name keys and reasons in these messages. Do not render
 	// other validation fields, which may contain environment values.
@@ -1406,12 +1413,12 @@ func parseAPIErrorPayload(body []byte, statusCode int) (message string, code str
 				continue
 			}
 		}
-		if utils.IsRefusalStatus(statusCode) && (field == "reason_class" || field == "next_step") {
+		if refusal && (field == "decision" || field == "reason_class" || field == "next_step") {
 			continue
 		}
 		// A refusal's string "hint" reaches the output sanitized through ErrorHint; rendering it
 		// here would print it a second time, raw.
-		if (field == "hint" || field == "console_url") && utils.IsRefusalStatus(statusCode) {
+		if (field == "hint" || field == "console_url") && refusal {
 			if _, isString := parsed[field].(string); isString {
 				continue
 			}
@@ -1446,10 +1453,11 @@ func parseAPIErrorPayload(body []byte, statusCode int) (message string, code str
 		return codeOnlyMessage(code), code, source, gate, axis, missing, true
 	}
 
-	if utils.IsRefusalStatus(statusCode) {
+	if refusal {
+		_, hasDecision := parsed["decision"]
 		_, hasReason := parsed["reason_class"]
 		_, hasStep := parsed["next_step"]
-		if hasReason || hasStep {
+		if hasDecision || hasReason || hasStep {
 			return fmt.Sprintf("HTTP %d", statusCode), code, source, gate, axis, missing, true
 		}
 	}
@@ -1457,16 +1465,17 @@ func parseAPIErrorPayload(body []byte, statusCode int) (message string, code str
 }
 
 // isEnvelopeOnly reports whether parsed holds only refusal-envelope values. "axis" and "next"
-// count only on the statuses that send them; elsewhere a field of that name is a request field.
+// count only on the responses that send them; elsewhere a field of that name is a request field.
 func isEnvelopeOnly(parsed map[string]any, statusCode int) bool {
+	refusal := utils.IsRefusalResponse(statusCode, parsed)
 	for key, value := range parsed {
 		switch key {
 		case "code", "source", "gate", "detail":
 			if _, ok := value.(string); !ok {
 				return false
 			}
-		case "hint", "console_url", "reason_class":
-			if !utils.IsRefusalStatus(statusCode) {
+		case "decision", "hint", "console_url", "reason_class":
+			if !refusal {
 				return false
 			}
 			if _, ok := value.(string); !ok {
@@ -1480,14 +1489,14 @@ func isEnvelopeOnly(parsed map[string]any, statusCode int) bool {
 				return false
 			}
 		case "next":
-			if !utils.IsRefusalStatus(statusCode) {
+			if !refusal {
 				return false
 			}
 			if _, ok := value.(string); !ok {
 				return false
 			}
 		case "next_step":
-			if !utils.IsRefusalStatus(statusCode) {
+			if !refusal {
 				return false
 			}
 			if _, ok := value.(map[string]any); !ok {

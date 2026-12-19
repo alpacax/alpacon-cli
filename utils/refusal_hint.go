@@ -52,17 +52,30 @@ func IsRefusalStatus(statusCode int) bool {
 	return false
 }
 
-// ParseRefusalHint returns the "hint" string a 402/403/405/429 body carries,
-// sanitized (SanitizeServerHint), or "" when there is none or nothing
+// IsRefusalResponse reports whether a response with statusCode and the decoded
+// body fields is a coded refusal: any refusal status, or a 409 whose body
+// carries a string "reason_class", the held answer to a command sent before the
+// previous step of its execution plan finished. Any other 409 is a conflict
+// whose fields are request fields.
+func IsRefusalResponse(statusCode int, fields map[string]any) bool {
+	if IsRefusalStatus(statusCode) {
+		return true
+	}
+	if statusCode != http.StatusConflict {
+		return false
+	}
+	_, ok := fields["reason_class"].(string)
+	return ok
+}
+
+// ParseRefusalHint returns the "hint" string a refusal body (IsRefusalResponse)
+// carries, sanitized (SanitizeServerHint), or "" when there is none or nothing
 // printable is left of it. A server that predates the field sends none. A
 // request that does not go through the shared client reads its refusal's
 // hint here, so its error can carry one too.
 func ParseRefusalHint(body []byte, statusCode int) string {
-	if !IsRefusalStatus(statusCode) {
-		return ""
-	}
 	parsed, ok := DecodeErrorObject(body)
-	if !ok {
+	if !ok || !IsRefusalResponse(statusCode, parsed) {
 		return ""
 	}
 	value, _ := parsed["hint"].(string)
@@ -125,14 +138,11 @@ func isSafeAPIPathArgument(path string) bool {
 	return len(path) <= MaxServerHintBytes && apiPathArgumentPattern.MatchString(path)
 }
 
-// ParseRefusalNext returns the "next" string a 402/403/405/429 body carries,
-// or "" on any other status, where a field of that name is a request field.
+// ParseRefusalNext returns the "next" string a refusal body (IsRefusalResponse)
+// carries, or "" on any other response, where a field of that name is a request field.
 func ParseRefusalNext(body []byte, statusCode int) string {
-	if !IsRefusalStatus(statusCode) {
-		return ""
-	}
 	parsed, ok := DecodeErrorObject(body)
-	if !ok {
+	if !ok || !IsRefusalResponse(statusCode, parsed) {
 		return ""
 	}
 	next, _ := parsed["next"].(string)
