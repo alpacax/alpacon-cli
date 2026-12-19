@@ -3249,6 +3249,35 @@ func TestRunCommandStreaming_FallbackToResultWhenNothingStreamed(t *testing.T) {
 	})
 }
 
+func TestCommandACLRejectionStdout(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name            string
+		subscribeStatus int
+		denialCode      string
+		wantOutput      string
+	}{
+		{name: "coded live stream", denialCode: "command_acl_no_match"},
+		{name: "coded polling fallback", subscribeStatus: http.StatusForbidden, denialCode: "command_acl_no_match"},
+		{name: "legacy live stream", wantOutput: "command ACL result"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ac := newStreamingServers(t, streamingServerConfig{
+					cmdID: "cmd-uuid", serverID: "srv-uuid", subscribeStatus: tc.subscribeStatus,
+					terminal: rejectedDetails(t, `,"rejection_cause":"command_acl_denied","result":"command ACL result","denial_code":`+strconv.Quote(tc.denialCode)),
+				})
+				var out bytes.Buffer
+				err := runCommandStreamingWithWriter(ac, "srv", "echo hi", "", "", nil, "", "", &out)
+				var rejected *CommandRejectedError
+				require.ErrorAs(t, err, &rejected)
+				assert.Equal(t, utils.ExitCodeNotApproved, rejected.ExitCode())
+				assert.Equal(t, tc.wantOutput, out.String())
+			})
+		})
+	}
+}
+
 func captureStderr(t *testing.T, fn func()) string {
 	t.Helper()
 	_, stderr := testutil.CaptureOutput(t, fn)

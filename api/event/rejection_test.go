@@ -95,6 +95,9 @@ func TestNoRejectionTextSuggestsSubmittingTheCommandAgain(t *testing.T) {
 	for gate, text := range gateTexts {
 		texts["gate "+gate] = text
 	}
+	for code, text := range denialTexts {
+		texts["denial code "+code] = text
+	}
 
 	for name, text := range texts {
 		said := strings.ToLower(text.what + " " + text.next.PlainText())
@@ -181,6 +184,92 @@ func TestRejectionFallbacks(t *testing.T) {
 			assert.Equal(t, rejected.Cause, code, "error_code is the cause the server sent, empty for none")
 		})
 	}
+}
+
+func TestParserRefusalNamesTheSyntaxBeforeTheCause(t *testing.T) {
+	t.Parallel()
+	const reason = "The command ACL could not read the unquoted `$!`. Write `\"$!\"`."
+	parser := utils.NextAction{Description: "Rewrite the command as the reason suggests, or run it as a script a rule allows by name."}
+	parserWithoutReason := utils.NextAction{Description: "Run the command as a script a rule allows by name."}
+	acl := utils.NextAction{Description: "The command needs a pre-approved command entry in this workspace; without one it is refused the same way."}
+	cases := []struct {
+		name        string
+		detail      string
+		wantError   string
+		wantCode    string
+		wantActions []utils.NextAction
+		wantResult  any
+	}{
+		{
+			name:        "rejected with the code prints the text and the reason",
+			detail:      `{"id":"cmd-9","status":"rejected","rejection_cause":"command_acl_denied","rejection_gate":"command_acl","denial_code":"command_rejected_by_parser","result":"` + jsonText(t, reason) + `"}`,
+			wantError:   "command cmd-9 was rejected: the command ACL couldn't read this command's shell syntax (denial_code: command_rejected_by_parser, rejection_cause: command_acl_denied, rejection_gate: command_acl). The command ACL could not read the unquoted `$!`. Write `\"$!\"`",
+			wantCode:    "command_rejected_by_parser",
+			wantActions: []utils.NextAction{parser},
+			wantResult:  reason,
+		},
+		{
+			name:        "rejected with the code and no result",
+			detail:      `{"id":"cmd-9","status":"rejected","rejection_cause":"command_acl_denied","rejection_gate":"command_acl","denial_code":"command_rejected_by_parser"}`,
+			wantError:   "command cmd-9 was rejected: the command ACL couldn't read this command's shell syntax (denial_code: command_rejected_by_parser, rejection_cause: command_acl_denied, rejection_gate: command_acl)",
+			wantCode:    "command_rejected_by_parser",
+			wantActions: []utils.NextAction{parserWithoutReason},
+		},
+		{
+			name:        "denied with the code takes the same step",
+			detail:      `{"id":"cmd-9","status":"denied","denial_code":"command_rejected_by_parser","result":"` + jsonText(t, reason) + `"}`,
+			wantError:   "command cmd-9 was denied; the command did not run (denial_code: command_rejected_by_parser). The command ACL could not read the unquoted `$!`. Write `\"$!\"`",
+			wantCode:    "command_rejected_by_parser",
+			wantActions: []utils.NextAction{parser},
+			wantResult:  reason,
+		},
+		{
+			name:        "denied with the code and no result names the syntax",
+			detail:      `{"id":"cmd-9","status":"denied","denial_code":"command_rejected_by_parser"}`,
+			wantError:   "command cmd-9 was denied; the command did not run (denial_code: command_rejected_by_parser). the command ACL couldn't read this command's shell syntax",
+			wantCode:    "command_rejected_by_parser",
+			wantActions: []utils.NextAction{parserWithoutReason},
+		},
+		{
+			name:        "rejected without the code keeps the cause text",
+			detail:      `{"id":"cmd-9","status":"rejected","rejection_cause":"command_acl_denied","rejection_gate":"command_acl","result":"ignored"}`,
+			wantError:   "command cmd-9 was rejected: the command ACL did not admit it (rejection_cause: command_acl_denied, rejection_gate: command_acl)",
+			wantCode:    "command_acl_denied",
+			wantActions: []utils.NextAction{acl},
+		},
+		{
+			name:        "an unknown code falls back to the cause",
+			detail:      `{"id":"cmd-9","status":"rejected","rejection_cause":"command_acl_denied","rejection_gate":"command_acl","denial_code":"future_code","result":"Refusal details."}`,
+			wantError:   "command cmd-9 was rejected: the command ACL did not admit it (rejection_cause: command_acl_denied, rejection_gate: command_acl). Refusal details",
+			wantCode:    "future_code",
+			wantActions: []utils.NextAction{acl},
+			wantResult:  "Refusal details.",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var d EventDetails
+			require.NoError(t, json.Unmarshal([]byte(tc.detail), &d))
+
+			err := errorFromDetails(testPathID(t, "cmd-9"), d)
+
+			var rejected *CommandRejectedError
+			require.ErrorAs(t, err, &rejected)
+			assert.Equal(t, tc.wantError, err.Error())
+			assert.Equal(t, tc.wantCode, rejected.ErrorCode())
+			assert.Equal(t, tc.wantActions, rejected.NextActions())
+			assert.Equal(t, tc.wantResult, rejected.ErrorFields()["result"])
+		})
+	}
+}
+
+// jsonText escapes s for a JSON string literal.
+func jsonText(t *testing.T, s string) string {
+	t.Helper()
+	b, err := json.Marshal(s)
+	require.NoError(t, err)
+	return string(b[1 : len(b)-1])
 }
 
 func TestRejectionErrorFields(t *testing.T) {
