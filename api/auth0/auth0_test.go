@@ -774,6 +774,50 @@ func gaps(times []time.Time) []time.Duration {
 	return result
 }
 
+func TestPollForToken_DenialMessages(t *testing.T) {
+	const (
+		original   = "Sign in with your original sign-in method."
+		verify     = "Please verify your email address."
+		unverified = "your email address isn't verified yet. Verify it, then run 'alpacon login' again"
+		generic    = "authentication was denied. You may have cancelled the browser prompt"
+	)
+	tests := []struct {
+		name string
+		body string
+		want string
+	}{
+		{name: "original sign-in method", body: oauthErrorBody("access_denied", original),
+			want: "this email is already used by another Alpacon account. Run 'alpacon login' again and sign in the way you first signed up, such as with Google or a password"},
+		{name: "original method must match exactly", body: oauthErrorBody("access_denied", original+" Extra detail"), want: generic},
+		{name: "unverified email", body: oauthErrorBody("access_denied", verify), want: unverified},
+		{name: "unverified email with details", body: oauthErrorBody("access_denied", verify+" Sent to alice@example.com"), want: unverified},
+		{name: "unknown description", body: oauthErrorBody("access_denied", "Refused for alice@example.com"), want: generic},
+		{name: "no description", body: `{"error":"access_denied"}`, want: generic},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := newRefreshServer(t, func(tokenRequest) (int, string) {
+				return http.StatusBadRequest, tt.body
+			})
+			orig := deviceTokenClient
+			t.Cleanup(func() { deviceTokenClient = orig })
+			deviceTokenClient = server.Client()
+			env := &AuthEnvResponse{Auth0: Auth0Config{Domain: strings.TrimPrefix(server.URL, "https://")}}
+
+			_, err := PollForToken(&DeviceCodeResponse{DeviceCode: "dc", ExpiresIn: 60}, env)
+
+			require.ErrorIs(t, err, ErrDeviceCodeDenied)
+			assert.EqualError(t, err, tt.want)
+		})
+	}
+}
+
+func TestMapAuth0Error_OtherCodesOmitTheDescription(t *testing.T) {
+	t.Parallel()
+	err := mapAuth0Error(&oauthError{Code: "invalid_grant", Desc: "Please verify your email address. Sent to alice@example.com"})
+	assert.EqualError(t, err, "error response from authentication server: invalid_grant")
+}
+
 func TestPollForToken_CarriesWidenedIntervalIntoNextPoll(t *testing.T) {
 	t.Run("slow_down and authorization_pending thread the widened interval", func(t *testing.T) {
 		times, tokenRes, err := pollForTokenWithScript(t,

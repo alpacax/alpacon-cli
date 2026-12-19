@@ -158,12 +158,14 @@ func cacheSignerToken(ios *utils.IOStreams, cfg config.Config, target config.Sig
 	return token, nil
 }
 
-// authorizationFailureMessage words a device-code failure for the ledger,
-// whose remedy is running the same command again rather than 'alpacon login'.
+// Only a bare denial gets the browser retry advice. Account denials wrap
+// the same sentinel and already explain how to sign in.
 func authorizationFailureMessage(err error) string {
 	switch {
-	case errors.Is(err, auth0.ErrDeviceCodeDenied):
+	case err == auth0.ErrDeviceCodeDenied:
 		return "authorization for the command pre-approval ledger was declined in the browser. Run the command again to retry"
+	case errors.Is(err, auth0.ErrDeviceCodeDenied):
+		return err.Error()
 	case errors.Is(err, auth0.ErrDeviceCodeTimedOut), errors.Is(err, auth0.ErrDeviceCodeExpired):
 		return "authorization for the command pre-approval ledger timed out before it was confirmed in the browser. Run the command again to retry"
 	default:
