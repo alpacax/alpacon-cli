@@ -326,7 +326,7 @@ func sendSingleUpload(ac *client.AlpaconClient, serverID string, response Upload
 	triggerURL := api.IDURL(uploadAPIURL, pathID, "upload", nil)
 	if err := transferStep(ac, serverID, func() error {
 		return sendTrigger(func(ctx context.Context) ([]byte, error) {
-			return ac.SendGetRequestWithContext(ctx, triggerURL)
+			return ac.SendGetRequestWithContext(client.ChangesState(ctx), triggerURL)
 		})
 	}); err != nil {
 		return err
@@ -1594,7 +1594,7 @@ func transferStepProbed(ac *client.AlpaconClient, serverID string, refusedAt tim
 			if link == "" || linkErr != nil {
 				return err // no link to hand: checking the transfer's status, never running cp again, comes next
 			}
-			return agentLinkOnly(err, func(string) (string, error) { return link, nil }, recovery)
+			return utils.WithMFALink(err, link)
 		}
 		// A step still refused after this many waits of its own is not a lapse
 		// but a refusal MFA does not clear; end it instead of issuing links

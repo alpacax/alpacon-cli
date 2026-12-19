@@ -156,3 +156,26 @@ func outcomeTestError(code string, status int) *issuedRefusalError {
 		status: status,
 	}
 }
+
+func TestRedirectHopRefusalOffersNoStepForAWriteWhoseOutcomeIsUnknown(t *testing.T) {
+	t.Parallel()
+	fields, ok := DecodeErrorObject([]byte(`{"code":"refused","reason_class":"rate","next_step":{"kind":"stop"}}`))
+	require.True(t, ok)
+	refused := &issuedRefusalError{code: "refused", status: http.StatusForbidden, outcome: ParseRefusalOutcome(fields, http.StatusForbidden)}
+	require.True(t, HasIssuedRefusalStep(refused))
+
+	marked := MarkOutcomeUnknown(refused)
+
+	assert.False(t, HasIssuedRefusalStep(marked))
+	assert.Empty(t, RefusalNextActions(marked))
+}
+
+func TestThrottledRedirectHopOffersNoRetryForAWriteWhoseOutcomeIsUnknown(t *testing.T) {
+	t.Parallel()
+	throttled := &refusedError{gate: "risk", retryAfter: 30 * time.Second}
+	require.NotEmpty(t, RefusalNextActions(throttled))
+
+	marked := MarkOutcomeUnknown(throttled)
+
+	assert.Empty(t, RefusalNextActions(marked))
+}

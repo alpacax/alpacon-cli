@@ -206,6 +206,9 @@ func SignalRefusal(err error) { signalRefusal(err, true) }
 func SignalPaused(err error) { signalRefusal(err, false) }
 
 func signalRefusal(err error, command bool) {
+	if IsOutcomeUnknown(err) { // a redirect hop's refusal does not mean the write was refused
+		return
+	}
 	pauseAnnounced, triggerHandled := false, false
 	for e := range errorChain(err) {
 		if context, ok := e.(*signalError); ok {

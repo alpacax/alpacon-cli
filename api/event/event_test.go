@@ -1320,6 +1320,70 @@ func TestSubmitCommand_ReturnsJobID(t *testing.T) {
 	assert.Equal(t, "job-abc-123", resp.ID)
 }
 
+func TestSubmitCommandWhoseResponseIsLostIsNotResentAndNamesTheListingToCheck(t *testing.T) {
+	t.Parallel()
+	var posts atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/api/servers/servers/"):
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(api.ListResponse[map[string]any]{
+				Count:   1,
+				Results: []map[string]any{{"id": "550e8400-e29b-41d4-a716-446655440000", "name": "my-server"}},
+			})
+		case r.Method == http.MethodPost && strings.Contains(r.URL.Path, "/api/events/commands/"):
+			posts.Add(1)
+			testutil.DropAfterReading(w, r)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+
+	_, err := SubmitCommand(ac, "my-server", "apt upgrade", "", "", nil, "", "")
+
+	require.Error(t, err)
+	assert.True(t, utils.IsOutcomeUnknown(err), "error: %v", err)
+	assert.Equal(t, int32(1), posts.Load())
+	assert.Equal(t, []utils.NextAction{{Command: "alpacon exec ls --server my-server", Description: "Check whether the command was submitted before running it again"}}, utils.RefusalNextActions(err))
+}
+
+func TestPostCommandWhoseServerNameNoShellCanQuoteNamesTheUnfilteredListing(t *testing.T) {
+	t.Parallel()
+	ts := httptest.NewServer(http.HandlerFunc(testutil.DropAfterReading))
+	defer ts.Close()
+	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+
+	_, err := postCommand(ac, `my"server`, &CommandRequest{})
+
+	require.Error(t, err)
+	assert.True(t, utils.IsOutcomeUnknown(err), "error: %v", err)
+	assert.Equal(t, []utils.NextAction{{Command: "alpacon exec ls", Description: "Check whether the command was submitted before running it again"}}, utils.RefusalNextActions(err))
+}
+
+func TestPostCommandWhoseCreatedBodyIsCutShortCarriesOutcomeUnknownAndTheCheck(t *testing.T) {
+	t.Parallel()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		_, _ = io.WriteString(conn, "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n[{\"id\":")
+		_ = conn.Close()
+	}))
+	defer ts.Close()
+	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+
+	_, err := postCommand(ac, "my-server", &CommandRequest{})
+
+	require.Error(t, err)
+	assert.True(t, utils.IsOutcomeUnknown(err), "error: %v", err)
+	assert.Equal(t, []utils.NextAction{{Command: "alpacon exec ls --server my-server", Description: "Check whether the command was submitted before running it again"}}, utils.RefusalNextActions(err))
+}
+
 func TestEventDetails_DecodesHeld(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -3952,7 +4016,7 @@ func TestPostCommand_ReturnsOnlyAOneSegmentCommandID(t *testing.T) {
 			defer ts.Close()
 			ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
-			created, err := postCommand(ac, &CommandRequest{})
+			created, err := postCommand(ac, "my-server", &CommandRequest{})
 
 			if tc.want == "" {
 				require.ErrorIs(t, err, api.ErrUnusableID)

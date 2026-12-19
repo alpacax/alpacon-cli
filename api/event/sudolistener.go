@@ -219,7 +219,7 @@ func (sl *SudoListener) handleSudoMFA(event sudoMFAEvent) {
 	// refresh token, and the verify call is what reports why it cannot prove MFA.
 	_ = sl.ac.RefreshToken()
 	err := sl.verifySudoGrant(grantID)
-	if utils.HTTPStatusCode(err) == http.StatusTooManyRequests {
+	if !utils.IsOutcomeUnknown(err) && utils.HTTPStatusCode(err) == http.StatusTooManyRequests { // a marked verify may have landed
 		// A throttle leaves the grant unverified. Retry once before deciding
 		// whether the grant needs a browser step-up.
 		select {
@@ -234,7 +234,7 @@ func (sl *SudoListener) handleSudoMFA(event sudoMFAEvent) {
 	}
 	if err == nil {
 		return
-	} else if utils.HTTPStatusCode(err) == http.StatusTooManyRequests || utils.HasIssuedRefusalStep(err) {
+	} else if utils.IsOutcomeUnknown(err) || utils.HTTPStatusCode(err) == http.StatusTooManyRequests || utils.HasIssuedRefusalStep(err) {
 		printSudoVerificationFailure(err)
 		return
 	} else if sl.reportCredentialCannotProveMFA(err) {
@@ -261,7 +261,7 @@ func (sl *SudoListener) handleSudoMFA(event sudoMFAEvent) {
 			fmt.Fprintf(os.Stderr, "\r\n\033[31mMFA verification timed out. Please re-run the sudo command.\033[0m\r\n")
 			return
 		}
-		if !utils.HasIssuedRefusalStep(err) && sl.reportCredentialCannotProveMFA(err) {
+		if !utils.HasIssuedRefusalStep(err) && !utils.IsOutcomeUnknown(err) && sl.reportCredentialCannotProveMFA(err) {
 			return
 		}
 		printSudoVerificationFailure(err)
@@ -271,7 +271,7 @@ func (sl *SudoListener) handleSudoMFA(event sudoMFAEvent) {
 
 func printSudoVerificationFailure(err error) {
 	fmt.Fprintf(os.Stderr, "\r\n\033[31mSudo verification failed: %s\033[0m\r\n", utils.SanitizeTerminalOneLine(err.Error()))
-	throttled := utils.HTTPStatusCode(err) == http.StatusTooManyRequests
+	throttled := utils.HTTPStatusCode(err) == http.StatusTooManyRequests && !utils.IsOutcomeUnknown(err) // a wait would invite a second verification
 	if throttled || utils.HasRefusalOutcome(err) {
 		fmt.Fprint(os.Stderr, utils.RawTerminalHintLines(err))
 	}
@@ -342,6 +342,8 @@ func (sl *SudoListener) retryVerifyUntilMFA(grantID string) error {
 				return nil
 			}
 			switch {
+			case utils.IsOutcomeUnknown(err):
+				return err
 			case utils.HTTPStatusCode(err) != http.StatusTooManyRequests && !utils.HasIssuedRefusalStep(err) && utils.StructuredErrorCode(err) == utils.AuthMFARequired:
 				failures = 0
 			case utils.IsUnprocessedRequestError(err):
