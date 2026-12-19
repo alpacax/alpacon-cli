@@ -136,6 +136,7 @@ func (e *CommandPollError) Unwrap() error { return e.Err }
 type PendingApprovalError struct {
 	Username          string
 	ConsoleURL        string
+	Hint              string
 	WorkSessionID     string
 	WorkSessionStatus string
 	CommandID         string
@@ -168,6 +169,9 @@ const ApprovalLaneAssignee = "assignee"
 func (e *PendingApprovalError) AssigneeConfirms() bool {
 	return e.ApprovalLane == ApprovalLaneAssignee
 }
+
+// ApprovalHint returns the server's guidance for the held command.
+func (e *PendingApprovalError) ApprovalHint() string { return e.Hint }
 
 // LocalSignalAssignee lets the pending-approval signal word itself for the assignee.
 func (e *PendingApprovalError) LocalSignalAssignee() bool { return e.AssigneeConfirms() }
@@ -271,6 +275,7 @@ type EventDetails struct {
 	// "assignee" is the session's assignee, any other lane an approver. Null
 	// unless the command awaits approval, and absent on an older server.
 	ApprovalLane string `json:"approval_lane"`
+	Hint         string `json:"hint,omitempty"`
 	ConsoleURL   string `json:"console_url,omitempty"`
 	CommandRejection
 	// RejectionNote is what the approver wrote when rejecting the hold: null unless a

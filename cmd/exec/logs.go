@@ -485,6 +485,7 @@ func pendingFromDetails(details event.EventDetails, pausedEarlier bool) *event.P
 		WorkSessionStatus:    details.WorkSessionStatus(),
 		ConsoleURL:           details.ConsoleURL,
 		ApprovalLane:         details.ApprovalLane,
+		Hint:                 details.Hint,
 	}
 }
 
