@@ -592,6 +592,10 @@ $ alpacon token acl <type> delete <acl-id>
 
 On servers that manage command ACLs on the command pre-approval ledger, `alpacon token acl command add` and `delete` are refused with `command_acl_moved`; a Command ACL admin issues or revokes the entry with `alpacon acl entry` (below) or under Pre-approved commands on the service token's page in the web console, and a personal API token has no command list on the ledger. `alpacon token acl command ls` is unaffected, and servers without the ledger still accept these writes.
 
+When the server refuses a command rule, `alpacon token acl command add` and `alpacon acl entry add` show its syntax hint beside the field path. For `--file`, `entries.0.command_pattern` identifies the first entry. Older servers show the field message.
+
+In `alpacon token acl command ls` and `alpacon acl entry ls`, a number such as `[1]` before a command points to a syntax hint printed on stderr after the table. JSON keeps the original command and includes `syntax_hint` when the server sends it. A marked rule would fail today's save check and can still match a command. An unmarked rule gives no assurance that a command will run.
+
 ### Pre-approved commands
 On workspaces that keep command ACLs on the command pre-approval ledger, `alpacon acl` manages the same entries the web console shows under Pre-approved commands: each one pre-approves a command pattern for a service token, run as one account, on chosen servers or on every server in the workspace. A personal API token has no command list on the ledger: `alpacon acl entry add` refuses one before sending anything, while entries an API token already holds can still be listed and revoked.
 

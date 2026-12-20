@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -97,6 +98,8 @@ var axisDisplayNames = map[string]string{
 // refreshAccessToken is a test seam so a unit test can drive the stale-token
 // retry without real Auth0 I/O.
 var refreshAccessToken = (*AlpaconClient).refreshLocked
+
+var commandRulePath = regexp.MustCompile(`^((entries\.[0-9]+\.)?command_pattern|(items\.[0-9]+\.)?command)$`)
 
 type apiError struct {
 	origin  localsignal.ConsoleOrigin
@@ -1361,6 +1364,9 @@ func parseAPIErrorPayload(body []byte, statusCode int) (message string, code str
 			return codeOnlyMessage(code), code, source, gate, axis, missing, true
 		}
 		fieldErrors, _ := parsed["field_errors"].(map[string]any)
+		if applyCommandSyntaxHints(fieldErrors) {
+			return strings.Join(fieldErrorMessages(fieldErrors), "; "), code, source, gate, axis, missing, true
+		}
 		for _, field := range []string{"username", "groupname"} {
 			entries, _ := fieldErrors[field].([]any)
 			for _, entry := range entries {
@@ -1523,6 +1529,30 @@ func isStringList(v any) bool {
 		}
 	}
 	return true
+}
+
+// A generic detail would otherwise hide the hints for individual rows.
+func applyCommandSyntaxHints(fieldErrors map[string]any) bool {
+	found := false
+	for path, raw := range fieldErrors {
+		if !commandRulePath.MatchString(path) {
+			continue
+		}
+		entries, _ := raw.([]any)
+		for _, entry := range entries {
+			item, _ := entry.(map[string]any)
+			code := stringField(item, "code")
+			if code != "acl_command_unsupported_syntax" && code != "acl_command_not_allowed" &&
+				(code != "invalid" || !strings.HasSuffix(path, "command_pattern")) {
+				continue
+			}
+			if hint := utils.SanitizeServerHint(stringField(item, "syntax_hint")); hint != "" {
+				item["message"] = hint
+				found = true
+			}
+		}
+	}
+	return found
 }
 
 // explainGenericFieldErrors takes out each field error whose message is genericFieldMessage and whose

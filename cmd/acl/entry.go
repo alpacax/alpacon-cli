@@ -64,7 +64,14 @@ resolved.`,
 			}
 
 			tokenNames, serverNames, tokenAccounts := session.workspaceNames(entries)
-			return ios.PrintTable(ledgerEntryAttributes(entries, tokenNames, serverNames, tokenAccounts))
+			rows := ledgerEntryAttributes(entries, tokenNames, serverNames, tokenAccounts)
+			var hints utils.CommandSyntaxHints
+			if !ios.IsJSON() {
+				for i := range rows {
+					rows[i].Command = hints.Mark(rows[i].Command, rows[i].SyntaxHint)
+				}
+			}
+			return hints.PrintTable(ios, rows)
 		}),
 	}
 	cmd.Flags().String("token", "", "List only this service token's entries (name or ID)")

@@ -24,6 +24,7 @@ func (c Capability) Administers(workspaceID string) bool {
 }
 
 type EntryResponse struct {
+	SyntaxHint     string   `json:"syntax_hint,omitempty"`
 	ID             string   `json:"id"`
 	WorkspaceID    string   `json:"workspace_id"`
 	PrincipalType  string   `json:"principal_type"`
@@ -43,6 +44,7 @@ type EntryResponse struct {
 }
 
 type EntryAttributes struct {
+	SyntaxHint     string          `json:"syntax_hint,omitempty" table:"-"`
 	AppliesToToken *bool           `json:"applies_to_token,omitempty" table:"-"`
 	ID             string          `json:"id" table:"ID"`
 	Principal      string          `json:"principal" table:"Service token"`

@@ -39,5 +39,11 @@ func runCommandACLList(ios *utils.IOStreams, _ *cobra.Command, args []string, ne
 		return utils.NewExitError("Failed to retrieve command ACLs: %v.", err)
 	}
 
-	return ios.PrintTable(acls)
+	var hints utils.CommandSyntaxHints
+	if !ios.IsJSON() {
+		for i := range acls {
+			acls[i].Command = hints.Mark(acls[i].Command, acls[i].SyntaxHint)
+		}
+	}
+	return hints.PrintTable(ios, acls)
 }
