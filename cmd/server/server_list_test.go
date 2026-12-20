@@ -47,6 +47,44 @@ func TestServerListTagFilters(t *testing.T) {
 	assert.JSONEq(t, `[{"id":"","name":"web-1","ip":"","os":" ","platform":"","connected":false}]`, out)
 }
 
+func TestServerListArguments(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name string
+		args []string
+		code int
+	}{
+		{"positional argument", []string{"my-server"}, utils.ExitCodeUsageError},
+		{"positional argument after tag", []string{"--tag", "env=prod", "team=ops"}, utils.ExitCodeUsageError},
+		{"repeated tags", []string{"--tag", "env=prod", "--tag", "team=ops"}, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			const route = "GET /api/servers/servers/"
+			ts := cmdtest.Server(t, map[string]cmdtest.Reply{
+				route: {
+					Status: http.StatusOK,
+					Body:   `{"count":0,"results":[]}`,
+					Inspect: func(r *http.Request) {
+						assert.Equal(t, []string{"env:prod,team:ops"}, r.URL.Query()["tag"])
+					},
+				},
+			})
+			out, stderr, code := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command {
+				return newServerListCmd(ts.Factory(), ios)
+			}, tt.args...)
+			assert.Equal(t, tt.code, code, stderr)
+			if tt.code == 0 {
+				assert.Equal(t, 1, ts.Hits(route))
+				return
+			}
+			assert.Zero(t, ts.Hits(route))
+			assert.Empty(t, out)
+			assert.Contains(t, stderr, "Repeat --tag for each condition")
+		})
+	}
+}
+
 func TestServerListRejectsInvalidTagsBeforeLogin(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct{ name, filter, want string }{

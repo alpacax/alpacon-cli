@@ -252,7 +252,7 @@ $ alpacon server create                          # interactive: prompts for name
 $ alpacon server rm <server>
 ```
 
-Use `--tag KEY` to find servers that have a tag or `--tag KEY=VALUE` to match its value. Repeat the flag to require **all** conditions. Values cannot contain commas because the API uses commas to separate filters.
+`server ls` accepts no positional arguments. Use `--tag KEY` to find servers that have a tag or `--tag KEY=VALUE` to match its value. Repeat the flag to require **all** conditions. Values cannot contain commas because the API uses commas to separate filters.
 
 Keys containing a colon need a nonempty value. On servers that support filtering by keys containing a colon, `--tag cloud:region=us-east-1` matches either `cloud:region=us-east-1` or `cloud=region:us-east-1`. Older servers split the filter at the first colon and match only `cloud=region:us-east-1`.
 

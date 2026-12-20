@@ -29,6 +29,9 @@ tags. Run alpacon server describe SERVER for all tags.`,
   alpacon server ls --tag env=prod --tag team
   alpacon server ls --tag cloud:region=us-east-1`,
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
+			if len(args) != 0 {
+				return utils.NewUsageExitError("server ls accepts no positional arguments. Repeat --tag for each condition.")
+			}
 			var filters []string
 			for _, tag := range tags {
 				filter, err := tagFilter(tag)
