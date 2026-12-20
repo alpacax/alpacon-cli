@@ -113,7 +113,7 @@ func TestNewAlpaconAPIClient_RefusesRedirectOffTheWorkspaceOrigin(t *testing.T) 
 
 			assert.Empty(t, target.received(), "the redirect target must not be contacted")
 			require.Error(t, err)
-			assert.Contains(t, err.Error(), "refusing redirect from "+workspace.URL+"/api/servers/servers/ to "+target.URL+"/api/servers/servers/")
+			assert.Contains(t, err.Error(), "refusing redirect from "+workspace.URL+" to "+target.URL)
 		})
 	}
 }
@@ -158,7 +158,7 @@ func TestNewAlpaconAPIClient_RefreshRefusesRedirectOffTheAuthServer(t *testing.T
 
 	assert.Empty(t, target.received(), "the refresh grant must not reach another host")
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "refusing redirect from "+authServer.URL+"/oauth/token/ to "+targetURL+"/oauth/token/")
+	assert.Contains(t, err.Error(), "refusing redirect from "+authServer.URL+" to "+targetURL)
 }
 
 func TestNewAlpaconAPIClient_FollowsSameOriginRedirect(t *testing.T) {

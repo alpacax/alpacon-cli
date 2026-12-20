@@ -638,7 +638,7 @@ func TestApprovalPollKeepsTheRunTimeoutWhenDeliveryRollsBackToQueued(t *testing.
 		seams := pollSeams{readFirst: true}
 		start := time.Now()
 
-		details, err := pollCommandExecution(ac, id, execTimeout(), time.Second, true, seams)
+		details, err := pollCommandExecution(ac, id, ExecutionTimeout(), time.Second, true, seams)
 		var timeout *ClientTimeoutError
 		require.ErrorAs(t, err, &timeout)
 		require.True(t, timeout.DuringRun(), "the delivered status starts the execution wait")
@@ -1410,12 +1410,12 @@ func TestGetCommandByID_PropagatesError(t *testing.T) {
 
 func TestExecTimeout_Default(t *testing.T) {
 	t.Setenv("ALPACON_EXEC_TIMEOUT", "")
-	assert.Equal(t, 30*time.Minute, execTimeout())
+	assert.Equal(t, 30*time.Minute, ExecutionTimeout())
 }
 
 func TestExecTimeout_EnvVar(t *testing.T) {
 	t.Setenv("ALPACON_EXEC_TIMEOUT", "1h")
-	assert.Equal(t, time.Hour, execTimeout())
+	assert.Equal(t, time.Hour, ExecutionTimeout())
 }
 
 func TestExecTimeoutWithSurroundingSpaces(t *testing.T) {
@@ -1429,7 +1429,7 @@ func TestExecTimeoutWithSurroundingSpaces(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("ALPACON_EXEC_TIMEOUT", tc.value)
 			_, stderr := testutil.CaptureOutput(t, func() {
-				assert.Equal(t, tc.want, execTimeout())
+				assert.Equal(t, tc.want, ExecutionTimeout())
 			})
 			assert.Empty(t, stderr)
 		})
@@ -1438,7 +1438,7 @@ func TestExecTimeoutWithSurroundingSpaces(t *testing.T) {
 
 func TestExecTimeout_InvalidEnvFallsBackToDefault(t *testing.T) {
 	t.Setenv("ALPACON_EXEC_TIMEOUT", "not-a-duration")
-	assert.Equal(t, 30*time.Minute, execTimeout())
+	assert.Equal(t, 30*time.Minute, ExecutionTimeout())
 }
 
 func TestSubmitCommand_401WithDetailSurfacesServerReason(t *testing.T) {
@@ -3803,7 +3803,7 @@ func TestRunCommandFallbackFromID_ChunkFetchFailure(t *testing.T) {
 				ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
 				var out bytes.Buffer
-				err := runCommandFallbackFromID(ac, testPathID(t, cmdID), &out, execTimeout(), CommandPollTick, nil, fmt.Errorf("websocket dial failed"))
+				err := runCommandFallbackFromID(ac, testPathID(t, cmdID), &out, ExecutionTimeout(), CommandPollTick, nil, fmt.Errorf("websocket dial failed"))
 
 				assert.Equal(t, tt.wantOut, out.String())
 				switch {
@@ -3839,7 +3839,7 @@ func TestRunCommandFallbackFromIDNamesTheCheckedIDWhenTheServerEchoesAnUnusableO
 		}))
 		ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
-		err := runCommandFallbackFromID(ac, testPathID(t, cmdID), io.Discard, execTimeout(), CommandPollTick, nil, fmt.Errorf("websocket dial failed"))
+		err := runCommandFallbackFromID(ac, testPathID(t, cmdID), io.Discard, ExecutionTimeout(), CommandPollTick, nil, fmt.Errorf("websocket dial failed"))
 
 		var rejected *CommandRejectedError
 		require.ErrorAs(t, err, &rejected)
@@ -4063,7 +4063,7 @@ func TestSuccessfulCommandWithPendingSudoApprovalSignals(t *testing.T) {
 					}))
 					ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 					for range 2 {
-						require.NoError(t, runCommandFallbackFromID(ac, testPathID(t, "cmd-1"), &out, execTimeout(), time.Millisecond, nil, errors.New("no stream")))
+						require.NoError(t, runCommandFallbackFromID(ac, testPathID(t, "cmd-1"), &out, ExecutionTimeout(), time.Millisecond, nil, errors.New("no stream")))
 					}
 				})
 			})

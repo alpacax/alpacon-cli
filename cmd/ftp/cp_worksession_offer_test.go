@@ -35,7 +35,7 @@ func TestCpResendsWithTheCreatedWorkSession(t *testing.T) {
 			name: "upload",
 			args: func(t *testing.T, transfer func(string) (string, []ftp.TransferResult, error)) []string {
 				t.Helper()
-				uploadCopyObject = func(_ *client.AlpaconClient, _ []string, _ string, _, _ string, _, _ bool, id string) (string, []ftp.TransferResult, error) {
+				uploadCopyObject = func(_ *client.AlpaconClient, _ []string, _ string, _, _ string, _ *ftp.PreparedUpload, _, _ bool, id string) (string, []ftp.TransferResult, error) {
 					return transfer(id)
 				}
 				return []string{"local.txt", "web-1:/tmp/"}

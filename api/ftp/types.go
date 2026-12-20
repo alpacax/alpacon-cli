@@ -1,6 +1,7 @@
 package ftp
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 
@@ -28,7 +29,6 @@ type TransferResult struct {
 	FileID      string `json:"file_id"`
 	Status      string `json:"status"`
 	Message     string `json:"message,omitempty"`
-	DownloadURL string `json:"download_url,omitempty"`
 	kind        transferKind
 	cause       error
 	serverPath  string // the target path the server recorded for an upload
@@ -68,18 +68,19 @@ type DownloadRequest struct {
 }
 
 type DownloadResponse struct {
-	ID          string              `json:"id"`
-	Name        string              `json:"name"`
-	Path        string              `json:"path"`
-	Size        int                 `json:"size"`
-	Server      types.ServerSummary `json:"server"`
-	User        string              `json:"user"`
-	Username    string              `json:"username"`
-	Groupname   string              `json:"groupname"`
-	ExpiresAt   string              `json:"expires_at"`
-	UploadURL   string              `json:"upload_url"`
-	DownloadURL string              `json:"download_url"`
-	Command     string              `json:"command"`
+	ID               string              `json:"id"`
+	Name             string              `json:"name"`
+	Path             string              `json:"path"`
+	Size             int                 `json:"size"`
+	Server           types.ServerSummary `json:"server"`
+	User             string              `json:"user"`
+	Username         string              `json:"username"`
+	Groupname        string              `json:"groupname"`
+	ExpiresAt        string              `json:"expires_at"`
+	UploadURL        string              `json:"upload_url"`
+	DownloadURL      string              `json:"download_url"`
+	DownloadLinkPath *string             `json:"download_link_path"`
+	Command          string              `json:"command"`
 }
 
 type DownloadedFile struct {
@@ -88,25 +89,58 @@ type DownloadedFile struct {
 }
 
 type UploadResponse struct {
-	ID        string              `json:"id"`
-	Name      string              `json:"name"`
-	Path      string              `json:"path"`
-	Size      int                 `json:"size"`
-	Server    types.ServerSummary `json:"server"`
-	User      string              `json:"user"`
-	Username  string              `json:"username"`
-	Groupname string              `json:"groupname"`
-	ExpiresAt string              `json:"expires_at"`
-	UploadURL string              `json:"upload_url"`
-	Command   string              `json:"command"`
+	nullUploadURL bool
+	UploadHeaders json.RawMessage     `json:"upload_headers"`
+	ID            string              `json:"id"`
+	Name          string              `json:"name"`
+	Path          string              `json:"path"`
+	Size          int                 `json:"size"`
+	Server        types.ServerSummary `json:"server"`
+	User          string              `json:"user"`
+	Username      string              `json:"username"`
+	Groupname     string              `json:"groupname"`
+	ExpiresAt     string              `json:"expires_at"`
+	UploadURL     string              `json:"upload_url"`
+	Command       string              `json:"command"`
+}
+
+// UnmarshalJSON distinguishes a withheld upload URL (null) from a legacy
+// response with no PUT step (an omitted field or an empty string).
+func (r *UploadResponse) UnmarshalJSON(data []byte) error {
+	type wire UploadResponse
+	var response wire
+	if err := json.Unmarshal(data, &response); err != nil {
+		return err
+	}
+	*r = UploadResponse(response)
+	if r.UploadURL == "" {
+		grant := struct {
+			URL *string `json:"upload_url"`
+		}{URL: new(string)}
+		if err := json.Unmarshal(data, &grant); err != nil {
+			return err
+		}
+		r.nullUploadURL = grant.URL == nil
+	}
+	return nil
 }
 
 type TransferStatusResponse struct {
-	Success *bool  `json:"success"`
-	Message string `json:"message"`
+	Success   *bool   `json:"success"`
+	Message   string  `json:"message"`
+	ErrorCode string  `json:"error_code"`
+	Integrity string  `json:"integrity"`
+	Size      *int64  `json:"size"`
+	SHA256    *string `json:"sha256"`
+}
+
+func (s TransferStatusResponse) succeeded() bool {
+	return s.Success != nil && *s.Success
 }
 
 type UploadRequest struct {
+	DeclaredSize   int64  `json:"declared_size"`
+	ExpectedSHA256 string `json:"expected_sha256"`
 	Name           string `json:"name"`
 	Path           string `json:"path"`
 	Server         string `json:"server"`
@@ -141,18 +175,19 @@ type BulkDownloadRequest struct {
 }
 
 type BulkDownloadResponse struct {
-	ID          string              `json:"id"`
-	Name        string              `json:"name"`
-	Path        []string            `json:"path"`
-	Size        int                 `json:"size"`
-	Server      types.ServerSummary `json:"server"`
-	User        string              `json:"user"`
-	Username    string              `json:"username"`
-	Groupname   string              `json:"groupname"`
-	ExpiresAt   string              `json:"expires_at"`
-	UploadURL   string              `json:"upload_url"`
-	DownloadURL string              `json:"download_url"`
-	Command     string              `json:"command"`
+	ID               string              `json:"id"`
+	Name             string              `json:"name"`
+	Path             []string            `json:"path"`
+	Size             int                 `json:"size"`
+	Server           types.ServerSummary `json:"server"`
+	User             string              `json:"user"`
+	Username         string              `json:"username"`
+	Groupname        string              `json:"groupname"`
+	ExpiresAt        string              `json:"expires_at"`
+	UploadURL        string              `json:"upload_url"`
+	DownloadURL      string              `json:"download_url"`
+	DownloadLinkPath *string             `json:"download_link_path"`
+	Command          string              `json:"command"`
 }
 
 // remoteFile is one remote path and its last element, split by the server's rules.

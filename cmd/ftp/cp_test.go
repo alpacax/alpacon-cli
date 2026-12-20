@@ -499,7 +499,7 @@ func TestDownloadObject_RewordedFailureStillNamesTheDownload(t *testing.T) {
 
 // downloadClient serves a single-file download from my-server whose command
 // detail is detail and whose final fetch is answered with blobStatus and blobBody.
-func downloadClient(detail string, blobStatus int, blobBody string) *client.AlpaconClient {
+func downloadClient(detail string, success bool, blobStatus int, blobBody string) *client.AlpaconClient {
 	return &client.AlpaconClient{
 		BaseURL:       testutil.StubBaseURL,
 		WorkspaceName: "my-workspace",
@@ -512,7 +512,7 @@ func downloadClient(detail string, blobStatus int, blobBody string) *client.Alpa
 			case r.URL.Path == "/api/events/commands/cmd-1/":
 				return http.StatusOK, detail
 			case r.URL.Path == "/api/webftp/downloads/t-1/status/":
-				return http.StatusOK, `{"success": true, "message": "done"}`
+				return http.StatusOK, fmt.Sprintf(`{"success": %t}`, success)
 			case r.URL.Path == "/blob":
 				return blobStatus, blobBody
 			default:
@@ -523,7 +523,7 @@ func downloadClient(detail string, blobStatus int, blobBody string) *client.Alpa
 }
 
 func refusedDownloadClient(status int, body string) *client.AlpaconClient {
-	return downloadClient(`{"id": "cmd-1", "status": "completed", "success": true}`, status, body)
+	return downloadClient(`{"id": "cmd-1", "status": "completed", "success": true}`, true, status, body)
 }
 
 // A hinted fetch refusal keeps its hint instead of using the download checklist,
@@ -724,7 +724,7 @@ func TestDownloadObject_NotFoundFromAnotherRequestIsNotReportedAsAMissingFile(t 
 		{name: "the download create", path: "/api/webftp/downloads/", body: `{"code": "not_found"}`},
 		{name: "the download create saying the download failed", path: "/api/webftp/downloads/", body: `{"detail": "download failed"}`},
 		{name: "the command poll", path: "/api/events/commands/cmd-1/", body: `{"code": "not_found"}`},
-		{name: "the transfer status after the file arrived", path: "/api/webftp/downloads/t-1/status/", body: `{"detail": "download failed"}`},
+		{name: "the transfer status before download", path: "/api/webftp/downloads/t-1/status/", body: `{"detail": "download failed"}`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -737,6 +737,11 @@ func TestDownloadObject_NotFoundFromAnotherRequestIsNotReportedAsAMissingFile(t 
 				_, _, err = downloadObject(ac, []string{"my-server:/tmp/a.txt"}, dest, "", "", false, "")
 			})
 
+			if tt.path == "/api/events/commands/cmd-1/" {
+				require.NoError(t, err)
+				assert.FileExists(t, filepath.Join(dest, "a.txt"))
+				return
+			}
 			require.Error(t, err)
 			assert.Equal(t, http.StatusNotFound, utils.HTTPStatusCode(err), "the 404 must come from %s: %v", tt.path, err)
 			assert.NotContains(t, err.Error(), "was not found on server")
@@ -798,7 +803,7 @@ func TestDownloadObject_DeniedCommandSkipsTheChecklists(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			detail := fmt.Sprintf(`{"id": "cmd-1", "status": "denied", "denial_code": "future_reason", "result": %q}`, tc.result)
-			ac := downloadClient(detail, http.StatusOK, `{}`)
+			ac := downloadClient(detail, false, http.StatusOK, `{}`)
 
 			var err error
 			synctest.Test(t, func(t *testing.T) {
@@ -836,7 +841,7 @@ func TestCp_FailedTransferCommandReportsItsResultInsteadOfTheFetch(t *testing.T)
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ac := downloadClient(`{"id": "cmd-1", "status": "completed", "success": false, "result": "`+tt.result+`"}`, http.StatusNotFound, `{}`)
+			ac := downloadClient(`{"id": "cmd-1", "status": "completed", "success": false, "result": "`+tt.result+`"}`, false, http.StatusNotFound, `{}`)
 			newClient := func() (*client.AlpaconClient, error) { return ac, nil }
 
 			var stderr string
@@ -882,7 +887,10 @@ func TestUploadObject_ReturnsTheMissingSourceAdvice(t *testing.T) {
 	}
 	source := t.TempDir() + "/missing.txt"
 
-	server, _, err := uploadObject(ac, []string{source}, "my-server:/tmp/", "", "", false, true, "")
+	files, err := prepareUploadFiles([]string{source})
+	require.NoError(t, err)
+	defer files.Close()
+	server, _, err := uploadObject(ac, []string{source}, "my-server:/tmp/", "", "", files, false, true, "")
 
 	var exitErr *utils.ExitError
 	require.ErrorAs(t, err, &exitErr)
@@ -909,7 +917,10 @@ func TestCopyKeepsADriveRefusalWhoseTextReadsLikeAnotherFailure(t *testing.T) {
 		copy func() (string, error)
 	}{
 		{name: "upload", copy: func() (string, error) {
-			name, _, err := uploadObject(ac, []string{local}, "win-server:C:permission denied", "", "", false, false, "")
+			files, err := prepareUploadFiles([]string{local})
+			require.NoError(t, err)
+			defer files.Close()
+			name, _, err := uploadObject(ac, []string{local}, "win-server:C:permission denied", "", "", files, false, false, "")
 			return name, err
 		}},
 		{name: "download", copy: func() (string, error) {
