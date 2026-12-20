@@ -1365,7 +1365,9 @@ func parseAPIErrorPayload(body []byte, statusCode int) (message string, code str
 		}
 		fieldErrors, _ := parsed["field_errors"].(map[string]any)
 		if applyCommandSyntaxHints(fieldErrors) {
-			return strings.Join(fieldErrorMessages(fieldErrors), "; "), code, source, gate, axis, missing, true
+			sentences, rest := explainGenericFieldErrors(fieldErrors)
+			messages := append(sentences, fieldErrorMessages(rest)...)
+			return strings.Join(messages, "; "), code, source, gate, axis, missing, true
 		}
 		for _, field := range []string{"username", "groupname"} {
 			entries, _ := fieldErrors[field].([]any)
@@ -1539,20 +1541,34 @@ func applyCommandSyntaxHints(fieldErrors map[string]any) bool {
 			continue
 		}
 		entries, _ := raw.([]any)
+		seen := make(map[string]bool)
+		kept := entries[:0]
 		for _, entry := range entries {
 			item, _ := entry.(map[string]any)
-			code := stringField(item, "code")
-			if code != "acl_command_unsupported_syntax" && code != "acl_command_not_allowed" &&
-				(code != "invalid" || !strings.HasSuffix(path, "command_pattern")) {
-				continue
-			}
-			if hint := utils.SanitizeServerHint(stringField(item, "syntax_hint")); hint != "" {
+			if hint := commandSyntaxHint(path, item); hint != "" {
+				if seen[hint] {
+					continue
+				}
+				seen[hint] = true
 				item["message"] = hint
 				found = true
 			}
+			kept = append(kept, entry)
+		}
+		if len(kept) < len(entries) {
+			fieldErrors[path] = kept
 		}
 	}
 	return found
+}
+
+func commandSyntaxHint(path string, item map[string]any) string {
+	code := stringField(item, "code")
+	if code == "acl_command_unsupported_syntax" || code == "acl_command_not_allowed" ||
+		(code == "invalid" && strings.HasSuffix(path, "command_pattern")) {
+		return utils.SanitizeServerHint(stringField(item, "syntax_hint"))
+	}
+	return ""
 }
 
 // explainGenericFieldErrors takes out each field error whose message is genericFieldMessage and whose

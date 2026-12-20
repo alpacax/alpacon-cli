@@ -15,6 +15,13 @@ func TestCommandSyntaxHints(t *testing.T) {
 			"entries.0.command_pattern":[{"code":"acl_command_unsupported_syntax","message":"Invalid input.","syntax_hint":"Use one line."}],
 			"entries.1.username":[{"code":"required","message":"Required."}]}}`,
 			"entries.0.command_pattern: Use one line.; entries.1.username: Required.; entries.2.command_pattern: Use one command."},
+		{"distinct hints per field", `{"field_errors":{
+			"entries.0.command_pattern":[
+				{"code":"invalid","message":"Invalid input.","syntax_hint":"Use one command."},
+				{"code":"acl_command_unsupported_syntax","message":"Invalid input.","syntax_hint":"Use one line."},
+				{"code":"invalid","message":"Invalid input.","syntax_hint":"Use one command."}],
+			"entries.1.command_pattern":[{"code":"invalid","message":"Invalid input.","syntax_hint":"Use one command."}]}}`,
+			"entries.0.command_pattern: Use one command.; entries.0.command_pattern: Use one line.; entries.1.command_pattern: Use one command."},
 		{"single pattern", `{"field_errors":{"command_pattern":[{"code":"invalid","message":"Use one command.","syntax_hint":"Use one command."}]}}`,
 			"command_pattern: Use one command."},
 		{"token command", `{"detail":"Invalid input.","field_errors":{"command":[{"code":"acl_command_not_allowed","message":"Invalid input.","syntax_hint":"Use one line."}]}}`,
