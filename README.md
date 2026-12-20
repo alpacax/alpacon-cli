@@ -243,12 +243,22 @@ Use `-f key=value` for strings, `-F key=value` for booleans, 64-bit integers, `n
 ### Servers
 ```bash
 $ alpacon server ls
+$ alpacon server ls --tag env=prod --tag team
+$ alpacon server ls --tag cloud:region=us-east-1
 $ alpacon server describe <server>
 $ alpacon server create                          # interactive: prompts for name,
                                                  # platform (debian/rhel/suse/darwin/windows; suse is token-install only),
                                                  # and authorized groups
 $ alpacon server rm <server>
 ```
+
+`server ls` accepts no positional arguments. Use `--tag KEY` to find servers that have a tag or `--tag KEY=VALUE` to match its value. Repeat the flag to require **all** conditions. Values cannot contain commas because the API uses commas to separate filters.
+
+Keys containing a colon need a nonempty value. On servers that support filtering by keys containing a colon, `--tag cloud:region=us-east-1` matches either `cloud:region=us-east-1` or `cloud=region:us-east-1`. Older servers split the filter at the first colon and match only `cloud=region:us-east-1`.
+
+The `TAGS` column shows up to two `key=value` pairs, sorted by key with `cloud:` keys last. A dash means no tags, `…` marks shortened text, and `+N` counts the remaining tags. The JSON list omits tags. Use `alpacon server describe my-server --output json` for the complete `tags` object.
+
+When you edit other fields with `alpacon server update`, the CLI leaves unchanged tags out of the request so it preserves concurrent tag edits. Editing the tags themselves still replaces the whole map.
 
 ### Kubernetes clusters
 ```bash

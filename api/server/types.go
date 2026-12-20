@@ -1,18 +1,76 @@
 package server
 
 import (
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/alpacax/alpacon-cli/utils"
 )
 
 type ServerAttributes struct {
-	ID        string `json:"id" table:"-"`
-	Name      string `json:"name"`
-	IP        string `json:"ip" table:"IP"`
-	OS        string `json:"os" table:"OS"`
-	Platform  string `json:"platform" table:"-"`
-	Connected bool   `json:"connected"`
+	ID        string     `json:"id" table:"-"`
+	Name      string     `json:"name"`
+	IP        string     `json:"ip" table:"IP"`
+	OS        string     `json:"os" table:"OS"`
+	Platform  string     `json:"platform" table:"-"`
+	Connected bool       `json:"connected"`
+	Tags      ServerTags `json:"-"`
+}
+
+// ServerTags formats a bounded preview for the server table.
+type ServerTags map[string]string
+
+func (tags ServerTags) String() string {
+	if len(tags) == 0 {
+		return "-"
+	}
+	var user, cloud []string
+	for key := range tags {
+		if strings.HasPrefix(key, "cloud:") {
+			cloud = append(cloud, key)
+		} else {
+			user = append(user, key)
+		}
+	}
+	slices.Sort(user)
+	slices.Sort(cloud)
+	keys := append(user, cloud...)
+	width := 40
+	if len(keys) > 1 {
+		width = 17
+	}
+	var pairs []string
+	for _, key := range keys[:min(2, len(keys))] {
+		k := shortenTag(utils.SanitizeTerminalText(key), width-2)
+		v := utils.SanitizeTerminalText(tags[key])
+		room := width - len([]rune(k)) - 1
+		switch {
+		case !strings.ContainsAny(v, " ,\"\\"):
+			v = shortenTag(v, room)
+		case room < 3:
+			v = "…"
+		default:
+			quoted := strconv.Quote(v)
+			v = `"` + shortenTag(quoted[1:len(quoted)-1], room-2) + `"`
+		}
+		pairs = append(pairs, k+"="+v)
+	}
+	summary := strings.Join(pairs, ", ")
+	if len(keys) > len(pairs) {
+		summary += fmt.Sprintf(" +%d", len(keys)-len(pairs))
+	}
+	return summary
+}
+
+func shortenTag(s string, width int) string {
+	runes := []rune(s)
+	if len(runes) > width {
+		return string(runes[:width-1]) + "…"
+	}
+	return s
 }
 
 // RegistrationTokenRequest is used to create a new server registration token.

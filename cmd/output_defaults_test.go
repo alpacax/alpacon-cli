@@ -54,7 +54,7 @@ func invokeWithEnv(t *testing.T, newClient clientFactory, surface bool, env map[
 
 func TestOutputDefaultPrecedence(t *testing.T) {
 	t.Parallel()
-	const table = "NAME   IP   OS   CONNECTED\n"
+	const table = "NAME   IP   OS   CONNECTED   TAGS\n"
 	const jsonList = "[]\n"
 	for _, tc := range []struct {
 		name  string
