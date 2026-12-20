@@ -3298,6 +3298,13 @@ func TestParseAPIError_GenericFieldErrorTakesTheCodesSentence(t *testing.T) {
 			want:     otherFolders + "; name: This field is required.",
 		},
 		{
+			name: "command rules and accounts",
+			body: `{"field_errors":{
+				"entries.0.command_pattern":[{"code":"invalid","message":"Invalid input.","syntax_hint":"Use one command."}],
+				"entries.1.username":[{"code":"server_username_groupname_invalid","message":"Invalid input."}]}}`,
+			want: badAccount + "; entries.0.command_pattern: Use one command.",
+		},
+		{
 			name:     "same field keeps the entry with its own message",
 			body:     `{"code":"webftp_invalid_path","field_errors":{"path":[{"code":"webftp_invalid_path","message":"Invalid input."},{"code":"invalid","message":"Not a valid path."}]}}`,
 			wantCode: "webftp_invalid_path",
