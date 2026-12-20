@@ -18,8 +18,7 @@ func newServerListCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Comm
 or KEY=VALUE to match its value. A key containing a colon needs a nonempty
 value. Values cannot contain commas.
 
-Matching a key containing a colon requires the late December 2026 release
-of the Alpacon server or later. On those servers, the filter
+On servers that support filtering by keys containing a colon,
 --tag cloud:region=us-east-1 matches either cloud:region=us-east-1 or
 cloud=region:us-east-1. Older servers split the filter at the first colon
 and match only cloud=region:us-east-1.
