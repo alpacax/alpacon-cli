@@ -254,7 +254,7 @@ $ alpacon server rm <server>
 
 Use `--tag KEY` to find servers that have a tag or `--tag KEY=VALUE` to match its value. Repeat the flag to require **all** conditions. Values cannot contain commas because the API uses commas to separate filters.
 
-Keys containing a colon need a nonempty value. The API receives the same filter for `cloud:region=us-east-1` and `cloud=region:us-east-1`, so either tag can match. Older servers may miss tags whose keys contain colons.
+Keys containing a colon need a nonempty value. Matching these keys requires the late December 2026 release of the Alpacon server or later. On those servers, `--tag cloud:region=us-east-1` matches either `cloud:region=us-east-1` or `cloud=region:us-east-1`. Older servers split the filter at the first colon and match only `cloud=region:us-east-1`.
 
 The `TAGS` column shows up to two `key=value` pairs, sorted by key with `cloud:` keys last. A dash means no tags, `…` marks shortened text, and `+N` counts the remaining tags. The JSON list omits tags. Use `alpacon server describe my-server --output json` for the complete `tags` object.
 

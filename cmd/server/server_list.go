@@ -16,8 +16,13 @@ func newServerListCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Comm
 		Short:   "List servers",
 		Long: `List servers that match every --tag filter. Use KEY to check for a tag
 or KEY=VALUE to match its value. A key containing a colon needs a nonempty
-value. The server can match a colon as part of either the key or the value.
-Values cannot contain commas.
+value. Values cannot contain commas.
+
+Matching a key containing a colon requires the late December 2026 release
+of the Alpacon server or later. On those servers, the filter
+--tag cloud:region=us-east-1 matches either cloud:region=us-east-1 or
+cloud=region:us-east-1. Older servers split the filter at the first colon
+and match only cloud=region:us-east-1.
 
 The table shows up to two tags, with cloud: keys last. The JSON list omits
 tags. Run alpacon server describe SERVER for all tags.`,
