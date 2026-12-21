@@ -41,12 +41,14 @@ Install `curl` and CA certificates and allow HTTPS access to `packages.alpacax.c
 - On Rocky Linux 9 or Amazon Linux 2023, run `dnf --version` to check that DNF is installed.
 
 > [!NOTE]
-> **Moving from Packagecloud?** Check that the old file lists only the Alpacon CLI repository, then append `.disabled` to its name. In the example below, replace the last install command with the upgrade command in the table. If setup or the upgrade fails, disable the new `alpacon.list` or `alpacon.repo` file and restore the old filename. Delete the old file only after a successful upgrade.
+> **Moving from Packagecloud?** Check that the old file lists only the Alpacon CLI repository. Then append `.disabled` to its name. In the example below, replace the line starting with `apt-get install` or `dnf install` with the upgrade command in the table.
+>
+> If setup or the upgrade fails, append `.disabled` to the new file (`alpacon.list` or `alpacon.repo`) if it exists and restore the old filename. An upgrade can finish without installing a newer version. Check the installed version with `dpkg-query -W alpacon` or `rpm -q alpacon` before deleting the old file.
 
 | Package manager | Old source file | Upgrade command |
 | --- | --- | --- |
 | APT | `/etc/apt/sources.list.d/alpacax_alpacon_any.list` or `/etc/apt/sources.list.d/alpacax_alpacon.list` | `apt-get install -y --only-upgrade alpacon` |
-| DNF | `/etc/yum.repos.d/alpacax_alpacon_rpm_any.repo` or `/etc/yum.repos.d/alpacax_alpacon.repo` | `dnf upgrade -y alpacon` |
+| DNF | `/etc/yum.repos.d/alpacax_alpacon_rpm_any.repo` or `/etc/yum.repos.d/alpacax_alpacon.repo` | `dnf upgrade -y alpacon --refresh --setopt=reposdir="$tmp"` |
 
 #### Debian and Ubuntu (APT)
 
@@ -72,23 +74,31 @@ For later updates, run `sudo apt-get --error-on=any update && sudo apt-get insta
 
 DNF verifies the signature on this repository's metadata. Individual RPMs are unsigned. If DNF cannot reach the repository, other package operations can also fail.
 
-Run these commands in a terminal. When DNF asks to import the repository key, compare its fingerprint with `64BD ECB4 1558 2080 CBA4 406B C81B 3F84 8E82 5C4F` yourself and accept only if they match.
+The commands verify the key's SHA-256 checksum before DNF uses the local copy. The new repository ID, `alpacon-cli`, keeps DNF from reusing keys cached for `alpacon`.
+
+If `/etc/yum.repos.d/alpacon.repo` still uses `gpgkey=https://...`, run the block again. It replaces the file automatically after DNF succeeds. If the command fails, rename the old file to `alpacon.repo.disabled` before running DNF again.
 
 ```bash
 sudo bash <<'EOF'
 set -euo pipefail
-cat > /etc/yum.repos.d/alpacon.repo <<'REPO'
-[alpacon]
+tmp=$(mktemp -d /etc/yum.repos.d/.alpacon.XXXXXXXX)
+trap 'rm -f "$tmp/key" "$tmp/alpacon.repo"; rmdir "$tmp"' EXIT
+curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 https://packages.alpacax.com/yum/cli/RPM-GPG-KEY-alpacon -o "$tmp/key"
+echo "1de7ffa16048a43ee12ea32166f5f6a0291b1f0fee3e71dbe3f4b1c57c59beda  $tmp/key" | sha256sum -c -
+install -D -m 0644 "$tmp/key" /etc/pki/rpm-gpg/RPM-GPG-KEY-alpacon
+cat > "$tmp/alpacon.repo" <<'REPO'
+[alpacon-cli]
 name=alpacon
 baseurl=https://packages.alpacax.com/yum/cli/$basearch
 enabled=1
 repo_gpgcheck=1
 gpgcheck=0
-gpgkey=https://packages.alpacax.com/yum/cli/RPM-GPG-KEY-alpacon
+gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-alpacon
 skip_if_unavailable=0
 REPO
-dnf --repo=alpacon --refresh --setopt=assumeyes=False makecache </dev/tty
-dnf install -y alpacon
+chmod 0644 "$tmp/alpacon.repo"
+dnf install -y alpacon --refresh --setopt=reposdir="$tmp"
+mv -fT "$tmp/alpacon.repo" /etc/yum.repos.d/alpacon.repo
 EOF
 ```
 
