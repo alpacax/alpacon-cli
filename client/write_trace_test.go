@@ -584,3 +584,51 @@ func TestReadRedirectNotFollowedIsReportedAsItselfUnlessItLeadsToTheUploadTrigge
 		})
 	}
 }
+
+// Serial: stubTokenRenewal replaces the package's refresh function.
+func TestUploadTriggerRenewedAfterARedirectIsSentOnceOverAWarmConnection(t *testing.T) {
+	const trigger = "/api/webftp/uploads/550e8400-e29b-41d4-a716-446655440000/upload/"
+	tests := []struct {
+		name string
+		send func(*AlpaconClient) error
+	}{
+		{name: "structured", send: func(ac *AlpaconClient) error {
+			_, err := ac.SendPostRequest("/api/webftp/uploads/", map[string]string{"name": "app.conf"})
+			return err
+		}},
+		{name: "raw", send: func(ac *AlpaconClient) error {
+			_, err := ac.SendRawRequest(http.MethodPost, "/api/webftp/uploads/", strings.NewReader(`{"name":"app.conf"}`), nil)
+			return err
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			stubTokenRenewal(t, "fresh")
+			var fresh atomic.Int32
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodPost:
+					_, _ = io.Copy(io.Discard, r.Body)
+					http.Redirect(w, r, trigger, http.StatusSeeOther)
+				case r.URL.Path != trigger:
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{}`))
+				case r.Header.Get("Authorization") != "Bearer fresh":
+					staleTokenHandler(w)
+				default:
+					fresh.Add(1)
+					testutil.DropAfterReading(w, r)
+				}
+			}))
+			defer ts.Close()
+			ac := newBearerTestClient(ts.URL, "stale")
+			_, err := ac.SendGetRequest("/api/servers/servers/") // leaves a connection net/http could resend on
+			require.NoError(t, err)
+
+			err = tt.send(ac)
+
+			assert.Equal(t, int32(1), fresh.Load())
+			assert.True(t, utils.IsOutcomeUnknown(err), "error: %v", err)
+		})
+	}
+}

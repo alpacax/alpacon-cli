@@ -31,19 +31,12 @@ func ChangesState(ctx context.Context) context.Context {
 // redirected to it, and that hop must not be treated as a read.
 var uploadTrigger = regexp.MustCompile(`^/api/webftp/uploads/[^/]+/upload/?$`)
 
-func withKnownWrites(req *http.Request) *http.Request {
-	if isKnownWrite(req) {
-		return req.WithContext(ChangesState(req.Context()))
-	}
-	return req
-}
-
 func isKnownWrite(req *http.Request) bool {
 	return req.Method == http.MethodGet && uploadTrigger.MatchString(req.URL.Path)
 }
 
 func traceWrites(req *http.Request) (*http.Request, *writeTrace) {
-	t := &writeTrace{changesState: !isSafeMethod(req.Method) || req.Context().Value(stateChangeKey{}) != nil}
+	t := &writeTrace{changesState: !isSafeMethod(req.Method) || isKnownWrite(req) || req.Context().Value(stateChangeKey{}) != nil}
 	if !t.changesState {
 		return req, t
 	}
