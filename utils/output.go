@@ -304,9 +304,15 @@ func (s *IOStreams) PartialTableExitError(rows any, msg string, args ...any) err
 	if err := s.PrintTable(rows); err != nil {
 		return err
 	}
+	return NewPartialExitError(reflect.ValueOf(rows).Len(), msg, args...)
+}
+
+// NewPartialExitError reports how many entries were printed before a read failed.
+// The caller prints the partial data and any table-mode warning.
+func NewPartialExitError(count int, msg string, args ...any) error {
 	failure := envelopeFailure(ExitCodeGeneralError, "", msg, args)
 	failure.Message = SanitizeTerminalText(failure.Message)
-	failure.Partial = &PartialInfo{Count: reflect.ValueOf(rows).Len()}
+	failure.Partial = &PartialInfo{Count: count}
 	return NewFailureExitError(failure, nil /* table */)
 }
 
