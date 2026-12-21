@@ -94,8 +94,8 @@ type pollSeams struct {
 	// finAtRisk, for a poll beside a stream, closes once that stream may have lost
 	// the fin. Until then the poll reads every finDeliverablePollTick.
 	finAtRisk <-chan struct{}
-	// finRead carries the read a fin triggered when it saw the command delivered but not over.
-	finRead <-chan EventDetails
+	// finRead carries a read a fin triggered that did not end the run but changes how the poll waits.
+	finRead <-chan finRead
 	now     func() time.Time
 	after   func(time.Duration) <-chan time.Time
 	// uncapped lifts the failure cap, for a poll beside a stream whose fin can
@@ -109,6 +109,12 @@ type pollSeams struct {
 	strictDeadlineRead bool          // require a status at the approval deadline
 	ownLateNotice      bool          // the caller prints the late-result notice itself
 	runTimeout         time.Duration // the run's ALPACON_EXEC_TIMEOUT when the caller already read it
+}
+
+// finRead is a command detail read by the stream loop, with the time it was seen.
+type finRead struct {
+	details EventDetails
+	at      time.Time
 }
 
 // readHistory classifies reads of one command. Use it from only one goroutine at a time.
@@ -663,24 +669,27 @@ func pollCommandExecution(ac *client.AlpaconClient, pathID api.PathID, timeout, 
 	budget := utils.NewThrottleBudget(deadline.Sub(started))
 	lastRefusalHint := ""
 
-	startRun := func() {
+	startRun := func(at time.Time) {
 		seenRunning = true
 		executionAfterApproval = waitApproval
 		waitApproval = false
 		budget = utils.NewThrottleBudget(timeout)
-		deadline = seams.Now().Add(timeout)
+		deadline = at.Add(timeout)
 	}
-	// takeFinRead reports whether the fin's read was the first to see a delivery.
+	// takeFinRead reports whether the fin's read was the first to see a delivery. It keeps a hold that ended for good.
 	takeFinRead := func() bool {
 		select {
-		case delivered := <-seams.finRead:
-			if seenRunning {
-				return false
+		case read := <-seams.finRead:
+			details, _ := seams.observeRead(read.details)
+			firstDelivery := !seenRunning && hasLeftApproval(details.Status)
+			if firstDelivery || details.endedHold {
+				response = details
 			}
-			response, _ = seams.observeRead(delivered)
-			running = true
-			startRun()
-			return true
+			if firstDelivery {
+				running = true
+				startRun(read.at)
+			}
+			return firstDelivery
 		default:
 			return false
 		}
@@ -703,7 +712,9 @@ func pollCommandExecution(ac *client.AlpaconClient, pathID api.PathID, timeout, 
 				return response, errPollCancelled
 			}
 		}
-		takeFinRead()
+		if takeFinRead(); response.endedHold {
+			return response, nil
+		}
 		var grace time.Duration
 		if readFirst {
 			grace = seams.firstReadGrace
@@ -767,7 +778,11 @@ func pollCommandExecution(ac *client.AlpaconClient, pathID api.PathID, timeout, 
 			continue
 		}
 		failures, throttles = 0, 0
-		if takeFinRead() {
+		finStarted := takeFinRead()
+		if response.endedHold {
+			return response, nil
+		}
+		if finStarted && (IsHeldStatus(current) || IsUndispatchedStatus(current.Status)) {
 			delay, lost = 0, nil // this read may predate the delivery, so read again
 			continue
 		}
@@ -776,9 +791,10 @@ func pollCommandExecution(ac *client.AlpaconClient, pathID api.PathID, timeout, 
 
 		running = !seams.transfer && hasLeftApproval(response.Status)
 		started := hasLeftApproval(response.Status) || (!waitApproval && !seams.fixedRunDeadline && IsRunningStatus(response.Status))
-		firstRun := !seenRunning && started
-		if firstRun {
-			startRun()
+		firstRun := finStarted
+		if started && !seenRunning {
+			startRun(seams.Now())
+			firstRun = true
 		}
 		// An acknowledgement timeout leaves the command open but cannot renew the wait forever.
 		lateResult := !seams.transfer && current.AwaitingLateResult()
@@ -1010,7 +1026,7 @@ func streamSubscribed(ac *client.AlpaconClient, listener *CommandOutputListener,
 
 	pollResult := make(chan EventDetails, 1)
 	pollErr := make(chan error, 1)
-	finRead := make(chan EventDetails, 1)
+	finReads := make(chan finRead, 1)
 	var polledDetails EventDetails
 	// The poll ends when this function does: an exit on the fin event would
 	// otherwise leave it polling a command that is already over.
@@ -1021,7 +1037,7 @@ func streamSubscribed(ac *client.AlpaconClient, listener *CommandOutputListener,
 		// first sent its fin before anyone listened: read once at the start.
 		seams := submissionSeams(approval.submissionHistory(), deadline)
 		seams.cancel, seams.uncapped, seams.readFirst = pollCancel, true, true
-		seams.finAtRisk, seams.finRead = listener.FinAtRisk(), finRead
+		seams.finAtRisk, seams.finRead = listener.FinAtRisk(), finReads
 		details, err := pollCommandExecution(ac, cmdID, ExecutionTimeout(), streamPollTick, waitApproval, seams)
 		if waitApproval {
 			details, err = refreshApprovalPoll(ac, cmdID, details, err, streamPollTick, seams)
@@ -1072,10 +1088,10 @@ func streamSubscribed(ac *client.AlpaconClient, listener *CommandOutputListener,
 	// which can tell from earlier reads whether the command was delivered.
 	over := func() (EventDetails, bool) {
 		details, err := getCommandByPathID(ac, cmdID)
-		if err == nil && hasLeftApproval(details.ExecutionStatus()) {
+		if err == nil && details.Status != "" && (hasLeftApproval(details.ExecutionStatus()) || types.IsEndedWorkSessionStatus(details.WorkSessionStatus())) {
 			select {
-			case finRead <- details:
-			default: // the poll has yet to take an earlier one, which says the same
+			case finReads <- finRead{details: details, at: time.Now()}:
+			default: // the poll has yet to take an earlier one, which wakes it as well
 			}
 		}
 		return details, err == nil && details.Status != "" && !isPollWaitStatus(details, waitApproval) &&
@@ -1112,11 +1128,11 @@ func refreshApprovalPoll(ac *client.AlpaconClient, cmdID api.PathID, details Eve
 	if seams.strictDeadlineRead && readErr != nil {
 		return details, readErr // an unanswered read says nothing about whether the command is still held
 	}
-	if seams.strictDeadlineRead && readErr == nil && refreshed.Status == "" {
-		return details, ErrNoCommandStatus
-	}
-	if readErr != nil || refreshed.Status == "" {
+	if readErr != nil {
 		return details, err
+	}
+	if refreshed.Status == "" {
+		return details, ErrNoCommandStatus
 	}
 	refreshed, _ = seams.observeRead(refreshed)
 	if refreshed.endedHold {
@@ -1282,8 +1298,8 @@ func pendingApprovalFromDetails(id api.PathID, d EventDetails) *PendingApprovalE
 		WorkSessionID: d.WorkSessionID(), ApprovalLane: d.ApprovalLane,
 		FileSuggestion: d.FileExecutionSuggestion, ScriptBodySuggestion: d.ScriptBodySuggestion,
 		WorkSessionStatus: d.WorkSessionStatus(), WorkSessionPaused: d.WorkSessionPaused,
-		CommandStatus: d.Status,
-		Approved:      IsApprovedHandoff(d) || (!d.endedHold && IsHeldStatus(d) && !IsAwaitingApprovalStatus(d.Status)),
+		CommandStatus: d.Status, VerificationStatus: d.VerificationStatus,
+		Approved: IsApprovedHandoff(d) || (!d.endedHold && IsHeldStatus(d) && !IsAwaitingApprovalStatus(d.Status)),
 	}
 }
 

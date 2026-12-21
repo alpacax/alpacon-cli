@@ -1057,8 +1057,8 @@ func heldJobAction(commandID, sessionStatus string) utils.NextAction {
 }
 
 func undeliveredFailure(ios *utils.IOStreams, pending *event.PendingApprovalError) error {
-	// Without earlier reads, logs treats an error without a phase as a command failure.
-	followable := event.IsUndispatchedStatus(pending.CommandStatus) && !apiworksession.IsEndedStatus(pending.WorkSessionStatus)
+	// Without earlier reads, logs treats an error without a phase as a command failure unless the detail says approved.
+	followable := (event.IsUndispatchedStatus(pending.CommandStatus) || pending.VerificationStatus == "approved") && !apiworksession.IsEndedStatus(pending.WorkSessionStatus)
 	state := "has not started yet"
 	switch {
 	case pending.Approved:

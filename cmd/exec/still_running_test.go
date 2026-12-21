@@ -294,6 +294,7 @@ func TestExecWaitClassifiesCommandStatuses(t *testing.T) {
 		{name: "queued_at_the_approval_deadline", approval: true, reads: []jobRead{ok(approvedQueuedJob)}, wantCode: 4, wantAction: waitJobAction, wantText: "was approved and has not started yet", within: approvalWait},
 		{name: "queued_with_no_verification_at_the_approval_deadline", approval: true, reads: []jobRead{status("queued")}, wantCode: 4, wantAction: waitJobAction, wantText: "was approved and has not started yet", within: approvalWait},
 		{name: "scheduled_at_the_approval_deadline", approval: true, reads: []jobRead{status("scheduled")}, wantCode: 4, wantAction: waitJobAction, wantText: "was approved and has not started yet", within: approvalWait},
+		{name: "approved_error_at_the_approval_deadline", approval: true, reads: []jobRead{ok(handoffJob)}, wantCode: 4, wantAction: waitJobAction, wantText: "was approved and has not started yet", within: approvalWait},
 		{name: "verifying_at_the_approval_deadline", approval: true, reads: []jobRead{status("verifying")}, wantCode: 4, wantAction: waitJobAction, wantText: "is still being verified", within: approvalWait},
 
 		{name: "running_past_the_exec_timeout_after_approval", skipEarlyFin: true, approval: true, reads: []jobRead{running}, wantCode: 10, wantAction: waitJobAction, wantText: "is still running", within: waitPathRunLimit},

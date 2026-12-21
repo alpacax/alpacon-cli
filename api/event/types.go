@@ -159,6 +159,8 @@ type PendingApprovalError struct {
 	PauseEnded bool `json:"-"`
 	// CommandStatus is the last read's status, empty when the wait recorded none.
 	CommandStatus string `json:"-"`
+	// VerificationStatus is the last read's own verification status, empty when it named none.
+	VerificationStatus string `json:"-"`
 	// Approved says the last read came between approval and the run.
 	Approved bool
 }
