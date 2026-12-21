@@ -260,6 +260,28 @@ The `TAGS` column shows up to two `key=value` pairs, sorted by key with `cloud:`
 
 When you edit other fields with `alpacon server update`, the CLI leaves unchanged tags out of the request so it preserves concurrent tag edits. Editing the tags themselves still replaces the whole map.
 
+### Metric history
+
+Read CPU, memory, disk and network measurements for one server or a fleet. The command needs a server that returns metrics history for several servers. Older servers answer with a clear message naming the missing support.
+
+Scoped tokens need both `server:read` and `metric:read`. The command reports when the workspace plan excludes Metrics or the workspace has disabled it.
+
+```bash
+$ alpacon metric cpu --tag env:prod --tag team:ops --start 2026-12-19T00:00:00Z --end 2026-12-20T00:00:00Z
+$ alpacon metric memory --group my-group --resolution daily --start 2026-12-01T00:00:00Z --end 2026-12-20T00:00:00Z --output json
+$ alpacon metric disk-usage --server my-server --device /dev/sda1 --start 2026-12-19T00:00:00Z --end 2026-12-20T00:00:00Z
+$ alpacon metric disk-io --server my-server --device sda --start 2026-12-19T00:00:00Z --end 2026-12-20T00:00:00Z
+$ alpacon metric traffic --server my-server --interface eth0 --resolution realtime --start "$(date -u +%Y-%m-%dT%H:00:00Z)"
+```
+
+Choose at least one filter. Repeat `--server` to include any listed server, `--group` to match any listed group, and `--tag KEY:VALUE` to require every tag. A server must match all three kinds of filter you supply. Use names or UUIDs for servers and groups. The server checks each possible key and value split in a tag with multiple colons. Commas separate conditions on the wire, so use one flag per tag and omit commas. Both disk commands require `--device`. Traffic requires `--interface`.
+
+Use RFC 3339 timestamps with a time zone. The interval includes `--start` and excludes `--end` (default now). Hourly history (the default) allows up to 31 days and daily history up to 365 days. Realtime covers the last 12 hours and accepts exactly one `--server` without groups or tags. The server returns at most 10 servers per page for hourly and daily history and allows up to 8,000 points per page. Shorten the interval if the request exceeds a limit.
+
+The CLI reads all pages in sequence using the first response's start and end. Progress goes to stderr. The table groups samples by server name and UUID and shows UTC timestamps and units. Disk I/O uses bytes per second, network traffic uses bits or packets per second, and capacity uses bytes. Check the effective window on stderr to see how retention and the current time constrain the interval. `No data` means the server matched but had no samples for this interval and device. An empty selection means no visible server matched.
+
+With `--output json`, stdout holds one object. Each entry in `results` has a `server` and a `points` array, which can be empty. Each point carries `sampled_at` and the original `values` with their units. The CLI keeps the first response's `count`, `window`, `limits` and `retention_days`. The merged document has `current` and `last` set to 1 and `next` and `previous` set to null. Check the exit code before using the result.
+
 ### Kubernetes clusters
 ```bash
 $ alpacon kube ls                                # aliases: k8s, clusters
@@ -824,6 +846,8 @@ Every other failure in JSON mode ends stderr with one single-line JSON object. A
 | `10` | Command still running when `exec`, Websh command mode or `exec logs --wait` stopped waiting. Use `alpacon exec logs --wait JOB_ID` to wait again without submitting a second command. With `--output json`, check `error_code` on the last line of stderr. It is `command_still_running` when the CLI stops waiting and `remote_command_failed` when the remote command itself exits `10`. |
 
 ### Partial list output
+
+If a later metric history request fails, `alpacon metric` prints the servers already read and exits 1. JSON output keeps the same object format and the original matching server count. The final stderr line carries the error envelope with `partial.count` set to the number of servers printed, including those without samples.
 
 `webftp-log` shows `unknown` when the server has no byte count yet. JSON keeps `size` as `null`. A size of `0` means the file is empty.
 
