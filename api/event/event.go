@@ -1309,7 +1309,7 @@ func errorFromDetails(id api.PathID, d EventDetails) error {
 	}
 	switch d.Status {
 	case "completed", "success", "failed":
-		if (d.Success != nil && !*d.Success) || (d.Success == nil && d.Status == "failed") {
+		if d.Failed() {
 			phase := ""
 			if d.ErrorPhase != nil {
 				phase = *d.ErrorPhase

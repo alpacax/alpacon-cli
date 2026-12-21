@@ -574,6 +574,14 @@ func (d EventDetails) WorkSessionStatus() string {
 	return ""
 }
 
+// Failed reports whether the command ran and failed. A failed status needs no success field to say so.
+func (d EventDetails) Failed() bool {
+	if d.Success == nil {
+		return d.Status == "failed"
+	}
+	return !*d.Success
+}
+
 // StatusError returns d's status-only failure; the caller checks IsStatusOnlyFailure first.
 func (d EventDetails) StatusError() *CommandStatusError {
 	phase := ""

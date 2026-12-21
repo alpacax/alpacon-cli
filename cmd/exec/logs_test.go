@@ -146,6 +146,13 @@ func TestLogsCommandOutcome(t *testing.T) {
 			wantExitCode:    1,
 		},
 		{
+			name:            "failed status with nil Success keeps the exit code",
+			details:         event.EventDetails{ID: "job-1", Status: "failed", ExitCode: new(23), Result: "boom"},
+			wantStdoutLine:  "boom",
+			wantStderrEmpty: true,
+			wantExitCode:    23,
+		},
+		{
 			name:            "success status with nil Success",
 			details:         event.EventDetails{ID: "job-1", Status: "success", Result: "ok"},
 			wantStdoutLine:  "ok",
@@ -411,6 +418,7 @@ func TestExecLogsReportsRemoteFailureInJSON(t *testing.T) {
 		{name: "no exit code reported", body: `{"id":"550e8400-e29b-41d4-a716-446655440000","status":"completed","success":false}`, code: 1, envelope: `{"ok":false,"exit_code":1,"error_code":"remote_command_failed","message":"the remote command failed","context":{"operation":"command"}}`},
 		{name: "failure reported with exit code zero", body: `{"id":"550e8400-e29b-41d4-a716-446655440000","status":"completed","success":false,"exit_code":0}`, code: 1, envelope: `{"ok":false,"exit_code":1,"error_code":"remote_command_failed","message":"the remote command failed","context":{"operation":"command"},"remote_exit_code":0}`},
 		{name: "status only with an exit code", body: `{"id":"550e8400-e29b-41d4-a716-446655440000","status":"cancelled","exit_code":23}`, code: 1, envelope: `{"ok":false,"exit_code":1,"error_code":"remote_command_failed","message":"the command failed with status cancelled","context":{"operation":"command"},"remote_exit_code":23}`},
+		{name: "failed with no success", body: `{"id":"550e8400-e29b-41d4-a716-446655440000","status":"failed","exit_code":23}`, code: 23, envelope: `{"ok":false,"exit_code":23,"error_code":"remote_command_failed","message":"the remote command exited with status 23","context":{"operation":"command"},"remote_exit_code":23}`},
 		{name: "unrecognised status with an exit code", body: `{"id":"550e8400-e29b-41d4-a716-446655440000","status":"reticulating","exit_code":23}`, code: 1, envelope: `{"ok":false,"exit_code":1,"error_code":"cli_error","message":"the command ended with unrecognised status reticulating","context":{"operation":"command"},"remote_exit_code":23}`},
 		{name: "unrecognised status", body: `{"id":"550e8400-e29b-41d4-a716-446655440000","status":"reticulating"}`, code: 1, envelope: `{"ok":false,"exit_code":1,"error_code":"cli_error","message":"the command ended with unrecognised status reticulating","context":{"operation":"command"}}`},
 	}
