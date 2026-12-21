@@ -796,15 +796,15 @@ A write whose answer was lost often leaves no ID, because the ID was in that ans
 | `cp` upload, with no ID | none needed | it cannot have: nothing was handed to the server, so run `cp` again |
 | `work-session create` | `alpacon work-session ls --status all` | a session with your purpose and targets is listed; the default list leaves out one waiting for approval |
 | another create, such as `note create` | the group's `ls` | an entry with your values is listed |
-| `work-session extend` | `alpacon work-session describe SESSION_ID --output json` | `expires_at` has moved, or `pending_extension_request` is set |
+| `work-session extend` | `alpacon work-session describe SESSION_ID --output json` | the session now has the requested expiry, or a new pending request matches the requested expiry, reason and submission time (`requested_expires_at`, `reason` and `added_at` in `pending_extension_request`); an older pending request proves nothing |
 | another update | the group's `describe`; for `workspace` settings, the command that prints them | the new value shows |
-| delete | the group's `ls`; for `group member delete`, `alpacon group describe GROUP` | the entry is gone |
+| delete | read the target by ID where possible, e.g. `alpacon note describe NOTE_ID`. Otherwise check the full list or, for `group member delete`, `alpacon group describe GROUP` | the read confirms the target is gone, or the complete list no longer includes it. Absence from a limited list is inconclusive |
 | `kube login` while creating a WorkSession | `alpacon work-session ls --status all` | a session with your purpose and cluster is listed, including one awaiting approval |
 | `kube login` while opening a kube session, or `kube logout` | `alpacon kube sessions` | the kube session is listed after login or absent after logout |
 | `agent restart` and other server actions | none proves it | treat it as done, and run it again only if the server still needs it |
 | `alpacon api` | a GET that only reads the changed resource; never the `/api/webftp/uploads/ID/upload/` path, whose GET starts the upload again | the change shows |
 
-An empty check is not final right away: the server may still be working on the request, so check again after a short wait before running the command again. Some values are only in the lost answer: for a token, delete the listed one and create another; for `user create`, the generated password is gone, so set a new one for that user. An agent that finds no check that settles the question should stop and ask a person, and should not repeat the write.
+An empty result from a limited list is inconclusive. For example, `exec ls` and `note ls` show the newest 25 entries by default. Use `--tail` to look further back. The server may also still be working on the request, so check again after a short wait before deciding whether to run the command again. Some values are only in the lost answer: for a token, delete the listed one and create another; for `user create`, the generated password is gone, so set a new one for that user. An agent that finds no check that settles the question should stop and ask a person, and should not repeat the write.
 
 In agent mode, a standalone `tunnel` or `kube proxy` writes a single JSON readiness line to stderr with `status` set to `ready`, `local_address` containing the bound host and port, and `remote_address` containing the destination. For `tunnel --local 0`, use the port in `local_address`.
 
