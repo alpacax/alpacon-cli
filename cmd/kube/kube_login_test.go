@@ -474,7 +474,7 @@ func TestWaitForWorkSessionReturnsARefusalInsteadOfExiting(t *testing.T) {
 
 			var err error
 			ios, _, errOut := utils.TestIOStreams()
-			_, err = waitForWorkSession(ios, ac, in, ws, true)
+			_, err = waitForWorkSession(ios, ac, in, ws, true, nil)
 			stderr := errOut.String()
 
 			var exitErr *utils.ExitError
@@ -519,7 +519,7 @@ func TestWaitForWorkSessionTimeoutNamesTheSessionInsteadOfRerunningWithWait(t *t
 			in := kubeLoginInput{cluster: "prod-east", waitTimeout: 10 * time.Millisecond}
 			ios, _, errOut := utils.TestIOStreams()
 
-			_, err := waitForWorkSession(ios, ac, in, ws, true)
+			_, err := waitForWorkSession(ios, ac, in, ws, true, nil)
 
 			var exitErr *utils.ExitError
 			require.ErrorAs(t, err, &exitErr)
@@ -589,7 +589,7 @@ func TestWaitForWorkSession_AnIDWithNoResumeCommandIsDescribedNotRun(t *testing.
 			in.waitTimeout = time.Minute
 			ios, _, errOut := utils.TestIOStreams()
 
-			_, err := waitForWorkSession(ios, ac, in, ws, true)
+			_, err := waitForWorkSession(ios, ac, in, ws, true, nil)
 
 			require.Error(t, err)
 			assert.NotContains(t, errOut.String(), "run ''")

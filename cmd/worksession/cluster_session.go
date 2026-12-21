@@ -118,16 +118,25 @@ const scopeTargetHint = "the scopes do not fit the target: a cluster session hol
 // refused it. On such a server kube still covers writes.
 const olderServerScopeHint = "this workspace's Alpacon server is older and does not know the kube_write scope; on that server kube still covers create, update, patch and delete, so run it again without kube_write"
 
-// refusedKubeWrite reports whether err is the server's 400 refusal of a scope
-// list that asks for kube_write: the work_session_invalid_scope code, or a
-// scopes field error coded invalid_choice, the way a server answers a preset it
-// does not know. It does not check the rest of the list.
-func refusedKubeWrite(err error, scopes []string) bool {
-	if !slices.Contains(scopes, ScopeKubeWrite) || utils.HTTPStatusCode(err) != http.StatusBadRequest {
+// tokenKubeExecHint words a refused kube_exec on a session created with a
+// personal API token, which the server makes an agent session.
+const tokenKubeExecHint = "a work session created with a personal API token is an agent session, which cannot hold kube_exec; leave kube_exec out, or log in with 'alpacon login' to create a session of your own"
+
+// refusedScopeList reports whether err is the server's 400 refusal of the
+// scope list: the work_session_invalid_scope code, or a scopes field error
+// coded invalid_choice, the way a server answers a preset it does not know.
+func refusedScopeList(err error) bool {
+	if utils.HTTPStatusCode(err) != http.StatusBadRequest {
 		return false
 	}
 	code, _ := utils.ParseErrorResponse(err)
 	return code == utils.WorkSessionInvalidScope || utils.HasFieldErrorCodeUnder(err, "scopes", utils.WorkSessionInvalidScope, "invalid_choice")
+}
+
+// refusedKubeWrite reports whether err refuses a scope list that asks for
+// kube_write. It does not check the rest of the list.
+func refusedKubeWrite(err error, scopes []string) bool {
+	return slices.Contains(scopes, ScopeKubeWrite) && refusedScopeList(err)
 }
 
 // ClusterTargetErrorHint is TargetErrorHint for a create that targets a cluster

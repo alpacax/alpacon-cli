@@ -98,10 +98,11 @@ kube_write adds create, update, patch and delete; kube_exec adds exec, attach an
 port-forward, and is refused for an agent session. kube_write and kube_exec each
 add kube when it is not named. An agent session may hold kube_write; in a
 workspace that enforces approvals each of its writes still waits for a person's
-approval. Whatever the scopes, the session does only what your role mappings on
-the cluster allow. A cluster session refuses --account, --sudo and --use. Open it
-with 'alpacon kube login CLUSTER --work-session SESSION_ID', or let 'alpacon kube
-login CLUSTER' create the session itself.`,
+approval. Your role mappings on the cluster also limit the session, though RBAC
+bindings made outside Alpacon can grant it more where the workspace policy lets
+the session open with a warning. A cluster session refuses --account, --sudo and
+--use. Open it with 'alpacon kube login CLUSTER --work-session SESSION_ID', or
+let 'alpacon kube login CLUSTER' create the session itself.`,
 		Example: `  alpacon work-session create --scope command,websh --server web-01 --expires-in 2h --purpose "restart nginx on web-01 to clear 502s"
   alpacon work-session create --scope command --server web-01,db-01 --expires-at 2027-01-15T10:00:00Z --purpose "deploy" --wait
   alpacon work-session create --scope command --server web-01 --expires-in 1h --purpose "hotfix" --use
@@ -281,7 +282,11 @@ login CLUSTER' create the session itself.`,
 			if err != nil {
 				// A server session never carries kube_write, so this is
 				// TargetErrorHint for it.
-				if hint := ClusterTargetErrorHint(err, req.Scopes); hint != "" {
+				hint := ClusterTargetErrorHint(err, req.Scopes)
+				if ac.UsesAPIToken() && slices.Contains(req.Scopes, ScopeKubeExec) && refusedScopeList(err) {
+					hint = tokenKubeExecHint
+				}
+				if hint != "" {
 					return utils.NewEnvelopeExitError(opCreate, err, "Failed to create work session: %s.", hint)
 				}
 				return utils.NewEnvelopeExitError(opCreate, err, "Failed to create work session: %s.", err)

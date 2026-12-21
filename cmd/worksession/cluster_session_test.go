@@ -280,6 +280,40 @@ func TestWorkSessionCreateClusterNamesAnOlderServer(t *testing.T) {
 	assert.Contains(t, stderr, `"error_code":"work_session_invalid_scope"`)
 }
 
+// A personal API token creates an agent session, so a refused kube_exec is
+// named as such and not taken for an older server.
+func TestWorkSessionCreateClusterNamesKubeExecUnderAToken(t *testing.T) {
+	tests := []struct {
+		name  string
+		token bool
+		want  string
+	}{
+		{name: "personal API token", token: true, want: tokenKubeExecHint},
+		{name: "login", want: olderServerScopeHint},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := &clusterCreateServer{refusal: `{"code":"work_session_invalid_scope"}`}
+			ts := srv.start(t)
+			newClient := func() (*client.AlpaconClient, error) {
+				ac, err := client.NewAlpaconAPIClient()
+				if err == nil && tt.token {
+					ac.SetAccessToken("")
+					ac.Token = "personal-token"
+				}
+				return ac, err
+			}
+
+			stdout, stderr, exitCode := runWorkSessionTree(t, NewWorkSessionCmd(newClient, utils.Stdio), agentHelperEnv(), utils.OutputFormatJSON, ts.URL,
+				"create", "--purpose", "debug api pods", "--scope", "kube_write,kube_exec", "--cluster", "prod-east", "--expires-in", "1h")
+
+			assert.Equal(t, utils.ExitCodeGeneralError, exitCode, "stderr: %s", stderr)
+			assert.Empty(t, stdout)
+			assert.Contains(t, stderr, `"message":"Failed to create work session: `+tt.want+`."`)
+		})
+	}
+}
+
 func TestWorkSessionCreateClusterPendingPointsAtKubeLogin(t *testing.T) {
 	srv := &clusterCreateServer{status: "pending"}
 	ts := srv.start(t)

@@ -142,6 +142,12 @@ func TestClusterWantWithKubeWrite(t *testing.T) {
 	got, _ = Pick([]wsapi.WorkSession{readOnly, readWrite}, anyScope, now)
 	require.NotNil(t, got)
 	assert.Equal(t, "read-only", got.ID)
+
+	read := Want{ClusterID: "c-1", RequesterType: "user", Scopes: []string{"kube"}, Without: []string{"kube_write"}}
+	assert.True(t, read.Usable(&readOnly, now))
+	assert.False(t, read.Usable(&readWrite, now))
+	got, _ = Pick([]wsapi.WorkSession{readWrite}, read, now)
+	assert.Nil(t, got)
 }
 
 func serverSession(id, status string, now time.Time) wsapi.WorkSession {

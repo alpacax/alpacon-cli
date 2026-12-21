@@ -186,6 +186,11 @@ func NewAlpaconAPIClient() (*AlpaconClient, error) {
 	return client, nil
 }
 
+// UsesAPIToken reports whether requests carry an API token rather than a login's access token.
+func (ac *AlpaconClient) UsesAPIToken() bool {
+	return ac.AccessToken() == "" && ac.Token != ""
+}
+
 func (ac *AlpaconClient) LoadCurrentUser() error {
 	ac.loadOnce.Do(func() {
 		body, err := ac.SendGetRequest(currentUserURL)
@@ -666,7 +671,7 @@ func (ac *AlpaconClient) withRefusalNextFor(err error, workspace bool) error {
 		ae.next = ""
 	}
 	ae.origin = ac.LocalSignalOrigin()
-	ae.nextUnderAPIToken = ac.AccessToken() == "" && ac.Token != ""
+	ae.nextUnderAPIToken = ac.UsesAPIToken()
 	if utils.IsRefusalStatus(ae.statusCode) && workspace {
 		fields, _ := utils.DecodeErrorObject(ae.body)
 		ae.outcome = utils.ParseRefusalOutcome(fields, ae.statusCode)
