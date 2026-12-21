@@ -15,7 +15,12 @@ import (
 
 type clientFactory = func() (*client.AlpaconClient, error)
 
-const historyHelp = `Select servers with --server, --tag KEY:VALUE or --group. Repeat each flag
+const historyRequirement = "The command needs a server that returns metrics history for several servers."
+
+const historyHelp = historyRequirement + `
+Older servers answer with a clear message naming the missing support.
+
+Select servers with --server, --tag KEY:VALUE or --group. Repeat each flag
 to match any listed server, every tag and any listed group together.
 Specify --start and optionally --end as RFC 3339 timestamps with offsets.
 
@@ -160,7 +165,7 @@ func historyError(err error) error {
 	code := utils.StructuredErrorCode(err)
 	switch {
 	case status == http.StatusBadRequest && utils.HasFieldErrorCode(err, "server", "required"):
-		return utils.Reword(err, "Metric history requires an Alpacon server with multi-server metrics support (December 27, 2026 release or later).")
+		return utils.Reword(err, historyRequirement)
 	case code == "workspace_extension_plan_required":
 		return utils.Reword(err, "The workspace plan does not include Metrics.")
 	case code == "workspace_extension_not_enabled":

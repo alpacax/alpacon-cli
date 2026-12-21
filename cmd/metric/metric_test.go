@@ -185,6 +185,13 @@ func TestMetricNoData(t *testing.T) {
 	}
 }
 
+func TestMetricHelpDescribesServerSupport(t *testing.T) {
+	t.Parallel()
+	out, stderr, code := cmdtest.RunCaptured(buildMetric(cmdtest.NoClient), "cpu", "--help")
+	require.Equal(t, 0, code, stderr)
+	assert.Contains(t, out, "The command needs a server that returns metrics history for several servers.")
+}
+
 func TestMetricRefusals(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -192,7 +199,7 @@ func TestMetricRefusals(t *testing.T) {
 		status     int
 		body, want string
 	}{
-		{"older server", 400, `{"code":"required","field_errors":{"server":[{"code":"required","message":"This field is required."}]}}`, "December 27, 2026 release or later"},
+		{"older server", 400, `{"code":"required","field_errors":{"server":[{"code":"required","message":"This field is required."}]}}`, "The command needs a server that returns metrics history for several servers."},
 		{"time or point limit", 400, `{"code":"date_range_too_large","detail":"Range too large."}`, "Shorten the interval"},
 		{"server guidance", 403, `{"code":"workspace_extension_not_enabled","detail":"Extension disabled.","hint":"Ask an administrator to enable Metrics."}`, "Ask an administrator to enable Metrics."},
 		{"plan", 402, `{"code":"workspace_extension_plan_required","detail":"Upgrade required."}`, "plan does not include Metrics"},

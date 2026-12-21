@@ -262,7 +262,9 @@ When you edit other fields with `alpacon server update`, the CLI leaves unchange
 
 ### Metric history
 
-Read CPU, memory, disk and network measurements for one server or a fleet. This requires an Alpacon server with multi-server metric history (December 27, 2026 release or later). Scoped tokens need both `server:read` and `metric:read`. The command reports when the workspace plan excludes Metrics or the workspace has disabled it.
+Read CPU, memory, disk and network measurements for one server or a fleet. The command needs a server that returns metrics history for several servers. Older servers answer with a clear message naming the missing support.
+
+Scoped tokens need both `server:read` and `metric:read`. The command reports when the workspace plan excludes Metrics or the workspace has disabled it.
 
 ```bash
 $ alpacon metric cpu --tag env:prod --tag team:ops --start 2026-12-19T00:00:00Z --end 2026-12-20T00:00:00Z
