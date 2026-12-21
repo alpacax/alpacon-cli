@@ -191,7 +191,7 @@ func TestKubeDeleteRefusals(t *testing.T) {
 			list:          cmdtest.Reply{Status: http.StatusOK, Body: deleteClusterList},
 			del:           &cmdtest.Reply{Status: http.StatusBadRequest, Body: `{"code":"cluster_cannot_be_deleted"}`},
 			wantCode:      utils.ExitCodeGeneralError,
-			wantMessage:   "Cluster 'prod-east' is connected, so it cannot be deleted. Uninstall the agent from the cluster first",
+			wantMessage:   "Cluster 'prod-east' is connected, so it cannot be deleted. Uninstall the agent from the cluster first, with kubectl pointed at that cluster (by default 'helm uninstall alpamon-kube --namespace alpacon-system', or 'kubectl delete -f' with the manifest it was installed from), then run 'alpacon kube delete prod-east' again",
 			wantErrorCode: "cluster_cannot_be_deleted",
 		},
 		{
@@ -267,6 +267,22 @@ func TestKubeDeleteRefusals(t *testing.T) {
 			require.NoError(t, json.Unmarshal([]byte(jsonErr), &envelope), jsonErr)
 			assert.Equal(t, tt.wantErrorCode, envelope.ErrorCode)
 		})
+	}
+}
+
+// The help covers each way the agent is installed and the Secrets an uninstall
+// leaves behind.
+func TestKubeDeleteHelpCoversEveryInstall(t *testing.T) {
+	t.Parallel()
+	ios, _, _ := utils.TestIOStreams()
+	long := newKubeDeleteCmd(cmdtest.NoClient, ios).Long
+	for _, want := range []string{
+		"helm uninstall alpamon-kube --namespace alpacon-system",
+		"kubectl delete -f alpamon-kube.yaml",
+		"kubectl delete secret alpamon-kube-credentials --namespace alpacon-system",
+		"A registration Secret you created yourself",
+	} {
+		assert.Contains(t, long, want)
 	}
 }
 

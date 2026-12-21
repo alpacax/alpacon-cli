@@ -58,10 +58,16 @@ cluster's role mappings and ends its open kube sessions. The command asks for
 confirmation first unless --yes is given.
 
 A cluster whose agent is connected cannot be deleted. Uninstall the agent from
-the cluster first, with kubectl pointed at that cluster, using the release name
-and namespace it was installed with; by default:
+the cluster first, with kubectl pointed at that cluster. An agent installed with
+Helm is removed with the release name and namespace it was installed with; by
+default:
 
   helm uninstall alpamon-kube --namespace alpacon-system
+
+An agent installed from the static manifest is removed with the same file or
+URL it was applied from, for example:
+
+  kubectl delete -f alpamon-kube.yaml
 
 Once 'alpacon kube ls' shows the cluster as not connected, run this command
 again.
@@ -71,6 +77,10 @@ in the agent's namespace. The agent reuses that Secret instead of registering, s
 to register the same cluster again, delete it first:
 
   kubectl delete secret alpamon-kube-credentials --namespace alpacon-system
+
+A registration Secret you created yourself, to hand the agent its registration
+token, also stays after the uninstall; it is yours to delete with
+'kubectl delete secret'.
 
 Deleting a cluster changes nothing on this machine. When an earlier 'alpacon
 kube login' or 'alpacon kube config' left the cluster's context here, the
@@ -181,7 +191,8 @@ func deleteClusterError(name string, err error) error {
 		}
 		return utils.NewExitError("%s", utils.Reword(err, fmt.Sprintf(
 			"Cluster '%s' is connected, so it cannot be deleted. Uninstall the agent from the cluster first, "+
-				"with kubectl pointed at that cluster (by default 'helm uninstall alpamon-kube --namespace alpacon-system'), "+
+				"with kubectl pointed at that cluster (by default 'helm uninstall alpamon-kube --namespace alpacon-system', "+
+				"or 'kubectl delete -f' with the manifest it was installed from), "+
 				"then run %s once 'alpacon kube ls' shows it as not connected.", name, again)))
 	case status == http.StatusForbidden && (code == "" || code == codePermissionDenied) && ownWords:
 		return utils.NewExitError("%s", utils.Reword(err, fmt.Sprintf(
