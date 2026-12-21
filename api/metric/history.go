@@ -81,19 +81,17 @@ type History struct {
 	fields  map[string]json.RawMessage
 }
 
-// JSON keeps the server's measurements, device fields and extensions intact.
+// Document keeps the server's measurements, device fields and extensions intact.
 // The combined document has no further pages, even for a partial read.
-func (h History) JSON() ([]byte, error) {
-	results, err := json.Marshal(h.Results)
-	if err != nil {
-		return nil, err
+func (h History) Document() map[string]any {
+	doc := make(map[string]any, len(h.fields)+1)
+	for key, value := range h.fields {
+		doc[key] = value
 	}
-	h.fields["results"] = results
-	h.fields["current"] = json.RawMessage("1")
-	h.fields["last"] = json.RawMessage("1")
-	h.fields["next"] = json.RawMessage("null")
-	h.fields["previous"] = json.RawMessage("null")
-	return json.Marshal(h.fields)
+	doc["results"] = h.Results
+	doc["current"], doc["last"] = 1, 1
+	doc["next"], doc["previous"] = nil, nil
+	return doc
 }
 
 // FetchAllPages uses the history endpoint's own page size and freezes the
@@ -159,7 +157,7 @@ func FetchAllPages(ctx context.Context, ac *client.AlpaconClient, q Query, progr
 		// when the count stays the same. Keep only complete, distinct pages.
 		for _, raw := range response.Results {
 			var item struct{ Server struct{ ID string } }
-			if err := json.Unmarshal(raw, &item); err != nil || item.Server.ID == "" {
+			if err := json.Unmarshal(raw, &item); err != nil || !utils.IsUUID(item.Server.ID) {
 				return history, fmt.Errorf("invalid server in metric history page %d", page)
 			}
 			if seen[item.Server.ID] {

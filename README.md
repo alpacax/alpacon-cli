@@ -266,10 +266,10 @@ Read CPU, memory, disk and network measurements for one server or a fleet. This 
 
 ```bash
 $ alpacon metric cpu --tag env:prod --tag team:ops --start 2026-12-19T00:00:00Z --end 2026-12-20T00:00:00Z
-$ alpacon metric memory --group my-group --resolution daily --start 2026-12-01T00:00:00Z --output json
-$ alpacon metric disk-usage --server my-server --device /dev/sda1 --start 2026-12-19T00:00:00Z
-$ alpacon metric disk-io --server my-server --device sda --start 2026-12-19T00:00:00Z
-$ alpacon metric traffic --server my-server --interface eth0 --resolution realtime --start 2026-12-19T10:00:00Z --end 2026-12-19T11:00:00Z
+$ alpacon metric memory --group my-group --resolution daily --start 2026-12-01T00:00:00Z --end 2026-12-20T00:00:00Z --output json
+$ alpacon metric disk-usage --server my-server --device /dev/sda1 --start 2026-12-19T00:00:00Z --end 2026-12-20T00:00:00Z
+$ alpacon metric disk-io --server my-server --device sda --start 2026-12-19T00:00:00Z --end 2026-12-20T00:00:00Z
+$ alpacon metric traffic --server my-server --interface eth0 --resolution realtime --start "$(date -u +%Y-%m-%dT%H:00:00Z)"
 ```
 
 Choose at least one filter. Repeat `--server` to include any listed server, `--group` to match any listed group, and `--tag KEY:VALUE` to require every tag. A server must match all three kinds of filter you supply. Use names or UUIDs for servers and groups. The server checks each possible key and value split in a tag with multiple colons. Commas separate conditions on the wire, so use one flag per tag and omit commas. Both disk commands require `--device`. Traffic requires `--interface`.

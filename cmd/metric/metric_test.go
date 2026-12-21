@@ -3,6 +3,7 @@ package metric
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -28,6 +29,23 @@ const (
 
 func buildMetric(factory clientFactory) cmdtest.Build {
 	return func(ios *utils.IOStreams) *cobra.Command { return NewMetricCmd(factory, ios) }
+}
+
+type closedOutput struct{}
+
+func (closedOutput) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+
+func TestMetricJSONWriteFailure(t *testing.T) {
+	t.Parallel()
+	fake := cmdtest.Server(t, map[string]cmdtest.Reply{
+		"GET /api/metrics/hourly/cpu/": {Status: 200, Body: `{"current":1,"count":1,"results":[` + emptyServer + `],` + metadata + `}`},
+	})
+	_, stderr, code := cmdtest.RunJSON(func(ios *utils.IOStreams) *cobra.Command {
+		ios.Out = closedOutput{}
+		return NewMetricCmd(fake.Factory(), ios)
+	}, "cpu", "--tag", "env:prod", "--start", start)
+	require.Equal(t, 1, code, stderr)
+	assert.Contains(t, stderr, io.ErrClosedPipe.Error())
 }
 
 func TestMetricCombinesServersAndFreezesTheFirstWindow(t *testing.T) {

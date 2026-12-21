@@ -16,12 +16,8 @@ func printHistory(ios *utils.IOStreams, h metric.History, readErr error) error {
 		return utils.NewExitError("Failed to read metric history: %s", readErr)
 	}
 	if ios.IsJSON() {
-		body, err := h.JSON()
-		if err != nil {
-			return utils.NewExitError("Failed to encode metric history: %s", err)
-		}
-		if err := ios.PrintJSON(body); err != nil {
-			return err
+		if err := utils.PrintJSONValue(ios.Out, h.Document()); err != nil {
+			return utils.NewExitError("Failed to write metric history: %s", err)
 		}
 	} else if err := printTable(ios, h); err != nil {
 		return err

@@ -30,7 +30,7 @@ func NewMetricCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command 
 		Aliases: []string{"metrics"},
 		Short:   "Read metric history by server",
 		Long:    historyHelp,
-		Example: "  alpacon metric cpu --tag env:prod --start 2026-12-19T00:00:00Z",
+		Example: "  alpacon metric cpu --tag env:prod --start 2026-12-19T00:00:00Z --end 2026-12-20T00:00:00Z",
 		RunE:    func(cmd *cobra.Command, args []string) error { return utils.RequireSubcommand(cmd) },
 	}
 	cmd.AddCommand(
@@ -49,7 +49,7 @@ func newHistoryCmd(newClient clientFactory, ios *utils.IOStreams, family, label,
 		Use:     family,
 		Short:   "Read " + label + " history",
 		Long:    "Read " + label + " history by server.\n\n" + historyHelp,
-		Example: "  alpacon metric " + family + " " + example + " --start 2026-12-19T00:00:00Z",
+		Example: "  alpacon metric " + family + " " + example + " --start 2026-12-19T00:00:00Z --end 2026-12-20T00:00:00Z",
 		Args:    cobra.NoArgs,
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
 			if err := validate(q); err != nil {
