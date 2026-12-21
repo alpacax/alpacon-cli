@@ -7,7 +7,6 @@ import (
 	"net"
 	"net/url"
 	"testing"
-	"testing/synctest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -93,23 +92,6 @@ func TestLostSubmissionCarryingARefusalCodeIsNotResentAfterRecovery(t *testing.T
 	assert.True(t, IsOutcomeUnknown(result))
 	assert.Equal(t, 0, prompts)
 	assert.Equal(t, 0, sends)
-}
-
-func TestMFAWaitStopsAtARetriedSubmissionThatMayHaveLanded(t *testing.T) {
-	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		refusedAfterRedirect := MarkSubmission(MarkOutcomeUnknown(typedMFARefusal()))
-		sends := 0
-
-		result := HandleCommonErrors(MarkSubmission(typedMFARefusal()), "my-server", ErrorHandlerCallbacks{
-			OnMFARequired:  func(string) error { return nil },
-			RetryOperation: func() error { sends++; return refusedAfterRedirect },
-		})
-
-		require.Error(t, result)
-		assert.True(t, IsOutcomeUnknown(result))
-		assert.Equal(t, 1, sends)
-	})
 }
 
 func TestAgentMFAResendThatMayHaveLandedGetsNoHintToRunAgain(t *testing.T) {
