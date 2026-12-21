@@ -783,7 +783,7 @@ These workspace requests are not covered yet: after a lost answer the CLI can se
 - The channel Websh opens again after its connection drops. A second channel is another connection to the same session; opening it never submits a command again.
 - Password login on a self-hosted workspace (`alpacon login` with `--username` and `--password`). Running the login again only issues and stores another token.
 
-One more request is sent once but loses the key: the work session the CLI offers to create after a refusal. When its answer is lost, a warning on stderr says so, and the command still ends with the original refusal and exit `3`. Check `alpacon work-session ls --status all` before creating another, since a session waiting for approval is not in the default list. `kube logout` reports a close it could not confirm as a warning and in `sessions[].close_error`, and exits `0` because the local cleanup is done.
+Some commands warn on stderr when a write's outcome is unknown and keep their usual exit codes. When the CLI loses the answer to a work session it offers to create after a refusal, the command still ends with the original refusal and exit `3`. Check `alpacon work-session ls --status all` before creating another, since a session waiting for approval is not in the default list. `kube logout` reports a close it could not confirm as a warning and in `sessions[].close_error`, and exits `0` because the local cleanup is done. During `alpacon logout`, a lost response to the workspace logout or token blacklist request produces a warning on stderr. Local cleanup can still succeed with exit code `0` and no JSON error envelope. The server session may still be valid.
 
 ### Check a write whose outcome is unknown
 
@@ -799,7 +799,8 @@ A write whose answer was lost often leaves no ID, because the ID was in that ans
 | `work-session extend` | `alpacon work-session describe SESSION_ID --output json` | `expires_at` has moved, or `pending_extension_request` is set |
 | another update | the group's `describe`; for `workspace` settings, the command that prints them | the new value shows |
 | delete | the group's `ls`; for `group member delete`, `alpacon group describe GROUP` | the entry is gone |
-| `kube login`, `kube logout` | `alpacon kube sessions` | the session is listed, or no longer listed |
+| `kube login` while creating a WorkSession | `alpacon work-session ls --status all` | a session with your purpose and cluster is listed, including one awaiting approval |
+| `kube login` while opening a kube session, or `kube logout` | `alpacon kube sessions` | the kube session is listed after login or absent after logout |
 | `agent restart` and other server actions | none proves it | treat it as done, and run it again only if the server still needs it |
 | `alpacon api` | a GET that only reads the changed resource; never the `/api/webftp/uploads/ID/upload/` path, whose GET starts the upload again | the change shows |
 
