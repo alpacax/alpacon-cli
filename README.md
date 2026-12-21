@@ -48,7 +48,7 @@ Install `curl` and CA certificates and allow HTTPS access to `packages.alpacax.c
 | Package manager | Old source file | Upgrade command |
 | --- | --- | --- |
 | APT | `/etc/apt/sources.list.d/alpacax_alpacon_any.list` or `/etc/apt/sources.list.d/alpacax_alpacon.list` | `apt-get install -y --only-upgrade alpacon` |
-| DNF | `/etc/yum.repos.d/alpacax_alpacon_rpm_any.repo` or `/etc/yum.repos.d/alpacax_alpacon.repo` | `dnf upgrade -y alpacon --refresh --setopt=reposdir="$tmp"` |
+| DNF | `/etc/yum.repos.d/alpacax_alpacon_rpm_any.repo` or `/etc/yum.repos.d/alpacax_alpacon.repo` | `dnf upgrade -y alpacon --refresh --setopt=reposdir="$tmp" --setopt=alpacon-cli.skip_if_unavailable=0` |
 
 #### Debian and Ubuntu (APT)
 
@@ -72,11 +72,13 @@ For later updates, run `sudo apt-get --error-on=any update && sudo apt-get insta
 
 #### Rocky Linux and Amazon Linux (DNF)
 
-DNF verifies the signature on this repository's metadata. Individual RPMs are unsigned. If DNF cannot reach the repository, other package operations can also fail.
+DNF verifies the signature on this repository's metadata. Individual RPMs are unsigned.
+
+If DNF cannot reach the CLI repository when refreshing metadata, `dnf upgrade` skips CLI updates and continues updating other packages. The install command below and the upgrade command in the table stop with an error in that case.
 
 The commands verify the key's SHA-256 checksum before DNF uses the local copy. The new repository ID, `alpacon-cli`, keeps DNF from reusing keys cached for `alpacon`.
 
-If `/etc/yum.repos.d/alpacon.repo` still uses `gpgkey=https://...`, run the block again. It replaces the file automatically after DNF succeeds. If the command fails, rename the old file to `alpacon.repo.disabled` before running DNF again.
+If `/etc/yum.repos.d/alpacon.repo` still contains `gpgkey=https://...` or `skip_if_unavailable=0`, run the block again. It replaces the file automatically after DNF succeeds. If the command fails, rename the old file to `alpacon.repo.disabled` before running DNF again.
 
 ```bash
 sudo bash <<'EOF'
@@ -94,15 +96,15 @@ enabled=1
 repo_gpgcheck=1
 gpgcheck=0
 gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-alpacon
-skip_if_unavailable=0
+skip_if_unavailable=1
 REPO
 chmod 0644 "$tmp/alpacon.repo"
-dnf install -y alpacon --refresh --setopt=reposdir="$tmp"
+dnf install -y alpacon --refresh --setopt=reposdir="$tmp" --setopt=alpacon-cli.skip_if_unavailable=0
 mv -fT "$tmp/alpacon.repo" /etc/yum.repos.d/alpacon.repo
 EOF
 ```
 
-For later updates, run `sudo dnf upgrade alpacon`.
+For later updates, run `sudo dnf upgrade alpacon --refresh --setopt=alpacon-cli.skip_if_unavailable=0`.
 
 ### Windows
 ```powershell
