@@ -119,7 +119,7 @@ same keys.`,
 				return utils.NewExitError("failed to fetch command result: %s", err)
 			}
 			details.Status = details.ExecutionStatus()
-			if wait && details.Status == "" { // a read that says nothing about the command, which stays submitted
+			if details.Status == "" {
 				return commandPollFailure(ios, stderr, event.ErrNoCommandStatus, &event.CommandPollError{CommandID: jobID, Err: event.ErrNoCommandStatus})
 			}
 			waitTimedOut, pausedEarlier, bannerShown, pauseSignaled := false, false, false, false

@@ -931,6 +931,47 @@ func throttleServer(t *testing.T, throttled int, retryAfter string) (*testutil.P
 	return ts, reqCount
 }
 
+func TestPollCommandExecution_FinReadOvertakesAPollRead(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		waitApproval bool
+		first        string
+		overtaken    string
+	}{
+		{name: "delivery rolled back", first: "queued", overtaken: "error"},
+		{name: "stale approval hold", waitApproval: true, first: "awaiting_approval", overtaken: "awaiting_approval"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				finRead := make(chan EventDetails, 1)
+				var reads atomic.Int32
+				ts := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					status := "completed"
+					switch reads.Add(1) {
+					case 1:
+						status = tc.first
+					case 2:
+						finRead <- EventDetails{Status: "delivered"}
+						status = tc.overtaken
+					}
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(EventDetails{ID: "cmd-1", Status: status})
+				}))
+				ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+				seams := submissionSeams(newSubmissionHistory(nil), time.Now().Add(time.Minute))
+				seams.finRead = finRead
+
+				details, err := pollCommandExecution(ac, testPathID(t, "cmd-1"), time.Minute, CommandPollTick, tc.waitApproval, seams)
+
+				require.NoError(t, err)
+				assert.Equal(t, "completed", details.Status)
+				assert.Equal(t, int32(3), reads.Load())
+			})
+		})
+	}
+}
+
 // fakePollClock records waits on the synctest clock; call it only inside a bubble.
 func fakePollClock() (pollSeams, func() []time.Duration) {
 	var delays []time.Duration
@@ -2470,7 +2511,7 @@ func TestPollingFallback_FinishedDuringApprovalWait(t *testing.T) {
 	})
 }
 
-func TestPollingFallback_ErrorAfterRunningEndsExecution(t *testing.T) {
+func TestPollingFallback_PhasedErrorAfterRunningEndsExecution(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		var reads atomic.Int32
@@ -2484,14 +2525,14 @@ func TestPollingFallback_ErrorAfterRunningEndsExecution(t *testing.T) {
 				_, _ = io.WriteString(w, `{"status":"running"}`)
 				return
 			}
-			_, _ = io.WriteString(w, `{"status":"error"}`)
+			_, _ = io.WriteString(w, `{"status":"error","error_phase":"file_too_large"}`)
 		}))
 		ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 		approval := &streamApproval{held: &PendingApprovalError{CommandID: "held-1"}}
 		err := runCommandFallbackFromID(ac, testPathID(t, "held-1"), io.Discard, time.Second, time.Second, approval, errors.New("no stream"))
 		var commandError *CommandStatusError
 		require.ErrorAs(t, err, &commandError)
-		assert.Equal(t, "error", commandError.Status)
+		assert.Equal(t, "file_too_large", commandError.ErrorPhase)
 		assert.Equal(t, int32(2), reads.Load())
 	})
 }
@@ -3172,12 +3213,14 @@ func TestRunCommandStreaming_TerminalStatusErrors(t *testing.T) {
 			},
 		},
 		{
-			name:     "error status without phase keeps legacy message",
+			name:     "error status without phase is a delivery taken back",
 			terminal: EventDetails{Status: "error"},
 			check: func(t *testing.T, err error) {
 				t.Helper()
-				require.Error(t, err)
-				assert.Contains(t, err.Error(), "command failed with status: error")
+				var timeout *ClientTimeoutError
+				require.ErrorAs(t, err, &timeout)
+				assert.Equal(t, "cmd-uuid", timeout.CommandID)
+				assert.Empty(t, timeout.CommandStatus, "nothing says the command is still running")
 			},
 		},
 		{

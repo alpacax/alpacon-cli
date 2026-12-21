@@ -658,6 +658,34 @@ func TestExecLogsReportsTheSudoGrantOfACommandThatExitedZero(t *testing.T) {
 	}
 }
 
+func TestExecLogsReportsAReadWithNoStatusAsFailed(t *testing.T) {
+	t.Parallel()
+	for _, format := range []string{utils.OutputFormatTable, utils.OutputFormatJSON} {
+		t.Run(format, func(t *testing.T) {
+			server := cmdtest.Server(t, map[string]cmdtest.Reply{
+				"GET /api/events/commands/" + logsWaitJobID + "/":        {Status: http.StatusOK, Body: `{"id":"` + logsWaitJobID + `","success":true,"result":"hello"}`},
+				"GET /api/events/commands/" + logsWaitJobID + "/chunks/": {Status: http.StatusNotFound},
+			})
+			build := func(ios *utils.IOStreams) *cobra.Command { return newLogsCommand(server.Factory(), ios) }
+			run := cmdtest.RunCaptured
+			if format == utils.OutputFormatJSON {
+				run = cmdtest.RunJSON
+			}
+
+			stdout, stderr, exitCode := run(build, logsWaitJobID)
+
+			assert.Equal(t, utils.ExitCodeGeneralError, exitCode, "stderr: %s", stderr)
+			assert.Empty(t, stdout)
+			assert.Contains(t, stderr, "the command detail carried no status")
+			if format == utils.OutputFormatJSON {
+				assert.Equal(t, readJobAction, firstNextAction(t, stdout, stderr))
+				return
+			}
+			assert.Contains(t, stderr, readJobAction)
+		})
+	}
+}
+
 // runLogsJSONOnDetail runs exec logs --output json against a server whose command detail is body.
 func runLogsJSONOnDetail(t *testing.T, jobID, body string) (stdout, stderr string, code int) {
 	t.Helper()
