@@ -284,11 +284,14 @@ let 'alpacon kube login CLUSTER' create the session itself.`,
 				// TargetErrorHint for it.
 				hint := ClusterTargetErrorHint(err, req.Scopes)
 				if ac.UsesAPIToken() && slices.Contains(req.Scopes, ScopeKubeExec) && refusedScopeList(err) {
-					// The refusal names kube_write only as an unknown choice; a
-					// general one may be the agent session's kube_exec alone.
-					if refusedUnknownKubeWrite(err, req.Scopes) {
+					// Only an unknown choice at kube_write's index pins the refusal
+					// on an older server; a general one may be kube_exec alone.
+					switch {
+					case refusedUnknownKubeWrite(err, req.Scopes):
 						hint = olderServerScopeHint + "; also, " + tokenKubeExecHint
-					} else {
+					case slices.Contains(req.Scopes, ScopeKubeWrite):
+						hint = tokenKubeExecHint + "; if it is still refused without kube_exec, " + olderServerScopeHint
+					default:
 						hint = tokenKubeExecHint
 					}
 				}

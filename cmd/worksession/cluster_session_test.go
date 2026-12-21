@@ -287,12 +287,14 @@ func TestWorkSessionCreateClusterNamesKubeExecUnderAToken(t *testing.T) {
 	tests := []struct {
 		name    string
 		token   bool
+		scope   string
 		refusal string
 		want    string
 	}{
-		{name: "personal API token", token: true, refusal: invalidScope, want: tokenKubeExecHint},
-		{name: "personal API token on an older server", token: true, refusal: `{"code":"validation_error","field_errors":{"scopes.1":[{"code":"invalid_choice"}]}}`, want: olderServerScopeHint + "; also, " + tokenKubeExecHint},
-		{name: "login", refusal: invalidScope, want: olderServerScopeHint},
+		{name: "personal API token", token: true, scope: "kube_exec", refusal: invalidScope, want: tokenKubeExecHint},
+		{name: "personal API token asking for kube_write too", token: true, scope: "kube_write,kube_exec", refusal: invalidScope, want: tokenKubeExecHint + "; if it is still refused without kube_exec, " + olderServerScopeHint},
+		{name: "personal API token on an older server", token: true, scope: "kube_write,kube_exec", refusal: `{"code":"validation_error","field_errors":{"scopes.1":[{"code":"invalid_choice"}]}}`, want: olderServerScopeHint + "; also, " + tokenKubeExecHint},
+		{name: "login", scope: "kube_write,kube_exec", refusal: invalidScope, want: olderServerScopeHint},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -308,7 +310,7 @@ func TestWorkSessionCreateClusterNamesKubeExecUnderAToken(t *testing.T) {
 			}
 
 			stdout, stderr, exitCode := runWorkSessionTree(t, NewWorkSessionCmd(newClient, utils.Stdio), agentHelperEnv(), utils.OutputFormatJSON, ts.URL,
-				"create", "--purpose", "debug api pods", "--scope", "kube_write,kube_exec", "--cluster", "prod-east", "--expires-in", "1h")
+				"create", "--purpose", "debug api pods", "--scope", tt.scope, "--cluster", "prod-east", "--expires-in", "1h")
 
 			assert.Equal(t, utils.ExitCodeGeneralError, exitCode, "stderr: %s", stderr)
 			assert.Empty(t, stdout)
