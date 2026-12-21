@@ -33,19 +33,66 @@ brew install alpacax/alpacon/alpacon-cli
 brew upgrade alpacon-cli   # update
 ```
 
-### Linux (Debian / Ubuntu)
+### Linux
+
+Install `curl` and CA certificates and allow HTTPS access to `packages.alpacax.com`. Before changing repositories, run the check for your distribution. If it fails, keep your current settings.
+
+- On Debian 12 or Ubuntu 24.04, run `apt-get --error-on=any --print-uris update` to check that APT supports `--error-on=any`.
+- On Rocky Linux 9 or Amazon Linux 2023, run `dnf --version` to check that DNF is installed.
+
+> [!NOTE]
+> **Moving from Packagecloud?** Check that the old file lists only the Alpacon CLI repository, then append `.disabled` to its name. In the example below, replace the last install command with the upgrade command in the table. If setup or the upgrade fails, disable the new `alpacon.list` or `alpacon.repo` file and restore the old filename. Delete the old file only after a successful upgrade.
+
+| Package manager | Old source file | Upgrade command |
+| --- | --- | --- |
+| APT | `/etc/apt/sources.list.d/alpacax_alpacon_any.list` or `/etc/apt/sources.list.d/alpacax_alpacon.list` | `apt-get install -y --only-upgrade alpacon` |
+| DNF | `/etc/yum.repos.d/alpacax_alpacon_rpm_any.repo` or `/etc/yum.repos.d/alpacax_alpacon.repo` | `dnf upgrade -y alpacon` |
+
+#### Debian and Ubuntu (APT)
+
 ```bash
-curl -s https://packagecloud.io/install/repositories/alpacax/alpacon/script.deb.sh?any=true | sudo bash
-sudo apt-get install alpacon
-sudo apt-get update && sudo apt-get install --only-upgrade alpacon   # update
+sudo bash <<'EOF'
+set -euo pipefail
+key=$(mktemp)
+trap 'rm -f "$key"' EXIT
+curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 https://packages.alpacax.com/apt/cli/alpacon-archive-keyring.gpg -o "$key"
+echo "778f4fee24a9e4e4b3a0aee700d1fdd278b022d725afb727bb15d49dae9d1535  $key" | sha256sum -c -
+install -D -m 0644 "$key" /usr/share/keyrings/alpacon-archive-keyring.gpg
+rm -f "$key"
+trap - EXIT
+echo 'deb [signed-by=/usr/share/keyrings/alpacon-archive-keyring.gpg] https://packages.alpacax.com/apt/cli/ any main' > /etc/apt/sources.list.d/alpacon.list
+apt-get --error-on=any update
+apt-get install -y alpacon
+EOF
 ```
 
-### Linux (RHEL / Rocky / AlmaLinux)
+For later updates, run `sudo apt-get --error-on=any update && sudo apt-get install -y --only-upgrade alpacon`.
+
+#### Rocky Linux and Amazon Linux (DNF)
+
+DNF verifies the signature on this repository's metadata. Individual RPMs are unsigned. If DNF cannot reach the repository, other package operations can also fail.
+
+Run these commands in a terminal. When DNF asks to import the repository key, compare its fingerprint with `64BD ECB4 1558 2080 CBA4 406B C81B 3F84 8E82 5C4F` yourself and accept only if they match.
+
 ```bash
-curl -s https://packagecloud.io/install/repositories/alpacax/alpacon/script.rpm.sh?any=true | sudo bash
-sudo yum install alpacon
-sudo yum update alpacon   # update
+sudo bash <<'EOF'
+set -euo pipefail
+cat > /etc/yum.repos.d/alpacon.repo <<'REPO'
+[alpacon]
+name=alpacon
+baseurl=https://packages.alpacax.com/yum/cli/$basearch
+enabled=1
+repo_gpgcheck=1
+gpgcheck=0
+gpgkey=https://packages.alpacax.com/yum/cli/RPM-GPG-KEY-alpacon
+skip_if_unavailable=0
+REPO
+dnf --repo=alpacon --refresh --setopt=assumeyes=False makecache </dev/tty
+dnf install -y alpacon
+EOF
 ```
+
+For later updates, run `sudo dnf upgrade alpacon`.
 
 ### Windows
 ```powershell
