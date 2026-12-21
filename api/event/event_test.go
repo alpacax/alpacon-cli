@@ -946,6 +946,7 @@ func TestPollCommandExecution_FinReadOvertakesAPollRead(t *testing.T) {
 		{name: "delivery rolled back", first: "queued", finSaw: delivered, overtaken: "error", wantStatus: "completed", wantReads: 3},
 		{name: "stale approval hold", waitApproval: true, first: "awaiting_approval", finSaw: delivered, overtaken: "awaiting_approval", wantStatus: "completed", wantReads: 3},
 		{name: "terminal result", first: "queued", finSaw: delivered, overtaken: "failed", wantStatus: "failed", wantReads: 2},
+		{name: "rejection beside an ended session", waitApproval: true, first: "awaiting_approval", finSaw: EventDetails{Status: "awaiting_approval", WorkSession: &CommandWorkSession{ID: "ses-1", Status: "expired"}}, overtaken: "rejected", wantStatus: "rejected", wantReads: 2},
 		{name: "hold in an ended session", waitApproval: true, first: "awaiting_approval", finSaw: EventDetails{Status: "awaiting_approval", WorkSession: &CommandWorkSession{ID: "ses-1", Status: "expired"}}, overtaken: "awaiting_approval", wantStatus: "awaiting_approval", wantReads: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1005,6 +1006,66 @@ func TestPollCommandExecution_RunLimitCountsFromTheFinRead(t *testing.T) {
 		assert.True(t, timeout.DuringRun(), "the fin's read saw the command delivered")
 		assert.Equal(t, runLimit, time.Since(delivered))
 	})
+}
+
+func TestRefreshApprovalPoll_FinReadArrivesDuringTheRefresh(t *testing.T) {
+	t.Parallel()
+	const runLimit, slowRead = 5 * time.Second, 800 * time.Millisecond
+	delivered := EventDetails{Status: "delivered"}
+	expired := EventDetails{Status: "awaiting_approval", WorkSession: &CommandWorkSession{ID: "ses-1", Status: "expired"}}
+	for _, tc := range []struct {
+		name        string
+		finSaw      EventDetails
+		refreshCode int
+		refreshed   string
+		later       string
+		wantStatus  string
+		wantSession string
+		wantTimeout bool
+		wantElapsed time.Duration
+	}{
+		{name: "ended session", finSaw: expired, refreshCode: 200, refreshed: "awaiting_approval", wantStatus: "awaiting_approval", wantSession: "expired", wantElapsed: slowRead},
+		{name: "ended session and a failed refresh", finSaw: expired, refreshCode: 503, wantStatus: "awaiting_approval", wantSession: "expired", wantElapsed: slowRead},
+		{name: "delivery and a running refresh", finSaw: delivered, refreshCode: 200, refreshed: "running", later: "running", wantStatus: "running", wantTimeout: true, wantElapsed: runLimit},
+		{name: "delivery and a stale hold", finSaw: delivered, refreshCode: 200, refreshed: "awaiting_approval", later: "running", wantStatus: "running", wantTimeout: true, wantElapsed: runLimit},
+		{name: "delivery and a failed refresh", finSaw: delivered, refreshCode: 503, later: "running", wantStatus: "running", wantTimeout: true, wantElapsed: runLimit},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				finReads := make(chan finRead, 1)
+				var finAt time.Time
+				var once sync.Once
+				ts := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					code, status := http.StatusOK, tc.later
+					once.Do(func() {
+						finAt = time.Now()
+						finReads <- finRead{details: tc.finSaw, at: finAt}
+						time.Sleep(slowRead)
+						code, status = tc.refreshCode, tc.refreshed
+					})
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(code)
+					_ = json.NewEncoder(w).Encode(EventDetails{ID: "cmd-1", Status: status})
+				}))
+				ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+				seams := submissionSeams(newSubmissionHistory(nil), time.Time{})
+				seams.finRead, seams.runTimeout = finReads, runLimit
+
+				details, err := refreshApprovalPoll(ac, testPathID(t, "cmd-1"), EventDetails{Status: "awaiting_approval"}, &ClientTimeoutError{}, CommandPollTick, seams)
+
+				if tc.wantTimeout {
+					var timeout *ClientTimeoutError
+					require.ErrorAs(t, err, &timeout)
+					assert.True(t, timeout.DuringRun(), "the fin's read saw the command delivered")
+				} else {
+					require.NoError(t, err)
+				}
+				assert.Equal(t, tc.wantStatus, details.Status)
+				assert.Equal(t, tc.wantSession, details.WorkSessionStatus())
+				assert.Equal(t, tc.wantElapsed, time.Since(finAt))
+			})
+		})
+	}
 }
 
 func TestRefreshApprovalPoll_AReadWithNoStatusFails(t *testing.T) {

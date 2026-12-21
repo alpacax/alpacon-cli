@@ -209,6 +209,17 @@ func (s pollSeams) observeRead(d EventDetails) (EventDetails, bool) {
 	return d, IsHeldStatus(d)
 }
 
+// takeFinRead observes the fin's waiting read, or returns a zero finRead when there is none.
+func (s pollSeams) takeFinRead() finRead {
+	select {
+	case read := <-s.finRead:
+		read.details, _ = s.observeRead(read.details)
+		return read
+	default:
+		return finRead{}
+	}
+}
+
 func (s pollSeams) Now() time.Time {
 	if s.now == nil {
 		return time.Now()
@@ -626,6 +637,11 @@ func IsUndispatchedStatus(status string) bool {
 	return status == "verifying" || status == "queued" || status == "scheduled"
 }
 
+// mayPredateDelivery reports a read that can be older than a delivery another read saw.
+func mayPredateDelivery(details EventDetails) bool {
+	return IsHeldStatus(details) || IsUndispatchedStatus(details.Status)
+}
+
 // IsApprovedHandoff reports approval of a command whose delivery is still pending.
 // A wait may infer it from earlier reads when verification_status is absent.
 func IsApprovedHandoff(details EventDetails) bool {
@@ -678,21 +694,16 @@ func pollCommandExecution(ac *client.AlpaconClient, pathID api.PathID, timeout, 
 	}
 	// takeFinRead reports whether the fin's read was the first to see a delivery. It keeps a hold that ended for good.
 	takeFinRead := func() bool {
-		select {
-		case read := <-seams.finRead:
-			details, _ := seams.observeRead(read.details)
-			firstDelivery := !seenRunning && hasLeftApproval(details.Status)
-			if firstDelivery || details.endedHold {
-				response = details
-			}
-			if firstDelivery {
-				running = true
-				startRun(read.at)
-			}
-			return firstDelivery
-		default:
-			return false
+		read := seams.takeFinRead()
+		firstDelivery := !seenRunning && hasLeftApproval(read.details.Status)
+		if firstDelivery || read.details.endedHold {
+			response = read.details
 		}
+		if firstDelivery {
+			running = true
+			startRun(read.at)
+		}
+		return firstDelivery
 	}
 
 	for {
@@ -779,12 +790,14 @@ func pollCommandExecution(ac *client.AlpaconClient, pathID api.PathID, timeout, 
 		}
 		failures, throttles = 0, 0
 		finStarted := takeFinRead()
-		if response.endedHold {
-			return response, nil
-		}
-		if finStarted && (IsHeldStatus(current) || IsUndispatchedStatus(current.Status)) {
-			delay, lost = 0, nil // this read may predate the delivery, so read again
-			continue
+		if mayPredateDelivery(current) {
+			if response.endedHold {
+				return response, nil
+			}
+			if finStarted {
+				delay, lost = 0, nil
+				continue
+			}
 		}
 		var approvalHold bool
 		response, approvalHold = seams.observeRead(current)
@@ -1128,13 +1141,19 @@ func refreshApprovalPoll(ac *client.AlpaconClient, cmdID api.PathID, details Eve
 	if seams.strictDeadlineRead && readErr != nil {
 		return details, readErr // an unanswered read says nothing about whether the command is still held
 	}
-	if readErr != nil {
+	fin := seams.takeFinRead()
+	delivered := hasLeftApproval(fin.details.Status)
+	unanswered := readErr != nil || refreshed.Status == ""
+	switch {
+	case delivered && (unanswered || mayPredateDelivery(refreshed)), unanswered && fin.details.endedHold:
+		refreshed = fin.details
+	case readErr != nil:
 		return details, err
-	}
-	if refreshed.Status == "" {
+	case unanswered:
 		return details, ErrNoCommandStatus
+	default:
+		refreshed, _ = seams.observeRead(refreshed)
 	}
-	refreshed, _ = seams.observeRead(refreshed)
 	if refreshed.endedHold {
 		return refreshed, nil
 	}
@@ -1149,6 +1168,9 @@ func refreshApprovalPoll(ac *client.AlpaconClient, cmdID api.PathID, details Eve
 	runTimeout := seams.runTimeout
 	if runTimeout == 0 {
 		runTimeout = ExecutionTimeout()
+	}
+	if delivered {
+		seams.initialDeadline = fin.at.Add(runTimeout)
 	}
 	details, err = pollCommandExecution(ac, cmdID, runTimeout, tick, false, seams)
 	err = requireStatus(details, err)
