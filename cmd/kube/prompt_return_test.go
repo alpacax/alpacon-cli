@@ -2,6 +2,7 @@ package kube
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/alpacax/alpacon-cli/utils"
@@ -26,6 +27,45 @@ func TestKubePromptsReturnClosedInput(t *testing.T) {
 			require.ErrorAs(t, err, &exitErr)
 			require.EqualError(t, err, "No input received.")
 			assert.Equal(t, 1, exitErr.Code)
+		})
+	}
+}
+
+// The scope prompt offers read, read and write, and each with pod access, and
+// takes a typed list too; anything else asks again.
+func TestPromptKubeScopesOffersReadAndWrite(t *testing.T) {
+	tests := []struct {
+		name        string
+		input       string
+		want        []string
+		wantWarning bool
+	}{
+		{name: "read only", input: "1\n", want: []string{"kube"}},
+		{name: "read and write", input: "2\n", want: []string{"kube", "kube_write"}},
+		{name: "read and pod access", input: "3\n", want: []string{"kube", "kube_exec"}},
+		{name: "read write and pod access", input: "4\n", want: []string{"kube", "kube_write", "kube_exec"}},
+		{name: "typed kube_write", input: "kube_write\n", want: []string{"kube", "kube_write"}},
+		{name: "out of range then a choice", input: "5\n2\n", want: []string{"kube", "kube_write"}, wantWarning: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "stdin")
+			require.NoError(t, os.WriteFile(path, []byte(tt.input), 0o600))
+			f, err := os.Open(path)
+			require.NoError(t, err)
+			saved := os.Stdin
+			os.Stdin = f
+			t.Cleanup(func() { os.Stdin = saved; _ = f.Close() })
+			ios, _, errOut := utils.TestIOStreams()
+
+			got, err := promptKubeScopes(ios)
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+			assert.Contains(t, errOut.String(), "kube,kube_write,kube_exec   Kubernetes read, write and Pod access")
+			if tt.wantWarning {
+				assert.Contains(t, errOut.String(), "Enter a number from 1 to 4, or scopes such as kube,kube_write.")
+			}
 		})
 	}
 }

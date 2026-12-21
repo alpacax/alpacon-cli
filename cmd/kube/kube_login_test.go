@@ -34,6 +34,8 @@ func TestParseKubeScopes(t *testing.T) {
 		{name: "kube", raw: []string{"kube"}, want: []string{"kube"}},
 		{name: "both", raw: []string{"kube_exec", "kube"}, want: []string{"kube", "kube_exec"}},
 		{name: "kube_exec implies kube", raw: []string{"kube_exec"}, want: []string{"kube", "kube_exec"}},
+		{name: "kube_write implies kube", raw: []string{"kube_write"}, want: []string{"kube", "kube_write"}},
+		{name: "every kube scope", raw: []string{"kube_exec", "kube_write", "kube"}, want: []string{"kube", "kube_write", "kube_exec"}},
 		{name: "repeated", raw: []string{"kube", " kube "}, want: []string{"kube"}},
 		{name: "typo", raw: []string{"kube", "kube-exec"}, wantErr: "holds only kube, kube_write and kube_exec, not kube-exec"},
 		{name: "server scope", raw: []string{"command"}, wantErr: "not command"},
@@ -132,6 +134,18 @@ func TestReadKubeLoginInput(t *testing.T) {
 			check:    func(t *testing.T, in kubeLoginInput) { t.Helper(); assert.Equal(t, "agent", in.requesterType) },
 		},
 		{name: "agent with kube_exec", flags: kubeLoginFlagValues{scopes: []string{"kube", "kube_exec"}}, set: []string{"scope"}, detected: agent, wantErr: `"kube_exec" is not allowed for agent sessions`},
+		{name: "agent with kube_write and kube_exec", flags: kubeLoginFlagValues{scopes: []string{"kube_write", "kube_exec"}}, set: []string{"scope"}, detected: agent, wantErr: `"kube_exec" is not allowed for agent sessions`},
+		{
+			name:     "agent with kube_write",
+			flags:    kubeLoginFlagValues{scopes: []string{"kube_write"}},
+			set:      []string{"scope"},
+			detected: agent,
+			check: func(t *testing.T, in kubeLoginInput) {
+				t.Helper()
+				assert.Equal(t, "agent", in.requesterType)
+				assert.Equal(t, []string{"kube", "kube_write"}, in.scopes)
+			},
+		},
 		{name: "blank cluster", cluster: "  ", wantErr: "CLUSTER must name a cluster"},
 		{name: "empty work session", set: []string{"work-session"}, wantErr: "--work-session must name"},
 		{name: "bad wait", flags: kubeLoginFlagValues{waitApproval: "soon"}, set: []string{"wait-approval"}, wantErr: "invalid --wait-approval value"},

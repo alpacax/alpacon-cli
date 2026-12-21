@@ -52,15 +52,28 @@ func newKubeLoginCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Comma
 into your kubeconfig, then make it the current context so kubectl, k9s, and
 other clients use it right away.
 
-The kube session runs under a WorkSession that targets the cluster with the
-kube scope. With --work-session that session is used as given. Otherwise the
-command reuses one of yours that fits: the one ALPACON_WORK_SESSION names, the
-one an earlier login to this cluster used, or another session for the cluster
-that is active or still waiting on approval. Only when none fits does it
-create one, from --purpose, --scope and --duration, prompting for
-any that is missing in an interactive shell. A session waiting on approval is
-waited on for --wait-approval (default 5m). The active WorkSession is never
-changed, so exec, websh, cp and tunnel keep the session they use.
+The kube session runs under a WorkSession that targets the cluster. Its scopes
+say what kubectl may do: kube reads (get, list, watch, logs) and is always
+held; kube_write adds create, update, patch and delete; kube_exec adds exec,
+attach and port-forward into pods. kube_write and kube_exec each add kube when
+it is not named. Whatever the scopes, the session does only what your role
+mappings on the cluster allow.
+
+With --work-session that session is used as given. Otherwise the command
+reuses one of yours that fits: the one ALPACON_WORK_SESSION names, the one an
+earlier login to this cluster used, or another session for the cluster that is
+active or still waiting on approval. A session fits only when it holds every
+scope --scope names, so a read-only session is not reused for a login that asks
+for kube_write. Only when none fits does it create one, from --purpose, --scope
+and --duration, prompting for any that is missing in an interactive shell. A
+session waiting on approval is waited on for --wait-approval (default 5m). The
+active WorkSession is never changed, so exec, websh, cp and tunnel keep the
+session they use.
+
+An AI agent's session may hold kube_write but not kube_exec. Without --scope,
+an agent asks for kube alone; pass --scope kube,kube_write when the work
+changes resources. In a workspace that enforces approvals, each write an agent
+makes still waits for a person's approval.
 
 When the workspace requires MFA for Kubernetes exec and the WorkSession has
 the kube_exec scope, the command prints an MFA link, waits up to 3 minutes for
@@ -81,6 +94,7 @@ exists), else ~/.kube/config. Use --proxy-port to send kubectl through
 'alpacon kube proxy' on that local port.`,
 		Example: `  alpacon kube login prod-east
   alpacon kube login prod-east --purpose "debug crashlooping api pods" --scope kube,kube_exec --duration 2h
+  alpacon kube login prod-east --purpose "roll out api v2 manifest" --scope kube,kube_write --duration 1h
   alpacon kube login prod-east --work-session 3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47
   alpacon kube login prod-east --kubeconfig ~/.kube/alpacon --proxy-port 18443`,
 		// Counted in runKubeLogin, so a wrong count is a usage error (exit 2)
@@ -99,7 +113,7 @@ exists), else ~/.kube/config. Use --proxy-port to send kubectl through
 		}
 		return pflag.NormalizedName(name)
 	})
-	cmd.Flags().StringSliceVar(&flags.scopes, "scope", nil, "Scopes for a new WorkSession: kube, or kube,kube_exec to also exec, attach and port-forward into pods (kube_exec is refused for an AI agent)")
+	cmd.Flags().StringSliceVar(&flags.scopes, "scope", nil, "Scopes the WorkSession must hold: kube to read, kube_write to also create, update, patch and delete, kube_exec to also exec, attach and port-forward into pods (kube_write and kube_exec add kube; kube_exec is refused for an AI agent)")
 	cmd.Flags().StringVar(&flags.duration, "duration", "", "Lifetime of a new WorkSession, counted from activation (e.g. 30m, 2h)")
 	cmd.Flags().StringVar(&flags.waitApproval, "wait-approval", "", "How long to wait for a WorkSession pending approval (default 5m)")
 	cmd.Flags().StringVar(&flags.kubeconfig, "kubeconfig", "", "kubeconfig file to write (default: the file kubectl writes)")
@@ -465,13 +479,15 @@ func createClusterWorkSession(ios *utils.IOStreams, ac *client.AlpaconClient, in
 		}
 	}
 	scopes := in.scopes
-	if scopes == nil && in.requesterType == "agent" {
-		// An agent session cannot hold kube_exec, which leaves one choice.
+	agentDefault := scopes == nil && in.requesterType == "agent"
+	if agentDefault {
+		// An agent asks for reads unless it names writes: there is no one to
+		// ask, and a write is a choice the agent makes with --scope.
 		scopes = []string{worksession.ScopeKube}
 	}
 	if scopes == nil {
 		if !interactive {
-			return workSessionChoice{}, utils.NewUsageEnvelopeExitError(opKubeLogin, "Non-interactive mode requires --scope (kube or kube,kube_exec) to create a WorkSession.")
+			return workSessionChoice{}, utils.NewUsageEnvelopeExitError(opKubeLogin, "Non-interactive mode requires --scope to create a WorkSession: kube to read, kube,kube_write to also change resources, and add kube_exec to exec into pods.")
 		}
 		if scopes, err = promptKubeScopes(ios); err != nil {
 			return workSessionChoice{}, err
@@ -487,6 +503,11 @@ func createClusterWorkSession(ios *utils.IOStreams, ac *client.AlpaconClient, in
 		}
 	}
 
+	if agentDefault {
+		// Info, not Progress: the note is for the agent, which agent mode
+		// would hide it from.
+		ios.Info("Asking for the kube scope, which reads; pass --scope kube,kube_write when the work changes resources.")
+	}
 	session, err := wsapi.CreateWorkSession(ac, wsapi.WorkSessionCreateRequest{
 		Description:   purpose,
 		RequesterType: in.requesterType,
@@ -498,7 +519,7 @@ func createClusterWorkSession(ios *utils.IOStreams, ac *client.AlpaconClient, in
 		if gateErr := utils.WorkSessionExitError(err, utils.OperationKube, in.cluster, config.ResolveAuthMethod(), ""); gateErr != nil {
 			return workSessionChoice{}, gateErr
 		}
-		if hint := worksession.TargetErrorHint(err); hint != "" {
+		if hint := worksession.ClusterTargetErrorHint(err, scopes); hint != "" {
 			return workSessionChoice{}, utils.NewEnvelopeExitError(opKubeLogin, err, "Failed to create a WorkSession: %s.", hint)
 		}
 		return workSessionChoice{}, utils.NewEnvelopeExitError(opKubeLogin, err, "Failed to create a WorkSession: %s.", err)
@@ -581,8 +602,10 @@ var kubeScopeChoices = []struct {
 	scopes []string
 	label  string
 }{
-	{[]string{worksession.ScopeKube}, "kube             the Kubernetes API (get, apply, logs, ...)"},
-	{[]string{worksession.ScopeKube, worksession.ScopeKubeExec}, "kube,kube_exec   also exec, attach and port-forward into pods"},
+	{[]string{worksession.ScopeKube}, "kube                        Kubernetes read: get, list, watch, logs"},
+	{[]string{worksession.ScopeKube, worksession.ScopeKubeWrite}, "kube,kube_write             Kubernetes read and write: also create, update, patch, delete"},
+	{[]string{worksession.ScopeKube, worksession.ScopeKubeExec}, "kube,kube_exec              Kubernetes read and Pod access: also exec, attach, port-forward"},
+	{[]string{worksession.ScopeKube, worksession.ScopeKubeWrite, worksession.ScopeKubeExec}, "kube,kube_write,kube_exec   Kubernetes read, write and Pod access"},
 }
 
 func promptKubeScopes(ios *utils.IOStreams) ([]string, error) {
@@ -601,7 +624,7 @@ func promptKubeScopes(ios *utils.IOStreams) ([]string, error) {
 		if scopes, err := parseKubeScopes(utils.SplitAndTrim(answer, ",")); err == nil {
 			return scopes, nil
 		}
-		ios.Warning("Enter a number from 1 to %d, or kube or kube,kube_exec.", len(kubeScopeChoices))
+		ios.Warning("Enter a number from 1 to %d, or scopes such as kube,kube_write.", len(kubeScopeChoices))
 	}
 }
 

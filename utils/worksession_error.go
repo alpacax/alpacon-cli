@@ -445,7 +445,7 @@ func kubeWorkSessionNextActions(code, clusterName, activeWS string) []NextAction
 	}
 	agentCreate := NextAction{
 		Command:     fmt.Sprintf(`alpacon work-session create --scope kube --cluster %s --expires-in 1h --purpose "<intent>" --requester-type agent`, cluster),
-		Description: fmt.Sprintf("AI agent: create an agent session, then run `alpacon kube login %s --work-session <ID>`", cluster),
+		Description: fmt.Sprintf("AI agent: create an agent session (use --scope kube,kube_write when the work changes resources), then run `alpacon kube login %s --work-session <ID>`", cluster),
 	}
 	reuse := NextAction{
 		Command:     "alpacon work-session ls --status active",
