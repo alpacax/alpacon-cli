@@ -403,6 +403,7 @@ func TestExecLineTooLongOnTheFileLaneIsReportedAsTheServerSaidIt(t *testing.T) {
 
 // A refusal from the redirect hop says nothing of the submission, so no refusal-specific remedy is offered.
 func TestExecRedirectedToARefusalOffersOnlyTheListing(t *testing.T) {
+	const throttleRefusal = `{"code":"api_rate_limited"}`
 	const userRefusal = `{"code":"server_username_groupname_invalid"}`
 	const hintedRefusal = `{"code":"invalid","hint":"Run the command again.","next":"/api/events/commands/"}`
 	tests := []struct {
@@ -420,6 +421,10 @@ func TestExecRedirectedToARefusalOffersOnlyTheListing(t *testing.T) {
 		{name: "execution_user_detach_lane_json", args: []string{"--output", "json", "--detach", "prod", "id"}, refusal: userRefusal, json: true},
 		{name: "hinted_streaming_lane_table", args: []string{"prod", "id"}, refusal: hintedRefusal, status: http.StatusForbidden},
 		{name: "hinted_detach_lane_json", args: []string{"--output", "json", "--detach", "prod", "id"}, refusal: hintedRefusal, status: http.StatusForbidden, json: true},
+		{name: "throttle_streaming_lane_table", args: []string{"prod", "id"}, refusal: throttleRefusal, status: http.StatusTooManyRequests},
+		{name: "throttle_streaming_lane_json", args: []string{"--output", "json", "prod", "id"}, refusal: throttleRefusal, status: http.StatusTooManyRequests, json: true},
+		{name: "throttle_detach_lane_table", args: []string{"--detach", "prod", "id"}, refusal: throttleRefusal, status: http.StatusTooManyRequests},
+		{name: "throttle_detach_lane_json", args: []string{"--output", "json", "--detach", "prod", "id"}, refusal: throttleRefusal, status: http.StatusTooManyRequests, json: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -448,6 +453,7 @@ func TestExecRedirectedToARefusalOffersOnlyTheListing(t *testing.T) {
 			assert.Equal(t, int32(1), posts.Load())
 			assert.Contains(t, stderr, "the server may already have acted on it")
 			assert.Contains(t, stderr, "alpacon exec ls --server prod")
+			assert.NotContains(t, strings.ToLower(stderr), "try again")
 			assert.NotContains(t, stderr, "verified file")
 			assert.NotContains(t, stderr, "--upload")
 			assert.NotContains(t, stderr, "Hint: Run the command again")

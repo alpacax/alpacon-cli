@@ -2,6 +2,8 @@ package client
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptrace"
 	"regexp"
@@ -86,8 +88,20 @@ func (t *writeTrace) markLost(err error, resp *http.Response) error {
 // markUnanswered marks err outcome-unknown when resp does not answer a sent write: a redirect left
 // unfollowed, or anything from the address the write was redirected to.
 func (t *writeTrace) markUnanswered(err error, resp *http.Response) error {
-	if !t.unfollowed(resp) && !t.answeredByHop(resp) {
+	answeredByHop := t.answeredByHop(resp)
+	if !answeredByHop && !t.unfollowed(resp) {
 		return err
+	}
+	return markUnansweredResponse(err, resp.StatusCode, answeredByHop)
+}
+
+func markUnansweredResponse(err error, status int, answeredByHop bool) error {
+	if refusal, ok := errors.AsType[*apiError](err); ok {
+		if answeredByHop {
+			refusal.message = fmt.Sprintf("the redirect target returned HTTP %d", status)
+		} else {
+			refusal.message = fmt.Sprintf("the write received an unfollowed redirect (HTTP %d)", status)
+		}
 	}
 	return utils.MarkOutcomeUnknown(err)
 }

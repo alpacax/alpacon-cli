@@ -509,7 +509,7 @@ func (ac *AlpaconClient) sendRequestFor(req *http.Request, workspace bool) ([]by
 	mayHaveLanded := utils.IsOutcomeUnknown(err)
 	body, status, _, err = ac.roundTripWithStatus(retry, workspace)
 	if mayHaveLanded {
-		err = utils.MarkOutcomeUnknown(err) // the replay answers the redirect hop, not the write before it
+		err = markUnansweredResponse(err, status, true) // the replay answers the redirect hop, not the write before it
 	}
 	return body, status, err
 }

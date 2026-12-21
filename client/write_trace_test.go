@@ -409,8 +409,9 @@ func TestPostRefusedBeforeSendingDoesNotCarryOutcomeUnknown(t *testing.T) {
 
 func TestRedirectedWriteKeepsOutcomeUnknownWhenTheRenewedHopIsRefusedAgain(t *testing.T) {
 	tests := []struct {
-		name string
-		send func(*AlpaconClient) (bool, error)
+		name        string
+		send        func(*AlpaconClient) (bool, error)
+		wantMessage string
 	}{
 		{
 			name: "post",
@@ -418,6 +419,7 @@ func TestRedirectedWriteKeepsOutcomeUnknownWhenTheRenewedHopIsRefusedAgain(t *te
 				_, err := ac.SendPostRequest("/api/notes/", map[string]string{"content": "hello"})
 				return utils.IsOutcomeUnknown(err), err
 			},
+			wantMessage: "the redirect target returned HTTP 403; the request was not resent: the server may already have acted on it",
 		},
 		{
 			name: "raw_post",
@@ -444,7 +446,7 @@ func TestRedirectedWriteKeepsOutcomeUnknownWhenTheRenewedHopIsRefusedAgain(t *te
 				}
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusForbidden)
-				_, _ = w.Write([]byte(`{"code":"auth_mfa_required","detail":"MFA required."}`))
+				_, _ = w.Write([]byte(`{"code":"auth_mfa_required","detail":"Try again in a moment."}`))
 			}))
 			defer ts.Close()
 			ac := newBearerTestClient(ts.URL, "stale")
@@ -455,6 +457,11 @@ func TestRedirectedWriteKeepsOutcomeUnknownWhenTheRenewedHopIsRefusedAgain(t *te
 			assert.Equal(t, int32(2), gets.Load())
 			assert.Equal(t, 1, *renewals)
 			assert.True(t, unknown, "error: %v", err)
+			if tt.wantMessage != "" {
+				require.EqualError(t, err, tt.wantMessage)
+				assert.Equal(t, "auth_mfa_required", utils.StructuredErrorCode(err))
+				assert.Equal(t, http.StatusForbidden, utils.HTTPStatusCode(err))
+			}
 		})
 	}
 }
@@ -629,6 +636,52 @@ func TestUploadTriggerRenewedAfterARedirectIsSentOnceOverAWarmConnection(t *test
 
 			assert.Equal(t, int32(1), fresh.Load())
 			assert.True(t, utils.IsOutcomeUnknown(err), "error: %v", err)
+		})
+	}
+}
+
+func TestWriteRefusalDescribesWhetherTheWriteWasAnswered(t *testing.T) {
+	t.Parallel()
+	const throttle = `{"code":"api_rate_limited"}`
+	const forbidden = `{"code":"refused","detail":"Try again in a moment."}`
+	tests := []struct {
+		name        string
+		redirect    bool
+		status      int
+		body        string
+		code        string
+		wantMessage string
+	}{
+		{name: "direct_throttle", status: http.StatusTooManyRequests, body: throttle, code: "api_rate_limited", wantMessage: "too many requests—please try again later"},
+		{name: "redirected_throttle", redirect: true, status: http.StatusTooManyRequests, body: throttle, code: "api_rate_limited", wantMessage: "the redirect target returned HTTP 429; the request was not resent: the server may already have acted on it"},
+		{name: "redirected_forbidden", redirect: true, status: http.StatusForbidden, body: forbidden, code: "refused", wantMessage: "the redirect target returned HTTP 403; the request was not resent: the server may already have acted on it"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tt.redirect && r.Method == http.MethodPost {
+					http.Redirect(w, r, "/result/", http.StatusSeeOther)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Retry-After", "5")
+				w.WriteHeader(tt.status)
+				_, _ = io.WriteString(w, tt.body)
+			}))
+			defer ts.Close()
+			ac := &AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+
+			_, err := ac.SendPostRequest("/api/notes/", map[string]string{"content": "hello"})
+
+			require.EqualError(t, err, tt.wantMessage)
+			assert.Equal(t, tt.redirect, utils.IsOutcomeUnknown(err))
+			assert.Equal(t, tt.code, utils.StructuredErrorCode(err))
+			assert.Equal(t, tt.status, utils.HTTPStatusCode(err))
+			assert.Equal(t, 5*time.Second, utils.RetryAfter(err))
+			var refusal *apiError
+			require.ErrorAs(t, err, &refusal)
+			assert.Equal(t, tt.body, string(refusal.body))
 		})
 	}
 }
