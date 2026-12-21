@@ -196,8 +196,8 @@ ALPACON_WORK_SESSION environment variable, then the workspace's active session
 }
 
 // updateKubeWriteHint words the refusal of an update that asked for
-// kube_write. On a server session the scope does not fit, and the target hint
-// says so; on an agent's cluster session kube_exec does not fit. Otherwise the
+// kube_write. On a server session the scope does not fit the target, whether
+// the server refused it by code or as an unknown choice; on an agent's cluster session kube_exec does not fit. Otherwise the
 // list fits a cluster session, so the server does not know kube_write yet.
 // When the session cannot be read, the alternatives are named.
 func updateKubeWriteHint(ac *client.AlpaconClient, sessionID string, scopes []string, targetHint string) string {
@@ -206,6 +206,9 @@ func updateKubeWriteHint(ac *client.AlpaconClient, sessionID string, scopes []st
 	case err != nil:
 		return "the kube scopes fit only a session that targets a cluster, and an agent session cannot hold kube_exec; if neither applies, " + olderServerScopeHint
 	case !wsapi.IsClusterSession(session):
+		if targetHint == "" {
+			return scopeTargetHint
+		}
 		return targetHint
 	}
 	if err := ValidateAgentScopes(session.RequesterType, scopes); err != nil {

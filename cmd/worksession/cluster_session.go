@@ -98,7 +98,7 @@ func TargetErrorHint(err error) string {
 	case utils.WorkSessionTooManyClusters:
 		return "a work session targets one cluster at most"
 	case utils.WorkSessionInvalidScope:
-		return "the scopes do not fit the target: a cluster session holds kube and optionally kube_write and kube_exec, and a server session holds none of them"
+		return scopeTargetHint
 	case utils.ClusterNotFound:
 		return "no cluster you can reach has that name; check 'alpacon kube ls'"
 	case utils.WorkSessionTargetAccountNotApplicable:
@@ -110,6 +110,9 @@ func TargetErrorHint(err error) string {
 	}
 	return ""
 }
+
+// scopeTargetHint words a scope list that does not fit the session's target.
+const scopeTargetHint = "the scopes do not fit the target: a cluster session holds kube and optionally kube_write and kube_exec, and a server session holds none of them"
 
 // olderServerScopeHint says what to do when a server that predates kube_write
 // refused it. On such a server kube still covers writes.
