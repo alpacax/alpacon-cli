@@ -10,9 +10,12 @@ import (
 	"testing"
 
 	"github.com/alpacax/alpacon-cli/api/kubernetes"
+	wsapi "github.com/alpacax/alpacon-cli/api/worksession"
 	"github.com/alpacax/alpacon-cli/client"
+	"github.com/alpacax/alpacon-cli/pkg/cmdtest"
 	"github.com/alpacax/alpacon-cli/pkg/testutil"
 	"github.com/alpacax/alpacon-cli/utils"
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -29,6 +32,10 @@ func TestValidateClusterSession(t *testing.T) {
 		{name: "kube", scopes: []string{"kube"}, want: []string{"kube"}},
 		{name: "kube and kube_exec", scopes: []string{"kube_exec", "kube"}, want: []string{"kube", "kube_exec"}},
 		{name: "kube_exec implies kube", scopes: []string{"kube_exec"}, want: []string{"kube", "kube_exec"}},
+		{name: "kube_write implies kube", scopes: []string{"kube_write"}, want: []string{"kube", "kube_write"}},
+		{name: "kube and kube_write", scopes: []string{"kube", "kube_write"}, want: []string{"kube", "kube_write"}},
+		{name: "kube_write and kube_exec imply kube", scopes: []string{"kube_exec", "kube_write"}, want: []string{"kube", "kube_write", "kube_exec"}},
+		{name: "repeated scope", scopes: []string{"kube_write", "kube_write"}, want: []string{"kube", "kube_write"}},
 		{name: "no scope", scopes: nil, wantErr: "needs the kube scope"},
 		{name: "a server scope", scopes: []string{"kube", "command"}, wantErr: "not command"},
 		{name: "account", scopes: []string{"kube"}, flags: clusterSessionFlags{accountSet: true}, wantErr: "--account cannot be combined with --cluster"},
@@ -49,11 +56,14 @@ func TestValidateClusterSession(t *testing.T) {
 	}
 }
 
-// An agent session cannot hold kube_exec, the same way it cannot hold websh.
+// An agent session cannot hold kube_exec, the same way it cannot hold websh,
+// but may hold kube_write.
 func TestValidateAgentScopesRefusesKubeExec(t *testing.T) {
 	t.Parallel()
 	require.Error(t, ValidateAgentScopes("agent", []string{"kube", "kube_exec"}))
+	require.Error(t, ValidateAgentScopes("agent", []string{"kube", "kube_write", "kube_exec"}))
 	assert.NoError(t, ValidateAgentScopes("agent", []string{"kube"}))
+	assert.NoError(t, ValidateAgentScopes("agent", []string{"kube", "kube_write"}))
 	assert.NoError(t, ValidateAgentScopes("user", []string{"kube", "kube_exec"}))
 }
 
@@ -61,7 +71,7 @@ func TestValidateServerScopes(t *testing.T) {
 	t.Parallel()
 	assert.NoError(t, validateServerScopes([]string{"command", "websh"}))
 	assert.NoError(t, validateServerScopes(nil))
-	for _, scope := range []string{"kube", "kube_exec"} {
+	for _, scope := range []string{"kube", "kube_write", "kube_exec"} {
 		err := validateServerScopes([]string{"command", scope})
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "pass --cluster instead of --server")
@@ -77,7 +87,7 @@ func TestTargetErrorHint(t *testing.T) {
 		{utils.WorkSessionMixedTargets, "never both"},
 		{utils.WorkSessionNoServers, "pass --server or --cluster"},
 		{utils.WorkSessionTooManyClusters, "one cluster at most"},
-		{utils.WorkSessionInvalidScope, "a cluster session holds kube"},
+		{utils.WorkSessionInvalidScope, "a cluster session holds kube and optionally kube_write and kube_exec"},
 		{utils.ClusterNotFound, "'alpacon kube ls'"},
 		{utils.WorkSessionTargetAccountNotApplicable, "takes no account"},
 		{utils.WorkSessionExpiresExceedsMaxTTL, "shorter"},
@@ -98,11 +108,50 @@ func TestTargetErrorHint(t *testing.T) {
 	assert.Empty(t, TargetErrorHint(errors.New("connection refused")))
 }
 
+// A list NormalizeClusterScopes accepted fits a cluster, so the server's
+// refusal of one that asks for kube_write means the server predates the scope.
+func TestClusterTargetErrorHint(t *testing.T) {
+	t.Parallel()
+	const invalidScope = `{"code":"work_session_invalid_scope","field_errors":{"scopes":[{"code":"work_session_invalid_scope","message":"Invalid input."}]}}`
+	tests := []struct {
+		name   string
+		status int
+		body   string
+		scopes []string
+		want   string
+	}{
+		{name: "invalid scope with kube_write", status: http.StatusBadRequest, body: invalidScope, scopes: []string{"kube", "kube_write"}, want: olderServerScopeHint},
+		{name: "unknown choice under scopes", status: http.StatusBadRequest, body: `{"code":"invalid_choice","field_errors":{"scopes.1":[{"code":"invalid_choice","message":"Invalid input."}]}}`, scopes: []string{"kube", "kube_write", "kube_exec"}, want: olderServerScopeHint},
+		{name: "invalid scope without kube_write", status: http.StatusBadRequest, body: invalidScope, scopes: []string{"kube", "kube_exec"}, want: "the scopes do not fit the target"},
+		{name: "another field error under scopes", status: http.StatusBadRequest, body: `{"code":"required","field_errors":{"scopes":[{"code":"required","message":"Invalid input."}]}}`, scopes: []string{"kube", "kube_write"}},
+		{name: "same code on another field", status: http.StatusBadRequest, body: `{"code":"invalid_choice","field_errors":{"requester_type":[{"code":"invalid_choice","message":"Invalid input."}]}}`, scopes: []string{"kube", "kube_write"}},
+		{name: "another target refusal", status: http.StatusBadRequest, body: `{"code":"cluster_not_found"}`, scopes: []string{"kube", "kube_write"}, want: "'alpacon kube ls'"},
+		{name: "not a 400", status: http.StatusForbidden, body: `{"code":"work_session_invalid_scope"}`, scopes: []string{"kube", "kube_write"}, want: "the scopes do not fit the target"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ac := &client.AlpaconClient{BaseURL: testutil.StubBaseURL, HTTPClient: testutil.StubClient(func(*http.Request) (int, string) {
+				return tt.status, tt.body
+			})}
+			_, err := wsapi.CreateWorkSession(ac, wsapi.WorkSessionCreateRequest{Scopes: tt.scopes, Clusters: []string{"6a3f1c2e-0000-4000-8000-000000000001"}})
+			require.Error(t, err)
+			hint := ClusterTargetErrorHint(err, tt.scopes)
+			if tt.want == "" {
+				assert.Empty(t, hint)
+				return
+			}
+			assert.Contains(t, hint, tt.want)
+		})
+	}
+}
+
 // clusterCreateServer answers a cluster lookup and records the create body.
 type clusterCreateServer struct {
 	status   string
 	clusters string // JSON array the cluster lookup answers; default prod-east
 	notFound bool   // the cluster lookup answers 404, as with the surface off
+	refusal  string // a 400 body the create answers with, when set
 
 	mu       sync.Mutex
 	body     map[string]any
@@ -139,6 +188,11 @@ func (s *clusterCreateServer) start(t *testing.T) *httptest.Server {
 			s.mu.Lock()
 			s.body = body
 			s.mu.Unlock()
+			if s.refusal != "" {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(s.refusal))
+				return
+			}
 			_, _ = w.Write([]byte(`{"id":"ses-k","status":"` + s.status + `","approval_request_id":"apr-1","expires_at":"2026-06-01T12:00:00Z",
 				"clusters":[{"id":"6a3f1c2e-0000-4000-8000-000000000001","name":"prod-east"}],"servers":[]}`))
 		default:
@@ -181,6 +235,51 @@ func TestWorkSessionCreateClusterSendsOnlyTheCluster(t *testing.T) {
 	assert.NotContains(t, stderr, "work-session update")
 }
 
+func TestWorkSessionCreateClusterSendsKubeWithKubeWrite(t *testing.T) {
+	tests := []struct {
+		name  string
+		scope string
+		agent bool
+		want  []any
+	}{
+		{name: "kube_write alone", scope: "kube_write", want: []any{"kube", "kube_write"}},
+		{name: "every kube scope", scope: "kube_exec,kube_write", want: []any{"kube", "kube_write", "kube_exec"}},
+		{name: "agent with kube_write", scope: "kube,kube_write", agent: true, want: []any{"kube", "kube_write"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := &clusterCreateServer{status: "active"}
+			ts := srv.start(t)
+			args := []string{"create", "--purpose", "roll out api v2", "--scope", tt.scope, "--cluster", "prod-east", "--expires-in", "1h"}
+			if tt.agent {
+				args = append(args, "--requester-type", "agent")
+			}
+
+			_, stderr, exitCode := runWorkSessionHelperWithEnv(t, agentHelperEnv(), utils.OutputFormatTable, ts.URL, args...)
+
+			assert.Zero(t, exitCode, "stderr: %s", stderr)
+			body, _ := srv.sent()
+			require.NotNil(t, body)
+			assert.Equal(t, tt.want, body["scopes"])
+		})
+	}
+}
+
+// A server that predates kube_write refuses it; the message says so rather
+// than that the scopes are wrong.
+func TestWorkSessionCreateClusterNamesAnOlderServer(t *testing.T) {
+	srv := &clusterCreateServer{refusal: `{"code":"work_session_invalid_scope","field_errors":{"scopes":[{"code":"work_session_invalid_scope","message":"Invalid input."}]}}`}
+	ts := srv.start(t)
+
+	stdout, stderr, exitCode := runWorkSessionHelperWithEnv(t, agentHelperEnv(), utils.OutputFormatJSON, ts.URL,
+		"create", "--purpose", "roll out api v2", "--scope", "kube,kube_write", "--cluster", "prod-east", "--expires-in", "1h")
+
+	assert.Equal(t, utils.ExitCodeGeneralError, exitCode, "stderr: %s", stderr)
+	assert.Empty(t, stdout)
+	assert.Contains(t, stderr, `"message":"Failed to create work session: `+olderServerScopeHint+`."`)
+	assert.Contains(t, stderr, `"error_code":"work_session_invalid_scope"`)
+}
+
 func TestWorkSessionCreateClusterPendingPointsAtKubeLogin(t *testing.T) {
 	srv := &clusterCreateServer{status: "pending"}
 	ts := srv.start(t)
@@ -213,7 +312,7 @@ func TestWorkSessionCreateClusterRefusesFlagsBeforeAnyRequest(t *testing.T) {
 		{
 			name:    "server scope on a cluster",
 			args:    []string{"--scope", "kube,command", "--cluster", "prod-east"},
-			message: "a cluster session holds only kube and kube_exec",
+			message: "a cluster session holds only kube, kube_write and kube_exec",
 		},
 		{
 			name:    "kube scope on servers",
@@ -304,6 +403,95 @@ func TestWorkSessionUpdateRefusesAKubeScopeWithServers(t *testing.T) {
 	assert.Contains(t, stderr, "pass --cluster instead of --server")
 	_, requests := srv.sent()
 	assert.Zero(t, requests)
+}
+
+// update sends kube with kube_write or kube_exec, as create does, and refuses
+// a list that mixes kube and server scopes before any request.
+func TestWorkSessionUpdateNormalizesKubeScopes(t *testing.T) {
+	t.Parallel()
+	const sessionRoute = "/api/work-sessions/sessions/550e8400-e29b-41d4-a716-446655440000/"
+	tests := []struct {
+		name     string
+		scope    string
+		want     []any
+		wantCode int
+		wantText string
+	}{
+		{name: "kube_write alone", scope: "kube_write", want: []any{"kube", "kube_write"}},
+		{name: "kube_exec and kube_write", scope: "kube_exec,kube_write", want: []any{"kube", "kube_write", "kube_exec"}},
+		{name: "server scopes untouched", scope: "websh,command", want: []any{"websh", "command"}},
+		{name: "mixed", scope: "kube_write,command", wantCode: utils.ExitCodeUsageError, wantText: "a cluster session holds only kube, kube_write and kube_exec, not command; pass --scope kube to read, kube,kube_write to also change resources, and add kube_exec to exec into pods; a session that targets servers takes no kube scope."},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var sent []any
+			ts := cmdtest.Server(t, map[string]cmdtest.Reply{
+				"PATCH " + sessionRoute: {Status: http.StatusOK, Body: `{"id":"550e8400-e29b-41d4-a716-446655440000","status":"active","scopes":["kube","kube_write"]}`, Inspect: func(r *http.Request) {
+					var body map[string]any
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+						t.Errorf("update body: %v", err)
+						return
+					}
+					sent, _ = body["scopes"].([]any)
+				}},
+			})
+			build := func(ios *utils.IOStreams) *cobra.Command { return newWorkSessionUpdateCmd(ts.Factory(), ios) }
+
+			_, stderr, code := cmdtest.RunJSON(build, "550e8400-e29b-41d4-a716-446655440000", "--scope", tt.scope)
+
+			assert.Equal(t, tt.wantCode, code, "stderr: %s", stderr)
+			if tt.wantCode != 0 {
+				assert.Contains(t, stderr, tt.wantText)
+				assert.Zero(t, ts.Hits("PATCH "+sessionRoute))
+				return
+			}
+			assert.Equal(t, tt.want, sent)
+		})
+	}
+}
+
+// A refusal of kube_write on a cluster session comes from a server that does
+// not know the scope; on a server session the scope does not fit the target.
+// Only such a refusal reads the session again.
+func TestWorkSessionUpdateWordsARefusedKubeWrite(t *testing.T) {
+	t.Parallel()
+	const sessionRoute = "/api/work-sessions/sessions/550e8400-e29b-41d4-a716-446655440000/"
+	const invalidScope = `{"code":"work_session_invalid_scope"}`
+	const clusterSession = `{"id":"550e8400-e29b-41d4-a716-446655440000","status":"active","scopes":["kube"],"clusters":[{"id":"6a3f1c2e-0000-4000-8000-000000000001","name":"prod-east"}]}`
+	const agentClusterSession = `{"id":"550e8400-e29b-41d4-a716-446655440000","status":"active","requester_type":"agent","scopes":["kube"],"clusters":[{"id":"6a3f1c2e-0000-4000-8000-000000000001","name":"prod-east"}]}`
+	tests := []struct {
+		name     string
+		scope    string
+		refusal  cmdtest.Reply
+		session  cmdtest.Reply
+		want     string
+		wantRead bool
+	}{
+		{name: "cluster session", scope: "kube,kube_write", refusal: cmdtest.Reply{Status: http.StatusBadRequest, Body: invalidScope}, session: cmdtest.Reply{Status: http.StatusOK, Body: clusterSession}, want: "Failed to update work session: " + olderServerScopeHint + ".", wantRead: true},
+		{name: "server session", scope: "kube,kube_write", refusal: cmdtest.Reply{Status: http.StatusBadRequest, Body: invalidScope}, session: cmdtest.Reply{Status: http.StatusOK, Body: `{"id":"550e8400-e29b-41d4-a716-446655440000","status":"active","scopes":["command"],"servers":[{"id":"0b5d7e9a-0000-4000-8000-000000000002","name":"web-01"}]}`}, want: "Failed to update work session: the scopes do not fit the target", wantRead: true},
+		{name: "unreadable session", scope: "kube,kube_write", refusal: cmdtest.Reply{Status: http.StatusBadRequest, Body: invalidScope}, session: cmdtest.Reply{Status: http.StatusInternalServerError, Body: `{"detail":"boom"}`}, want: "Failed to update work session: the kube scopes fit only a session that targets a cluster, and an agent session cannot hold kube_exec; if neither applies, " + olderServerScopeHint + ".", wantRead: true},
+		{name: "agent cluster session with kube_exec", scope: "kube_write,kube_exec", refusal: cmdtest.Reply{Status: http.StatusBadRequest, Body: invalidScope}, session: cmdtest.Reply{Status: http.StatusOK, Body: agentClusterSession}, want: `Failed to update work session: "kube_exec" is not allowed for agent sessions; an agent session may hold kube and kube_write.`, wantRead: true},
+		{name: "agent cluster session with kube_write", scope: "kube,kube_write", refusal: cmdtest.Reply{Status: http.StatusBadRequest, Body: invalidScope}, session: cmdtest.Reply{Status: http.StatusOK, Body: agentClusterSession}, want: "Failed to update work session: " + olderServerScopeHint + ".", wantRead: true},
+		{name: "refusal without kube_write", scope: "kube,kube_exec", refusal: cmdtest.Reply{Status: http.StatusBadRequest, Body: invalidScope}, session: cmdtest.Reply{Status: http.StatusOK, Body: clusterSession}, want: "Failed to update work session: the scopes do not fit the target"},
+		{name: "refusal that is not a 400", scope: "kube,kube_write", refusal: cmdtest.Reply{Status: http.StatusForbidden, Body: `{"code":"permission_denied","detail":"Denied."}`}, session: cmdtest.Reply{Status: http.StatusOK, Body: clusterSession}, want: "Denied."},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ts := cmdtest.Server(t, map[string]cmdtest.Reply{
+				"GET " + sessionRoute:   tt.session,
+				"PATCH " + sessionRoute: tt.refusal,
+			})
+			build := func(ios *utils.IOStreams) *cobra.Command { return newWorkSessionUpdateCmd(ts.Factory(), ios) }
+
+			_, stderr, code := cmdtest.RunCaptured(build, "550e8400-e29b-41d4-a716-446655440000", "--scope", tt.scope)
+
+			assert.Equal(t, utils.ExitCodeGeneralError, code)
+			assert.Contains(t, stderr, tt.want)
+			assert.Equal(t, tt.wantRead, ts.Hits("GET "+sessionRoute) > 0)
+		})
+	}
 }
 
 func TestWorkSessionUseRefusesAClusterSessionAsAUsageError(t *testing.T) {

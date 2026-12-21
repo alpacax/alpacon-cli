@@ -345,7 +345,7 @@ func TestKubeLoginRefusesBadInputBeforeAnyRequest(t *testing.T) {
 		args    []string
 		message string
 	}{
-		{name: "unknown scope", args: []string{"--scope", "kube,exec"}, message: "holds only kube and kube_exec, not exec"},
+		{name: "unknown scope", args: []string{"--scope", "kube,exec"}, message: "holds only kube, kube_write and kube_exec, not exec"},
 		{name: "bad duration", args: []string{"--duration", "soon"}, message: "invalid --duration value"},
 		{name: "zero wait", args: []string{"--wait-approval", "0s"}, message: "invalid --wait-approval value"},
 		{name: "bad port", args: []string{"--proxy-port", "70000"}, message: "--proxy-port must be a port number"},

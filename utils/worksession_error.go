@@ -23,7 +23,7 @@ const (
 )
 
 // agentForbiddenScopes are the scopes an agent session cannot hold: an
-// interactive terminal, and exec into a pod.
+// interactive terminal, and exec into a pod. kube_write is allowed.
 var agentForbiddenScopes = []string{OperationWebsh, "kube_exec"}
 
 // IsAgentForbiddenScope reports whether an agent session cannot hold scope.

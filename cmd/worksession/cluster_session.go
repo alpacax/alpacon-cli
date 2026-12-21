@@ -3,21 +3,28 @@ package worksession
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 
 	"github.com/alpacax/alpacon-cli/utils"
 )
 
-// The scopes a cluster work session holds: kube for the Kubernetes API, and
-// kube_exec on top of it for exec, attach and port-forward into pods.
+// The scopes a cluster work session holds: kube for reading the Kubernetes API
+// (get, list, watch, logs), and on top of it kube_write for create, update,
+// patch and delete, and kube_exec for exec, attach and port-forward into pods.
+// A session still does only what the caller's role mappings on the cluster
+// allow.
 const (
-	ScopeKube     = "kube"
-	ScopeKubeExec = "kube_exec"
+	ScopeKube      = "kube"
+	ScopeKubeWrite = "kube_write"
+	ScopeKubeExec  = "kube_exec"
 )
 
 // kubeScopes are the only scopes a cluster session may hold, and the ones a
-// server session may not.
-var kubeScopes = []string{ScopeKube, ScopeKubeExec}
+// server session may not, in the order the server lists them.
+var kubeScopes = []string{ScopeKube, ScopeKubeWrite, ScopeKubeExec}
+
+const clusterScopeUsage = "pass --scope kube to read, kube,kube_write to also change resources, and add kube_exec to exec into pods"
 
 // IsKubeScope reports whether scope belongs to a cluster session.
 func IsKubeScope(scope string) bool {
@@ -25,9 +32,10 @@ func IsKubeScope(scope string) bool {
 }
 
 // NormalizeClusterScopes checks a scope list for a cluster session and puts
-// it in the order the server lists it. kube_exec implies kube, which every
-// cluster session holds, so it is added rather than refused, the way --sudo
-// adds the sudo scope; anything but kube and kube_exec is refused.
+// it in the order the server lists it. kube_write and kube_exec imply kube,
+// which every cluster session holds and the server requires in the list, so it
+// is added rather than refused, the way --sudo adds the sudo scope; anything
+// but the kube scopes is refused.
 func NormalizeClusterScopes(scopes []string) ([]string, error) {
 	var others []string
 	for _, s := range scopes {
@@ -36,14 +44,16 @@ func NormalizeClusterScopes(scopes []string) ([]string, error) {
 		}
 	}
 	if len(others) > 0 {
-		return nil, fmt.Errorf("a cluster session holds only kube and kube_exec, not %s; pass --scope kube or --scope kube,kube_exec", joinOrNone(others))
+		return nil, fmt.Errorf("a cluster session holds only kube, kube_write and kube_exec, not %s; %s", joinOrNone(others), clusterScopeUsage)
 	}
 	if len(scopes) == 0 {
-		return nil, errors.New("a cluster session needs the kube scope; pass --scope kube or --scope kube,kube_exec")
+		return nil, errors.New("a cluster session needs the kube scope; " + clusterScopeUsage)
 	}
 	normalized := []string{ScopeKube}
-	if slices.Contains(scopes, ScopeKubeExec) {
-		normalized = append(normalized, ScopeKubeExec)
+	for _, s := range kubeScopes {
+		if s != ScopeKube && slices.Contains(scopes, s) {
+			normalized = append(normalized, s)
+		}
 	}
 	return normalized, nil
 }
@@ -88,7 +98,7 @@ func TargetErrorHint(err error) string {
 	case utils.WorkSessionTooManyClusters:
 		return "a work session targets one cluster at most"
 	case utils.WorkSessionInvalidScope:
-		return "the scopes do not fit the target: a cluster session holds kube and optionally kube_exec, and a server session holds neither"
+		return "the scopes do not fit the target: a cluster session holds kube and optionally kube_write and kube_exec, and a server session holds none of them"
 	case utils.ClusterNotFound:
 		return "no cluster you can reach has that name; check 'alpacon kube ls'"
 	case utils.WorkSessionTargetAccountNotApplicable:
@@ -99,4 +109,32 @@ func TargetErrorHint(err error) string {
 		return "a --sudo pattern is the command without its leading sudo; remove the leading sudo from each pattern and run it again"
 	}
 	return ""
+}
+
+// olderServerScopeHint says what to do when a server that predates kube_write
+// refused it. On such a server kube still covers writes.
+const olderServerScopeHint = "this workspace's Alpacon server is older and does not know the kube_write scope; on that server kube still covers create, update, patch and delete, so run it again without kube_write"
+
+// refusedKubeWrite reports whether err is the server's 400 refusal of a scope
+// list that asks for kube_write: the work_session_invalid_scope code, or a
+// scopes field error coded invalid_choice, the way a server answers a preset it
+// does not know. It does not check the rest of the list.
+func refusedKubeWrite(err error, scopes []string) bool {
+	if !slices.Contains(scopes, ScopeKubeWrite) || utils.HTTPStatusCode(err) != http.StatusBadRequest {
+		return false
+	}
+	code, _ := utils.ParseErrorResponse(err)
+	return code == utils.WorkSessionInvalidScope || utils.HasFieldErrorCodeUnder(err, "scopes", utils.WorkSessionInvalidScope, "invalid_choice")
+}
+
+// ClusterTargetErrorHint is TargetErrorHint for a create that targets a cluster
+// with scopes already checked by NormalizeClusterScopes. Such a list fits a
+// cluster, so a refusal of a list that asks for kube_write can only come from a
+// server that does not know the scope yet, and says so instead of calling the
+// scopes wrong.
+func ClusterTargetErrorHint(err error, scopes []string) string {
+	if refusedKubeWrite(err, scopes) {
+		return olderServerScopeHint
+	}
+	return TargetErrorHint(err)
 }

@@ -114,6 +114,36 @@ func TestClusterWantAndPickKeepKubeBehavior(t *testing.T) {
 	assert.True(t, wait)
 }
 
+// A login that asks for kube_write reuses only a session that holds it, so a
+// read-only session is passed over; one that asks for nothing more takes either.
+func TestClusterWantWithKubeWrite(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	readOnly := clusterSession("read-only", wsapi.StatusActive, now)
+	readWrite := clusterSession("read-write", wsapi.StatusActive, now)
+	readWrite.Scopes = []string{"kube", "kube_write"}
+	readWrite.AddedAt = now.Add(-time.Hour)
+	readOnly.AddedAt = now
+
+	write := Want{ClusterID: "c-1", RequesterType: "user", Scopes: []string{"kube", "kube_write"}}
+	assert.False(t, write.Usable(&readOnly, now))
+	assert.True(t, write.Usable(&readWrite, now))
+	got, wait := Pick([]wsapi.WorkSession{readOnly, readWrite}, write, now)
+	require.NotNil(t, got)
+	assert.Equal(t, "read-write", got.ID)
+	assert.False(t, wait)
+
+	pendingReadOnly := clusterSession("pending-read-only", wsapi.StatusPending, now)
+	assert.False(t, write.Waitable(&pendingReadOnly, now))
+	got, _ = Pick([]wsapi.WorkSession{readOnly, pendingReadOnly}, write, now)
+	assert.Nil(t, got)
+
+	anyScope := Want{ClusterID: "c-1", RequesterType: "user"}
+	got, _ = Pick([]wsapi.WorkSession{readOnly, readWrite}, anyScope, now)
+	require.NotNil(t, got)
+	assert.Equal(t, "read-only", got.ID)
+}
+
 func serverSession(id, status string, now time.Time) wsapi.WorkSession {
 	return wsapi.WorkSession{
 		ID: id, Status: status, RequesterType: "user", AssignedUser: &types.UserSummary{ID: "user-1"},
