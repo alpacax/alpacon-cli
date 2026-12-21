@@ -396,7 +396,7 @@ func (usernameUnsetError) ErrorSource() string { return "" }
 func kubeSessionErrorHint(err error, clusterName string) string {
 	// The server's hint is the guidance when the refusal carries one, and the
 	// caller's fallback line prints it under the error.
-	if utils.RefusalHint(err) != "" {
+	if utils.KeepsOwnWording(err) {
 		return ""
 	}
 	code, _ := utils.ParseErrorResponse(err)

@@ -455,3 +455,18 @@ func TestSignalApprovalPendingReportsTriggeredPause(t *testing.T) {
 		})
 	}
 }
+
+// Serial: it swaps deliverLocalSignal.
+func TestSignalRefusalReportsARefusalBesideAnUnknownOutcome(t *testing.T) {
+	old := deliverLocalSignal
+	t.Cleanup(func() { deliverLocalSignal = old })
+	var sessions []string
+	deliverLocalSignal = func(_ localsignal.Kind, fields localsignal.Fields) { sessions = append(sessions, fields.Session) }
+
+	SignalRefusal(&BatchError{Failures: []error{
+		WithSignalFields(MarkOutcomeUnknown(&signalRefusalStub{gate: "risk"}), localsignal.Fields{Session: "ses-1"}),
+		WithSignalFields(&signalRefusalStub{gate: "risk"}, localsignal.Fields{Session: "ses-2"}),
+	}})
+
+	assert.Equal(t, []string{"ses-2"}, sessions)
+}

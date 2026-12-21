@@ -65,7 +65,7 @@ func newAuthorityDeleteCmd(newClient clientFactory, ios *utils.IOStreams) *cobra
 func deleteCAErrorText(authorityName string, err error) string {
 	// A server hint is the guidance when the refusal carries one, and the error
 	// output prints it under this line.
-	if code, _ := utils.ParseErrorResponse(err); code == cert.CodeAuthorityCannotBeDeleted && utils.RefusalHint(err) == "" {
+	if code, _ := utils.ParseErrorResponse(err); code == cert.CodeAuthorityCannotBeDeleted && !utils.KeepsOwnWording(err) {
 		return fmt.Sprintf("CA '%s' has received certificate requests, so it cannot be deleted; "+
 			"its records are kept. To stop using it, remove the server it runs on (the Server column of "+
 			"'alpacon authority ls'): run 'alpamon unregister' on that host, then 'alpacon server delete' "+

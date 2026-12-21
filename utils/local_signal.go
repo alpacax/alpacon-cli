@@ -206,9 +206,6 @@ func SignalRefusal(err error) { signalRefusal(err, true) }
 func SignalPaused(err error) { signalRefusal(err, false) }
 
 func signalRefusal(err error, command bool) {
-	if IsOutcomeUnknown(err) { // a redirect hop's refusal does not mean the write was refused
-		return
-	}
 	pauseAnnounced, triggerHandled := false, false
 	for e := range errorChain(err) {
 		if context, ok := e.(*signalError); ok {
@@ -290,7 +287,7 @@ func signalRefusal(err error, command bool) {
 
 	var walk func(error, localsignal.Fields)
 	walk = func(e error, fields localsignal.Fields) {
-		if e == nil {
+		if e == nil || isOutcomeMark(e) { // a redirect hop's refusal does not mean the write was refused
 			return
 		}
 		if context, ok := e.(*signalError); ok && context.fields != (localsignal.Fields{}) {

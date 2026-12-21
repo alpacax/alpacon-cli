@@ -386,7 +386,7 @@ func (p copyPlan) validate() error {
 func namesItsOwnFix(err error) bool {
 	return utils.HasRefusalOutcome(err) || utils.IsUsageError(err) ||
 		utils.StructuredErrorCode(err) == utils.AuthMFARequired || utils.CarriesNextAction(err) ||
-		utils.RefusalHint(err) != "" // a batch hides its items' codes, not their hints
+		utils.KeepsOwnWording(err) // a batch hides its items' codes, not their hints
 }
 
 // uploadObject returns the destination server name so the caller can report
@@ -721,7 +721,7 @@ func keepTransferSteps(failure, transferErr error) error {
 // a file permission on the server, or a refusal with no server hint. A hinted refusal, such as a
 // token's file access rules, gets the hint instead.
 func wantsPermissionAdvice(err error) bool {
-	if utils.RefusalHint(err) != "" {
+	if utils.KeepsOwnWording(err) {
 		return false
 	}
 	return isPermissionError(err.Error())

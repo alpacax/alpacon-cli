@@ -133,7 +133,7 @@ func runKubeDelete(newClient clientFactory, ios *utils.IOStreams, opts kubeDelet
 			if exitErr, ok := errors.AsType[*utils.ExitError](err); ok {
 				return exitErr
 			}
-			if utils.HTTPStatusCode(err) == http.StatusNotFound {
+			if utils.HTTPStatusCode(err) == http.StatusNotFound && !utils.IsOutcomeUnknown(err) {
 				return deleteNotFoundError(ac, name, clusterID, err)
 			}
 			return deleteClusterError(name, err)
@@ -172,7 +172,7 @@ func clusterNotFoundError(name string) error {
 // line, in place of the CLI's own.
 func deleteClusterError(name string, err error) error {
 	code, _ := utils.ParseErrorResponse(err)
-	ownWords := utils.RefusalHint(err) == ""
+	ownWords := !utils.KeepsOwnWording(err)
 	switch status := utils.HTTPStatusCode(err); {
 	case status == http.StatusBadRequest && code == kubernetes.CodeClusterCannotBeDeleted && ownWords:
 		again := "this command again"

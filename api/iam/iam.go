@@ -571,7 +571,7 @@ func usernameFailure(err error) (warning string, alreadySet bool, stop error) {
 	code, _ := utils.ParseErrorResponse(err)
 	msg, known := UsernameErrorMessage(code)
 	switch {
-	case !known:
+	case !known || utils.IsOutcomeUnknown(err):
 		return "", false, fmt.Errorf("failed to set username: %w", err)
 	case isRetryableUsernameError(code):
 		return msg, false, nil

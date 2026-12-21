@@ -660,6 +660,9 @@ func closeLoggedOutSession(result *kubeLogoutResult, in kubeLogoutInput, record 
 		session.Closed = true
 	case errors.Is(err, errCallInterrupted):
 		return interruptedSession(result, record)
+	case utils.IsOutcomeUnknown(err):
+		session.CloseError = err.Error()
+		result.warn("Could not confirm that the kube session %s closed: %s. Check it with 'alpacon kube sessions'.", record.KubeSessionID, err)
 	case utils.HTTPStatusCode(err) == http.StatusNotFound:
 		session.NotFound = true
 		result.warn("The server has no kube session %s that this login can see. It has ended, or another account opened it and it stays open until its WorkSession ends.", record.KubeSessionID)

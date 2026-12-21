@@ -220,3 +220,20 @@ func TestPromptUsername_EndsOnceStopped(t *testing.T) {
 		})
 	}
 }
+
+// The refusal answers a redirect hop, so asking again would send a second update.
+func TestUsernameFailureStopsAtAnUnknownOutcome(t *testing.T) {
+	t.Parallel()
+	for _, code := range []string{codeUsernameInUse, codeUsernameAlreadySet, codeUsernameApproval} {
+		t.Run(code, func(t *testing.T) {
+			t.Parallel()
+			marked := utils.MarkOutcomeUnknown(usernameRefusal{code: code})
+
+			warning, alreadySet, stop := usernameFailure(marked)
+
+			assert.Empty(t, warning)
+			assert.False(t, alreadySet)
+			assert.True(t, utils.IsOutcomeUnknown(stop), "error: %v", stop)
+		})
+	}
+}

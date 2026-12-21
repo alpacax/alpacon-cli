@@ -478,3 +478,22 @@ func TestCliError_PrintsHintNextAndRetryLines(t *testing.T) {
 		"Hint: alpacon api /api/approvals/7/  # Where the server says to check on this refusal\n"+
 		"Hint: Retry after 30s\n")
 }
+
+func TestInteractiveOnlyReturnsAnUnknownOutcomeUnchanged(t *testing.T) {
+	t.Parallel()
+	marked := MarkOutcomeUnknown(&hintedError{code: AuthInteractiveChannelRequiresPresence, hint: sampleHint})
+
+	got := InteractiveOnly(marked, "open a Websh session")
+
+	assert.Same(t, marked, got)
+}
+
+func TestBatchKeepsTheHintOfARefusalBesideAnUnknownOutcome(t *testing.T) {
+	t.Parallel()
+	lost := MarkOutcomeUnknown(&hintedError{code: "refused", hint: "Run it again."})
+	batch := &BatchError{Header: "uploads failed", Failures: []error{lost, &hintedError{code: "refused", hint: sampleHint}}}
+
+	actions := RefusalNextActions(batch)
+
+	assert.Equal(t, []NextAction{{Description: sampleHint}}, actions)
+}

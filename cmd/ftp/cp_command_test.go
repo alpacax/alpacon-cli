@@ -2,8 +2,10 @@ package ftp
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 
 	"github.com/alpacax/alpacon-cli/client"
@@ -118,6 +120,54 @@ func TestCpFails(t *testing.T) {
 			assert.Equal(t, tt.wantCode, code, stderr)
 			assert.Contains(t, stderr, tt.want)
 			assert.Zero(t, ts.Hits(uploadTriggerRoute))
+		})
+	}
+}
+
+// Serial: it sets HOME, which the WorkSession lookup reads.
+func TestCpUploadCreateRedirectedToAPermissionRefusalReportsTheOutcomeAsUnknown(t *testing.T) {
+	const hinted, unhinted = `{"detail":"permission denied","hint":"Copy it again."}`, `{"detail":"permission denied"}`
+	tests := []struct {
+		name string
+		run  func(cmdtest.Build, ...string) (string, string, int)
+		body string
+	}{
+		{name: "hinted_table", run: cmdtest.RunCaptured, body: hinted},
+		{name: "hinted_json", run: cmdtest.RunJSON, body: hinted},
+		{name: "unhinted_table", run: cmdtest.RunCaptured, body: unhinted},
+		{name: "unhinted_json", run: cmdtest.RunJSON, body: unhinted},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("USERPROFILE", home) // os.UserHomeDir reads it on Windows
+			t.Setenv("ALPACON_WORK_SESSION", "")
+			source := filepath.Join(home, "app.conf")
+			require.NoError(t, os.WriteFile(source, []byte("listen 80"), 0o600))
+			var creates atomic.Int32
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case r.Method == http.MethodPost:
+					creates.Add(1)
+					http.Redirect(w, r, "/result/", http.StatusSeeOther)
+				case r.URL.Path == "/result/":
+					w.WriteHeader(http.StatusForbidden)
+					_, _ = w.Write([]byte(tt.body))
+				default:
+					_, _ = w.Write([]byte(`{"count": 1, "results": [{"id": "3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47", "name": "my-server"}]}`))
+				}
+			}))
+			defer ts.Close()
+
+			_, stderr, code := tt.run(func(ios *utils.IOStreams) *cobra.Command { return NewCpCmd(cmdtest.ClientFactory(ts), ios) }, source, "my-server:/etc/app/")
+
+			assert.Equal(t, utils.ExitCodeGeneralError, code)
+			assert.Contains(t, stderr, "the server may already have acted on it")
+			assert.NotContains(t, stderr, "Try these solutions")
+			assert.NotContains(t, stderr, "alpacon cp")
+			assert.Equal(t, int32(1), creates.Load())
 		})
 	}
 }

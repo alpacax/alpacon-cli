@@ -156,6 +156,7 @@ func TestKubeLogoutCloseOutcomes(t *testing.T) {
 		{name: "server error", closeErr: statusError{503}, wantWarning: "stays open until its WorkSession ends"},
 		{name: "no answer", closeErr: errNoAnswer, wantWarning: "stays open until its WorkSession ends"},
 		{name: "refused", closeErr: statusError{403}, wantWarning: "Failed to close the kube session k-1"},
+		{name: "not found after a redirect", closeErr: utils.MarkOutcomeUnknown(statusError{404}), wantWarning: "Could not confirm that the kube session k-1 closed"},
 		{name: "interrupted", closeErr: errCallInterrupted, wantWarning: "Interrupted before closing the kube session k-1"},
 	}
 	for _, tt := range tests {

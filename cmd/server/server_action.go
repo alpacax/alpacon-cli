@@ -40,7 +40,7 @@ func RunDisruptiveServerAction(ios *utils.IOStreams, newClient clientFactory, se
 			return exitErr
 		}
 
-		if code, _ := utils.ParseErrorResponse(err); code == utils.ServerBusyWithUserWork {
+		if code, _ := utils.ParseErrorResponse(err); code == utils.ServerBusyWithUserWork && !utils.IsOutcomeUnknown(err) {
 			return utils.NewExitErrorWithCode(utils.ExitCodeServerBusy, "%s", busyGuardMessage(serverName, force))
 		}
 		return utils.NewExitError("%s: %s.", failMsg, err)

@@ -78,17 +78,18 @@ func RefusalHint(err error) string {
 	return ""
 }
 
+// KeepsOwnWording reports whether a caller must print err as it is and not reword it by its code:
+// it carries the server's hint, or it warns that a write may have landed.
+func KeepsOwnWording(err error) bool { return IsOutcomeUnknown(err) || RefusalHint(err) != "" }
+
 // refusalHints returns every distinct sanitized hint in err's chain, in chain
 // order. An error that joins several refusals, such as a batch in which more
 // than one item was refused, can carry more than one; the same hint on several
 // of them counts once.
 func refusalHints(err error) []string {
-	if IsOutcomeUnknown(err) { // a redirect hop's hint says nothing of the write before it
-		return nil
-	}
 	var hints []string
 	seen := map[string]bool{}
-	for e := range errorChain(err) {
+	for e := range answerChain(err) {
 		carrier, ok := e.(hintCarrier)
 		if !ok {
 			continue
@@ -146,10 +147,7 @@ func ParseRefusalNext(body []byte, statusCode int) string {
 // used an API token, or "" when there is none or it is not a path safe to hand
 // to `alpacon api` as one shell word.
 func refusalNext(err error) (next string, underAPIToken bool) {
-	if IsOutcomeUnknown(err) {
-		return "", false
-	}
-	for e := range errorChain(err) {
+	for e := range answerChain(err) {
 		carrier, ok := e.(nextCarrier)
 		if !ok {
 			continue

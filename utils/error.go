@@ -485,16 +485,33 @@ func typedCode(err error, accept func(code, source string) bool) (string, string
 
 // errorChain walks err and everything it wraps, joined errors included.
 func errorChain(err error) iter.Seq[error] {
-	return walkErrors(err, false)
+	return walkErrors(err, func(error) bool { return false })
 }
 
 // codeChain is errorChain without descending into a BatchError: an item's code
 // is not the batch's.
 func codeChain(err error) iter.Seq[error] {
-	return walkErrors(err, true)
+	return walkErrors(err, isBatch)
 }
 
-func walkErrors(err error, stopAtBatch bool) iter.Seq[error] {
+// answerChain is errorChain without descending into an outcome-unknown error: a refusal below the
+// mark answers a redirect hop, not the write.
+func answerChain(err error) iter.Seq[error] {
+	return walkErrors(err, isOutcomeMark)
+}
+
+func isBatch(err error) bool {
+	_, ok := err.(*BatchError)
+	return ok
+}
+
+func isOutcomeMark(err error) bool {
+	_, ok := err.(*outcomeUnknownError)
+	return ok
+}
+
+// walkErrors yields err and what it wraps, and does not descend into an error leaf reports true for.
+func walkErrors(err error, leaf func(error) bool) iter.Seq[error] {
 	return func(yield func(error) bool) {
 		var walk func(error) bool
 		walk = func(current error) bool {
@@ -504,7 +521,7 @@ func walkErrors(err error, stopAtBatch bool) iter.Seq[error] {
 			if !yield(current) {
 				return false
 			}
-			if _, isBatch := current.(*BatchError); isBatch && stopAtBatch {
+			if leaf(current) {
 				return true
 			}
 			switch wrapped := current.(type) {
@@ -531,7 +548,7 @@ const LoginWithoutTokenHint = "'alpacon login' without -t (on a machine without 
 // take; a scope refusal counts, since granting the scope only reaches the next refusal.
 // A refusal carrying the server's hint is returned as it is: the hint is the guidance.
 func InteractiveOnly(err error, action string) error {
-	if RefusalHint(err) != "" || HasExecutableRefusalStep(err) {
+	if KeepsOwnWording(err) || HasExecutableRefusalStep(err) {
 		return err
 	}
 	switch code, _ := ParseErrorResponse(err); code {

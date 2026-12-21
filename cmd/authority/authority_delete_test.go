@@ -99,3 +99,12 @@ func TestDeleteCAErrorText_ServerHintReplacesTheLocalSentence(t *testing.T) {
 	plain := deleteError(t, http.StatusForbidden, "application/json", `{"code": "`+cert.CodeAuthorityCannotBeDeleted+`"}`)
 	assert.Contains(t, deleteCAErrorText("my-authority", plain), "alpamon unregister")
 }
+
+func TestDeleteCAErrorTextKeepsTheWarningOfAnUnknownOutcome(t *testing.T) {
+	t.Parallel()
+	refusal := deleteError(t, http.StatusForbidden, "application/json", `{"code": "`+cert.CodeAuthorityCannotBeDeleted+`"}`)
+
+	got := deleteCAErrorText("my-authority", utils.MarkOutcomeUnknown(refusal))
+
+	assert.Contains(t, got, "the server may already have acted on it")
+}
