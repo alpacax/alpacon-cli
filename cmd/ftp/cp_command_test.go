@@ -35,6 +35,10 @@ func cpSceneWithStatus(t *testing.T, createStatus int, createBody string, status
 	t.Setenv("ALPACON_WORK_SESSION", "")
 	source := filepath.Join(home, "app.conf")
 	require.NoError(t, os.WriteFile(source, []byte("listen 80"), 0o600))
+	if createStatus == http.StatusCreated {
+		storage := cmdtest.Server(t, map[string]cmdtest.Reply{"PUT /put": {Status: http.StatusOK}})
+		createBody = `{"upload_url":"` + storage.URL + `/put",` + createBody[1:]
+	}
 	ts := cmdtest.Server(t, map[string]cmdtest.Reply{
 		"GET /api/servers/servers/":                        {Status: http.StatusOK, Body: `{"count": 1, "results": [{"id": "3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47", "name": "my-server"}]}`},
 		uploadCreateRoute:                                  {Status: createStatus, Body: createBody},
@@ -46,6 +50,7 @@ func cpSceneWithStatus(t *testing.T, createStatus int, createBody string, status
 
 // Serial: cpScene sets HOME.
 func TestCpUploadsTheFile(t *testing.T) {
+	t.Setenv("ALPACON_EXEC_TIMEOUT", "0") // an upload waits for no command
 	ts, source := cpScene(t, http.StatusCreated, `{"id": "`+uploadID+`"}`)
 
 	_, stderr, code := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command { return NewCpCmd(ts.Factory(), ios) }, source, "my-server:/etc/app/")
@@ -53,6 +58,23 @@ func TestCpUploadsTheFile(t *testing.T) {
 	assert.Equal(t, 0, code, stderr)
 	assert.Equal(t, 1, ts.Hits(uploadCreateRoute))
 	assert.Equal(t, 1, ts.Hits(uploadTriggerRoute))
+}
+
+func TestCpRejectsNonpositiveTimeoutBeforeDownload(t *testing.T) {
+	for _, value := range []string{"0", "-5m"} {
+		t.Run(value, func(t *testing.T) {
+			t.Setenv("ALPACON_EXEC_TIMEOUT", value)
+			ts, _ := cpScene(t, http.StatusForbidden, `{"detail":"denied"}`)
+			stdout, stderr, code := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command {
+				return NewCpCmd(ts.Factory(), ios)
+			}, "my-server:/etc/app.conf", t.TempDir())
+			assert.Equal(t, utils.ExitCodeUsageError, code, stderr)
+			assert.Empty(t, stdout)
+			assert.Contains(t, stderr, "ALPACON_EXEC_TIMEOUT must be a positive duration (e.g. 30m or 1h)")
+			assert.Zero(t, ts.Hits("GET /api/servers/servers/"))
+			assert.Zero(t, ts.Hits("POST /api/webftp/downloads/"))
+		})
+	}
 }
 
 // Serial: cpSceneWithStatus sets HOME.

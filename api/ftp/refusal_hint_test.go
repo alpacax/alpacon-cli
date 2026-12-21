@@ -45,7 +45,7 @@ func refusedBlobClient(status int, blob string) *client.AlpaconClient {
 }
 
 // downloadInBubble runs DownloadFileToPath on the fake clock, where the
-// command poll's tick and the fetch retries' backoff pass at once.
+// fetch retries run without a real delay.
 func downloadInBubble(t *testing.T, ac *client.AlpaconClient) error {
 	t.Helper()
 	localPath := filepath.Join(t.TempDir(), "a.txt")
@@ -85,21 +85,23 @@ func TestDownloadOutcomeRequiresWorkspaceOrigin(t *testing.T) {
 		want         utils.NextAction
 	}{
 		{"workspace", testutil.StubBaseURL, utils.NextAction{Command: "alpacon exec logs " + job, Argv: []string{"alpacon", "exec", "logs", job}}},
-		{"external storage", "https://store.example", utils.NextAction{Description: "Read the status."}},
+		{"external storage", "https://store.example", utils.NextAction{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ac := refusedBlobClient(http.StatusForbidden, body)
-			_, err := fetchFromURL(ac, tc.origin+"/blob", 1)
+			_, err := fetchFromURL(ac, downloadSource{legacyURL: tc.origin + "/blob"}, 1)
 			var got fetchStatusError
 			require.ErrorAs(t, err, &got)
+			if tc.origin != testutil.StubBaseURL {
+				assert.Empty(t, utils.RefusalNextActions(err))
+				assert.Empty(t, got.ErrorFields())
+				return
+			}
 			assert.Equal(t, []utils.NextAction{tc.want}, utils.RefusalNextActions(err))
 			encoded, marshalErr := json.Marshal(got.ErrorFields())
 			require.NoError(t, marshalErr)
 			assert.NotContains(t, string(encoded), "CANARY")
-			if tc.origin != testutil.StubBaseURL {
-				assert.JSONEq(t, `{"code":"permission_denied","hint":"Read the status."}`, string(encoded))
-			}
 		})
 	}
 }
@@ -124,7 +126,7 @@ func TestDownloadThrottleHonorsRetryAfter(t *testing.T) {
 					w.WriteHeader(http.StatusTooManyRequests)
 					_, _ = w.Write([]byte(tc.body))
 				}))}
-				_, err := fetchFromURL(ac, ac.BaseURL+"/blob", 2)
+				_, err := fetchFromURL(ac, downloadSource{legacyURL: ac.BaseURL + "/blob"}, 2)
 				require.Error(t, err)
 				assert.Equal(t, tc.action, utils.HasExecutableRefusalStep(err))
 				assert.Equal(t, 3*time.Second, utils.RetryAfter(err))
@@ -171,7 +173,7 @@ func TestPollTransferStatus_TimeoutWhileThrottledKeepsTheHint(t *testing.T) {
 	var err error
 	_, stderr := testutil.CaptureOutput(t, func() {
 		synctest.Test(t, func(t *testing.T) {
-			_, _, err = pollTransferStatus(ac, downloadTransfer, testPathID(t, "t-1"), 2*time.Second, 100*time.Millisecond)
+			_, err = pollTransferStatus(ac, downloadTransfer, testPathID(t, "t-1"), 2*time.Second, 100*time.Millisecond, nil)
 		})
 	})
 	require.Error(t, err, "stderr: %s", stderr)

@@ -26,6 +26,7 @@ type clientFactory = func() (*client.AlpaconClient, error)
 
 var (
 	selectWorkSession  = worksession.Select
+	prepareUploadFiles = ftp.PrepareUploadFiles
 	uploadCopyObject   = uploadObject
 	downloadCopyObject = downloadObject
 )
@@ -42,9 +43,13 @@ All inline users must name the same user; -u overrides them all.
 Use --work-session to attach this transfer to a specific work-session. This
 overrides the workspace's active work-session set via 'alpacon work-session use'.
 
-With --output json, stdout carries each transfer's file_id and status, and a
-download's download_url. A pending transfer includes a next action to check
-its status. It causes exit 1 unless another error determines the exit code.
+A download waits for a command. If ALPACON_EXEC_TIMEOUT is zero or negative,
+it exits 2 before the download. If the CLI cannot parse the duration, it warns
+and uses the default of 30m. An upload doesn't use this setting.
+
+With --output json, stdout carries each transfer's file_id and status. A pending
+transfer includes a next action to check its status. It causes exit 1 unless
+another error determines the exit code.
 
 Exit code 3 indicates a WorkSession gate denial; run with --output json to
 parse a machine-readable diagnostic on stderr.
@@ -106,6 +111,21 @@ This is client guidance; personal-token enforcement depends on the server versio
 			if err := plan.validate(); err != nil {
 				return utils.NewUsageExitError("%s", err.Error())
 			}
+			// Only a download waits for a command.
+			if !plan.isUpload() {
+				if err := event.ValidateExecTimeout(); err != nil {
+					return utils.NewUsageExitError("%s", err)
+				}
+			}
+
+			var files *ftp.PreparedUpload
+			if plan.isUpload() && !recursive {
+				files, err = prepareUploadFiles(sources)
+				if err != nil {
+					return utils.NewEnvelopeExitError(utils.OperationWebFTP, err, "%s", err)
+				}
+				defer files.Close()
+			}
 
 			authMethod := config.ResolveAuthMethod()
 
@@ -156,7 +176,7 @@ This is client guidance; personal-token enforcement depends on the server versio
 				}
 				if upload {
 					copyObject = func() (string, []ftp.TransferResult, error) {
-						return uploadCopyObject(alpaconClient, sources, dest, username, groupname, recursive, allowOverwrite, sel.ID())
+						return uploadCopyObject(alpaconClient, sources, dest, username, groupname, files, recursive, allowOverwrite, sel.ID())
 					}
 				}
 				serverName, copied, err := copyObject()
@@ -371,7 +391,7 @@ func namesItsOwnFix(err error) bool {
 
 // uploadObject returns the destination server name so the caller can report
 // errors against it without parsing dest a second time.
-func uploadObject(client *client.AlpaconClient, src []string, dest, username, groupname string, recursive, allowOverwrite bool, workSessionID string) (_ string, _ []ftp.TransferResult, err error) {
+func uploadObject(client *client.AlpaconClient, src []string, dest, username, groupname string, files *ftp.PreparedUpload, recursive, allowOverwrite bool, workSessionID string) (_ string, _ []ftp.TransferResult, err error) {
 	serverName, remotePath, err := utils.SplitPath(dest)
 	if err != nil {
 		return "", nil, err
@@ -381,7 +401,7 @@ func uploadObject(client *client.AlpaconClient, src []string, dest, username, gr
 	if recursive {
 		results, err = ftp.UploadFolder(client, src, dest, username, groupname, allowOverwrite, workSessionID)
 	} else {
-		results, err = ftp.UploadFile(client, src, dest, username, groupname, allowOverwrite, workSessionID)
+		results, err = files.Upload(client, dest, username, groupname, allowOverwrite, workSessionID)
 	}
 	transferErr := err
 	defer func() { err = keepTransferSteps(err, transferErr) }()

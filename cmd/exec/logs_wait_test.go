@@ -19,8 +19,9 @@ import (
 const logsWaitJobID = "550e8400-e29b-41d4-a716-446655440000"
 
 type jobRead struct {
-	code int
-	body string
+	unanswered bool
+	code       int
+	body       string
 }
 
 const (
@@ -51,6 +52,10 @@ func jobReadHandler(reads ...jobRead) (http.Handler, *atomic.Int64) {
 			_, _ = w.Write([]byte(`{"count":0,"results":[]}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/api/events/commands/"+logsWaitJobID+"/":
 			read := reads[min(int(count.Add(1)), len(reads))-1]
+			if read.unanswered {
+				<-r.Context().Done()
+				return
+			}
 			if read.code != 0 {
 				w.WriteHeader(read.code)
 			}
@@ -175,14 +180,14 @@ func TestExecLogsWaitReportsResumeWhenAnApprovedJobCarriesAPauseMarker(t *testin
 	}
 }
 
-func TestExecLogsWaitReportsARunPastTheExecTimeoutAsAClientTimeout(t *testing.T) {
+func TestExecLogsWaitReportsARunPastTheExecTimeoutAsStillRunning(t *testing.T) {
 	t.Setenv("ALPACON_EXEC_TIMEOUT", "300ms")
 	ts, _ := newJobServer(t, ok(runningJob))
 
 	_, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatTable, "--wait", logsWaitJobID)
 
-	assert.Equal(t, 1, exitCode)
-	assert.Contains(t, stderr, "[client_timeout]")
+	assert.Equal(t, utils.ExitCodeCommandRunning, exitCode)
+	assert.Contains(t, stderr, "still running")
 	assert.NotContains(t, stderr, "could not be read", "every read succeeded; the run is still going")
 }
 
@@ -319,19 +324,11 @@ func TestExecLogsWaitNamesTheJobWhenTheRunOutlastsTheExecTimeout(t *testing.T) {
 	t.Setenv("ALPACON_EXEC_TIMEOUT", "300ms")
 	ts, _ := newJobServer(t, ok(runningJob))
 
-	_, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatJSON, "--wait", logsWaitJobID)
+	stdout, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatJSON, "--wait", logsWaitJobID)
 
-	assert.Equal(t, 1, exitCode)
-	lines := strings.Split(strings.TrimSpace(stderr), "\n")
-	var got struct {
-		ErrorCode   string             `json:"error_code"`
-		Message     string             `json:"message"`
-		NextActions []utils.NextAction `json:"next_actions"`
-	}
-	require.NoError(t, json.Unmarshal([]byte(lines[len(lines)-1]), &got), "stderr: %s", stderr)
-	assert.Contains(t, got.Message, "[client_timeout]")
-	require.NotEmpty(t, got.NextActions)
-	assert.Equal(t, "alpacon exec logs "+logsWaitJobID, got.NextActions[len(got.NextActions)-1].Command)
+	assert.Equal(t, utils.ExitCodeCommandRunning, exitCode, "stderr: %s", stderr)
+	assert.Empty(t, stdout)
+	assertCommandWaitEnvelope(t, stderr)
 }
 
 func TestExecLogsWaitFollowsAVerifyingCommandInAnEndedSessionToItsResult(t *testing.T) {
@@ -988,8 +985,8 @@ func TestExecLogsWaitCountsTheFirstReadAgainstTheRunDeadline(t *testing.T) {
 
 	_, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatTable, "--wait", logsWaitJobID)
 
-	assert.Equal(t, utils.ExitCodeGeneralError, exitCode, "stderr: %s", stderr)
-	assert.Contains(t, stderr, "client_timeout")
+	assert.Equal(t, utils.ExitCodeCommandRunning, exitCode, "stderr: %s", stderr)
+	assert.Contains(t, stderr, "still running")
 	assert.Less(t, time.Since(start), 1200*time.Millisecond, "the run wait gets what the first read left of ALPACON_EXEC_TIMEOUT")
 }
 
@@ -1041,38 +1038,22 @@ func TestExecLogsWaitReportsATimeoutBeforeDispatchAgainstTheApprovalWait(t *test
 }
 
 func TestExecLogsWaitNamesTheJobWhenTheRunDeadlineReadFails(t *testing.T) {
+	t.Setenv("ALPACON_EXEC_TIMEOUT", "5ms")
 	for _, tc := range []struct {
-		name string
-		then func(w http.ResponseWriter)
+		name    string
+		last    jobRead
+		elapsed time.Duration
 	}{
-		{name: "transient_failure", then: func(w http.ResponseWriter) {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			_, _ = w.Write([]byte(`{"detail":"unavailable"}`))
-		}},
-		{name: "unanswered", then: func(w http.ResponseWriter) {
-			time.Sleep(1500 * time.Millisecond) // past the one-second bound on the deadline read
-			_, _ = w.Write([]byte(runningJob))
-		}},
+		{"transient_failure", jobRead{code: http.StatusServiceUnavailable, body: `{"detail":"unavailable"}`}, 5 * time.Millisecond},
+		{"unanswered", jobRead{unanswered: true}, time.Second + 5*time.Millisecond},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("ALPACON_EXEC_TIMEOUT", "300ms")
-			start := time.Now() // the CLI's deadline counts from a later instant, so it falls past the failures' start
-			var reads atomic.Int64
-			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				if reads.Add(1) == 1 || time.Since(start) < 200*time.Millisecond { // the first read, and any before the deadline, succeed
-					_, _ = w.Write([]byte(runningJob))
-					return
-				}
-				tc.then(w)
-			}))
-			t.Cleanup(ts.Close)
-
-			_, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatTable, "--wait", logsWaitJobID)
-
-			assert.Equal(t, utils.ExitCodeGeneralError, exitCode, "stderr: %s", stderr)
-			assert.Contains(t, stderr, "command "+logsWaitJobID+" was submitted and not cancelled")
-			assert.NotContains(t, stderr, "client_timeout", "the read failed, so nothing says the run outlasted the wait")
+			handler, reads := jobReadHandler(ok(runningJob), tc.last)
+			stdout, stderr, code, elapsed := runExecCommandInBubble(t, handler, "logs", utils.OutputFormatTable, "--wait", logsWaitJobID)
+			assert.Equal(t, int64(2), reads.Load())
+			assert.Equal(t, tc.elapsed, elapsed)
+			assert.Equal(t, 10, code, "stderr: %s", stderr)
+			assertCommandWaitEnded(t, utils.OutputFormatTable, stdout, stderr)
 		})
 	}
 }

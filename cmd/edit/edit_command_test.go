@@ -26,7 +26,7 @@ const (
 
 // editServer serves the download of /etc/app.conf and counts upload creates; createStatus
 // is what the download create answers.
-func editServer(t *testing.T, createStatus int, uploads *atomic.Int32) *httptest.Server {
+func editServer(t *testing.T, createStatus int, status string, uploads *atomic.Int32) *httptest.Server {
 	t.Helper()
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -42,7 +42,7 @@ func editServer(t *testing.T, createStatus int, uploads *atomic.Int32) *httptest
 			w.Header().Set("Content-Type", "application/octet-stream")
 			_, _ = w.Write([]byte("listen 80\n"))
 		case "GET /api/webftp/downloads/" + downloadID + "/status/":
-			_, _ = w.Write([]byte(`{"success": true, "message": "downloaded"}`))
+			_, _ = w.Write([]byte(status))
 		case "POST /api/webftp/uploads/":
 			uploads.Add(1)
 			w.WriteHeader(http.StatusForbidden)
@@ -55,6 +55,16 @@ func editServer(t *testing.T, createStatus int, uploads *atomic.Int32) *httptest
 	return ts
 }
 
+func TestEditRejectsZeroTimeoutBeforeDownload(t *testing.T) {
+	t.Setenv("ALPACON_EXEC_TIMEOUT", "0")
+	ts := cmdtest.Server(t, nil)
+	_, stderr, code := cmdtest.RunJSON(func(ios *utils.IOStreams) *cobra.Command {
+		return NewEditCmd(ts.Factory(), ios)
+	}, "--editor", "vi", "my-server:/etc/app.conf")
+	assert.Equal(t, utils.ExitCodeUsageError, code, stderr)
+	assert.Contains(t, stderr, "ALPACON_EXEC_TIMEOUT must be a positive duration (e.g. 30m or 1h)")
+}
+
 // Serial: it sets HOME, which the auth method and WorkSession lookups read.
 func TestEditLeavesAnUnchangedFileAlone(t *testing.T) {
 	home := t.TempDir()
@@ -62,7 +72,7 @@ func TestEditLeavesAnUnchangedFileAlone(t *testing.T) {
 	t.Setenv("USERPROFILE", home) // os.UserHomeDir reads it on Windows
 	t.Setenv("ALPACON_WORK_SESSION", "")
 	var uploads atomic.Int32
-	ts := editServer(t, http.StatusCreated, &uploads)
+	ts := editServer(t, http.StatusCreated, `{"success": true, "message": "downloaded"}`, &uploads)
 
 	_, stderr, code := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command {
 		return NewEditCmd(cmdtest.ClientFactory(ts), ios)
@@ -94,7 +104,7 @@ func TestEditFails(t *testing.T) {
 			t.Setenv("USERPROFILE", home)
 			t.Setenv("ALPACON_WORK_SESSION", "")
 			var uploads atomic.Int32
-			newClient := cmdtest.ClientFactory(editServer(t, http.StatusForbidden, &uploads))
+			newClient := cmdtest.ClientFactory(editServer(t, http.StatusForbidden, "", &uploads))
 			if tt.noLogin {
 				newClient = cmdtest.NoClient
 			}
@@ -286,4 +296,27 @@ func TestEditRefusesAWindowsPathThatDoesNotStartAtADrivesRoot(t *testing.T) {
 	assert.Contains(t, stderr, "drive's root")
 	assert.Nil(t, download)
 	assert.Nil(t, upload)
+}
+
+func TestEditDownloadIntegrity(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("ALPACON_WORK_SESSION", "")
+	marker := filepath.Join(home, "editor-started")
+	originalEditor := localEditorRunner
+	localEditorRunner = func(_, _ string) error {
+		return os.WriteFile(marker, []byte("started"), 0600)
+	}
+	t.Cleanup(func() { localEditorRunner = originalEditor })
+	var uploads atomic.Int32
+	ts := editServer(t, http.StatusCreated, `{"success":true,"integrity":"verified","size":0}`, &uploads)
+	_, stderr, code := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command {
+		return NewEditCmd(cmdtest.ClientFactory(ts), ios)
+	}, "my-server:/etc/app.conf", "--editor", "true")
+	assert.Equal(t, 1, code)
+	assert.Contains(t, stderr, downloadID)
+	assert.Contains(t, stderr, "alpacon cp")
+	assert.NoFileExists(t, marker)
+	assert.Zero(t, uploads.Load())
 }

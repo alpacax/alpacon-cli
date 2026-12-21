@@ -76,9 +76,16 @@ func TestCommandsReturnMFAFailureWithoutRewording(t *testing.T) {
 						} else {
 							_, _ = fmt.Fprintf(w, `{"count":1,"results":[{"id":%q,"role":{"id":%q,"name":"admin"},"user":{"id":%q,"username":"alice"}}]}`, exitUserUUID, exitUserUUID, exitUserUUID)
 						}
-					case tc.accept && r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/webftp/"):
+					case tc.accept && r.Method == http.MethodPost && r.URL.Path == "/api/webftp/uploads/":
 						w.WriteHeader(http.StatusCreated)
-						_, _ = fmt.Fprintf(w, `{"id":%q,"command":%q}`, exitUserUUID, exitUserUUID)
+						_, _ = fmt.Fprintf(w, `{"id":%q,"upload_url":"http://%s/put"}`, exitUserUUID, r.Host)
+					case tc.accept && r.Method == http.MethodPut && r.URL.Path == "/put":
+						w.WriteHeader(http.StatusOK)
+					case tc.accept && r.Method == http.MethodPost && r.URL.Path == "/api/webftp/downloads/":
+						w.WriteHeader(http.StatusCreated)
+						_, _ = fmt.Fprintf(w, `{"id":%q,"command":%q,"download_link_path":"/api/webftp/downloads/%s/download-link/"}`, exitUserUUID, exitUserUUID, exitUserUUID)
+					case tc.accept && r.URL.Path == "/api/webftp/downloads/"+exitUserUUID+"/status/":
+						_, _ = fmt.Fprint(w, `{"success":true}`)
 					default:
 						w.WriteHeader(http.StatusForbidden)
 						_, _ = fmt.Fprint(w, `{"code":"auth_mfa_required"}`)

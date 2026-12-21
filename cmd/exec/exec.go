@@ -47,8 +47,14 @@ run again after a sudo approval or an MFA step-up gets its own line. Pass the ID
 'alpacon exec logs', or find it in the ID column of 'alpacon exec ls'. --detach
 prints the ID on stdout instead: "Job submitted: <id>", or an object whose job_id
 field holds it under --output json. Under --output json and without --detach, a
-command held for approval or for its purpose prints its status object on stdout in
+command held for approval or purpose prints its status object on stdout in
 place of output.
+
+ALPACON_EXEC_TIMEOUT sets how long the CLI waits without hearing that the command
+is running (default 30m). It never stops the remote command. Use a positive
+duration such as 45m or 1h. Zero or a negative duration exits 2 before submission.
+If the CLI cannot parse the duration, it warns and uses 30m. --detach skips
+the wait, except for the download that --from-server makes first.
 
 Use -- to separate alpacon flags from the remote command, ensuring that flags
 intended for the remote command (e.g., -U, -d) are not interpreted as alpacon flags.
@@ -196,15 +202,20 @@ not started yet. A held command runs after approval and any required
 WorkSession resume, and never runs in a WorkSession that has ended. Wait for it
 with 'alpacon exec logs --wait JOB_ID'; running it again would submit it a
 second time. A sudo command denied pending approval must be run again once
-approved. Pass --wait on the first run to wait for approval. A
-timeout while the approved command runs exits 1. With --output json, pending
-approval emits {"status":"pending_approval", ...} on stdout.
+approved. Pass --wait on the first run to wait for approval. With --output json,
+pending approval emits {"status":"pending_approval", ...} on stdout.
 Exit code 7 indicates the verification gate held the command and is asking what
 it is for. Nobody has been notified and no approval request exists: answer with
 'alpacon exec purpose JOB_ID "..."' within about a minute, or pass --purpose up
 front and skip the demand. --wait does not apply—the answer is yours to give,
 not somebody else's to grant. --output json emits {"status":"purpose_required",
 ...} on stdout, carrying the command id and what makes a purpose useful.
+Exit code 10 means the CLI stopped waiting while the command was still running.
+Do not run it again. Follow it with 'alpacon exec logs --wait JOB_ID'.
+With --output json, check error_code on the last line of stderr. A wait that
+ends first reports command_still_running with context.command_id and a
+follow-up command in next_actions. Stdout keeps the remote output received
+so far. A remote command that exits 10 itself reports remote_command_failed.
 The server rejects a command whose command line carries a credential—a
 -p/--password flag, a KEY=VALUE secret such as PGPASSWORD=..., or a
 user:pass@host connection string—before it runs, with exit code 1. Pass the
@@ -307,6 +318,13 @@ func RemoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 
 // remoteExec is RemoteExec, adding the upload --upload made to uploaded.
 func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io.Writer, parsed RemoteExecArgs, uploaded *[]utils.CreatedStep) error {
+	transfersFile := parsed.File != nil && (parsed.File.Upload || parsed.File.FromServer)
+	// A detached submission only waits when it downloads a script first.
+	if !parsed.Detach || (parsed.File != nil && parsed.File.FromServer) {
+		if err := event.ValidateExecTimeout(); err != nil {
+			return utils.NewUsageExitError("%s", err)
+		}
+	}
 	// A local script is read before any network call, so a missing or oversized file fails here;
 	// a --from-server script is read once the client exists.
 	var file *event.FileExecution
@@ -326,7 +344,7 @@ func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 	}
 
 	operation := worksession.Command
-	if parsed.File != nil && (parsed.File.Upload || parsed.File.FromServer) {
+	if transfersFile {
 		operation = worksession.FileCommand
 	}
 	selection, err := selectWorkSession(ios, alpaconClient, parsed.WorkSessionID, worksession.Need{
@@ -407,7 +425,7 @@ func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 		return nil
 	}
 
-	// Buffer JSON output so a pending-approval status can take its place on stdout.
+	// Buffer remote output so a pending approval or purpose demand can take its place under --output json.
 	sink := stdout
 	var buf *bytes.Buffer
 	if ios.IsJSON() {
@@ -466,6 +484,12 @@ func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 	}
 	if buf != nil {
 		_, _ = stdout.Write(buf.Bytes())
+	}
+	if timeout, ok := errors.AsType[*event.ClientTimeoutError](err); ok && timeout.CommandID != "" {
+		if timeout.CommandStatus == "" {
+			return clientTimeoutFailure(timeout, utils.ExecLogsAction(timeout.CommandID, "Check whether the approved command has started"))
+		}
+		return utils.NewCommandRunningExitError(timeout.CommandID, timeout.CommandStatus, timeout)
 	}
 	if err == nil && buf != nil {
 		utils.FprintSudoGrantNotice(stderr, out.settledGrant())

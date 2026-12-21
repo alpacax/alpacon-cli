@@ -201,15 +201,16 @@ func ToEntryAttributes(entries []EntryResponse, tokenNames, serverNames map[stri
 			principal = fmt.Sprintf("%s (%s)", principal, entry.PrincipalType)
 		}
 		attributes = append(attributes, EntryAttributes{
-			ID:        entry.ID,
-			Principal: principal,
-			Command:   entry.CommandPattern,
-			Username:  entry.Username,
-			Groupname: entry.Groupname,
-			Servers:   FormatServerScope(entry.ServerIDs, serverNames),
-			Enabled:   entry.Enabled,
-			ExpiresAt: formatExpiry(entry.ExpiresAt),
-			CreatedBy: entry.CreatedByEmail,
+			ID:         entry.ID,
+			Principal:  principal,
+			Command:    entry.CommandPattern,
+			SyntaxHint: entry.SyntaxHint,
+			Username:   entry.Username,
+			Groupname:  entry.Groupname,
+			Servers:    FormatServerScope(entry.ServerIDs, serverNames),
+			Enabled:    entry.Enabled,
+			ExpiresAt:  formatExpiry(entry.ExpiresAt),
+			CreatedBy:  entry.CreatedByEmail,
 		})
 	}
 	return attributes

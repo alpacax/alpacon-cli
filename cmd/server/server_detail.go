@@ -10,12 +10,8 @@ func newServerDetailCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Co
 	return &cobra.Command{
 		Use:     "describe SERVER",
 		Aliases: []string{"desc"},
-		Short:   "Show details of a server",
-		Long: `
-	The describe command fetches and displays detailed information about a specific server, 
-	including its status, and other relevant attributes. 
-	This command is useful for getting an in-depth understanding of a server's current state and configuration.
-	`,
+		Short:   "Show server details and all tags",
+		Long:    "Show the full server response, including tag keys and values shortened in the server list.",
 		Example: `
 	alpacon server describe my-server
 	alpacon server desc my-server

@@ -54,3 +54,21 @@ func TestWebFTPLogFails(t *testing.T) {
 		})
 	}
 }
+
+func TestWebFTPLogNullableSize(t *testing.T) {
+	t.Parallel()
+	ts := cmdtest.Server(t, map[string]cmdtest.Reply{
+		logRoute: {Status: http.StatusOK, Body: `{"results":[{"file_name":"unfinished","size":null},{"file_name":"empty","size":0,"success":true,"download_link_path":"/api/webftp/downloads/id/download-link/"},{"file_name":"full","size":12345}]}`},
+	})
+	build := func(ios *utils.IOStreams) *cobra.Command { return NewWebFTPCmd(ts.Factory(), ios) }
+	table, stderr, code := cmdtest.RunCaptured(build)
+	assert.Equal(t, 0, code, stderr)
+	assert.Regexp(t, `unfinished[^\n]*unknown`, table)
+	assert.Regexp(t, `empty[^\n]*\s0\s`, table)
+	assert.Regexp(t, `full[^\n]*12345`, table)
+	stdout, stderr, code := cmdtest.RunJSON(build)
+	assert.Equal(t, 0, code, stderr)
+	assert.Contains(t, stdout, `"size": null`)
+	assert.Contains(t, stdout, `"size": 0`)
+	assert.Contains(t, stdout, `"size": 12345`)
+}

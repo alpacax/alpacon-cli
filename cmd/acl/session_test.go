@@ -255,6 +255,33 @@ func TestErrorMessage_UnreachableSignerNamesTheOverride(t *testing.T) {
 	assert.Contains(t, message, client.SignerURLEnvVar)
 }
 
+func TestAuthorizationFailureMessage_KeepsAccountDenial(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct{ name, reason, want string }{
+		{"original sign-in method",
+			"this email is already used by another Alpacon account. Run 'alpacon login' again and sign in the way you first signed up, such as with Google or a password",
+			"this email is already used by another Alpacon account. Run the original command again and sign in the way you first signed up, such as with Google or a password"},
+		{"unverified email",
+			"your email address isn't verified yet. Verify it, then run 'alpacon login' again",
+			"your email address isn't verified yet. Verify it, then run the original command again"},
+		{"verification email not sent",
+			"we couldn't send the verification email. Run 'alpacon login' again shortly",
+			"we couldn't send the verification email. Run the original command again shortly"},
+		{"signed out",
+			"you've been signed out. Sign in again in your browser, then run 'alpacon login' again",
+			"you've been signed out. Sign in again in your browser, then run the original command again"},
+		{"signed out other devices",
+			"you signed out other devices. Sign in again in your browser, then run 'alpacon login' again",
+			"you signed out other devices. Sign in again in your browser, then run the original command again"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			err := utils.Reword(auth0.ErrDeviceCodeDenied, tt.reason)
+			assert.Equal(t, tt.want, authorizationFailureMessage(err))
+		})
+	}
+}
+
 func TestAuthorizationFailureMessage(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

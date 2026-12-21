@@ -14,11 +14,12 @@ type CommandACLRequest struct {
 }
 
 type CommandACLResponse struct {
-	ID        string `json:"id"         table:"ID"`
-	TokenName string `json:"token_name" table:"Token"`
-	Command   string `json:"command"    table:"Command"`
-	Username  string `json:"username"   table:"Username"`
-	Groupname string `json:"groupname"  table:"Groupname"`
+	SyntaxHint string `json:"syntax_hint,omitempty" table:"-"`
+	ID         string `json:"id"         table:"ID"`
+	TokenName  string `json:"token_name" table:"Token"`
+	Command    string `json:"command"    table:"Command"`
+	Username   string `json:"username"   table:"Username"`
+	Groupname  string `json:"groupname"  table:"Groupname"`
 }
 
 type ServerACLRequest struct {

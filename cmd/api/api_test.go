@@ -719,6 +719,21 @@ func TestAPICommand_FlagErrorKeepsCobraErrorLineAndUsage(t *testing.T) {
 	}
 }
 
+func TestAPICommand_HelpExplainsMethodDefaults(t *testing.T) {
+	t.Parallel()
+	stdout, stderr, code := cmdtest.RunCaptured(func(*utils.IOStreams) *cobra.Command {
+		return NewAPICmd(cmdtest.NoClient)
+	}, "--help")
+
+	require.Zero(t, code, stderr)
+	assert.Contains(t, stdout, "Without -X, the method is POST with -f, -F, or --input and GET otherwise.")
+	assert.Contains(t, stdout, "Use -X GET to send fields in the query string.")
+	assert.Contains(t, stdout, "HTTP method (POST with -f, -F, or --input, otherwise GET)")
+	assert.NotContains(t, stdout, `(default "GET")`)
+	assert.Contains(t, stdout, "alpacon api -X GET -f name=my-server /api/servers/servers/")
+	assert.Contains(t, stdout, "# Without -X, fields imply POST\n  alpacon api -F name=my-server /api/servers/servers/")
+}
+
 func TestAPICommand_FlagsReachTheRequest(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
