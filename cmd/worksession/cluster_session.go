@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 
 	"github.com/alpacax/alpacon-cli/utils"
 )
@@ -131,6 +132,14 @@ func refusedScopeList(err error) bool {
 	}
 	code, _ := utils.ParseErrorResponse(err)
 	return code == utils.WorkSessionInvalidScope || utils.HasFieldErrorCodeUnder(err, "scopes", utils.WorkSessionInvalidScope, "invalid_choice")
+}
+
+// refusedUnknownKubeWrite reports whether err names kube_write in scopes as an
+// unknown choice, the one refusal that points at it rather than the list.
+func refusedUnknownKubeWrite(err error, scopes []string) bool {
+	i := slices.Index(scopes, ScopeKubeWrite)
+	return i >= 0 && utils.HTTPStatusCode(err) == http.StatusBadRequest &&
+		utils.HasFieldErrorCodeUnder(err, "scopes."+strconv.Itoa(i), "invalid_choice")
 }
 
 // refusedKubeWrite reports whether err refuses a scope list that asks for

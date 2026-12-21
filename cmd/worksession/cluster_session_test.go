@@ -283,17 +283,20 @@ func TestWorkSessionCreateClusterNamesAnOlderServer(t *testing.T) {
 // A personal API token creates an agent session, so a refused kube_exec is
 // named as such and not taken for an older server.
 func TestWorkSessionCreateClusterNamesKubeExecUnderAToken(t *testing.T) {
+	const invalidScope = `{"code":"work_session_invalid_scope"}`
 	tests := []struct {
-		name  string
-		token bool
-		want  string
+		name    string
+		token   bool
+		refusal string
+		want    string
 	}{
-		{name: "personal API token", token: true, want: tokenKubeExecHint},
-		{name: "login", want: olderServerScopeHint},
+		{name: "personal API token", token: true, refusal: invalidScope, want: tokenKubeExecHint},
+		{name: "personal API token on an older server", token: true, refusal: `{"code":"validation_error","field_errors":{"scopes.1":[{"code":"invalid_choice"}]}}`, want: olderServerScopeHint + "; also, " + tokenKubeExecHint},
+		{name: "login", refusal: invalidScope, want: olderServerScopeHint},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			srv := &clusterCreateServer{refusal: `{"code":"work_session_invalid_scope"}`}
+			srv := &clusterCreateServer{refusal: tt.refusal}
 			ts := srv.start(t)
 			newClient := func() (*client.AlpaconClient, error) {
 				ac, err := client.NewAlpaconAPIClient()

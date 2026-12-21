@@ -284,7 +284,13 @@ let 'alpacon kube login CLUSTER' create the session itself.`,
 				// TargetErrorHint for it.
 				hint := ClusterTargetErrorHint(err, req.Scopes)
 				if ac.UsesAPIToken() && slices.Contains(req.Scopes, ScopeKubeExec) && refusedScopeList(err) {
-					hint = tokenKubeExecHint
+					// The refusal names kube_write only as an unknown choice; a
+					// general one may be the agent session's kube_exec alone.
+					if refusedUnknownKubeWrite(err, req.Scopes) {
+						hint = olderServerScopeHint + "; also, " + tokenKubeExecHint
+					} else {
+						hint = tokenKubeExecHint
+					}
 				}
 				if hint != "" {
 					return utils.NewEnvelopeExitError(opCreate, err, "Failed to create work session: %s.", hint)

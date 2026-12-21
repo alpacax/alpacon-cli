@@ -70,9 +70,10 @@ for kube_write; a login that asks only to read, as an AI agent without --scope
 does, skips a session that holds kube_write. Only when none fits does it create
 one, from --purpose, --scope and --duration, prompting for any that is missing
 in an interactive shell. A session waiting on approval is waited on for
---wait-approval (default 5m), and once active it must still hold the scopes the
-login asked for. The active WorkSession is never changed, so exec, websh, cp
-and tunnel keep the session they use.
+--wait-approval (default 5m). Once active, a session it created or found must
+still hold the scopes the login asked for, and must not have gained kube_write
+when the login asks only to read. The active WorkSession is never changed, so
+exec, websh, cp and tunnel keep the session they use.
 
 An AI agent's session may hold kube_write but not kube_exec. Without --scope,
 an agent asks for kube alone; pass --scope kube,kube_write when the work
@@ -386,13 +387,7 @@ func chooseWorkSession(ios *utils.IOStreams, ac *client.AlpaconClient, in kubeLo
 	if strings.TrimSpace(clusterID) == "" {
 		return workSessionChoice{}, errors.New("cluster ID is required")
 	}
-	scopes := loginScopes(in)
-	want := worksession.Want{ClusterID: clusterID, RequesterType: in.requesterType, Scopes: scopes}
-	if scopes != nil && !slices.Contains(scopes, worksession.ScopeKubeWrite) {
-		// A login that asks only to read is not handed the writes an earlier
-		// session holds.
-		want.Without = []string{worksession.ScopeKubeWrite}
-	}
+	want := scopesWant(clusterID, in.requesterType, loginScopes(in))
 	now := time.Now()
 
 	// A named session is used as given, and the server judges it; one still
@@ -407,8 +402,10 @@ func chooseWorkSession(ios *utils.IOStreams, ac *client.AlpaconClient, in kubeLo
 		if err != nil {
 			return workSessionChoice{id: in.workSession}, nil
 		}
-		if want.Waitable(ws, now) {
-			return waitForWorkSession(ios, ac, in, ws, false, nil)
+		named := want
+		named.Without = nil
+		if named.Waitable(ws, now) {
+			return waitForWorkSession(ios, ac, in, ws, false, worksession.Want{})
 		}
 		return chosen(ws, false), nil
 	}
@@ -422,7 +419,7 @@ func chooseWorkSession(ios *utils.IOStreams, ac *client.AlpaconClient, in kubeLo
 			ios.Progress("Using WorkSession %s from %s.", utils.SanitizeTerminalText(ws.ID), worksession.WorkSessionEnvVar)
 			return chosen(ws, false), nil
 		case err == nil && want.Waitable(ws, now):
-			return waitForWorkSession(ios, ac, in, ws, false, scopes)
+			return waitForWorkSession(ios, ac, in, ws, false, want)
 		default:
 			ios.Progress("%s names a WorkSession that does not serve %s; looking for one that does.", worksession.WorkSessionEnvVar, utils.SanitizeTerminalText(in.cluster))
 		}
@@ -443,7 +440,7 @@ func chooseWorkSession(ios *utils.IOStreams, ac *client.AlpaconClient, in kubeLo
 			ios.Progress("Using WorkSession %s.", utils.SanitizeTerminalText(ws.ID))
 			return chosen(ws, false), nil
 		}
-		return waitForWorkSession(ios, ac, in, ws, false, scopes)
+		return waitForWorkSession(ios, ac, in, ws, false, want)
 	}
 
 	return createClusterWorkSession(ios, ac, in, clusterID)
@@ -459,21 +456,51 @@ func loginScopes(in kubeLoginInput) []string {
 	return in.scopes
 }
 
-// missingScopesError refuses a session that became active without a scope the
-// login asked for, before a kube session is opened on it.
-func missingScopesError(in kubeLoginInput, ws *wsapi.WorkSession, asked []string) error {
-	var missing []string
-	for _, scope := range asked {
+// scopesWant is the Want for the scopes a login asks for. A login that asks
+// only to read is not handed writes, by an earlier session or by an approval.
+func scopesWant(clusterID, requesterType string, scopes []string) worksession.Want {
+	want := worksession.Want{ClusterID: clusterID, RequesterType: requesterType, Scopes: scopes}
+	if scopes != nil && !slices.Contains(scopes, worksession.ScopeKubeWrite) {
+		want.Without = []string{worksession.ScopeKubeWrite}
+	}
+	return want
+}
+
+// scopeMismatchError refuses a session that became active without a scope the
+// login asked for, or with one it rules out, before a kube session is opened
+// on it.
+func scopeMismatchError(in kubeLoginInput, ws *wsapi.WorkSession, want worksession.Want) error {
+	var missing, unasked []string
+	for _, scope := range want.Scopes {
 		if !slices.Contains(ws.Scopes, scope) {
 			missing = append(missing, scope)
 		}
 	}
-	if len(missing) == 0 {
+	for _, scope := range want.Without {
+		if slices.Contains(ws.Scopes, scope) {
+			unasked = append(unasked, scope)
+		}
+	}
+	var problem string
+	switch {
+	case len(missing) > 0:
+		problem = "without " + strings.Join(missing, ", ") + ", which this login asked for"
+	case len(unasked) > 0:
+		problem = "with " + strings.Join(unasked, ", ") + ", which this login did not ask for"
+	default:
 		return nil
 	}
-	return utils.NewSessionEnvelopeExitError(opKubeLogin, ws.ID, nil, nil,
-		"WorkSession %s became active without %s, which this login asked for, so no kube session was opened. To use it as it is, run 'alpacon kube login %s --work-session %s'.",
-		utils.SanitizeTerminalText(ws.ID), strings.Join(missing, ", "), utils.SanitizeTerminalText(in.cluster), utils.SanitizeTerminalText(ws.ID))
+	use := resumeAction(in, ws.ID)
+	how := "run '" + use.Command + "'"
+	if use.Command == "" {
+		use.Description = strings.TrimPrefix(use.Description, "once the session is active, ")
+		how = use.Description
+	} else {
+		use.Description = "opens a kube session on the WorkSession as it is"
+	}
+	return utils.NewSessionEnvelopeExitError(opKubeLogin, ws.ID, []utils.NextAction{use}, nil,
+		"WorkSession %s became active %s, so no kube session was opened. To use it as it is, %s.",
+		utils.SanitizeTerminalText(ws.ID), problem, utils.SanitizeTerminalText(how))
 }
 
 // findClusterSession looks through the caller's own sessions for the cluster,
@@ -560,19 +587,20 @@ func createClusterWorkSession(ios *utils.IOStreams, ac *client.AlpaconClient, in
 	}
 	ios.Progress("WorkSession %s created for %s (status: %s).", utils.SanitizeTerminalText(session.ID), utils.SanitizeTerminalText(in.cluster), utils.SanitizeTerminalText(session.Status))
 
+	want := scopesWant(clusterID, in.requesterType, scopes)
 	if session.Status == wsapi.StatusActive {
-		if err := missingScopesError(in, session, scopes); err != nil {
+		if err := scopeMismatchError(in, session, want); err != nil {
 			return workSessionChoice{}, err
 		}
 		return chosen(session, true), nil
 	}
-	return waitForWorkSession(ios, ac, in, session, true, scopes)
+	return waitForWorkSession(ios, ac, in, session, true, want)
 }
 
 // waitForWorkSession waits for ws to activate, saying first how to come back
 // to it, since Ctrl+C or the timeout leaves it waiting on approval. The
-// approval may change the scopes, so the active session must still hold asked.
-func waitForWorkSession(ios *utils.IOStreams, ac *client.AlpaconClient, in kubeLoginInput, ws *wsapi.WorkSession, created bool, asked []string) (workSessionChoice, error) {
+// approval may change the scopes, so the active session must still fit want's.
+func waitForWorkSession(ios *utils.IOStreams, ac *client.AlpaconClient, in kubeLoginInput, ws *wsapi.WorkSession, created bool, want worksession.Want) (workSessionChoice, error) {
 	resume := resumeAction(in, ws.ID)
 	comeBack := "run '" + resume.Command + "'"
 	if resume.Command == "" {
@@ -590,7 +618,7 @@ func waitForWorkSession(ios *utils.IOStreams, ac *client.AlpaconClient, in kubeL
 		}
 		return workSessionChoice{}, worksession.WaitExitError(ios, opKubeLogin, ws, wait, utils.NextAction{}, err)
 	}
-	if err := missingScopesError(in, final, asked); err != nil {
+	if err := scopeMismatchError(in, final, want); err != nil {
 		return workSessionChoice{}, err
 	}
 	if !ios.IsJSON() {

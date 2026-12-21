@@ -16,6 +16,7 @@ import (
 	"github.com/alpacax/alpacon-cli/api/kubernetes"
 	wsapi "github.com/alpacax/alpacon-cli/api/worksession"
 	"github.com/alpacax/alpacon-cli/client"
+	"github.com/alpacax/alpacon-cli/cmd/worksession"
 	"github.com/alpacax/alpacon-cli/pkg/aiagent"
 	"github.com/alpacax/alpacon-cli/pkg/kubeconfig"
 	"github.com/alpacax/alpacon-cli/utils"
@@ -474,7 +475,7 @@ func TestWaitForWorkSessionReturnsARefusalInsteadOfExiting(t *testing.T) {
 
 			var err error
 			ios, _, errOut := utils.TestIOStreams()
-			_, err = waitForWorkSession(ios, ac, in, ws, true, nil)
+			_, err = waitForWorkSession(ios, ac, in, ws, true, worksession.Want{})
 			stderr := errOut.String()
 
 			var exitErr *utils.ExitError
@@ -519,7 +520,7 @@ func TestWaitForWorkSessionTimeoutNamesTheSessionInsteadOfRerunningWithWait(t *t
 			in := kubeLoginInput{cluster: "prod-east", waitTimeout: 10 * time.Millisecond}
 			ios, _, errOut := utils.TestIOStreams()
 
-			_, err := waitForWorkSession(ios, ac, in, ws, true, nil)
+			_, err := waitForWorkSession(ios, ac, in, ws, true, worksession.Want{})
 
 			var exitErr *utils.ExitError
 			require.ErrorAs(t, err, &exitErr)
@@ -589,7 +590,7 @@ func TestWaitForWorkSession_AnIDWithNoResumeCommandIsDescribedNotRun(t *testing.
 			in.waitTimeout = time.Minute
 			ios, _, errOut := utils.TestIOStreams()
 
-			_, err := waitForWorkSession(ios, ac, in, ws, true, nil)
+			_, err := waitForWorkSession(ios, ac, in, ws, true, worksession.Want{})
 
 			require.Error(t, err)
 			assert.NotContains(t, errOut.String(), "run ''")
