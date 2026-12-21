@@ -44,7 +44,7 @@ type httpStatusError struct {
 	location   string
 	body       []byte
 	retryAfter time.Duration
-	cause      error // a response read error or the MFA handling that ended on this response
+	cause      error // a response read or output error, or the MFA handling that ended on this response
 
 	outcomeUnknown bool
 }
@@ -112,6 +112,9 @@ func (e *httpStatusError) report(message string) error {
 }
 
 func (e *httpStatusError) exitError() error {
+	if e.outcomeUnknown && e.cause != nil {
+		return utils.NewFailureExitErrorFunc(utils.ExitCodeGeneralError, e.failure, e.printTable, e.cause)
+	}
 	return utils.NewFailureExitErrorFunc(utils.ExitCodeGeneralError, e.failure, e.printTable)
 }
 
@@ -401,6 +404,11 @@ func runAPI(ac *client.AlpaconClient, opts options, request preparedRequest, std
 		utils.SignalResponse(response.StatusCode, response.Body, ac)
 	}
 	if err := writeAPIResponse(opts, response, stdout); err != nil {
+		if response.OutcomeUnknown {
+			statusErr := newHTTPStatusError(response)
+			statusErr.cause = utils.MarkOutcomeUnknown(err)
+			return utils.ExitCodeGeneralError, statusErr
+		}
 		return utils.ExitCodeGeneralError, err
 	}
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {

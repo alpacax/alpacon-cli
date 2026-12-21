@@ -679,6 +679,70 @@ func TestAPICommandReportsAnUnfollowedRedirectOfAWriteAsOutcomeUnknownInEachForm
 	}
 }
 
+type failingAPIWriter struct{ err error }
+
+func (w failingAPIWriter) Write([]byte) (int, error) { return 0, w.err }
+
+func TestAPICommandReportsOutcomeUnknownWhenWritingTheResponseFails(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		format  string
+		include bool
+	}{
+		{name: "table headers", format: utils.OutputFormatTable, include: true},
+		{name: "table body", format: utils.OutputFormatTable},
+		{name: "json headers", format: utils.OutputFormatJSON, include: true},
+		{name: "json body", format: utils.OutputFormatJSON},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var posts atomic.Int32
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost {
+					t.Errorf("unexpected request method %s", r.Method)
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				posts.Add(1)
+				w.Header().Set("Location", "https://other.example/y")
+				w.WriteHeader(http.StatusFound)
+				_, _ = io.WriteString(w, "redirect response")
+			}))
+			defer ts.Close()
+			ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL, WorkspaceName: "my-workspace"}
+			ac.SetAccessToken("token")
+			writeErr := errors.New("stdout write failed")
+			ios, _, stderr := utils.TestIOStreams()
+			require.NoError(t, ios.SetOutputFormat(tt.format))
+			command := NewAPICmd(func() (*client.AlpaconClient, error) { return ac, nil })
+			command.SilenceErrors, command.SilenceUsage = true, true
+			command.SetOut(failingAPIWriter{err: writeErr})
+			command.SetErr(stderr)
+			args := []string{"-X", "POST", "/x"}
+			if tt.include {
+				args = append(args, "-i")
+			}
+			command.SetArgs(args)
+
+			err := command.Execute()
+
+			var exitErr *utils.ExitError
+			require.ErrorAs(t, err, &exitErr)
+			ios.PrintExitError(exitErr)
+			assert.Equal(t, 1, exitErr.Code)
+			require.ErrorIs(t, err, writeErr)
+			assert.Contains(t, stderr.String(), "the server may already have acted on it")
+			assert.Contains(t, stderr.String(), writeErr.Error())
+			if tt.format == utils.OutputFormatJSON {
+				assert.Contains(t, stderr.String(), `"outcome_unknown":true`)
+			}
+			assert.Equal(t, int32(1), posts.Load())
+		})
+	}
+}
+
 func TestHTTPStatusErrorWithAnOutcomeUnknownCauseStatesTheWarningOnceInEachFormat(t *testing.T) {
 	t.Parallel()
 	statusErr := newHTTPStatusError(&client.RawResponse{StatusCode: http.StatusTooManyRequests, OutcomeUnknown: true})
