@@ -96,7 +96,7 @@ func newHTTPStatusError(response *client.RawResponse) *httpStatusError {
 		outcomeUnknown: response.OutcomeUnknown,
 	}
 	if response.StatusCode >= http.StatusMultipleChoices && response.StatusCode < http.StatusBadRequest {
-		statusErr.location = response.Header.Get("Location")
+		statusErr.location = utils.RedactURL(safeTerminal(response.Header.Get("Location")))
 	}
 	return statusErr
 }
@@ -127,7 +127,7 @@ func (e *httpStatusError) errorCode() string {
 func (e *httpStatusError) failure() utils.Failure {
 	message := e.Error()
 	if e.location != "" {
-		message += "; redirect to " + safeTerminal(e.location) + " not followed"
+		message += "; redirect to " + e.location + " not followed"
 	}
 	if e.cause != nil {
 		message = e.cause.Error()
@@ -154,7 +154,7 @@ func (e *httpStatusError) printTable(w io.Writer, s *utils.IOStreams) {
 	}
 	_, _ = fmt.Fprintln(w, status)
 	if e.location != "" {
-		_, _ = fmt.Fprintf(w, "redirect to %s not followed\n", safeTerminal(e.location))
+		_, _ = fmt.Fprintf(w, "redirect to %s not followed\n", e.location)
 	}
 	if e.cause == nil {
 		return

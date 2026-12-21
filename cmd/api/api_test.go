@@ -1435,3 +1435,40 @@ func TestAPICommandJSONReportsHTTPFailureAndPreservesTheBody(t *testing.T) {
 		})
 	}
 }
+
+func TestAPICommandHidesTheQueryOfARedirectItDidNotFollowInEachFormat(t *testing.T) {
+	t.Parallel()
+	const trigger = "/api/webftp/uploads/550e8400-e29b-41d4-a716-446655440000/upload/"
+	tests := []struct {
+		name     string
+		run      func(cmdtest.Build, ...string) (string, string, int)
+		location string
+	}{
+		{name: "upload_trigger_table", run: cmdtest.RunCaptured, location: trigger},
+		{name: "upload_trigger_json", run: cmdtest.RunJSON, location: trigger},
+		{name: "another_origin_table", run: cmdtest.RunCaptured, location: "https://other.example/y"},
+		{name: "another_origin_json", run: cmdtest.RunJSON, location: "https://other.example/y"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var triggers atomic.Int32
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == trigger {
+					triggers.Add(1)
+					return
+				}
+				w.Header().Set("Location", tt.location+"?token=VALUE")
+				w.WriteHeader(http.StatusFound)
+			}))
+			defer ts.Close()
+
+			_, stderr, code := tt.run(func(*utils.IOStreams) *cobra.Command { return NewAPICmd(cmdtest.ClientFactory(ts)) }, "/x")
+
+			assert.Equal(t, 1, code)
+			assert.Contains(t, stderr, "redirect to "+tt.location+" not followed")
+			assert.NotContains(t, stderr, "VALUE")
+			assert.Zero(t, triggers.Load())
+		})
+	}
+}
