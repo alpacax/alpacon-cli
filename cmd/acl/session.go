@@ -192,6 +192,9 @@ func (s *ledgerSession) workspaceAPI() (*client.AlpaconClient, error) {
 
 func (s *ledgerSession) fail(action string, err error) error {
 	s.dropRefusedToken(err)
+	if utils.IsOutcomeUnknown(err) {
+		return utils.NewExitError("%s", utils.Reword(err, fmt.Sprintf("Failed to %s: %s", action, sentence(err.Error()))))
+	}
 	return utils.NewExitError("%s", s.errorMessage(action, err))
 }
 
