@@ -304,3 +304,13 @@ func TestExtendCommand_AlreadyPending_MapsToReadableMessage(t *testing.T) {
 	assert.Equal(t, "work_session_extension_already_pending", env.ErrorCode)
 	assert.Contains(t, env.Message, "pending_extension_request.id")
 }
+
+func TestExtendErrorMessageKeepsTheWarningOfAnUnknownOutcome(t *testing.T) {
+	t.Parallel()
+	marked := utils.MarkOutcomeUnknown(&testCodedError{code: utils.WorkSessionExtensionReasonRequired, msg: "request refused"})
+
+	got := extendErrorMessage("550e8400-e29b-41d4-a716-446655440000", marked)
+
+	assert.Contains(t, got, "the server may already have acted on it")
+	assert.NotContains(t, got, "retry")
+}

@@ -214,7 +214,7 @@ func parseValidDaysInput(input string) (int, error) {
 func createSignRequestErrorText(err error, validDays int) string {
 	// A server hint is the guidance when the refusal carries one, and the error
 	// output prints it under this line.
-	if code, _ := utils.ParseErrorResponse(err); code == certapi.CodeInvalidPeriod && utils.RefusalHint(err) == "" {
+	if code, _ := utils.ParseErrorResponse(err); code == certapi.CodeInvalidPeriod && !utils.KeepsOwnWording(err) {
 		if validDays == 0 {
 			return "The CA's default validity exceeds its own maximum (Default and Max Valid Days in " +
 				"'alpacon authority ls'). Request a validity within the maximum, or ask someone with permission " +

@@ -116,7 +116,7 @@ func (s *Selection) handleRefusal(serverName string, refusal error) (bool, error
 		return false, utils.NewEnvelopeExitError(opCreate, err, "Could not use the new WorkSession: %s.", err)
 	}
 	if err != nil && ctx.Err() != nil && utils.HTTPStatusCode(err) == 0 {
-		s.ios.Warning("Stopped while creating the WorkSession; it may have been created, so check 'alpacon work-session ls' before creating another.")
+		s.ios.Warning("Stopped while creating the WorkSession; it may have been created, so check 'alpacon work-session ls --status all' before creating another.")
 		return false, nil
 	}
 	if err != nil {

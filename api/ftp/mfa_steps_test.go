@@ -577,6 +577,44 @@ func TestAgentUploadTriggerThatMayHaveArrivedGetsTheMFALinkWithoutAResend(t *tes
 	}
 }
 
+func TestAgentUploadTriggerRedirectedToAnMFARefusalGetsTheLinkAndOutcomeUnknownWithoutAResend(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	useAgentStdio(t)
+	var triggers, refusals atomic.Int32
+	stub := (&stepStub{}).client()
+	next := stub.HTTPClient.Transport
+	stub.HTTPClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		status, header, body := http.StatusForbidden, http.Header{"Content-Type": []string{"application/json"}}, mfaRefusal
+		switch req.URL.Path {
+		case "/api/webftp/uploads/t-1/upload/":
+			triggers.Add(1)
+			status, body = http.StatusTemporaryRedirect, ""
+			header.Set("Location", "/moved/")
+		case "/moved/":
+			refusals.Add(1)
+		default:
+			return next.RoundTrip(req)
+		}
+		trace := httptrace.ContextClientTrace(req.Context())
+		trace.GetConn(req.URL.Host)
+		trace.GotConn(httptrace.GotConnInfo{})
+		trace.WroteRequest(httptrace.WroteRequestInfo{})
+		trace.GotFirstResponseByte()
+		return &http.Response{StatusCode: status, Header: header, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+	})}
+
+	var err error
+	synctest.Test(t, func(t *testing.T) {
+		err = UploadLocalFileAs(stub, writeTempFile(t, "a.txt"), "my-server", "/home/alice/a.txt", "", "", "")
+	})
+
+	require.Error(t, err)
+	assert.True(t, utils.IsOutcomeUnknown(err), err.Error())
+	assert.Contains(t, utils.RefusalNextActions(err), utils.NextAction{URL: "https://example.com/mfa", Description: utils.MFALinkDescription})
+	assert.Equal(t, int32(1), triggers.Load())
+	assert.Equal(t, int32(1), refusals.Load())
+}
+
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }

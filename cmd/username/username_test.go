@@ -76,3 +76,12 @@ func TestSetUsernameErrorText_ServerHintReplacesTheLocalSentence(t *testing.T) {
 
 	assert.Contains(t, setUsernameErrorText(hintedRefusal{code: "user_username_in_use"}), "already in use")
 }
+
+func TestSetUsernameErrorTextKeepsTheWarningOfAnUnknownOutcome(t *testing.T) {
+	t.Parallel()
+	marked := utils.MarkOutcomeUnknown(hintedRefusal{code: "user_username_in_use"})
+
+	got := setUsernameErrorText(marked)
+
+	assert.Contains(t, got, "the server may already have acted on it")
+}

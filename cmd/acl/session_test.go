@@ -10,9 +10,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alpacax/alpacon-cli/api/acl"
 	"github.com/alpacax/alpacon-cli/api/auth0"
 	"github.com/alpacax/alpacon-cli/client"
 	"github.com/alpacax/alpacon-cli/config"
+	"github.com/alpacax/alpacon-cli/pkg/testutil"
 	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -253,6 +255,52 @@ func TestErrorMessage_UnreachableSignerNamesTheOverride(t *testing.T) {
 
 	assert.Contains(t, message, "could not reach the command signer at https://signer.example.com")
 	assert.Contains(t, message, client.SignerURLEnvVar)
+}
+
+// Serial: it sets HOME and the signer URL.
+func TestFailKeepsTheWarningOfAWriteThatMayHaveLanded(t *testing.T) {
+	tests := []struct {
+		name       string
+		handler    http.HandlerFunc
+		dropsToken bool
+	}{
+		{name: "response_lost", handler: testutil.DropAfterReading},
+		{name: "redirected_to_a_401", dropsToken: true, handler: func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost {
+				http.Redirect(w, r, "/result/", http.StatusSeeOther)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, `{"detail": "expired"}`)
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("USERPROFILE", home) // os.UserHomeDir reads it on Windows
+			ts := httptest.NewServer(tt.handler)
+			defer ts.Close()
+			t.Setenv(client.SignerURLEnvVar, ts.URL)
+			require.NoError(t, config.CreateConfig(testWorkspaceURL, "ws1", "", "", "access", "refresh", "alpacon.io", 3600, false))
+			cfg, err := config.LoadConfig()
+			require.NoError(t, err)
+			require.NoError(t, config.SaveSignerToken(cfg, testTarget(), "token", 86400))
+			_, writeErr := acl.GrantAdmin(client.NewSignerClient("token"), testWorkspaceID, "auth0|alice", "")
+
+			err = (&ledgerSession{token: "token"}).fail("grant the Command ACL admin role", writeErr)
+
+			assert.True(t, utils.IsOutcomeUnknown(err), "error: %v", err)
+			require.ErrorContains(t, err, "Failed to grant the Command ACL admin role: ")
+			require.ErrorContains(t, err, "the server may already have acted on it")
+			assert.NotContains(t, err.Error(), "could not reach")
+			assert.NotContains(t, err.Error(), "Run the command again")
+			after, err := config.LoadConfig()
+			require.NoError(t, err)
+			assert.Equal(t, tt.dropsToken, after.Signer == nil)
+		})
+	}
 }
 
 func TestAuthorizationFailureMessage_KeepsAccountDenial(t *testing.T) {

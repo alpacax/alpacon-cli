@@ -323,3 +323,12 @@ func TestWorkSessionUseRefusesAClusterSessionAsAUsageError(t *testing.T) {
 	assert.Equal(t, utils.ExitCodeUsageError, exitCode, "stderr: %s", stderr)
 	assert.Contains(t, stderr, "alpacon kube login prod-east --work-session ses-k")
 }
+
+func TestTargetErrorHintLeavesAnUnknownOutcomeToItsWarning(t *testing.T) {
+	t.Parallel()
+	marked := utils.MarkOutcomeUnknown(&testCodedError{code: utils.WorkSessionNoServers, msg: "request refused"})
+
+	hint := TargetErrorHint(marked)
+
+	assert.Empty(t, hint)
+}

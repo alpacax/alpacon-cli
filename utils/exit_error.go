@@ -103,8 +103,8 @@ func NewFailureExitError(f Failure, table func(w io.Writer, s *IOStreams)) error
 }
 
 // NewFailureExitErrorFunc is NewFailureExitError for an envelope worth building only under --output json.
-func NewFailureExitErrorFunc(code int, failure func() Failure, table func(w io.Writer, s *IOStreams)) error {
-	return &ExitError{Code: code, print: func(w io.Writer, s *IOStreams, printed *ExitError) {
+func NewFailureExitErrorFunc(code int, failure func() Failure, table func(w io.Writer, s *IOStreams), causes ...error) error {
+	return &ExitError{Code: code, cause: errors.Join(causes...), print: func(w io.Writer, s *IOStreams, printed *ExitError) {
 		if s.IsJSON() {
 			f := failure()
 			f.ExitCode = code

@@ -278,3 +278,42 @@ func TestOpenKubeConfigClosesTheSessionWhenTheLockIsTakenDuringTheUsernamePrompt
 	// The other program's lock is its own to remove.
 	assert.FileExists(t, path+".lock")
 }
+
+// A redirected create may have opened a session, so its username refusal is not answered with a second create.
+// Serial: swaps the username prompt.
+func TestOpenKubeConfigDoesNotCreateASecondSessionWhenARedirectedCreateAsksForAUsername(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config")
+	sessions := (&usernameServer{sessionServer: newSessionServer()}).handler(t)
+	var creates atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/kubernetes/sessions/":
+			creates.Add(1)
+			http.Redirect(w, r, "/api/kubernetes/sessions/result/", http.StatusSeeOther)
+		case r.URL.Path == "/api/kubernetes/sessions/result/":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = fmt.Fprintf(w, `{"code":%q}`, utils.UsernameRequired)
+		default:
+			sessions.ServeHTTP(w, r)
+		}
+	}))
+	defer ts.Close()
+	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL, WorkspaceName: "my-workspace"}
+	var prompts int
+	oldPrompt := handleKubeUsernameRequired
+	t.Cleanup(func() { handleKubeUsernameRequired = oldPrompt })
+	handleKubeUsernameRequired = func(ac *client.AlpaconClient, _ func() bool) (*iam.SetUsernameResponse, error) {
+		prompts++
+		return iam.SetUsername(ac, "alice")
+	}
+	hold := openHold(t, path)
+
+	_, err := openKubeConfig(ac, hold, kubeConfigOptions{clusterName: "prod-east", kubeconfig: path})
+
+	require.Error(t, err)
+	assert.True(t, utils.IsOutcomeUnknown(err), "error: %v", err)
+	assert.Equal(t, int32(1), creates.Load())
+	assert.Zero(t, prompts)
+	assert.NoFileExists(t, path)
+}

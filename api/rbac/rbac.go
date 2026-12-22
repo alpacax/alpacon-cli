@@ -330,6 +330,9 @@ func RevokeRole(ac *client.AlpaconClient, bindingID, reason string) error {
 }
 
 func IsDuplicateBinding(err error) bool {
+	if utils.IsOutcomeUnknown(err) { // the code answers a redirect hop, not the grant
+		return false
+	}
 	code, _ := utils.ParseErrorResponse(err)
 	return code == CodeRoleAssignmentDuplicate
 }

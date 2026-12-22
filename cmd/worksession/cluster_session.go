@@ -79,6 +79,9 @@ func validateClusterSession(scopes []string, flags clusterSessionFlags) ([]strin
 // TargetErrorHint says what to do about the server's refusal of a work session's
 // targets, scopes, lifetime or sudo patterns, or returns "" for any other error.
 func TargetErrorHint(err error) string {
+	if utils.IsOutcomeUnknown(err) { // the code answers a redirect hop, not the create
+		return ""
+	}
 	code, _ := utils.ParseErrorResponse(err)
 	switch code {
 	case utils.WorkSessionMixedTargets:

@@ -182,8 +182,8 @@ func (s *IOStreams) PrintPurposeRefused(commandID string, cause error) {
 	// The server's hint, when the refusal carries one, says why in place of the
 	// local guess, and leads the follow-ups.
 	actions := RefusalNextActions(cause)
-	refused := isPurposeRefusal(cause)
-	if RefusalHint(cause) != "" || !refused || HasExecutableRefusalStep(cause) {
+	refused := isPurposeRefusal(cause) && !IsOutcomeUnknown(cause)
+	if KeepsOwnWording(cause) || !refused || HasExecutableRefusalStep(cause) {
 		message = fmt.Sprintf("failed to state the purpose for %s: %s.", commandID, cause)
 	}
 	errorCode := "" // classified from cause

@@ -138,6 +138,23 @@ func StopAtCrossOrigin(c *http.Client) *http.Client {
 	return &stopped
 }
 
+// StopBefore returns a copy of c that hands back the 3xx instead of following a redirect to a
+// request stop reports, and otherwise follows redirects as c does.
+func StopBefore(c *http.Client, stop func(*http.Request) bool) *http.Client {
+	stopping := *c
+	policy := c.CheckRedirect
+	if policy == nil {
+		policy = capRedirects
+	}
+	stopping.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if stop(req) {
+			return http.ErrUseLastResponse
+		}
+		return policy(req, via)
+	}
+	return &stopping
+}
+
 // RecordingLastHop returns a copy of c that also stores in *hop each redirect it follows, so the caller knows
 // the request the final response answers without trusting the transport to fill Response.Request. A stored hop
 // carries the context of the request that started the chain and keeps its Response, so IsWorkspaceOrigin still
@@ -156,6 +173,24 @@ func RecordingLastHop(c *http.Client, hop **http.Request) *http.Client {
 		return err
 	}
 	return &recording
+}
+
+// SendOnce returns a copy of c that sends each request and redirect hop on a new connection, where net/http
+// never resends one that dropped. A client whose transport is not an *http.Transport is returned unchanged.
+func SendOnce(c *http.Client) *http.Client {
+	base := c.Transport
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	transport, ok := base.(*http.Transport)
+	if !ok {
+		return c
+	}
+	fresh := transport.Clone()
+	fresh.MaxIdleConnsPerHost = -1 // keeps no connection to reuse, yet asks no server to close one as DisableKeepAlives does
+	once := *c
+	once.Transport = fresh
+	return &once
 }
 
 // IsWorkspaceOrigin reports whether a response came from a request started

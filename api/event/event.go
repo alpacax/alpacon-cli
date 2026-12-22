@@ -400,7 +400,7 @@ func SubmitCommand(ac *client.AlpaconClient, serverName, command string, usernam
 	commandRequest.Shell = "system"
 	commandRequest.Line = command
 	commandRequest.Env = env
-	return postCommand(ac, commandRequest)
+	return postCommand(ac, serverName, commandRequest)
 }
 
 // SubmitFileCommand submits a verified file execution: the same endpoint as
@@ -418,7 +418,7 @@ func SubmitFileCommand(ac *client.AlpaconClient, serverName string, file FileExe
 	}
 	commandRequest := newCommandRequest(serverID, username, groupname, workSessionID, purpose)
 	commandRequest.File = &file
-	return postCommand(ac, commandRequest)
+	return postCommand(ac, serverName, commandRequest)
 }
 
 // newCommandRequest fills the fields both lanes share; the caller sets the lane.
@@ -436,14 +436,15 @@ func newCommandRequest(serverID, username, groupname, workSessionID, purpose str
 	}
 }
 
-func postCommand(ac *client.AlpaconClient, commandRequest *CommandRequest) (CommandResponse, error) {
+func postCommand(ac *client.AlpaconClient, serverName string, commandRequest *CommandRequest) (CommandResponse, error) {
 	respBody, err := ac.SendPostRequest(getEventURL, commandRequest)
 	if err != nil {
-		return CommandResponse{}, utils.MarkSubmission(err)
+		return CommandResponse{}, utils.MarkSubmission(utils.OutcomeCheck(err, submittedCommandCheck(serverName)))
 	}
 	var cmdResponse []CommandResponse
 	if err = json.Unmarshal(respBody, &cmdResponse); err != nil {
-		return CommandResponse{}, err
+		// A close-delimited body cut short arrives without a read error.
+		return CommandResponse{}, utils.OutcomeCheck(utils.MarkOutcomeUnknown(err), submittedCommandCheck(serverName))
 	}
 	if len(cmdResponse) == 0 {
 		return CommandResponse{}, fmt.Errorf("server returned empty command list")
@@ -456,6 +457,16 @@ func postCommand(ac *client.AlpaconClient, commandRequest *CommandRequest) (Comm
 	created.ID = pathID.String()
 	created.pathID = pathID
 	return created, nil
+}
+
+// submittedCommandCheck names the read that shows whether a lost submission reached serverName,
+// unfiltered when POSIX shells and PowerShell cannot both take the name as one word.
+func submittedCommandCheck(serverName string) utils.NextAction {
+	command := "alpacon exec ls"
+	if word, ok := utils.ShellWord(serverName); ok {
+		command += " --server " + word
+	}
+	return utils.NextAction{Command: command, Description: "Check whether the command was submitted before running it again"}
 }
 
 // AnswerPurposeDemand states what a parked command is for and sends it back

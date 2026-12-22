@@ -93,6 +93,7 @@ type JSONErrorEnvelope[T any] struct {
 	OK             bool           `json:"ok"`
 	ExitCode       int            `json:"exit_code"`
 	ErrorCode      string         `json:"error_code"`
+	OutcomeUnknown bool           `json:"outcome_unknown,omitempty"`
 	Message        string         `json:"message"`
 	Command        string         `json:"command,omitempty"`
 	Reason         string         `json:"reason,omitempty"`

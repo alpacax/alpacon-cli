@@ -468,6 +468,7 @@ func TestWantsPermissionAdvice(t *testing.T) {
 		{name: "an access denied from the agent", err: errors.New("access denied"), want: true},
 		{name: "a refusal from a server that sends no hint", err: fileRefusal(t, `{"code": "user_no_permission"}`), want: true},
 		{name: "an unrelated failure", err: errors.New("connection reset by peer")},
+		{name: "a write whose outcome is unknown", err: utils.MarkOutcomeUnknown(errors.New("permission denied"))},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1072,6 +1073,7 @@ func TestNamesItsOwnFixKeepsAnMFARefusalInABatch(t *testing.T) {
 	}{
 		{name: "MFA refusal beside a missing file", failures: []error{refusal, missing}, want: true},
 		{name: "missing file alone", failures: []error{missing}, want: false},
+		{name: "write whose outcome is unknown", failures: []error{utils.MarkOutcomeUnknown(missing)}, want: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -68,9 +68,13 @@ context.operation, and usually command. Optional fields, only ever added:
 http_status, retry_after, reason (why a work session refused it), server,
 next_actions (its url is a page a person opens, such as an MFA link),
 partial.count (rows already on stdout), context.work_session_id (the work
-session the failed command created or waited on), and context.created (the
+session the failed command created or waited on), context.created (the
 uploads or downloads the server had already created, so check them before
-running the command again).
+running the command again), and outcome_unknown (true when a workspace API
+or acl write was sent but its own answer was lost, was a redirect the CLI
+did not follow, or was an error from the address it was redirected to, or
+when the CLI cannot parse the answer to an exec submission; it was not
+resent, so check whether it landed before running it again).
 
 For exit 10, check error_code on the last line of stderr. When the CLI
 stops waiting, command_still_running includes context.command_id,

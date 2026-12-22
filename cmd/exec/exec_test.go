@@ -375,6 +375,27 @@ func TestCommandIDWriterStripsControlCharactersFromTheID(t *testing.T) {
 	assert.Empty(t, stdout.String())
 }
 
+func TestExecJSONKeepsTheOutputOfARunWhoseOutcomeIsUnknown(t *testing.T) {
+	home := t.TempDir()
+	writeExecCommandTestConfig(t, home, "https://workspace.example")
+	t.Setenv("HOME", home)
+	lost := utils.MarkOutcomeUnknown(errors.New("unexpected EOF"))
+	installSubmittingStream(t, submittedRun{id: submittedCommandID, output: "before\n", err: lost})
+	installExecOfferSelection(t, worksession.Command)
+	ios, stdout, stderr := utils.TestIOStreams()
+	require.NoError(t, ios.SetOutputFormat(utils.OutputFormatJSON))
+	parsed := ParseRemoteExecArgs(ios, []string{"prod", "sudo", "whoami"})
+	require.Empty(t, parsed.Err)
+
+	err := RemoteExec(ios, testClientFactory("https://workspace.example"), stdout, stderr, parsed)
+
+	var exitErr *utils.ExitError
+	require.ErrorAs(t, err, &exitErr)
+	assert.Equal(t, utils.ExitCodeGeneralError, exitErr.Code)
+	assert.True(t, utils.IsOutcomeUnknown(exitErr), "error: %v", exitErr)
+	assert.Equal(t, "before\n", stdout.String())
+}
+
 func TestExecJSONKeepsTheOutputOfADenialWhoseGrantIsAlreadySettled(t *testing.T) {
 	home := t.TempDir()
 	writeExecCommandTestConfig(t, home, "https://workspace.example")

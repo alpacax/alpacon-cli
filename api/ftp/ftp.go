@@ -1632,7 +1632,7 @@ func runTransferStep(ac *client.AlpaconClient, serverID string, refusedAt time.T
 			if link == "" || linkErr != nil {
 				return err // no link to hand: checking the transfer's status, never running cp again, comes next
 			}
-			return agentLinkOnly(err, func(string) (string, error) { return link, nil }, recovery)
+			return utils.WithMFALink(err, link)
 		}
 		// A step still refused after this many waits of its own is not a lapse
 		// but a refusal MFA does not clear; end it instead of issuing links

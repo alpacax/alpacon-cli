@@ -63,6 +63,7 @@ func TestSignalRefusalClassification(t *testing.T) {
 		{"unknown gate", &signalRefusalStub{gate: "future_gate"}, "", ""},
 		{"network gate", &signalRefusalStub{gate: "network"}, "", ""},
 		{"gate refusal", &signalRefusalStub{code: "refused", gate: "risk"}, localsignal.Denied, "ses-1"},
+		{"gate refusal of a redirect hop", MarkOutcomeUnknown(&signalRefusalStub{code: "refused", gate: "risk"}), "", ""},
 		{"expired approval code", &signalRefusalStub{code: "approval_expired", gate: "approval"}, "", ""},
 		{"cancelled approval code", &signalRefusalStub{code: "approval_cancelled", gate: "approval"}, "", ""},
 		{"expired approval envelope code", &signalRefusalStub{gate: "approval", payload: map[string]any{"code": "approval_expired"}}, "", ""},
@@ -453,4 +454,19 @@ func TestSignalApprovalPendingReportsTriggeredPause(t *testing.T) {
 			assert.Equal(t, tc.want, kinds)
 		})
 	}
+}
+
+// Serial: it swaps deliverLocalSignal.
+func TestSignalRefusalReportsARefusalBesideAnUnknownOutcome(t *testing.T) {
+	old := deliverLocalSignal
+	t.Cleanup(func() { deliverLocalSignal = old })
+	var sessions []string
+	deliverLocalSignal = func(_ localsignal.Kind, fields localsignal.Fields) { sessions = append(sessions, fields.Session) }
+
+	SignalRefusal(&BatchError{Failures: []error{
+		WithSignalFields(MarkOutcomeUnknown(&signalRefusalStub{gate: "risk"}), localsignal.Fields{Session: "ses-1"}),
+		WithSignalFields(&signalRefusalStub{gate: "risk"}, localsignal.Fields{Session: "ses-2"}),
+	}})
+
+	assert.Equal(t, []string{"ses-2"}, sessions)
 }

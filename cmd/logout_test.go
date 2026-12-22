@@ -320,3 +320,13 @@ func TestLogoutEndsTheSessionThroughTheFactory(t *testing.T) {
 		})
 	}
 }
+
+func TestBlacklistFailureOfAnUnknownOutcomeGivesNoRetryAdvice(t *testing.T) {
+	t.Parallel()
+	marked := utils.MarkOutcomeUnknown(errors.New("unexpected EOF"))
+
+	got := blacklistFailure(marked)
+
+	assert.Contains(t, got.Error(), "the server may already have acted on it")
+	assert.NotContains(t, got.Error(), "try again")
+}

@@ -637,6 +637,127 @@ func TestAPICommand_RedirectLinePrintsOnlyForRedirectWithLocation(t *testing.T) 
 	}
 }
 
+func TestAPICommandReportsAnUnfollowedRedirectOfAWriteAsOutcomeUnknownInEachFormat(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name       string
+		json       bool
+		wantStderr string
+	}{
+		{name: "table", wantStderr: "HTTP 302; the request was not resent: the server may already have acted on it\nredirect to https://other.example/y not followed\n"},
+		{name: "json", json: true, wantStderr: `{"ok":false,"exit_code":1,"error_code":"http_302","outcome_unknown":true,"message":"HTTP 302; redirect to https://other.example/y not followed; the request was not resent: the server may already have acted on it","context":{"operation":"api"},"http_status":302}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var posts atomic.Int32
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				posts.Add(1)
+				http.Redirect(w, r, "https://other.example/y", http.StatusFound)
+			}))
+			defer ts.Close()
+			ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL, WorkspaceName: "my-workspace"}
+			ac.SetAccessToken("token")
+			build := func(_ *utils.IOStreams) *cobra.Command {
+				return NewAPICmd(func() (*client.AlpaconClient, error) { return ac, nil })
+			}
+			run := cmdtest.RunCaptured
+			if tt.json {
+				run = cmdtest.RunJSON
+			}
+
+			_, stderr, code := run(build, "-X", "POST", "/x")
+
+			assert.Equal(t, 1, code)
+			if tt.json {
+				assert.JSONEq(t, tt.wantStderr, stderr)
+			} else {
+				assert.Equal(t, tt.wantStderr, stderr)
+			}
+			assert.Equal(t, int32(1), posts.Load())
+		})
+	}
+}
+
+type failingAPIWriter struct{ err error }
+
+func (w failingAPIWriter) Write([]byte) (int, error) { return 0, w.err }
+
+func TestAPICommandReportsOutcomeUnknownWhenWritingTheResponseFails(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		format  string
+		include bool
+	}{
+		{name: "table headers", format: utils.OutputFormatTable, include: true},
+		{name: "table body", format: utils.OutputFormatTable},
+		{name: "json headers", format: utils.OutputFormatJSON, include: true},
+		{name: "json body", format: utils.OutputFormatJSON},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var posts atomic.Int32
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost {
+					t.Errorf("unexpected request method %s", r.Method)
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				posts.Add(1)
+				w.Header().Set("Location", "https://other.example/y")
+				w.WriteHeader(http.StatusFound)
+				_, _ = io.WriteString(w, "redirect response")
+			}))
+			defer ts.Close()
+			ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL, WorkspaceName: "my-workspace"}
+			ac.SetAccessToken("token")
+			writeErr := errors.New("stdout write failed")
+			ios, _, stderr := utils.TestIOStreams()
+			require.NoError(t, ios.SetOutputFormat(tt.format))
+			command := NewAPICmd(func() (*client.AlpaconClient, error) { return ac, nil })
+			command.SilenceErrors, command.SilenceUsage = true, true
+			command.SetOut(failingAPIWriter{err: writeErr})
+			command.SetErr(stderr)
+			args := []string{"-X", "POST", "/x"}
+			if tt.include {
+				args = append(args, "-i")
+			}
+			command.SetArgs(args)
+
+			err := command.Execute()
+
+			var exitErr *utils.ExitError
+			require.ErrorAs(t, err, &exitErr)
+			ios.PrintExitError(exitErr)
+			assert.Equal(t, 1, exitErr.Code)
+			require.ErrorIs(t, err, writeErr)
+			assert.Contains(t, stderr.String(), "the server may already have acted on it")
+			assert.Contains(t, stderr.String(), writeErr.Error())
+			if tt.format == utils.OutputFormatJSON {
+				assert.Contains(t, stderr.String(), `"outcome_unknown":true`)
+			}
+			assert.Equal(t, int32(1), posts.Load())
+		})
+	}
+}
+
+func TestHTTPStatusErrorWithAnOutcomeUnknownCauseStatesTheWarningOnceInEachFormat(t *testing.T) {
+	t.Parallel()
+	statusErr := newHTTPStatusError(&client.RawResponse{StatusCode: http.StatusTooManyRequests, OutcomeUnknown: true})
+	statusErr.cause = utils.MarkOutcomeUnknown(io.ErrUnexpectedEOF)
+
+	failure := statusErr.failure()
+	ios, _, _ := utils.TestIOStreams()
+	var table bytes.Buffer
+	statusErr.printTable(&table, ios)
+
+	assert.Equal(t, "unexpected EOF; the request was not resent: the server may already have acted on it", failure.Message)
+	assert.True(t, utils.IsOutcomeUnknown(failure.Err), "error: %v", failure.Err)
+	assert.Equal(t, 1, strings.Count(table.String(), "the request was not resent"), "table: %s", table.String())
+}
+
 func TestAPICommand_FlagErrorKeepsCobraErrorLineAndUsage(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -1227,6 +1348,118 @@ func TestRunAPI_MFAWaitStopsOnIssuedStepAndPreservesResponseFields(t *testing.T)
 	}
 }
 
+func TestAPICommandDoesNotResendAWriteWhoseRedirectTargetRequiresMFA(t *testing.T) {
+	const refusal = `{"code":"auth_mfa_required"}`
+	tests := []struct {
+		name         string
+		refusedPosts int32
+		wantPosts    int32
+	}{
+		{name: "first_attempt_redirected", wantPosts: 1},
+		{name: "attempt_after_mfa_redirected", refusedPosts: 1, wantPosts: 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("ALPACON_NO_BROWSER", "1")
+			synctest.Test(t, func(t *testing.T) {
+				var posts atomic.Int32
+				ts := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					switch {
+					case r.URL.Path == "/api/auth0/mfa/":
+						_, _ = io.WriteString(w, `{"mfa_url":"https://example.com/mfa"}`)
+					case r.Method == http.MethodPost && posts.Add(1) > tt.refusedPosts:
+						http.Redirect(w, r, "/x/result/", http.StatusSeeOther)
+					default:
+						w.WriteHeader(http.StatusForbidden)
+						_, _ = io.WriteString(w, refusal)
+					}
+				}))
+				ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL, WorkspaceName: "my-workspace"}
+				ac.SetAccessToken("token")
+				build := func(_ *utils.IOStreams) *cobra.Command {
+					return NewAPICmd(func() (*client.AlpaconClient, error) { return ac, nil })
+				}
+
+				stdout, stderr, code := cmdtest.RunJSON(build, "-X", "POST", "/x")
+
+				assert.Equal(t, 1, code)
+				assert.JSONEq(t, refusal, stdout)
+				assert.JSONEq(t, `{"ok":false,"exit_code":1,"error_code":"auth_mfa_required","outcome_unknown":true,"message":"HTTP 403; the request was not resent: the server may already have acted on it","context":{"operation":"api"},"http_status":403}`, stderr)
+				assert.Equal(t, tt.wantPosts, posts.Load())
+			})
+		})
+	}
+}
+
+// Serial: the pause banner goes to the process stderr.
+func TestAPICommandAnnouncesAPauseOnlyWhenItAnswersTheRequestItself(t *testing.T) {
+	tests := []struct {
+		name       string
+		redirect   bool
+		wantBanner bool
+	}{
+		{name: "direct", wantBanner: true},
+		{name: "redirected", redirect: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tt.redirect && r.Method == http.MethodPost {
+					http.Redirect(w, r, "/x/result/", http.StatusSeeOther)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, `{"code":"session_paused"}`)
+			}))
+			defer ts.Close()
+			build := func(_ *utils.IOStreams) *cobra.Command { return NewAPICmd(cmdtest.ClientFactory(ts)) }
+
+			var code int
+			_, stderr := testutil.CaptureOutput(t, func() { _, _, code = cmdtest.RunCaptured(build, "-X", "POST", "/x") })
+
+			assert.Equal(t, utils.ExitCodeGeneralError, code)
+			assert.Equal(t, tt.wantBanner, strings.Contains(stderr, "==== ALPACON"), "stderr: %s", stderr)
+		})
+	}
+}
+
+func TestAPICommandDoesNotResendAWriteWhoseRedirectTargetThrottlesWithACutShortBody(t *testing.T) {
+	t.Setenv("ALPACON_NO_BROWSER", "1")
+	synctest.Test(t, func(t *testing.T) {
+		var posts atomic.Int32
+		ts := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.URL.Path == "/api/auth0/mfa/":
+				_, _ = io.WriteString(w, `{"mfa_url":"https://example.com/mfa"}`)
+			case r.Method == http.MethodPost && posts.Add(1) > 1:
+				http.Redirect(w, r, "/x/result/", http.StatusSeeOther)
+			case r.Method == http.MethodPost:
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, `{"code":"auth_mfa_required"}`)
+			default:
+				w.Header().Set("Content-Length", "100") // more than is sent, so the body read fails
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = io.WriteString(w, `{"code":`)
+			}
+		}))
+		ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL, WorkspaceName: "my-workspace"}
+		ac.SetAccessToken("token")
+		build := func(_ *utils.IOStreams) *cobra.Command {
+			return NewAPICmd(func() (*client.AlpaconClient, error) { return ac, nil })
+		}
+
+		stdout, stderr, code := cmdtest.RunJSON(build, "-X", "POST", "/x")
+
+		assert.Equal(t, 1, code)
+		assert.Empty(t, stdout)
+		assert.JSONEq(t, `{"ok":false,"exit_code":1,"error_code":"http_429","outcome_unknown":true,"message":"unexpected EOF; the request was not resent: the server may already have acted on it","context":{"operation":"api"},"http_status":429}`, stderr)
+		assert.Equal(t, int32(2), posts.Load())
+	})
+}
+
 func TestAPICommandReportsTheLastTruncatedThrottle(t *testing.T) {
 	ac, calls := mfaTestServer(t, func(n int) (int, string, string) {
 		if n == 1 {
@@ -1296,6 +1529,43 @@ func TestAPICommandJSONReportsHTTPFailureAndPreservesTheBody(t *testing.T) {
 				assert.Equal(t, tt.body, stdout)
 			}
 			assert.JSONEq(t, fmt.Sprintf(`{"ok":false,"exit_code":1,"error_code":%q,"message":%q,"context":{"operation":"api"},"http_status":%d%s}`, tt.errorCode, tt.message, tt.status, tt.extra), stderr)
+		})
+	}
+}
+
+func TestAPICommandHidesTheQueryOfARedirectItDidNotFollowInEachFormat(t *testing.T) {
+	t.Parallel()
+	const trigger = "/api/webftp/uploads/550e8400-e29b-41d4-a716-446655440000/upload/"
+	tests := []struct {
+		name     string
+		run      func(cmdtest.Build, ...string) (string, string, int)
+		location string
+	}{
+		{name: "upload_trigger_table", run: cmdtest.RunCaptured, location: trigger},
+		{name: "upload_trigger_json", run: cmdtest.RunJSON, location: trigger},
+		{name: "another_origin_table", run: cmdtest.RunCaptured, location: "https://other.example/y"},
+		{name: "another_origin_json", run: cmdtest.RunJSON, location: "https://other.example/y"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var triggers atomic.Int32
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == trigger {
+					triggers.Add(1)
+					return
+				}
+				w.Header().Set("Location", tt.location+"?token=VALUE")
+				w.WriteHeader(http.StatusFound)
+			}))
+			defer ts.Close()
+
+			_, stderr, code := tt.run(func(*utils.IOStreams) *cobra.Command { return NewAPICmd(cmdtest.ClientFactory(ts)) }, "/x")
+
+			assert.Equal(t, 1, code)
+			assert.Contains(t, stderr, "redirect to "+tt.location+" not followed")
+			assert.NotContains(t, stderr, "VALUE")
+			assert.Zero(t, triggers.Load())
 		})
 	}
 }

@@ -209,3 +209,12 @@ func TestCSRCreateReturnsHomeLookupFailure(t *testing.T) {
 	assert.Equal(t, utils.ExitCodeGeneralError, exitErr.Code)
 	assert.Equal(t, "Failed to obtain the current user information: no passwd entry", exitErr.Error())
 }
+
+func TestCreateSignRequestErrorTextKeepsTheWarningOfAnUnknownOutcome(t *testing.T) {
+	t.Parallel()
+	marked := utils.MarkOutcomeUnknown(hintedRefusal{code: certapi.CodeInvalidPeriod})
+
+	got := createSignRequestErrorText(marked, 90)
+
+	assert.Contains(t, got, "the server may already have acted on it")
+}

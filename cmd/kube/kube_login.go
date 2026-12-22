@@ -347,7 +347,11 @@ func closePreviousSession(ios *utils.IOStreams, ac *client.AlpaconClient, previo
 	_, err := within(closeTimeout, nil, func() (struct{}, error) {
 		return struct{}{}, kubernetes.CloseSession(ac, previous.KubeSessionID)
 	})
-	if err != nil {
+	switch {
+	case err == nil:
+	case closeUnconfirmed(err):
+		ios.Warning("Could not confirm that the previous kube session %s closed: %s. %s", previous.KubeSessionID, err, checkClosedAdvice)
+	default:
 		ios.Warning("Failed to close the previous kube session %s: %s. It stays open until its WorkSession ends.", previous.KubeSessionID, err)
 	}
 }

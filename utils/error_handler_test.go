@@ -270,6 +270,7 @@ func TestHandleCommonErrors_MFA_StopsAtANonRetryableAnswer(t *testing.T) {
 	unavailable := statusError(http.StatusServiceUnavailable)
 	untaggedMFA := typedMFARefusal()
 	hiddenTag := fmt.Errorf("read output: %w", MarkSubmission(statusError(http.StatusServiceUnavailable)))
+	lost := MarkOutcomeUnknown(typedMFARefusal())
 	tests := []struct {
 		name   string
 		answer error
@@ -280,6 +281,7 @@ func TestHandleCommonErrors_MFA_StopsAtANonRetryableAnswer(t *testing.T) {
 		{name: "untagged unavailable response", answer: unavailable, want: unavailable},
 		{name: "untagged typed MFA refusal", answer: untaggedMFA, want: untaggedMFA},
 		{name: "tag hidden by a wrapper", answer: hiddenTag, want: hiddenTag},
+		{name: "marked MFA refusal", answer: MarkSubmission(lost), want: lost},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -315,6 +317,7 @@ func TestHandleCommonErrors_AgentMFAKeepsOrSuppliesGuidance(t *testing.T) {
 		{name: "server hint is kept", err: &hintedError{code: AuthMFARequired, hint: serverHint}, wantHint: serverHint},
 		{name: "issued step needs no hint", err: outcomeTestError(AuthMFARequired, http.StatusForbidden)},
 		{name: "unrelated refusal needs no hint", err: codedTestError{code: UsernameRequired}},
+		{name: "write that may have landed gets no rerun hint", err: MarkOutcomeUnknown(typedMFARefusal())},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

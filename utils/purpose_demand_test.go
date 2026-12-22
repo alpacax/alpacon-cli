@@ -206,6 +206,7 @@ func TestPrintPurposeRefused_JSONKeepsTheCodeOfAFailureTheCallerCanActOn(t *test
 		wantGuess bool
 	}{
 		{name: "server refusal", cause: &fakeAPIError{code: commandPurposeNotDemandedCode, status: 400}, wantCode: ErrorCodePurposeRefused, wantGuess: true},
+		{name: "refusal from a redirect hop", cause: MarkOutcomeUnknown(&fakeAPIError{code: commandPurposeNotDemandedCode, status: 400}), wantCode: commandPurposeNotDemandedCode},
 		{name: "network failure", cause: &net.OpError{Op: "dial", Err: errors.New("connection refused")}, wantCode: ErrorCodeNetwork},
 		{name: "MFA required", cause: &fakeAPIError{code: AuthMFARequired, status: 403}, wantCode: AuthMFARequired},
 		{name: "throttled", cause: &fakeAPIError{status: 429}, wantCode: "http_429"},
