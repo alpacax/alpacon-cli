@@ -425,8 +425,10 @@ $ alpacon websh <server>
 $ alpacon websh root@<server>
 $ alpacon websh -u admin -g developers <server>
 $ alpacon websh --share <server>                 # share via temporary link
-$ alpacon websh join --url <SHARED_URL> --password <PASSWORD>
+$ alpacon websh join "<SHARED_URL>" --password <PASSWORD>
 ```
+
+`websh join` also takes the URL as `--url "<SHARED_URL>"`; give one form, not both. Always quote the URL: it holds `?` and `&`, which the shell would otherwise read itself.
 
 For a terminal you opened yourself, if the connection drops for any reason other than the session ending—a restarted service, a network interruption—the terminal reconnects to the same session instead of closing, retrying up to five times with a growing delay; input typed while it is down is not delivered. A terminal joined through a shared link does not reconnect: rejoin with the link if it drops.
 
