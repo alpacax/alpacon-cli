@@ -928,15 +928,17 @@ func TestInlineCredentialRefusalAfterAnUploadSaysTheCopyIsStillOnTheServer(t *te
 	tests := []struct {
 		name   string
 		upload bool
+		hint   string
 	}{
 		{name: "uploaded", upload: true},
+		{name: "uploaded and hinted", upload: true, hint: "server hint text"},
 		{name: "already on the server"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			parsed := RemoteExecArgs{Server: "my-server", File: &FileExecArgs{Upload: tt.upload}}
-			refusal := hintedRefusal{code: utils.CommandInlineCredential}
+			refusal := hintedRefusal{code: utils.CommandInlineCredential, hint: tt.hint}
 			for _, format := range []string{utils.OutputFormatTable, utils.OutputFormatJSON} {
 				ios, _, errOut := utils.TestIOStreams()
 				require.NoError(t, ios.SetOutputFormat(format))
@@ -944,6 +946,7 @@ func TestInlineCredentialRefusalAfterAnUploadSaysTheCopyIsStillOnTheServer(t *te
 				require.Error(t, submitFailure(ios, errOut, refusal, parsed, true))
 
 				assert.Equal(t, tt.upload, strings.Contains(errOut.String(), leftover), "%s output: %s", format, errOut.String())
+				assert.Contains(t, errOut.String(), tt.hint)
 			}
 		})
 	}

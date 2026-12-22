@@ -369,8 +369,8 @@ const fileExecInlineCredentialMessage = "server rejected this script—it carrie
 // script unreviewed, so it names neither.
 const fileExecInlineCredentialHint = "take the secret out of the script and have the script read it from a file or the environment on the host at run time, so it is not stored with the reviewed script.\n"
 
-// fileExecUploadedCopyHint follows it when --upload wrote the refused script to the server.
-const fileExecUploadedCopyHint = "the uploaded copy with the secret is still on the server: replace it with --upload --overwrite or delete it.\n"
+// fileExecUploadedCopyNotice ends the message when --upload wrote the script, so server guidance never replaces it.
+const fileExecUploadedCopyNotice = ". The uploaded copy with the secret is still on the server: replace it with --upload --overwrite or delete it"
 
 func fileExecInlineCredentialRefusal(ios *utils.IOStreams, err error) (message, hint string, ok bool) {
 	if !isCommandInlineCredentialError(err) {
@@ -402,8 +402,7 @@ func fileExecInlineCredentialFailure(ios *utils.IOStreams, stderr io.Writer, err
 	}
 	remedy := utils.NextAction{Description: strings.TrimSuffix(fileExecInlineCredentialHint, "\n")}
 	if uploaded {
-		hint += denialHintLine(ios, fileExecUploadedCopyHint)
-		remedy.Description += " " + strings.ToUpper(fileExecUploadedCopyHint[:1]) + strings.TrimSuffix(fileExecUploadedCopyHint[1:], "\n")
+		message += fileExecUploadedCopyNotice
 	}
 	return codedRefusalWithExit(ios, stderr, utils.ExitCodeGeneralError, "command", err, message, hint, inlineCredentialActions(err, remedy))
 }

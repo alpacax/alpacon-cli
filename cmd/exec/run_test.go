@@ -1983,9 +1983,9 @@ func TestCommandResultFailureOffersTheEnvRewriteInJSON(t *testing.T) {
 			want: []utils.NextAction{{Description: "server hint text"}},
 		},
 		{
-			name: "server path comes before the rewrite",
+			name: "rewrite comes before the server path",
 			err:  pathedRefusal{refusal},
-			want: []utils.NextAction{{Command: "alpacon api /api/events/commands/", Description: "Where the server says to check on this refusal"}, execRewrite},
+			want: []utils.NextAction{execRewrite, {Command: "alpacon api /api/events/commands/", Description: "Where the server says to check on this refusal"}},
 		},
 		{name: "unknown outcome offers no rewrite", err: utils.MarkOutcomeUnknown(refusal)},
 		{

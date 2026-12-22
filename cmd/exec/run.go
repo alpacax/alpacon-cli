@@ -514,13 +514,13 @@ func credentialInlineAction(invokedAs Invocation) utils.NextAction {
 	}
 }
 
-// inlineCredentialActions adds local after the server's own next actions. It returns nil, leaving
+// inlineCredentialActions puts local ahead of the server's own next actions. It returns nil, leaving
 // only those, when err keeps its own wording or carries a step to run.
 func inlineCredentialActions(err error, local utils.NextAction) []utils.NextAction {
 	if utils.KeepsOwnWording(err) || utils.HasExecutableRefusalStep(err) {
 		return nil
 	}
-	return append(utils.RefusalNextActions(err), local)
+	return append([]utils.NextAction{local}, utils.RefusalNextActions(err)...)
 }
 
 // RunExecWithPresenceStepUp runs a command via RunCommandWithRetry and, when it is denied for a
