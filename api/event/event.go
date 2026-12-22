@@ -94,7 +94,7 @@ type pollSeams struct {
 	// finAtRisk, for a poll beside a stream, closes once that stream may have lost
 	// the fin. Until then the poll reads every finDeliverablePollTick.
 	finAtRisk <-chan struct{}
-	// finRead carries a read a fin triggered that did not end the run but changes how the poll waits.
+	// finRead carries a fin's read that shows a delivery or an ended session.
 	finRead <-chan finRead
 	now     func() time.Time
 	after   func(time.Duration) <-chan time.Time
@@ -1145,7 +1145,7 @@ func refreshApprovalPoll(ac *client.AlpaconClient, cmdID api.PathID, details Eve
 	delivered := hasLeftApproval(fin.details.Status)
 	unanswered := readErr != nil || refreshed.Status == ""
 	switch {
-	case delivered && (unanswered || mayPredateDelivery(refreshed)), unanswered && fin.details.endedHold:
+	case (delivered || fin.details.endedHold) && (unanswered || mayPredateDelivery(refreshed)):
 		refreshed = fin.details
 	case readErr != nil:
 		return details, err

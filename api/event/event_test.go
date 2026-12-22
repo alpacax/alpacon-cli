@@ -1013,11 +1013,13 @@ func TestRefreshApprovalPoll_FinReadArrivesDuringTheRefresh(t *testing.T) {
 	const runLimit, slowRead = 5 * time.Second, 800 * time.Millisecond
 	delivered := EventDetails{Status: "delivered"}
 	expired := EventDetails{Status: "awaiting_approval", WorkSession: &CommandWorkSession{ID: "ses-1", Status: "expired"}}
+	active := &CommandWorkSession{ID: "ses-1", Status: "active"}
 	for _, tc := range []struct {
 		name        string
 		finSaw      EventDetails
 		refreshCode int
 		refreshed   string
+		session     *CommandWorkSession
 		later       string
 		wantStatus  string
 		wantSession string
@@ -1025,9 +1027,13 @@ func TestRefreshApprovalPoll_FinReadArrivesDuringTheRefresh(t *testing.T) {
 		wantElapsed time.Duration
 	}{
 		{name: "ended session", finSaw: expired, refreshCode: 200, refreshed: "awaiting_approval", wantStatus: "awaiting_approval", wantSession: "expired", wantElapsed: slowRead},
+		{name: "ended session and a stale active one", finSaw: expired, refreshCode: 200, refreshed: "awaiting_approval", session: active, wantStatus: "awaiting_approval", wantSession: "expired", wantElapsed: slowRead},
+		{name: "ended session and a stale verification", finSaw: expired, refreshCode: 200, refreshed: "verifying", wantStatus: "awaiting_approval", wantSession: "expired", wantElapsed: slowRead},
+		{name: "ended session and a rejection", finSaw: expired, refreshCode: 200, refreshed: "rejected", session: active, wantStatus: "rejected", wantSession: "active", wantTimeout: true, wantElapsed: slowRead},
 		{name: "ended session and a failed refresh", finSaw: expired, refreshCode: 503, wantStatus: "awaiting_approval", wantSession: "expired", wantElapsed: slowRead},
 		{name: "delivery and a running refresh", finSaw: delivered, refreshCode: 200, refreshed: "running", later: "running", wantStatus: "running", wantTimeout: true, wantElapsed: runLimit},
 		{name: "delivery and a stale hold", finSaw: delivered, refreshCode: 200, refreshed: "awaiting_approval", later: "running", wantStatus: "running", wantTimeout: true, wantElapsed: runLimit},
+		{name: "delivery and a refresh with no status", finSaw: delivered, refreshCode: 200, later: "running", wantStatus: "running", wantTimeout: true, wantElapsed: runLimit},
 		{name: "delivery and a failed refresh", finSaw: delivered, refreshCode: 503, later: "running", wantStatus: "running", wantTimeout: true, wantElapsed: runLimit},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1037,15 +1043,16 @@ func TestRefreshApprovalPoll_FinReadArrivesDuringTheRefresh(t *testing.T) {
 				var once sync.Once
 				ts := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					code, status := http.StatusOK, tc.later
+					var session *CommandWorkSession
 					once.Do(func() {
 						finAt = time.Now()
 						finReads <- finRead{details: tc.finSaw, at: finAt}
 						time.Sleep(slowRead)
-						code, status = tc.refreshCode, tc.refreshed
+						code, status, session = tc.refreshCode, tc.refreshed, tc.session
 					})
 					w.Header().Set("Content-Type", "application/json")
 					w.WriteHeader(code)
-					_ = json.NewEncoder(w).Encode(EventDetails{ID: "cmd-1", Status: status})
+					_ = json.NewEncoder(w).Encode(EventDetails{ID: "cmd-1", Status: status, WorkSession: session})
 				}))
 				ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 				seams := submissionSeams(newSubmissionHistory(nil), time.Time{})
@@ -1056,7 +1063,7 @@ func TestRefreshApprovalPoll_FinReadArrivesDuringTheRefresh(t *testing.T) {
 				if tc.wantTimeout {
 					var timeout *ClientTimeoutError
 					require.ErrorAs(t, err, &timeout)
-					assert.True(t, timeout.DuringRun(), "the fin's read saw the command delivered")
+					assert.Equal(t, tc.wantStatus == "running", timeout.DuringRun())
 				} else {
 					require.NoError(t, err)
 				}
@@ -2135,7 +2142,6 @@ func TestStreamSubscribed_FinOnStillRunningStatusWaitsForPoll(t *testing.T) {
 	})
 }
 
-// Same fallback when the read the fin triggers fails outright.
 func TestStreamSubscribed_FinReadSeesTheSessionEnd(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -2161,6 +2167,7 @@ func TestStreamSubscribed_FinReadSeesTheSessionEnd(t *testing.T) {
 	})
 }
 
+// Same fallback when the read the fin triggers fails outright.
 func TestStreamSubscribed_FinWithFailedReadWaitsForPoll(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {

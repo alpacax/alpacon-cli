@@ -396,7 +396,7 @@ func TestExecWaitCountsTheRunLimitOnceFromDelivery(t *testing.T) {
 					assert.Equal(t, utils.ExitCodeCommandRunning, code, "stderr: %s", stderr)
 					assertCommandWaitEnded(t, format, stdout, stderr)
 					assert.GreaterOrEqual(t, elapsed, deliveredAt+waitPathRunLimit, "the wait for delivery is not part of the run limit")
-					assert.LessOrEqual(t, elapsed, deliveredAt+waitPathRunLimit+15*time.Second, "a later running read keeps the limit; the slack is one poll gap")
+					assert.LessOrEqual(t, elapsed, deliveredAt+waitPathRunLimit+15*time.Second, "a later running read keeps the limit")
 				})
 			}
 		}
