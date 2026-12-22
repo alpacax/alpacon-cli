@@ -185,17 +185,12 @@ var sudoDenialHints = []sudoDenialEntry{
 		pendingApproval: true,
 	},
 	{
-		// Both the session title and description reach the risk assessment, but only a title edit
-		// applies at once: a description edit on an approved or active session queues for an
-		// approval of its own. The hint says "may" because a principal that bypasses approval skips
-		// that queue.
+		// Restating the session's purpose does not clear this: the server queues that edit for an
+		// approval of its own, so the reviewer is the only way out and the entry is not selfService.
 		code: "SUDO_INTENT_DEVIATION",
-		guidance: "sudo needs approval: this command reads as off-purpose for your work session, so an approval request was created.\n" +
-			"If the session's stated purpose is out of date, re-declare it and re-run instead of waiting for a reviewer (omit SESSION_ID to use the active session):\n" +
-			"  alpacon work-session update [SESSION_ID] --title \"<what you are doing>\"\n" +
-			"Editing the description instead is not a way around the wait: on an approved or active session that edit may need an approval of its own.\n",
+		guidance: "sudo needs approval: this command was judged off-purpose for your work session, so an approval request was created. Re-run after a reviewer approves it.\n" +
+			"If the session's stated purpose understated the work, it can be restated, but that edit is itself queued for approval and is not a way around the reviewer.\n",
 		pendingApproval: true,
-		selfService:     true,
 	},
 	{
 		code:     "SUDO_RISK_DENIED",
@@ -1022,8 +1017,8 @@ func pendingApprovalFailure(ios *utils.IOStreams, stderr io.Writer, err error, p
 		return nil
 	}
 	utils.SignalApprovalPending(err, commandSignalFields(err, parsed))
-	// This returns before commandResultFailure, so a self-service way out (re-declaring a stale
-	// session intent) would otherwise never reach the user.
+	// This returns before commandResultFailure, so a self-service way out would otherwise never
+	// reach the user.
 	if hint, _ := pendingSudoDenial(ios, output); hint != "" {
 		_, _ = fmt.Fprint(stderr, hint)
 	}

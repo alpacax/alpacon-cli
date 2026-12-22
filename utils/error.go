@@ -448,14 +448,30 @@ func IsTransientRequestError(err error) bool {
 	return !IsFatalClientError(status)
 }
 
-// RetryAfterFromHeader reads a Retry-After header as delta-seconds, the form a
-// throttled response sends. An HTTP-date, a non-positive or an unrepresentable
-// value reads as no hint, since misreading one would stall a wait.
+// RetryAfterFromHeader reads a Retry-After header as delta-seconds or as an
+// HTTP-date, the time to wait until. A non-positive delay, a date already past,
+// an unparsable or an unrepresentable value reads as no hint, since misreading
+// one would stall a wait. The wait loops cap the delay either form gives.
 func RetryAfterFromHeader(header http.Header) time.Duration {
-	seconds, err := strconv.Atoi(strings.TrimSpace(header.Get("Retry-After")))
+	return retryAfterAt(header, time.Now())
+}
+
+// retryAfterAt is RetryAfterFromHeader with now, the time an HTTP-date counts from.
+func retryAfterAt(header http.Header, now time.Time) time.Duration {
+	value := strings.TrimSpace(header.Get("Retry-After"))
+	var seconds int64
+	if n, err := strconv.Atoi(value); err == nil {
+		seconds = int64(n)
+	} else if date, err := http.ParseTime(value); err == nil {
+		// An HTTP-date has whole seconds; dropping now's fraction too can make
+		// the wait end later than the date, never earlier.
+		seconds = date.Unix() - now.Unix()
+	} else {
+		return 0
+	}
 	// The upper bound is what a time.Duration can hold: past it the
 	// multiplication wraps, and a wrapped delay is worse than no hint at all.
-	if err != nil || seconds <= 0 || int64(seconds) > math.MaxInt64/int64(time.Second) {
+	if seconds <= 0 || seconds > math.MaxInt64/int64(time.Second) {
 		return 0
 	}
 	return time.Duration(seconds) * time.Second
