@@ -14,7 +14,7 @@ import (
 )
 
 type (
-	stateChangeKey struct{}
+	writeKey struct{} // set on a write's context, which its redirect hops and their replay inherit
 
 	// writeTrace follows a state-changing request through its redirects and transport retries.
 	writeTrace struct {
@@ -22,12 +22,6 @@ type (
 		written      atomic.Bool
 	}
 )
-
-// ChangesState marks requests using ctx as writes, even a GET, and keeps net/http from
-// resending one that was already sent.
-func ChangesState(ctx context.Context) context.Context {
-	return context.WithValue(ctx, stateChangeKey{}, true)
-}
 
 // uploadTrigger is the GET that hands an uploaded file to the server; a path missing its slash is
 // redirected to it, and that hop must not be treated as a read.
@@ -38,11 +32,11 @@ func isKnownWrite(req *http.Request) bool {
 }
 
 func traceWrites(req *http.Request) (*http.Request, *writeTrace) {
-	t := &writeTrace{changesState: !isSafeMethod(req.Method) || isKnownWrite(req) || req.Context().Value(stateChangeKey{}) != nil}
+	t := &writeTrace{changesState: !isSafeMethod(req.Method) || isKnownWrite(req) || req.Context().Value(writeKey{}) != nil}
 	if !t.changesState {
 		return req, t
 	}
-	return req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
+	return req.WithContext(httptrace.WithClientTrace(context.WithValue(req.Context(), writeKey{}, true), &httptrace.ClientTrace{
 		WroteRequest: func(info httptrace.WroteRequestInfo) {
 			if info.Err == nil {
 				t.written.Store(true)

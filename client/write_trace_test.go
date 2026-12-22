@@ -34,8 +34,8 @@ func TestRequestFailureCarriesOutcomeUnknownOnlyWhenAWriteMayHaveLandedWithItsRe
 		_, err := ac.SendRawRequest(http.MethodPost, "/api/notes/", strings.NewReader(`{"content":"hello"}`), nil)
 		return err
 	}
-	stateChangingGet := func(ac *AlpaconClient) error {
-		_, err := ac.SendGetRequestWithContext(ChangesState(context.Background()), "/api/webftp/uploads/550e8400-e29b-41d4-a716-446655440000/upload/")
+	triggerGet := func(ac *AlpaconClient) error {
+		_, err := ac.SendGetRequest("/api/webftp/uploads/550e8400-e29b-41d4-a716-446655440000/upload/")
 		return err
 	}
 	tests := []struct {
@@ -47,7 +47,8 @@ func TestRequestFailureCarriesOutcomeUnknownOnlyWhenAWriteMayHaveLandedWithItsRe
 		{name: "patch_whose_connection_drops_before_the_response", handler: testutil.DropAfterReading, send: patch, wantUnknown: true},
 		{name: "raw_post_whose_connection_drops_before_the_response", handler: testutil.DropAfterReading, send: rawPost, wantUnknown: true},
 		{name: "post_whose_2xx_body_is_cut_off", handler: cutBodyAfterReading(http.StatusCreated), send: post, wantUnknown: true},
-		{name: "get_marked_as_changing_state_whose_connection_drops", handler: testutil.DropAfterReading, send: stateChangingGet, wantUnknown: true},
+		{name: "raw_post_whose_2xx_body_is_cut_off", handler: cutBodyAfterReading(http.StatusCreated), send: rawPost, wantUnknown: true},
+		{name: "upload_trigger_get_whose_connection_drops", handler: testutil.DropAfterReading, send: triggerGet, wantUnknown: true},
 		{name: "post_whose_4xx_body_is_cut_off", handler: cutBodyAfterReading(http.StatusBadRequest), send: post},
 		{name: "post_answered_with_a_gateway_timeout", handler: gatewayTimeoutAfterReading, send: post},
 		{name: "post_answered_in_full_with_an_unexpected_content_type", handler: htmlAfterReading, send: post},
@@ -268,8 +269,8 @@ func TestStateChangingRequestDroppedOnAReusedConnectionIsSentOnce(t *testing.T) 
 		name string
 		send func(ac *AlpaconClient) error
 	}{
-		{name: "GET marked as changing state", send: func(ac *AlpaconClient) error {
-			_, err := ac.SendGetRequestWithContext(ChangesState(context.Background()), trigger)
+		{name: "GET to the upload trigger", send: func(ac *AlpaconClient) error {
+			_, err := ac.SendGetRequest(trigger)
 			return err
 		}},
 		{name: "raw POST with Idempotency-Key", send: rawPost("Idempotency-Key", strings.NewReader(`{"a":1}`))},
@@ -306,13 +307,14 @@ func TestStateChangingRequestDroppedOnAReusedConnectionIsSentOnce(t *testing.T) 
 
 func TestStateChangingGetFollowsARedirectAndSendsEachHopOnce(t *testing.T) {
 	t.Parallel()
+	const trigger = "/api/webftp/uploads/550e8400-e29b-41d4-a716-446655440000/upload/"
 	for _, status := range []int{http.StatusFound, http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
 			t.Parallel()
 			var hops atomic.Int32
 			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == "/api/upload/" {
-					http.Redirect(w, r, "/api/upload/moved/", status)
+				if r.URL.Path == trigger {
+					http.Redirect(w, r, "/api/moved/", status)
 					return
 				}
 				hops.Add(1)
@@ -321,7 +323,7 @@ func TestStateChangingGetFollowsARedirectAndSendsEachHopOnce(t *testing.T) {
 			defer ts.Close()
 			ac := &AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
-			_, err := ac.SendGetRequestWithContext(ChangesState(context.Background()), "/api/upload/")
+			_, err := ac.SendGetRequest(trigger)
 
 			require.Error(t, err)
 			assert.True(t, utils.IsOutcomeUnknown(err), "error: %v", err)
@@ -638,6 +640,77 @@ func TestUploadTriggerRenewedAfterARedirectIsSentOnceOverAWarmConnection(t *test
 			assert.True(t, utils.IsOutcomeUnknown(err), "error: %v", err)
 		})
 	}
+}
+
+func TestUploadTriggerRedirectedElsewhereIsReplayedOnceAfterARenewalOverAWarmConnection(t *testing.T) {
+	const trigger = "/api/webftp/uploads/550e8400-e29b-41d4-a716-446655440000/upload/"
+	tests := []struct {
+		name string
+		send func(*AlpaconClient) error
+	}{
+		{name: "structured", send: func(ac *AlpaconClient) error {
+			_, err := ac.SendGetRequest(trigger)
+			return err
+		}},
+		{name: "raw", send: func(ac *AlpaconClient) error {
+			_, err := ac.SendRawRequest(http.MethodGet, trigger, nil, nil)
+			return err
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			stubTokenRenewal(t, "fresh")
+			var fresh atomic.Int32
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.URL.Path == trigger:
+					http.Redirect(w, r, "/api/moved/", http.StatusTemporaryRedirect)
+				case r.URL.Path != "/api/moved/":
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{}`))
+				case r.Header.Get("Authorization") != "Bearer fresh":
+					staleTokenHandler(w)
+				default:
+					fresh.Add(1)
+					testutil.DropAfterReading(w, r)
+				}
+			}))
+			defer ts.Close()
+			ac := newBearerTestClient(ts.URL, "stale")
+			_, err := ac.SendGetRequest("/api/servers/servers/") // leaves a connection net/http could resend on
+			require.NoError(t, err)
+
+			err = tt.send(ac)
+
+			assert.Equal(t, int32(1), fresh.Load())
+			assert.True(t, utils.IsOutcomeUnknown(err), "error: %v", err)
+		})
+	}
+}
+
+func TestRawWriteWhoseRenewedRedirectHopIsDroppedCarriesOutcomeUnknown(t *testing.T) {
+	stubTokenRenewal(t, "fresh")
+	var posts, fresh atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost:
+			posts.Add(1)
+			_, _ = io.Copy(io.Discard, r.Body)
+			http.Redirect(w, r, "/result/", http.StatusSeeOther)
+		case r.Header.Get("Authorization") != "Bearer fresh":
+			staleTokenHandler(w)
+		default:
+			fresh.Add(1)
+			testutil.DropAfterReading(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	_, err := newBearerTestClient(ts.URL, "stale").SendRawRequest(http.MethodPost, "/api/notes/", strings.NewReader(`{}`), nil)
+
+	assert.True(t, utils.IsOutcomeUnknown(err), "error: %v", err)
+	assert.Equal(t, int32(1), posts.Load())
+	assert.Equal(t, int32(1), fresh.Load())
 }
 
 func TestWriteRefusalDescribesWhetherTheWriteWasAnswered(t *testing.T) {

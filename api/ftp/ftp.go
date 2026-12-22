@@ -418,7 +418,7 @@ func sendSingleUpload(ac *client.AlpaconClient, serverID string, response Upload
 	triggerURL := api.IDURL(uploadAPIURL, pathID, "upload", nil)
 	if err := transferStep(ac, serverID, func() error {
 		return sendTrigger(func(ctx context.Context) ([]byte, error) {
-			return ac.SendGetRequestWithContext(client.ChangesState(ctx), triggerURL)
+			return ac.SendGetRequestWithContext(ctx, triggerURL)
 		})
 	}); err != nil {
 		return err
