@@ -93,8 +93,7 @@ ALPACON_WORK_SESSION environment variable, then the workspace's active session
 				if err := validateScopeEnum(scopes); err != nil {
 					return utils.NewUsageEnvelopeExitError(opUpdate, "Invalid --scope: %s", err)
 				}
-				// kube_write and kube_exec imply kube, as at create; with
-				// --server the list is refused below instead.
+				// With --server the list is refused below instead.
 				if slices.ContainsFunc(scopes, IsKubeScope) && !cmd.Flags().Changed("server") {
 					normalized, err := NormalizeClusterScopes(scopes)
 					if err != nil {
@@ -168,7 +167,7 @@ ALPACON_WORK_SESSION environment variable, then the workspace's active session
 			if err != nil {
 				hint := TargetErrorHint(err)
 				if refusedKubeWrite(err, req.Scopes) {
-					hint = updateKubeWriteHint(ac, sessionID, req.Scopes, hint)
+					hint = updateKubeWriteHint(ac, sessionID, req.Scopes, err, hint)
 				}
 				if hint != "" {
 					return utils.NewEnvelopeExitError(opUpdate, err, "Failed to update work session: %s.", hint)
@@ -195,12 +194,9 @@ ALPACON_WORK_SESSION environment variable, then the workspace's active session
 	return cmd
 }
 
-// updateKubeWriteHint words the refusal of an update that asked for
-// kube_write. On a server session the scope does not fit the target, whether
-// the server refused it by code or as an unknown choice; on an agent's cluster session kube_exec does not fit. Otherwise the
-// list fits a cluster session, so the server does not know kube_write yet.
-// When the session cannot be read, the alternatives are named.
-func updateKubeWriteHint(ac *client.AlpaconClient, sessionID string, scopes []string, targetHint string) string {
+// updateKubeWriteHint words a refused update that asked for kube_write,
+// telling a target mismatch or an agent's kube_exec from an older server.
+func updateKubeWriteHint(ac *client.AlpaconClient, sessionID string, scopes []string, refusal error, targetHint string) string {
 	session, err := wsapi.GetWorkSession(ac, sessionID)
 	switch {
 	case err != nil:
@@ -212,7 +208,11 @@ func updateKubeWriteHint(ac *client.AlpaconClient, sessionID string, scopes []st
 		return targetHint
 	}
 	if err := ValidateAgentScopes(session.RequesterType, scopes); err != nil {
-		return err.Error() + "; an agent session may hold kube and kube_write"
+		agentHint := err.Error() + "; an agent session may hold kube and kube_write"
+		if refusedUnknownKubeWrite(refusal, scopes) {
+			return olderServerScopeHint + "; also, " + agentHint
+		}
+		return agentHint + "; if it is still refused without kube_exec, " + olderServerScopeHint
 	}
 	return olderServerScopeHint
 }

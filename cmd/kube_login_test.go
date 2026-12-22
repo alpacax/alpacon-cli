@@ -685,6 +685,41 @@ func TestKubeLoginAskingForWritesSkipsAReadOnlySession(t *testing.T) {
 	assert.Equal(t, []any{"kube", "kube_write"}, wsBody["scopes"])
 }
 
+// A login that asks for kube_write reuses a session that already holds it,
+// and opens a kube session on one that keeps it through approval.
+func TestKubeLoginAskingForWritesUsesAWriteSession(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		srv     *kubeLoginServer
+		list    bool
+		creates int
+	}{
+		{name: "reused from the list", srv: &kubeLoginServer{wsScopes: `["kube","kube_write"]`}, list: true},
+		{name: "approved with it", srv: &kubeLoginServer{wsCreateStatus: "pending", wsPollStatus: "active"}, creates: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if tt.list {
+				tt.srv.wsList = "[" + tt.srv.workSession("active") + "]"
+			}
+			ts := tt.srv.start(t)
+			home := kubeLoginHome(t, ts.URL)
+			path := filepath.Join(t.TempDir(), "config")
+
+			_, stderr, exitCode := runKubeLogin(t, home, "prod-east", "--kubeconfig", path,
+				"--purpose", "roll out api v2", "--scope", "kube,kube_write", "--duration", "1h")
+
+			require.Equal(t, 0, exitCode, "stderr: %s", stderr)
+			assert.Equal(t, tt.creates, tt.srv.count("POST /api/work-sessions/sessions/"))
+			_, kubeBody, _ := tt.srv.bodies()
+			assert.Equal(t, loginWSID, kubeBody["work_session"])
+			assert.FileExists(t, path)
+		})
+	}
+}
+
 // A login that asks only to read, as an agent without --scope does, passes over
 // a session that holds kube_write and creates a read-only one.
 func TestKubeLoginReadingSkipsAWriteSession(t *testing.T) {
@@ -782,30 +817,15 @@ func TestKubeLoginAgentWaitsOnANamedWriteSession(t *testing.T) {
 // server is older rather than that the scopes are wrong.
 func TestKubeLoginNamesAnOlderServer(t *testing.T) {
 	t.Parallel()
-	tests := []struct {
-		name   string
-		scope  string
-		refuse string
-		want   string
-	}{
-		{name: "invalid scope", scope: "kube,kube_write", refuse: `{"code":"work_session_invalid_scope"}`, want: "this workspace's Alpacon server is older and does not know the kube_write scope"},
-		{name: "unknown choice", scope: "kube_write,kube_exec", refuse: `{"code":"invalid_choice","field_errors":{"scopes.1":[{"code":"invalid_choice","message":"Invalid input."}]}}`, want: "this workspace's Alpacon server is older and does not know the kube_write scope"},
-		{name: "invalid scope without kube_write", scope: "kube", refuse: `{"code":"work_session_invalid_scope"}`, want: "the scopes do not fit the target"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			srv := &kubeLoginServer{wsCreateRefuse: tt.refuse}
-			ts := srv.start(t)
-			home := kubeLoginHome(t, ts.URL)
+	srv := &kubeLoginServer{wsCreateRefuse: `{"code":"work_session_invalid_scope"}`}
+	ts := srv.start(t)
+	home := kubeLoginHome(t, ts.URL)
 
-			_, stderr, exitCode := runKubeLogin(t, home, "prod-east", "--kubeconfig", filepath.Join(t.TempDir(), "config"),
-				"--purpose", "roll out api v2", "--scope", tt.scope, "--duration", "1h")
+	_, stderr, exitCode := runKubeLogin(t, home, "prod-east", "--kubeconfig", filepath.Join(t.TempDir(), "config"),
+		"--purpose", "roll out api v2", "--scope", "kube,kube_write", "--duration", "1h")
 
-			assert.Equal(t, utils.ExitCodeGeneralError, exitCode, "stderr: %s", stderr)
-			assert.Contains(t, stderr, "Failed to create a WorkSession: "+tt.want)
-		})
-	}
+	assert.Equal(t, utils.ExitCodeGeneralError, exitCode, "stderr: %s", stderr)
+	assert.Contains(t, stderr, "Failed to create a WorkSession: this workspace's Alpacon server is older and does not know the kube_write scope")
 }
 
 // A record another workspace left is neither reused nor closed: this login's

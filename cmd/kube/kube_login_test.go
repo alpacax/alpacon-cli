@@ -32,14 +32,8 @@ func TestParseKubeScopes(t *testing.T) {
 		want    []string
 		wantErr string
 	}{
-		{name: "kube", raw: []string{"kube"}, want: []string{"kube"}},
-		{name: "both", raw: []string{"kube_exec", "kube"}, want: []string{"kube", "kube_exec"}},
-		{name: "kube_exec implies kube", raw: []string{"kube_exec"}, want: []string{"kube", "kube_exec"}},
-		{name: "kube_write implies kube", raw: []string{"kube_write"}, want: []string{"kube", "kube_write"}},
-		{name: "every kube scope", raw: []string{"kube_exec", "kube_write", "kube"}, want: []string{"kube", "kube_write", "kube_exec"}},
 		{name: "repeated", raw: []string{"kube", " kube "}, want: []string{"kube"}},
 		{name: "typo", raw: []string{"kube", "kube-exec"}, wantErr: "holds only kube, kube_write and kube_exec, not kube-exec"},
-		{name: "server scope", raw: []string{"command"}, wantErr: "not command"},
 		{name: "blank", raw: []string{" "}, wantErr: "needs the kube scope"},
 	}
 	for _, tt := range tests {

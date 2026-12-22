@@ -567,7 +567,7 @@ func createClusterWorkSession(ios *utils.IOStreams, ac *client.AlpaconClient, in
 	if agentDefault {
 		// Info, not Progress: the note is for the agent, which agent mode
 		// would hide it from.
-		ios.Info("Asking for the kube scope, which reads; pass --scope kube,kube_write when the work changes resources.")
+		ios.Info("Asking for the kube scope, which reads; pass --scope kube,kube_write when the work changes resources; an older server that refuses kube_write lets kube write too.")
 	}
 	session, err := wsapi.CreateWorkSession(ac, wsapi.WorkSessionCreateRequest{
 		Description:   purpose,
