@@ -20,8 +20,11 @@ const historyRequirement = "The command needs a server that returns metrics hist
 const historyHelp = historyRequirement + `
 Older servers answer with a clear message naming the missing support.
 
-Select servers with --server, --tag KEY:VALUE or --group. Repeat each flag
-to match any listed server, every tag and any listed group together.
+Select servers with --server, --tag or --group. Repeat each flag to match
+any listed server, every tag and any listed group together.
+As in alpacon server ls, use --tag KEY to check for a tag or --tag KEY=VALUE
+to match its value. A key containing a colon needs a nonempty value, as in
+--tag cloud:region=us-east-1. Use one flag per tag and omit commas.
 Specify --start and optionally --end as RFC 3339 timestamps with offsets.
 
 Hourly history covers up to 31 days and daily history up to 365 days.
@@ -35,11 +38,11 @@ func NewMetricCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command 
 		Aliases: []string{"metrics"},
 		Short:   "Read metric history by server",
 		Long:    historyHelp,
-		Example: "  alpacon metric cpu --tag env:prod --start 2026-12-19T00:00:00Z --end 2026-12-20T00:00:00Z",
+		Example: "  alpacon metric cpu --tag env=prod --tag team --start 2026-12-19T00:00:00Z --end 2026-12-20T00:00:00Z",
 		RunE:    func(cmd *cobra.Command, args []string) error { return utils.RequireSubcommand(cmd) },
 	}
 	cmd.AddCommand(
-		newHistoryCmd(newClient, ios, "cpu", "CPU usage", "--tag env:prod"),
+		newHistoryCmd(newClient, ios, "cpu", "CPU usage", "--tag env=prod --tag team"),
 		newHistoryCmd(newClient, ios, "memory", "memory usage", "--group my-group"),
 		newHistoryCmd(newClient, ios, "disk-usage", "disk usage", "--server my-server --device /dev/sda1"),
 		newHistoryCmd(newClient, ios, "disk-io", "disk I/O", "--server my-server --device sda"),
@@ -57,14 +60,19 @@ func newHistoryCmd(newClient clientFactory, ios *utils.IOStreams, family, label,
 		Example: "  alpacon metric " + family + " " + example + " --start 2026-12-19T00:00:00Z --end 2026-12-20T00:00:00Z",
 		Args:    cobra.NoArgs,
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
-			if err := validate(q); err != nil {
+			filters, err := utils.ParseTagFilters(q.Tags)
+			if err != nil {
+				return err
+			}
+			query := q
+			query.Tags = filters
+			if err := validate(query); err != nil {
 				return err
 			}
 			ac, err := newClient()
 			if err != nil {
 				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
 			}
-			query := q
 			query.Servers, err = resolveIDs(ac, "server", q.Servers, server.GetServerIDByName)
 			if err != nil {
 				return err
@@ -82,7 +90,7 @@ func newHistoryCmd(newClient clientFactory, ios *utils.IOStreams, family, label,
 	flags := cmd.Flags()
 	flags.StringVar(&q.Resolution, "resolution", "hourly", "Interval between samples (hourly, daily or realtime)")
 	flags.StringArrayVar(&q.Servers, "server", nil, "Server name or UUID (repeat for more servers)")
-	flags.StringArrayVar(&q.Tags, "tag", nil, "Match KEY:VALUE (repeat to require every tag)")
+	flags.StringArrayVar(&q.Tags, "tag", nil, "Match KEY or KEY=VALUE (repeat to require every tag)")
 	flags.StringArrayVar(&q.Groups, "group", nil, "Group name or UUID (repeat to match any group)")
 	flags.StringVar(&q.Start, "start", "", "Inclusive start in RFC 3339 format (required)")
 	flags.StringVar(&q.End, "end", "", "Exclusive end in RFC 3339 format (defaults to now)")
@@ -107,12 +115,6 @@ func validate(q metric.Query) error {
 		}
 	default:
 		return utils.NewUsageExitError("--resolution must be hourly, daily or realtime.")
-	}
-	for _, tag := range q.Tags {
-		key, value, _ := strings.Cut(tag, ":")
-		if strings.TrimSpace(key) == "" || strings.TrimSpace(value) == "" || strings.Contains(tag, ",") {
-			return utils.NewUsageExitError("Use --tag KEY:VALUE without commas. Repeat --tag for each condition.")
-		}
 	}
 	for _, entry := range append(q.Servers, q.Groups...) {
 		if strings.TrimSpace(entry) == "" {

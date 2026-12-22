@@ -338,14 +338,16 @@ Read CPU, memory, disk and network measurements for one server or a fleet. The c
 Scoped tokens need both `server:read` and `metric:read`. The command reports when the workspace plan excludes Metrics or the workspace has disabled it.
 
 ```bash
-$ alpacon metric cpu --tag env:prod --tag team:ops --start 2026-12-19T00:00:00Z --end 2026-12-20T00:00:00Z
+$ alpacon metric cpu --tag env=prod --tag team --start 2026-12-19T00:00:00Z --end 2026-12-20T00:00:00Z
 $ alpacon metric memory --group my-group --resolution daily --start 2026-12-01T00:00:00Z --end 2026-12-20T00:00:00Z --output json
 $ alpacon metric disk-usage --server my-server --device /dev/sda1 --start 2026-12-19T00:00:00Z --end 2026-12-20T00:00:00Z
 $ alpacon metric disk-io --server my-server --device sda --start 2026-12-19T00:00:00Z --end 2026-12-20T00:00:00Z
 $ alpacon metric traffic --server my-server --interface eth0 --resolution realtime --start "$(date -u +%Y-%m-%dT%H:00:00Z)"
 ```
 
-Choose at least one filter. Repeat `--server` to include any listed server, `--group` to match any listed group, and `--tag KEY:VALUE` to require every tag. A server must match all three kinds of filter you supply. Use names or UUIDs for servers and groups. The server checks each possible key and value split in a tag with multiple colons. Commas separate conditions on the wire, so use one flag per tag and omit commas. Both disk commands require `--device`. Traffic requires `--interface`.
+Choose at least one filter. Repeat `--server` to include any listed server, `--group` to match any listed group, and `--tag` to require every tag. A server must match each kind of filter you supply. Use names or UUIDs for servers and groups. Both disk commands require `--device`. Traffic requires `--interface`.
+
+Tag filters work like `alpacon server ls`. Use `--tag KEY` to check for a tag or `--tag KEY=VALUE` to match its value. Use one flag per tag and omit commas. A key with a colon needs a nonempty value. For example, `--tag cloud:region=us-east-1` matches either `cloud:region=us-east-1` or `cloud=region:us-east-1`. Writing `--tag env:prod` instead of `--tag env=prod` exits with code 2.
 
 Use RFC 3339 timestamps with a time zone. The interval includes `--start` and excludes `--end` (default now). Hourly history (the default) allows up to 31 days and daily history up to 365 days. Realtime covers the last 12 hours and accepts exactly one `--server` without groups or tags. The server returns at most 10 servers per page for hourly and daily history and allows up to 8,000 points per page. Shorten the interval if the request exceeds a limit.
 
