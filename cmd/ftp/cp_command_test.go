@@ -127,6 +127,7 @@ func TestCpFails(t *testing.T) {
 // Serial: it sets HOME, which the WorkSession lookup reads.
 func TestCpUploadCreateRedirectedToAPermissionRefusalReportsTheOutcomeAsUnknown(t *testing.T) {
 	const hinted, unhinted = `{"detail":"permission denied","hint":"Copy it again."}`, `{"detail":"permission denied"}`
+	const gate = `{"code":"work_session_required","source":"webftp"}`
 	tests := []struct {
 		name string
 		run  func(cmdtest.Build, ...string) (string, string, int)
@@ -136,6 +137,8 @@ func TestCpUploadCreateRedirectedToAPermissionRefusalReportsTheOutcomeAsUnknown(
 		{name: "hinted_json", run: cmdtest.RunJSON, body: hinted},
 		{name: "unhinted_table", run: cmdtest.RunCaptured, body: unhinted},
 		{name: "unhinted_json", run: cmdtest.RunJSON, body: unhinted},
+		{name: "work_session_gate_table", run: cmdtest.RunCaptured, body: gate},
+		{name: "work_session_gate_json", run: cmdtest.RunJSON, body: gate},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

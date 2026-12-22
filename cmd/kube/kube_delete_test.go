@@ -527,36 +527,50 @@ func TestKubeDeleteSendsTheDeleteAgainAfterMFA(t *testing.T) {
 	assert.NotContains(t, mfaLinks[0], "server=")
 }
 
-// The 404 answers the address the DELETE was redirected to, so it does not say the cluster is gone.
-func TestKubeDeleteRedirectedToANotFoundReportsTheOutcomeAsUnknown(t *testing.T) {
+// The refusal answers the address the DELETE was redirected to, so it says nothing of the cluster.
+func TestKubeDeleteRedirectedToARefusalReportsTheOutcomeAsUnknown(t *testing.T) {
 	t.Parallel()
-	var deletes atomic.Int32
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch r.Method + " " + r.URL.Path {
-		case deleteListRoute:
-			if deletes.Load() > 0 {
-				_, _ = w.Write([]byte(emptyClusterList))
-				return
-			}
-			_, _ = w.Write([]byte(deleteClusterList))
-		case deleteDetailRoute:
-			deletes.Add(1)
-			http.Redirect(w, r, "/result/", http.StatusSeeOther)
-		default:
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"detail":"Not found."}`))
-		}
-	}))
-	defer ts.Close()
-	build := func(ios *utils.IOStreams) *cobra.Command {
-		return newKubeDeleteCmdWith(cmdtest.ClientFactory(ts), ios, kubeDeleteOptions{leftHere: func(string, string) bool { return false }})
+	tests := []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{name: "not_found", status: http.StatusNotFound, body: `{"detail":"Not found."}`},
+		{name: "forbidden", status: http.StatusForbidden, body: `{"code":"permission_denied"}`},
+		{name: "connected_cluster", status: http.StatusBadRequest, body: `{"code":"cluster_cannot_be_deleted"}`},
 	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var deletes atomic.Int32
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.Method + " " + r.URL.Path {
+				case deleteListRoute:
+					if deletes.Load() > 0 {
+						_, _ = w.Write([]byte(emptyClusterList))
+						return
+					}
+					_, _ = w.Write([]byte(deleteClusterList))
+				case deleteDetailRoute:
+					deletes.Add(1)
+					http.Redirect(w, r, "/result/", http.StatusSeeOther)
+				default:
+					w.WriteHeader(tt.status)
+					_, _ = w.Write([]byte(tt.body))
+				}
+			}))
+			defer ts.Close()
+			build := func(ios *utils.IOStreams) *cobra.Command {
+				return newKubeDeleteCmdWith(cmdtest.ClientFactory(ts), ios, kubeDeleteOptions{leftHere: func(string, string) bool { return false }})
+			}
 
-	_, stderr, code := cmdtest.RunJSON(build, "prod-east", "--yes")
+			_, stderr, code := cmdtest.RunJSON(build, "prod-east", "--yes")
 
-	assert.Equal(t, utils.ExitCodeGeneralError, code)
-	assert.Contains(t, stderr, `"outcome_unknown":true`)
-	assert.Contains(t, stderr, "the server may already have acted on it")
-	assert.Equal(t, int32(1), deletes.Load())
+			assert.Equal(t, utils.ExitCodeGeneralError, code)
+			assert.Contains(t, stderr, `"outcome_unknown":true`)
+			assert.Contains(t, stderr, "the server may already have acted on it")
+			assert.Equal(t, int32(1), deletes.Load())
+		})
+	}
 }

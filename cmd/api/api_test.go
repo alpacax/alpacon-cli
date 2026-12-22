@@ -1392,6 +1392,39 @@ func TestAPICommandDoesNotResendAWriteWhoseRedirectTargetRequiresMFA(t *testing.
 	}
 }
 
+// Serial: the pause banner goes to the process stderr.
+func TestAPICommandAnnouncesAPauseOnlyWhenItAnswersTheRequestItself(t *testing.T) {
+	tests := []struct {
+		name       string
+		redirect   bool
+		wantBanner bool
+	}{
+		{name: "direct", wantBanner: true},
+		{name: "redirected", redirect: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tt.redirect && r.Method == http.MethodPost {
+					http.Redirect(w, r, "/x/result/", http.StatusSeeOther)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, `{"code":"session_paused"}`)
+			}))
+			defer ts.Close()
+			build := func(_ *utils.IOStreams) *cobra.Command { return NewAPICmd(cmdtest.ClientFactory(ts)) }
+
+			var code int
+			_, stderr := testutil.CaptureOutput(t, func() { _, _, code = cmdtest.RunCaptured(build, "-X", "POST", "/x") })
+
+			assert.Equal(t, utils.ExitCodeGeneralError, code)
+			assert.Equal(t, tt.wantBanner, strings.Contains(stderr, "==== ALPACON"), "stderr: %s", stderr)
+		})
+	}
+}
+
 func TestAPICommandDoesNotResendAWriteWhoseRedirectTargetThrottlesWithACutShortBody(t *testing.T) {
 	t.Setenv("ALPACON_NO_BROWSER", "1")
 	synctest.Test(t, func(t *testing.T) {
