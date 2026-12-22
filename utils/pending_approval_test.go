@@ -254,3 +254,65 @@ func TestPrintPendingOutcomeCarriesOnlyTheCallersActions(t *testing.T) {
 		assert.NotContains(t, errOut.String(), "Alpacon console")
 	})
 }
+
+type heldPendingCause struct {
+	assignee, mayBePaused bool
+	status, consoleURL    string
+}
+
+func (heldPendingCause) Error() string                      { return "held" }
+func (c heldPendingCause) LocalSignalAssignee() bool        { return c.assignee }
+func (c heldPendingCause) CurrentWorkSessionStatus() string { return c.status }
+func (c heldPendingCause) SessionMayBePaused() bool         { return c.mayBePaused }
+func (c heldPendingCause) ErrorFields() map[string]any {
+	return map[string]any{"console_url": c.consoleURL}
+}
+
+func TestHeldCommandNextActionFollowsTheApprovalLane(t *testing.T) {
+	origin := LocalSignalConsoleOrigin
+	t.Cleanup(func() { LocalSignalConsoleOrigin = origin })
+	LocalSignalConsoleOrigin = func() (string, string) { return "https://console.example", "" }
+
+	const (
+		link     = "https://console.example/commands/1"
+		confirm  = "Confirm or reject it yourself in the Alpacon web console."
+		approve  = "Approve it out of band in the Alpacon console (web/Slack)."
+		inactive = "Check the command and work session in the Alpacon web console; the command cannot run unless its work session is active."
+	)
+	wait := NextAction{Command: "alpacon exec logs --wait 550e8400-e29b-41d4-a716-446655440000"}
+	extra := NextAction{Command: "alpacon exec my-server --file /opt/deploy.sh"}
+
+	for _, tc := range []struct {
+		name  string
+		cause heldPendingCause
+		want  NextAction
+	}{
+		{"assignee with link", heldPendingCause{assignee: true, consoleURL: link}, NextAction{URL: link, Description: confirm}},
+		{"assignee in active session", heldPendingCause{assignee: true, status: "active", consoleURL: link}, NextAction{URL: link, Description: confirm}},
+		{"assignee without link", heldPendingCause{assignee: true}, NextAction{Description: confirm}},
+		{"assignee with untrusted link", heldPendingCause{assignee: true, consoleURL: "https://evil.example/commands/1"}, NextAction{Description: confirm}},
+		{"assignee with control characters in link", heldPendingCause{assignee: true, consoleURL: link + "\x1b[2K"}, NextAction{Description: confirm}},
+		{"assignee paused", heldPendingCause{assignee: true, status: "paused", consoleURL: link},
+			NextAction{URL: link, Description: confirm + " An authorized person must also use Resume on the paused work session before the command can run."}},
+		{"assignee maybe paused", heldPendingCause{assignee: true, mayBePaused: true},
+			NextAction{Description: confirm + " If the work session is still paused, an authorized person must also use Resume before the command can run."}},
+		{"assignee in ended session", heldPendingCause{assignee: true, status: "expired", consoleURL: link}, NextAction{Description: inactive}},
+		{"approver with link", heldPendingCause{consoleURL: link}, NextAction{Description: approve}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ios, out, errOut := TestIOStreams()
+			require.NoError(t, ios.SetExplicitOutputFormat(OutputFormatJSON))
+			ios.PrintPendingApprovalAwaitingWithError("held", "", tc.cause, wait, NextAction{}, extra)
+			var got struct {
+				NextActions []NextAction `json:"next_actions"`
+			}
+			require.NoError(t, json.Unmarshal(out.Bytes(), &got), "output: %s", out)
+			assert.Equal(t, []NextAction{wait, tc.want, extra}, got.NextActions)
+
+			require.NoError(t, ios.SetExplicitOutputFormat(OutputFormatTable))
+			ios.PrintPendingApprovalAwaitingWithError("held", "", tc.cause, wait, NextAction{}, extra)
+			assert.Contains(t, errOut.String(), "  "+tc.want.PlainText()+"\n")
+			assert.NotContains(t, errOut.String(), "\x1b[2K")
+		})
+	}
+}

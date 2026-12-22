@@ -328,7 +328,8 @@ same keys.`,
 				message := heldCommandMessage(assignee, requestID, details.Status)
 				pending := pendingOf(details)
 				message = withSessionResumeGuidance(message, pending)
-				ios.PrintPendingApprovalAwaitingWithError(message, requestID, pending, heldJobAction(jobID, pending.WorkSessionStatus), utils.NextAction{} /* retry: a re-run would submit it again */)
+				cause := utils.WithSignalFields(pending, localsignal.Fields{}, alpaconClient) // the client's console origin
+				ios.PrintPendingApprovalAwaitingWithError(message, requestID, cause, heldJobAction(jobID, pending.WorkSessionStatus), utils.NextAction{} /* retry: a re-run would submit it again */)
 				return utils.NewSilentExitError(utils.ExitCodePendingApproval)
 			}
 

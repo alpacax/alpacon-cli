@@ -1005,7 +1005,7 @@ func pendingApprovalFailure(ios *utils.IOStreams, stderr io.Writer, err error, p
 		ios.PrintPendingApprovalAwaitingWithError(
 			message,
 			"", // the command detail carries no approval request id
-			pendingErr,
+			utils.WithSignalFields(pendingErr, utils.SignalFields(err)), // keeps the client's console origin
 			heldJobAction(pendingErr.CommandID, pendingErr.WorkSessionStatus),
 			utils.NextAction{}, // retry: a re-run would submit it again
 			extra...,

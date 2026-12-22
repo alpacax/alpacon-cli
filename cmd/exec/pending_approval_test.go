@@ -1084,6 +1084,9 @@ func TestHeldCommandGuidanceNamesTheHeldJobNotARerunWithWait(t *testing.T) {
 				{Command: heldWait, Description: "Wait for the held command to be decided; running the command again would submit it a second time"},
 				{Description: "Approve it out of band in the Alpacon console (web/Slack)."},
 			}
+			if tc.lane == "assignee" {
+				want[1] = utils.NextAction{URL: ts.URL + "/commands/" + tc.jobID, Description: "Confirm or reject it yourself in the Alpacon web console."}
+			}
 			if tc.json {
 				var got pendingApprovalSignal
 				require.NoError(t, json.Unmarshal([]byte(stdout), &got), "stdout: %s", stdout)
