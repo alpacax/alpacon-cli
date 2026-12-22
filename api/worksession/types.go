@@ -23,9 +23,6 @@ const (
 	StatusCancelled = "cancelled"
 )
 
-// endedStatuses are the statuses after which a work session never runs again.
-var endedStatuses = []string{StatusCompleted, StatusExpired, StatusRevoked, StatusRejected, StatusCancelled}
-
 type WorkSession struct {
 	ConsoleURL    string                `json:"console_url,omitempty"`
 	ID            string                `json:"id"`
@@ -363,9 +360,9 @@ type RecordChunk struct {
 }
 
 func EndedStatuses() []string {
-	return append([]string(nil), endedStatuses...)
+	return types.EndedWorkSessionStatuses()
 }
 
 func IsEndedStatus(status string) bool {
-	return slices.Contains(endedStatuses, status)
+	return types.IsEndedWorkSessionStatus(status)
 }

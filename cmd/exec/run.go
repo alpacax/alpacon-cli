@@ -731,7 +731,7 @@ func runWithApprovalWait(ios *utils.IOStreams, ac *client.AlpaconClient, run com
 	budget := utils.NewThrottleBudget(waitTimeout)
 	waitIfHeld := func(current error) error {
 		pending, ok := errors.AsType[*event.PendingApprovalError](current)
-		if !ok || time.Until(deadline) <= 0 {
+		if !ok || time.Until(deadline) <= 0 || apiworksession.IsEndedStatus(pending.WorkSessionStatus) {
 			return current
 		}
 		utils.SignalApprovalPending(current, fields)
@@ -761,8 +761,6 @@ func waitForHeldCommand(ac *client.AlpaconClient, pending *event.PendingApproval
 			action = "your confirmation"
 		}
 		waiting = fmt.Sprintf("Waiting for %s in the Alpacon web console; an authorized person must also use Resume on the paused work session...", action)
-	} else if apiworksession.IsEndedStatus(pending.WorkSessionStatus) {
-		waiting = "Waiting for the command's final status; its work session has ended and the command cannot run in that session..."
 	}
 	spinner := utils.NewSpinner(waiting)
 	spinner.Start()
@@ -985,17 +983,20 @@ func purposeDemandFailure(ios *utils.IOStreams, err error) error {
 func pendingApprovalFailure(ios *utils.IOStreams, stderr io.Writer, err error, parsed RemoteExecArgs) error {
 	var pendingErr *event.PendingApprovalError
 	if errors.As(err, &pendingErr) {
-		if pendingErr.Approved {
-			return approvedNotStarted(ios, pendingErr.CommandID, pendingErr, false)
+		if status := pendingErr.CommandStatus; pendingErr.Approved || (status != "" && !event.IsAwaitingApprovalStatus(status)) {
+			return undeliveredFailure(ios, pendingErr)
 		}
 		utils.SignalApprovalPending(err, commandSignalFields(err, parsed))
 		var extra []utils.NextAction
-		if action, ok := fileSuggestionAction(parsed, pendingErr.FileSuggestion); ok {
-			extra = append(extra, action)
-		} else if pendingErr.FileSuggestion == nil {
-			// A file suggestion this CLI cannot render is still the server's answer.
-			if action, ok := scriptBodyAction(parsed, pendingErr.ScriptBodySuggestion); ok {
+		namesEndedSession := parsed.WorkSessionID != "" && apiworksession.IsEndedStatus(pendingErr.WorkSessionStatus)
+		if !namesEndedSession {
+			if action, ok := fileSuggestionAction(parsed, pendingErr.FileSuggestion); ok {
 				extra = append(extra, action)
+			} else if pendingErr.FileSuggestion == nil {
+				// A file suggestion this CLI cannot render is still the server's answer.
+				if action, ok := scriptBodyAction(parsed, pendingErr.ScriptBodySuggestion); ok {
+					extra = append(extra, action)
+				}
 			}
 		}
 		message := "Approval required—this command is held for human approval in the Alpacon web console. " +
@@ -1055,6 +1056,19 @@ func heldJobAction(commandID, sessionStatus string) utils.NextAction {
 	return utils.ExecLogsWaitAction(commandID, "Wait for the held command to be decided; running the command again would submit it a second time")
 }
 
+func undeliveredFailure(ios *utils.IOStreams, pending *event.PendingApprovalError) error {
+	// Without earlier reads, logs treats an error without a phase as a command failure unless the detail says approved.
+	followable := (event.IsUndispatchedStatus(pending.CommandStatus) || pending.VerificationStatus == "approved") && !apiworksession.IsEndedStatus(pending.WorkSessionStatus)
+	state := "has not started yet"
+	switch {
+	case pending.Approved:
+		state = "was approved and has not started yet"
+	case pending.CommandStatus == "verifying":
+		state = "is still being verified"
+	}
+	return notStarted(ios, pending.CommandID, pending, followable, state)
+}
+
 // approvedNotStarted reports a command read between its approval and its run.
 func approvedNotStarted(ios *utils.IOStreams, commandID string, pending *event.PendingApprovalError, confirmed bool) error {
 	return notStarted(ios, commandID, pending, confirmed, "was approved and has not started yet")
@@ -1064,7 +1078,7 @@ func notStarted(ios *utils.IOStreams, commandID string, pending *event.PendingAp
 	sessionStatus := pending.WorkSessionStatus
 	read := utils.ExecLogsAction(commandID, "Read the command again shortly")
 	if confirmed {
-		read = utils.ExecLogsWaitAction(commandID, "Wait for the approved command to run")
+		read = utils.ExecLogsWaitAction(commandID, "Wait for the command to run")
 	}
 	actions := []utils.NextAction{read}
 	switch resume := resumeActions(pending); {

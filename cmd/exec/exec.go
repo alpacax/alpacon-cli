@@ -50,9 +50,11 @@ field holds it under --output json. Under --output json and without --detach, a
 command held for approval or purpose prints its status object on stdout in
 place of output.
 
-ALPACON_EXEC_TIMEOUT sets how long the CLI waits without hearing that the command
-is running (default 30m). It never stops the remote command. Use a positive
-duration such as 45m or 1h. Zero or a negative duration exits 2 before submission.
+ALPACON_EXEC_TIMEOUT sets how long the CLI waits for the command to be delivered
+and, once it is, for its result (default 30m). A command that keeps running does
+not renew the wait, so set a longer duration for a longer command. It never stops
+the remote command. Use a positive duration such as 45m or 1h. Zero or a negative
+duration exits 2 before submission.
 If the CLI cannot parse the duration, it warns and uses 30m. --detach skips
 the wait, except for the download that --from-server makes first.
 
@@ -199,11 +201,12 @@ Exit code 3 indicates a WorkSession gate denial; run with --output json to
 parse a machine-readable diagnostic on stderr.
 Exit code 4 indicates pending human approval, or an approved command that has
 not started yet. A held command runs after approval and any required
-WorkSession resume, and never runs in a WorkSession that has ended. Wait for it
-with 'alpacon exec logs --wait JOB_ID'; running it again would submit it a
-second time. A sudo command denied pending approval must be run again once
-approved. Pass --wait on the first run to wait for approval. With --output json,
-pending approval emits {"status":"pending_approval", ...} on stdout.
+WorkSession resume. Wait for it with 'alpacon exec logs --wait JOB_ID'; running
+it again would submit it a second time. It never runs in a WorkSession that has
+ended: --wait then stops at once, and 'alpacon exec logs JOB_ID' reads its
+state. A sudo command denied pending approval must be run again once approved.
+Pass --wait on the first run to wait for approval. With --output json, pending
+approval emits {"status":"pending_approval", ...} on stdout.
 Exit code 7 indicates the verification gate held the command and is asking what
 it is for. Nobody has been notified and no approval request exists: answer with
 'alpacon exec purpose JOB_ID "..."' within about a minute, or pass --purpose up
@@ -478,7 +481,7 @@ func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 	}
 	if timeout, ok := errors.AsType[*event.ClientTimeoutError](err); ok && timeout.CommandID != "" {
 		if timeout.CommandStatus == "" {
-			return clientTimeoutFailure(timeout, utils.ExecLogsAction(timeout.CommandID, "Check whether the approved command has started"))
+			return clientTimeoutFailure(timeout, utils.ExecLogsAction(timeout.CommandID, "Check whether the command has started; it was not cancelled"))
 		}
 		return utils.NewCommandRunningExitError(timeout.CommandID, timeout.CommandStatus, timeout)
 	}
