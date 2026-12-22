@@ -33,19 +33,78 @@ brew install alpacax/alpacon/alpacon-cli
 brew upgrade alpacon-cli   # update
 ```
 
-### Linux (Debian / Ubuntu)
+### Linux
+
+Install `curl` and CA certificates and allow HTTPS access to `packages.alpacax.com`. Before changing repositories, run the check for your distribution. If it fails, keep your current settings.
+
+- On Debian 12 or Ubuntu 24.04, run `apt-get --error-on=any --print-uris update` to check that APT supports `--error-on=any`.
+- On Rocky Linux 9 or Amazon Linux 2023, run `dnf --version` to check that DNF is installed.
+
+> [!NOTE]
+> **Moving from Packagecloud?** Check that the old file lists only the Alpacon CLI repository. Then append `.disabled` to its name. In the example below, replace the line starting with `apt-get install` or `dnf install` with the upgrade command in the table.
+>
+> If setup or the upgrade fails, append `.disabled` to the new file (`alpacon.list` or `alpacon.repo`) if it exists and restore the old filename. An upgrade can finish without installing a newer version. Check the installed version with `dpkg-query -W alpacon` or `rpm -q alpacon` before deleting the old file.
+
+| Package manager | Old source file | Upgrade command |
+| --- | --- | --- |
+| APT | `/etc/apt/sources.list.d/alpacax_alpacon_any.list` or `/etc/apt/sources.list.d/alpacax_alpacon.list` | `apt-get install -y --only-upgrade alpacon` |
+| DNF | `/etc/yum.repos.d/alpacax_alpacon_rpm_any.repo` or `/etc/yum.repos.d/alpacax_alpacon.repo` | `dnf upgrade -y alpacon --refresh --setopt=reposdir="$tmp" --setopt=alpacon-cli.skip_if_unavailable=0` |
+
+#### Debian and Ubuntu (APT)
+
 ```bash
-curl -s https://packagecloud.io/install/repositories/alpacax/alpacon/script.deb.sh?any=true | sudo bash
-sudo apt-get install alpacon
-sudo apt-get update && sudo apt-get install --only-upgrade alpacon   # update
+sudo bash <<'EOF'
+set -euo pipefail
+key=$(mktemp)
+trap 'rm -f "$key"' EXIT
+curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 https://packages.alpacax.com/apt/cli/alpacon-archive-keyring.gpg -o "$key"
+echo "778f4fee24a9e4e4b3a0aee700d1fdd278b022d725afb727bb15d49dae9d1535  $key" | sha256sum -c -
+install -D -m 0644 "$key" /usr/share/keyrings/alpacon-archive-keyring.gpg
+rm -f "$key"
+trap - EXIT
+echo 'deb [signed-by=/usr/share/keyrings/alpacon-archive-keyring.gpg] https://packages.alpacax.com/apt/cli/ any main' > /etc/apt/sources.list.d/alpacon.list
+apt-get --error-on=any update
+apt-get install -y alpacon
+EOF
 ```
 
-### Linux (RHEL / Rocky / AlmaLinux)
+For later updates, run `sudo apt-get --error-on=any update && sudo apt-get install -y --only-upgrade alpacon`.
+
+#### Rocky Linux and Amazon Linux (DNF)
+
+DNF verifies the signature on this repository's metadata. Individual RPMs are unsigned.
+
+If DNF cannot reach the CLI repository when refreshing metadata, `dnf upgrade` skips CLI updates and continues updating other packages. The install command below and the upgrade command in the table stop with an error in that case.
+
+The commands verify the key's SHA-256 checksum before DNF uses the local copy. The new repository ID, `alpacon-cli`, keeps DNF from reusing keys cached for `alpacon`.
+
+If `/etc/yum.repos.d/alpacon.repo` still contains `gpgkey=https://...` or `skip_if_unavailable=0`, run the block again. It replaces the file automatically after DNF succeeds. If the command fails, rename the old file to `alpacon.repo.disabled` before running DNF again.
+
 ```bash
-curl -s https://packagecloud.io/install/repositories/alpacax/alpacon/script.rpm.sh?any=true | sudo bash
-sudo yum install alpacon
-sudo yum update alpacon   # update
+sudo bash <<'EOF'
+set -euo pipefail
+tmp=$(mktemp -d /etc/yum.repos.d/.alpacon.XXXXXXXX)
+trap 'rm -f "$tmp/key" "$tmp/alpacon.repo"; rmdir "$tmp"' EXIT
+curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 https://packages.alpacax.com/yum/cli/RPM-GPG-KEY-alpacon -o "$tmp/key"
+echo "1de7ffa16048a43ee12ea32166f5f6a0291b1f0fee3e71dbe3f4b1c57c59beda  $tmp/key" | sha256sum -c -
+install -D -m 0644 "$tmp/key" /etc/pki/rpm-gpg/RPM-GPG-KEY-alpacon
+cat > "$tmp/alpacon.repo" <<'REPO'
+[alpacon-cli]
+name=alpacon
+baseurl=https://packages.alpacax.com/yum/cli/$basearch
+enabled=1
+repo_gpgcheck=1
+gpgcheck=0
+gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-alpacon
+skip_if_unavailable=1
+REPO
+chmod 0644 "$tmp/alpacon.repo"
+dnf install -y alpacon --refresh --setopt=reposdir="$tmp" --setopt=alpacon-cli.skip_if_unavailable=0
+mv -fT "$tmp/alpacon.repo" /etc/yum.repos.d/alpacon.repo
+EOF
 ```
+
+For later updates, run `sudo dnf upgrade alpacon --refresh --setopt=alpacon-cli.skip_if_unavailable=0`.
 
 ### Windows
 ```powershell
@@ -259,6 +318,28 @@ Keys containing a colon need a nonempty value. On servers that support filtering
 The `TAGS` column shows up to two `key=value` pairs, sorted by key with `cloud:` keys last. A dash means no tags, `…` marks shortened text, and `+N` counts the remaining tags. The JSON list omits tags. Use `alpacon server describe my-server --output json` for the complete `tags` object.
 
 When you edit other fields with `alpacon server update`, the CLI leaves unchanged tags out of the request so it preserves concurrent tag edits. Editing the tags themselves still replaces the whole map.
+
+### Metric history
+
+Read CPU, memory, disk and network measurements for one server or a fleet. The command needs a server that returns metrics history for several servers. Older servers answer with a clear message naming the missing support.
+
+Scoped tokens need both `server:read` and `metric:read`. The command reports when the workspace plan excludes Metrics or the workspace has disabled it.
+
+```bash
+$ alpacon metric cpu --tag env:prod --tag team:ops --start 2026-12-19T00:00:00Z --end 2026-12-20T00:00:00Z
+$ alpacon metric memory --group my-group --resolution daily --start 2026-12-01T00:00:00Z --end 2026-12-20T00:00:00Z --output json
+$ alpacon metric disk-usage --server my-server --device /dev/sda1 --start 2026-12-19T00:00:00Z --end 2026-12-20T00:00:00Z
+$ alpacon metric disk-io --server my-server --device sda --start 2026-12-19T00:00:00Z --end 2026-12-20T00:00:00Z
+$ alpacon metric traffic --server my-server --interface eth0 --resolution realtime --start "$(date -u +%Y-%m-%dT%H:00:00Z)"
+```
+
+Choose at least one filter. Repeat `--server` to include any listed server, `--group` to match any listed group, and `--tag KEY:VALUE` to require every tag. A server must match all three kinds of filter you supply. Use names or UUIDs for servers and groups. The server checks each possible key and value split in a tag with multiple colons. Commas separate conditions on the wire, so use one flag per tag and omit commas. Both disk commands require `--device`. Traffic requires `--interface`.
+
+Use RFC 3339 timestamps with a time zone. The interval includes `--start` and excludes `--end` (default now). Hourly history (the default) allows up to 31 days and daily history up to 365 days. Realtime covers the last 12 hours and accepts exactly one `--server` without groups or tags. The server returns at most 10 servers per page for hourly and daily history and allows up to 8,000 points per page. Shorten the interval if the request exceeds a limit.
+
+The CLI reads all pages in sequence using the first response's start and end. Progress goes to stderr. The table groups samples by server name and UUID and shows UTC timestamps and units. Disk I/O uses bytes per second, network traffic uses bits or packets per second, and capacity uses bytes. Check the effective window on stderr to see how retention and the current time constrain the interval. `No data` means the server matched but had no samples for this interval and device. An empty selection means no visible server matched.
+
+With `--output json`, stdout holds one object. Each entry in `results` has a `server` and a `points` array, which can be empty. Each point carries `sampled_at` and the original `values` with their units. The CLI keeps the first response's `count`, `window`, `limits` and `retention_days`. The merged document has `current` and `last` set to 1 and `next` and `previous` set to null. Check the exit code before using the result.
 
 ### Kubernetes clusters
 ```bash
@@ -857,6 +938,8 @@ Every other failure in JSON mode ends stderr with one single-line JSON object. A
 | `10` | Command still running when `exec`, Websh command mode or `exec logs --wait` stopped waiting. Use `alpacon exec logs --wait JOB_ID` to wait again without submitting a second command. With `--output json`, check `error_code` on the last line of stderr. It is `command_still_running` when the CLI stops waiting and `remote_command_failed` when the remote command itself exits `10`. |
 
 ### Partial list output
+
+If a later metric history request fails, `alpacon metric` prints the servers already read and exits 1. JSON output keeps the same object format and the original matching server count. The final stderr line carries the error envelope with `partial.count` set to the number of servers printed, including those without samples.
 
 `webftp-log` shows `unknown` when the server has no byte count yet. JSON keeps `size` as `null`. A size of `0` means the file is empty.
 

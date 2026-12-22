@@ -496,9 +496,9 @@ func BoolPointerToString(value *bool) string {
 	return "false"
 }
 
-// BuildURL joins relativePath onto basePath with a trailing slash and params as the query, or returns
-// the parse error when basePath is not a URL.
-func BuildURL(basePath, relativePath string, params map[string]string) (string, error) {
+// BuildURL joins relativePath onto basePath with a trailing slash. It sets params
+// and appends any repeated query values, such as multiple group IDs.
+func BuildURL(basePath, relativePath string, params map[string]string, repeated ...url.Values) (string, error) {
 	u, err := url.Parse(basePath)
 	if err != nil {
 		return "", err
@@ -512,6 +512,13 @@ func BuildURL(basePath, relativePath string, params map[string]string) (string, 
 
 	for key, value := range params {
 		q.Set(key, value)
+	}
+	for _, values := range repeated {
+		for key, items := range values {
+			for _, item := range items {
+				q.Add(key, item)
+			}
+		}
 	}
 
 	u.RawQuery = q.Encode()
