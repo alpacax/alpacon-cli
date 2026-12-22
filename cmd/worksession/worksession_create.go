@@ -37,7 +37,7 @@ const (
 
 var kubeLoginFallback = utils.NextAction{Description: "once the session is active, run alpacon kube login for the cluster with this session's ID in --work-session"}
 
-var validScopePresets = []string{"command", "editor", "sudo", "tunnel", "webftp", "websh", ScopeKube, ScopeKubeExec}
+var validScopePresets = []string{"command", "editor", "sudo", "tunnel", "webftp", "websh", ScopeKube, ScopeKubeWrite, ScopeKubeExec}
 
 func newWorkSessionCreateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
 	var (
@@ -93,10 +93,16 @@ before the server on each command: 'alpacon exec --work-session SESSION_ID
 web-01 -- uptime'.
 
 --cluster targets a Kubernetes cluster instead of servers. A cluster session takes
-only the kube and kube_exec scopes (kube_exec for exec, attach and port-forward;
-not for an agent session) and refuses --account, --sudo and --use. Open it with
-'alpacon kube login CLUSTER --work-session SESSION_ID', or let 'alpacon kube login
-CLUSTER' create the session itself.`,
+only the kube scopes: kube reads (get, list, watch, logs) and is always held;
+kube_write adds create, update, patch and delete; kube_exec adds exec, attach and
+port-forward, and is refused for an agent session. kube_write and kube_exec each
+add kube when it is not named. An agent session may hold kube_write; in a
+workspace that enforces approvals each of its writes still waits for a person's
+approval. Your role mappings on the cluster also limit the session, though RBAC
+bindings made outside Alpacon can grant it more where the workspace policy lets
+the session open with a warning. A cluster session refuses --account, --sudo and
+--use. Open it with 'alpacon kube login CLUSTER --work-session SESSION_ID', or
+let 'alpacon kube login CLUSTER' create the session itself.`,
 		Example: `  alpacon work-session create --scope command,websh --server web-01 --expires-in 2h --purpose "restart nginx on web-01 to clear 502s"
   alpacon work-session create --scope command --server web-01,db-01 --expires-at 2027-01-15T10:00:00Z --purpose "deploy" --wait
   alpacon work-session create --scope command --server web-01 --expires-in 1h --purpose "hotfix" --use
@@ -114,6 +120,7 @@ CLUSTER' create the session itself.`,
 
   # Kubernetes: target a cluster, then open it with 'kube login'
   alpacon work-session create --scope kube,kube_exec --cluster prod-east --expires-in 2h --purpose "debug crashlooping api pods" --wait
+  alpacon work-session create --scope kube,kube_write --cluster prod-east --expires-in 1h --purpose "roll out api v2 manifest" --wait
   alpacon kube login prod-east --work-session 550e8400-e29b-41d4-a716-446655440000`,
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
 			purpose = strings.TrimSpace(purpose)
@@ -136,7 +143,7 @@ CLUSTER' create the session itself.`,
 				}
 				scopePrompt := "Scopes (comma-separated, e.g. command,websh): "
 				if clusterName != "" {
-					scopePrompt = "Scopes (kube, or kube,kube_exec to also exec into pods): "
+					scopePrompt = "Scopes (kube to read; add kube_write to change resources, kube_exec to exec into pods): "
 				}
 				input, err := utils.ReadRequiredInput(scopePrompt)
 				if err != nil {
@@ -273,7 +280,22 @@ CLUSTER' create the session itself.`,
 
 			session, err := wsapi.CreateWorkSession(ac, req)
 			if err != nil {
-				if hint := TargetErrorHint(err); hint != "" {
+				// A server session never carries kube_write, so this is
+				// TargetErrorHint for it.
+				hint := ClusterTargetErrorHint(err, req.Scopes)
+				if ac.UsesAPIToken() && slices.Contains(req.Scopes, ScopeKubeExec) && refusedScopeList(err) {
+					// Only an unknown choice at kube_write's index pins the refusal
+					// on an older server; a general one may be kube_exec alone.
+					switch {
+					case refusedUnknownKubeWrite(err, req.Scopes):
+						hint = olderServerScopeHint + "; also, " + tokenKubeExecHint
+					case slices.Contains(req.Scopes, ScopeKubeWrite):
+						hint = tokenKubeExecHint + "; if it is still refused without kube_exec, " + olderServerScopeHint
+					default:
+						hint = tokenKubeExecHint
+					}
+				}
+				if hint != "" {
 					return utils.NewEnvelopeExitError(opCreate, err, "Failed to create work session: %s.", hint)
 				}
 				return utils.NewEnvelopeExitError(opCreate, err, "Failed to create work session: %s.", err)
@@ -383,9 +405,9 @@ CLUSTER' create the session itself.`,
 		}),
 	}
 	cmd.Flags().StringVar(&purpose, "purpose", "", "What you're doing and why; be specific. Markdown supported. (required in non-interactive mode)")
-	cmd.Flags().StringSliceVar(&createScopes, "scope", nil, "Scopes to request. Valid: command, editor, sudo, tunnel, webftp, websh, and kube, kube_exec with --cluster (repeatable; comma-separated values also accepted; websh and kube_exec are refused with --requester-type agent)")
+	cmd.Flags().StringSliceVar(&createScopes, "scope", nil, "Scopes to request. Valid: command, editor, sudo, tunnel, webftp, websh, and kube, kube_write, kube_exec with --cluster (repeatable; comma-separated values also accepted; websh and kube_exec are refused with --requester-type agent)")
 	cmd.Flags().StringSliceVar(&createServers, "server", nil, "Target server names (repeatable; comma-separated values also accepted)")
-	cmd.Flags().StringVar(&createCluster, "cluster", "", "Target Kubernetes cluster name, instead of --server (one cluster; scopes kube and kube_exec)")
+	cmd.Flags().StringVar(&createCluster, "cluster", "", "Target Kubernetes cluster name, instead of --server (one cluster; scopes kube, kube_write and kube_exec)")
 	cmd.Flags().StringVar(&expiresIn, "expires-in", "", "Session duration (e.g. 1h, 2h, 4h)")
 	cmd.Flags().StringVar(&expiresAt, "expires-at", "", "Absolute expiry time (RFC3339)")
 	cmd.Flags().StringVar(&requesterType, "requester-type", "user", "Requester type: 'user' (default) or 'agent'. A detected AI agent always gets 'agent'; set AI_AGENT=<name> for an agent the CLI does not detect")

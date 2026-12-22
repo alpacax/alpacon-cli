@@ -44,6 +44,9 @@ type kubeLoginServer struct {
 	clusters       string // JSON array the cluster lookup answers; default prod-east
 	surfaceOff     bool   // the cluster lookup answers 404
 	rbacDrift      string // rbac_drift_warning of the created kube session as raw JSON; "" leaves it out
+	wsCreateRefuse string // body of a 400 the work session create answers, if any
+	wsScopes       string // JSON array of the work session's scopes; default those created, else ["kube"]
+	pollScopes     string // JSON array a read of it returns; default wsScopes
 
 	mu       sync.Mutex
 	requests []string
@@ -53,9 +56,20 @@ type kubeLoginServer struct {
 }
 
 func (s *kubeLoginServer) workSession(status string) string {
-	return fmt.Sprintf(`{"id":%q,"status":%q,"requester_type":"user","scopes":["kube"],
+	return s.workSessionWith(status, s.wsScopes)
+}
+
+func (s *kubeLoginServer) workSessionWith(status, scopes string) string {
+	if scopes == "" {
+		scopes = `["kube"]`
+	}
+	requester := s.requesterType
+	if requester == "" {
+		requester = "user"
+	}
+	return fmt.Sprintf(`{"id":%q,"status":%q,"requester_type":%q,"scopes":%s,
 		"clusters":[{"id":%q,"name":"prod-east"}],"servers":[],"approval_request_id":"apr-1",
-		"expires_at":"2099-01-01T00:00:00Z"}`, loginWSID, status, loginClusterID)
+		"expires_at":"2099-01-01T00:00:00Z"}`, loginWSID, status, requester, scopes, loginClusterID)
 }
 
 func (s *kubeLoginServer) start(t *testing.T) *httptest.Server {
@@ -113,9 +127,19 @@ func (s *kubeLoginServer) start(t *testing.T) *httptest.Server {
 			body := decode()
 			s.mu.Lock()
 			s.wsBody = body
+			if s.wsScopes == "" {
+				created, _ := json.Marshal(body["scopes"])
+				s.wsScopes = string(created)
+			}
+			session := s.workSession(s.wsCreateStatus)
 			s.mu.Unlock()
+			if s.wsCreateRefuse != "" {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(s.wsCreateRefuse))
+				return
+			}
 			w.WriteHeader(http.StatusCreated)
-			_, _ = w.Write([]byte(s.workSession(s.wsCreateStatus)))
+			_, _ = w.Write([]byte(session))
 		case r.Method == http.MethodGet && r.URL.Path == "/api/work-sessions/sessions/"+serverWSID+"/":
 			_, _ = fmt.Fprintf(w, `{"id":%q,"status":"active","requester_type":"user","scopes":["command"],
 				"servers":[{"id":"s-1","name":"web-01"}],"clusters":[],"expires_at":"2099-01-01T00:00:00Z"}`, serverWSID)
@@ -126,8 +150,12 @@ func (s *kubeLoginServer) start(t *testing.T) *httptest.Server {
 				s.pendingReads--
 				status = "pending"
 			}
+			scopes := s.pollScopes
+			if scopes == "" {
+				scopes = s.wsScopes
+			}
 			s.mu.Unlock()
-			_, _ = w.Write([]byte(s.workSession(status)))
+			_, _ = w.Write([]byte(s.workSessionWith(status, scopes)))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/kubernetes/sessions/":
 			body := decode()
 			s.mu.Lock()
@@ -345,7 +373,7 @@ func TestKubeLoginRefusesBadInputBeforeAnyRequest(t *testing.T) {
 		args    []string
 		message string
 	}{
-		{name: "unknown scope", args: []string{"--scope", "kube,exec"}, message: "holds only kube and kube_exec, not exec"},
+		{name: "unknown scope", args: []string{"--scope", "kube,exec"}, message: "holds only kube, kube_write and kube_exec, not exec"},
 		{name: "bad duration", args: []string{"--duration", "soon"}, message: "invalid --duration value"},
 		{name: "zero wait", args: []string{"--wait-approval", "0s"}, message: "invalid --wait-approval value"},
 		{name: "bad port", args: []string{"--proxy-port", "70000"}, message: "--proxy-port must be a port number"},
@@ -476,20 +504,36 @@ func TestKubeLoginWaitsOnANamedPendingSession(t *testing.T) {
 	assert.Equal(t, loginWSID, kubeBody["work_session"])
 }
 
-// An agent session holds only kube, so an agent need not say so.
-func TestKubeLoginGivesAnAgentTheKubeScope(t *testing.T) {
+// Without --scope an agent asks for kube alone, and it may ask for kube_write.
+func TestKubeLoginAgentScopes(t *testing.T) {
 	t.Parallel()
-	srv := &kubeLoginServer{wsCreateStatus: "active", requesterType: "agent"}
-	ts := srv.start(t)
-	home := kubeLoginHome(t, ts.URL)
+	const note = "pass --scope kube,kube_write when the work changes resources"
+	tests := []struct {
+		name     string
+		args     []string
+		want     []any
+		wantNote bool
+	}{
+		{name: "no scope", want: []any{"kube"}, wantNote: true},
+		{name: "kube_write", args: []string{"--scope", "kube,kube_write"}, want: []any{"kube", "kube_write"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			srv := &kubeLoginServer{wsCreateStatus: "active", requesterType: "agent"}
+			ts := srv.start(t)
+			home := kubeLoginHome(t, ts.URL)
+			args := append([]string{"prod-east", "--kubeconfig", filepath.Join(t.TempDir(), "config"), "--purpose", "x", "--duration", "1h"}, tt.args...)
 
-	_, stderr, exitCode := runKubeLoginWithEnv(t, home, []string{"AI_AGENT=test-agent"},
-		"prod-east", "--kubeconfig", filepath.Join(t.TempDir(), "config"), "--purpose", "x", "--duration", "1h")
+			_, stderr, exitCode := runKubeLoginWithEnv(t, home, []string{"AI_AGENT=test-agent"}, args...)
 
-	require.Equal(t, 0, exitCode, "stderr: %s", stderr)
-	wsBody, _, _ := srv.bodies()
-	assert.Equal(t, "agent", wsBody["requester_type"])
-	assert.Equal(t, []any{"kube"}, wsBody["scopes"])
+			require.Equal(t, 0, exitCode, "stderr: %s", stderr)
+			wsBody, _, _ := srv.bodies()
+			assert.Equal(t, "agent", wsBody["requester_type"])
+			assert.Equal(t, tt.want, wsBody["scopes"])
+			assert.Equal(t, tt.wantNote, strings.Contains(stderr, note), "stderr: %s", stderr)
+		})
+	}
 }
 
 func TestKubeLoginFailuresAreEnvelopesUnderJSON(t *testing.T) {
@@ -616,6 +660,172 @@ func TestKubeLoginPicksAnActiveSessionFromTheList(t *testing.T) {
 	require.Equal(t, 0, exitCode, "stderr: %s", stderr)
 	assert.Zero(t, srv.count("POST /api/work-sessions/sessions/"))
 	assert.Zero(t, srv.count("GET /api/work-sessions/sessions/"+loginWSID+"/"), "an active session from the list is not waited on")
+}
+
+// A login that asks for kube_write passes over a read-only session, whether the
+// list or the previous login offers it, and creates one that holds the scope.
+func TestKubeLoginAskingForWritesSkipsAReadOnlySession(t *testing.T) {
+	t.Parallel()
+	srv := &kubeLoginServer{wsCreateStatus: "active", wsPollStatus: "active"}
+	srv.wsList = "[" + srv.workSession("active") + "]"
+	ts := srv.start(t)
+	home := kubeLoginHome(t, ts.URL)
+	path := filepath.Join(t.TempDir(), "config")
+
+	_, stderr, exitCode := runKubeLogin(t, home, "prod-east", "--kubeconfig", path)
+	require.Equal(t, 0, exitCode, "stderr: %s", stderr)
+	require.Zero(t, srv.count("POST /api/work-sessions/sessions/"), "a login that names no scope reuses the read-only session")
+
+	_, stderr, exitCode = runKubeLogin(t, home, "prod-east", "--kubeconfig", path,
+		"--purpose", "roll out api v2", "--scope", "kube_write", "--duration", "1h")
+
+	require.Equal(t, 0, exitCode, "stderr: %s", stderr)
+	assert.Equal(t, 1, srv.count("POST /api/work-sessions/sessions/"))
+	wsBody, _, _ := srv.bodies()
+	assert.Equal(t, []any{"kube", "kube_write"}, wsBody["scopes"])
+}
+
+// A login that asks for kube_write reuses a session that already holds it,
+// and opens a kube session on one that keeps it through approval.
+func TestKubeLoginAskingForWritesUsesAWriteSession(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		srv     *kubeLoginServer
+		list    bool
+		creates int
+	}{
+		{name: "reused from the list", srv: &kubeLoginServer{wsScopes: `["kube","kube_write"]`}, list: true},
+		{name: "approved with it", srv: &kubeLoginServer{wsCreateStatus: "pending", wsPollStatus: "active"}, creates: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if tt.list {
+				tt.srv.wsList = "[" + tt.srv.workSession("active") + "]"
+			}
+			ts := tt.srv.start(t)
+			home := kubeLoginHome(t, ts.URL)
+			path := filepath.Join(t.TempDir(), "config")
+
+			_, stderr, exitCode := runKubeLogin(t, home, "prod-east", "--kubeconfig", path,
+				"--purpose", "roll out api v2", "--scope", "kube,kube_write", "--duration", "1h")
+
+			require.Equal(t, 0, exitCode, "stderr: %s", stderr)
+			assert.Equal(t, tt.creates, tt.srv.count("POST /api/work-sessions/sessions/"))
+			_, kubeBody, _ := tt.srv.bodies()
+			assert.Equal(t, loginWSID, kubeBody["work_session"])
+			assert.FileExists(t, path)
+		})
+	}
+}
+
+// A login that asks only to read, as an agent without --scope does, passes over
+// a session that holds kube_write and creates a read-only one.
+func TestKubeLoginReadingSkipsAWriteSession(t *testing.T) {
+	t.Parallel()
+	const writeSession = `{"id":"9b2d4c6e-0000-4000-8000-000000000003","status":"active","requester_type":%q,"scopes":["kube","kube_write"],"clusters":[{"id":%q,"name":"prod-east"}],"servers":[],"expires_at":"2099-01-01T00:00:00Z"}`
+	tests := []struct {
+		name          string
+		env           []string
+		requesterType string
+		args          []string
+	}{
+		{name: "read scope", requesterType: "user", args: []string{"--scope", "kube"}},
+		{name: "agent without scope", env: []string{"AI_AGENT=test-agent"}, requesterType: "agent"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			srv := &kubeLoginServer{wsCreateStatus: "active", requesterType: tt.requesterType}
+			srv.wsList = "[" + fmt.Sprintf(writeSession, tt.requesterType, loginClusterID) + "]"
+			ts := srv.start(t)
+			home := kubeLoginHome(t, ts.URL)
+			args := append([]string{"prod-east", "--kubeconfig", filepath.Join(t.TempDir(), "config"), "--purpose", "read pod logs", "--duration", "1h"}, tt.args...)
+
+			_, stderr, exitCode := runKubeLoginWithEnv(t, home, tt.env, args...)
+
+			require.Equal(t, 0, exitCode, "stderr: %s", stderr)
+			assert.Equal(t, 1, srv.count("POST /api/work-sessions/sessions/"))
+			wsBody, kubeBody, _ := srv.bodies()
+			assert.Equal(t, []any{"kube"}, wsBody["scopes"])
+			assert.Equal(t, loginWSID, kubeBody["work_session"])
+		})
+	}
+}
+
+// A session that turns active without a scope the login asked for, or with
+// kube_write a login that reads did not ask for, opens no kube session and
+// writes no kubeconfig. The step it names keeps the login's own flags.
+func TestKubeLoginRefusesASessionWhoseScopesChanged(t *testing.T) {
+	t.Parallel()
+	const without = "became active without kube_write, which this login asked for"
+	const with = "became active with kube_write, which this login did not ask for"
+	tests := []struct {
+		name  string
+		srv   *kubeLoginServer
+		env   []string
+		scope []string
+		want  string
+	}{
+		{name: "created active without it", srv: &kubeLoginServer{wsCreateStatus: "active", wsScopes: `["kube"]`}, scope: []string{"--scope", "kube,kube_write"}, want: without},
+		{name: "approved without it", srv: &kubeLoginServer{wsCreateStatus: "pending", wsPollStatus: "active", wsScopes: `["kube","kube_write"]`, pollScopes: `["kube"]`}, scope: []string{"--scope", "kube,kube_write"}, want: without},
+		{name: "created active with it", srv: &kubeLoginServer{wsCreateStatus: "active", wsScopes: `["kube","kube_write"]`}, scope: []string{"--scope", "kube"}, want: with},
+		{name: "approved with it", srv: &kubeLoginServer{wsCreateStatus: "pending", wsPollStatus: "active", wsScopes: `["kube"]`, pollScopes: `["kube","kube_write"]`}, scope: []string{"--scope", "kube"}, want: with},
+		{name: "agent default approved with it", srv: &kubeLoginServer{wsCreateStatus: "pending", wsPollStatus: "active", requesterType: "agent", wsScopes: `["kube"]`, pollScopes: `["kube","kube_write"]`}, env: []string{"AI_AGENT=test-agent"}, want: with},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ts := tt.srv.start(t)
+			home := kubeLoginHome(t, ts.URL)
+			path := filepath.Join(t.TempDir(), "team config")
+			args := append([]string{"prod-east", "--kubeconfig", path, "--proxy-port", "18443", "--purpose", "roll out api v2", "--duration", "1h"}, tt.scope...)
+
+			_, stderr, exitCode := runKubeLoginWithEnv(t, home, tt.env, args...)
+
+			assert.Equal(t, utils.ExitCodeGeneralError, exitCode, "stderr: %s", stderr)
+			refusal := "WorkSession " + loginWSID + " " + tt.want + ", so no kube session was opened."
+			_, line, found := strings.Cut(stderr, refusal)
+			require.True(t, found, "stderr: %s", stderr)
+			line, _, _ = strings.Cut(line, "\n")
+			assert.Contains(t, line, "--proxy-port 18443")
+			assert.Contains(t, line, filepath.Base(path))
+			assert.Zero(t, tt.srv.count("POST /api/kubernetes/sessions/"))
+			assert.NoFileExists(t, path)
+		})
+	}
+}
+
+// A session named with --work-session is waited on whatever its scopes, even
+// by an agent that named none.
+func TestKubeLoginAgentWaitsOnANamedWriteSession(t *testing.T) {
+	t.Parallel()
+	srv := &kubeLoginServer{wsPollStatus: "active", pendingReads: 1, requesterType: "agent", wsScopes: `["kube","kube_write"]`}
+	ts := srv.start(t)
+	home := kubeLoginHome(t, ts.URL)
+
+	_, stderr, exitCode := runKubeLoginWithEnv(t, home, []string{"AI_AGENT=test-agent"}, "prod-east", "--kubeconfig", filepath.Join(t.TempDir(), "config"), "--work-session", loginWSID)
+
+	require.Equal(t, 0, exitCode, "stderr: %s", stderr)
+	assert.Equal(t, 2, srv.count("GET /api/work-sessions/sessions/"+loginWSID+"/"), "one read, then one poll that finds it active")
+	_, kubeBody, _ := srv.bodies()
+	assert.Equal(t, loginWSID, kubeBody["work_session"])
+}
+
+// A server that predates kube_write refuses it, and the message says the
+// server is older rather than that the scopes are wrong.
+func TestKubeLoginNamesAnOlderServer(t *testing.T) {
+	t.Parallel()
+	srv := &kubeLoginServer{wsCreateRefuse: `{"code":"work_session_invalid_scope"}`}
+	ts := srv.start(t)
+	home := kubeLoginHome(t, ts.URL)
+
+	_, stderr, exitCode := runKubeLogin(t, home, "prod-east", "--kubeconfig", filepath.Join(t.TempDir(), "config"),
+		"--purpose", "roll out api v2", "--scope", "kube,kube_write", "--duration", "1h")
+
+	assert.Equal(t, utils.ExitCodeGeneralError, exitCode, "stderr: %s", stderr)
+	assert.Contains(t, stderr, "Failed to create a WorkSession: this workspace's Alpacon server is older and does not know the kube_write scope")
 }
 
 // A record another workspace left is neither reused nor closed: this login's

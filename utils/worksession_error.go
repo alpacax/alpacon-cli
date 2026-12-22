@@ -23,7 +23,7 @@ const (
 )
 
 // agentForbiddenScopes are the scopes an agent session cannot hold: an
-// interactive terminal, and exec into a pod.
+// interactive terminal, and exec into a pod. kube_write is allowed.
 var agentForbiddenScopes = []string{OperationWebsh, "kube_exec"}
 
 // IsAgentForbiddenScope reports whether an agent session cannot hold scope.
@@ -445,7 +445,7 @@ func kubeWorkSessionNextActions(code, clusterName, activeWS string) []NextAction
 	}
 	agentCreate := NextAction{
 		Command:     fmt.Sprintf(`alpacon work-session create --scope kube --cluster %s --expires-in 1h --purpose "<intent>" --requester-type agent`, cluster),
-		Description: fmt.Sprintf("AI agent: create an agent session, then run `alpacon kube login %s --work-session <ID>`", cluster),
+		Description: fmt.Sprintf("AI agent: create an agent session (use --scope kube,kube_write when the work changes resources), then run `alpacon kube login %s --work-session <ID>`", cluster),
 	}
 	reuse := NextAction{
 		Command:     "alpacon work-session ls --status active",

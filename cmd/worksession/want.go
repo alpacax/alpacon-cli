@@ -15,6 +15,7 @@ type Want struct {
 	AssignedUser  string
 	RequesterType string
 	Scopes        []string
+	Without       []string // scopes the session must not hold
 	Exclude       string
 }
 
@@ -38,6 +39,11 @@ func (w Want) fits(ws *wsapi.WorkSession, now time.Time) bool {
 	}
 	for _, scope := range w.Scopes {
 		if !slices.Contains(ws.Scopes, scope) {
+			return false
+		}
+	}
+	for _, scope := range w.Without {
+		if slices.Contains(ws.Scopes, scope) {
 			return false
 		}
 	}

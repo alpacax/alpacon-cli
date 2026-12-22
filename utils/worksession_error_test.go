@@ -458,7 +458,7 @@ func TestKubeWorkSessionNextActions_Descriptions(t *testing.T) {
 	require.Len(t, actions, 3)
 	assert.Equal(t, "find an active session for this cluster; pass it with `alpacon kube login prod-east --work-session <ID>`", actions[0].Description)
 	assert.Equal(t, "find or create a work session for this cluster", actions[1].Description)
-	assert.Equal(t, "AI agent: create an agent session, then run `alpacon kube login prod-east --work-session <ID>`", actions[2].Description)
+	assert.Equal(t, "AI agent: create an agent session (use --scope kube,kube_write when the work changes resources), then run `alpacon kube login prod-east --work-session <ID>`", actions[2].Description)
 }
 
 func TestKubeWorkSessionAgentSessionRequired(t *testing.T) {

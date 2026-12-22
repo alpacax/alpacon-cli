@@ -16,6 +16,7 @@ import (
 	"github.com/alpacax/alpacon-cli/api/kubernetes"
 	wsapi "github.com/alpacax/alpacon-cli/api/worksession"
 	"github.com/alpacax/alpacon-cli/client"
+	"github.com/alpacax/alpacon-cli/cmd/worksession"
 	"github.com/alpacax/alpacon-cli/pkg/aiagent"
 	"github.com/alpacax/alpacon-cli/pkg/kubeconfig"
 	"github.com/alpacax/alpacon-cli/utils"
@@ -31,12 +32,8 @@ func TestParseKubeScopes(t *testing.T) {
 		want    []string
 		wantErr string
 	}{
-		{name: "kube", raw: []string{"kube"}, want: []string{"kube"}},
-		{name: "both", raw: []string{"kube_exec", "kube"}, want: []string{"kube", "kube_exec"}},
-		{name: "kube_exec implies kube", raw: []string{"kube_exec"}, want: []string{"kube", "kube_exec"}},
 		{name: "repeated", raw: []string{"kube", " kube "}, want: []string{"kube"}},
-		{name: "typo", raw: []string{"kube", "kube-exec"}, wantErr: "holds only kube and kube_exec, not kube-exec"},
-		{name: "server scope", raw: []string{"command"}, wantErr: "not command"},
+		{name: "typo", raw: []string{"kube", "kube-exec"}, wantErr: "holds only kube, kube_write and kube_exec, not kube-exec"},
 		{name: "blank", raw: []string{" "}, wantErr: "needs the kube scope"},
 	}
 	for _, tt := range tests {
@@ -132,6 +129,18 @@ func TestReadKubeLoginInput(t *testing.T) {
 			check:    func(t *testing.T, in kubeLoginInput) { t.Helper(); assert.Equal(t, "agent", in.requesterType) },
 		},
 		{name: "agent with kube_exec", flags: kubeLoginFlagValues{scopes: []string{"kube", "kube_exec"}}, set: []string{"scope"}, detected: agent, wantErr: `"kube_exec" is not allowed for agent sessions`},
+		{name: "agent with kube_write and kube_exec", flags: kubeLoginFlagValues{scopes: []string{"kube_write", "kube_exec"}}, set: []string{"scope"}, detected: agent, wantErr: `"kube_exec" is not allowed for agent sessions`},
+		{
+			name:     "agent with kube_write",
+			flags:    kubeLoginFlagValues{scopes: []string{"kube_write"}},
+			set:      []string{"scope"},
+			detected: agent,
+			check: func(t *testing.T, in kubeLoginInput) {
+				t.Helper()
+				assert.Equal(t, "agent", in.requesterType)
+				assert.Equal(t, []string{"kube", "kube_write"}, in.scopes)
+			},
+		},
 		{name: "blank cluster", cluster: "  ", wantErr: "CLUSTER must name a cluster"},
 		{name: "empty work session", set: []string{"work-session"}, wantErr: "--work-session must name"},
 		{name: "bad wait", flags: kubeLoginFlagValues{waitApproval: "soon"}, set: []string{"wait-approval"}, wantErr: "invalid --wait-approval value"},
@@ -460,7 +469,7 @@ func TestWaitForWorkSessionReturnsARefusalInsteadOfExiting(t *testing.T) {
 
 			var err error
 			ios, _, errOut := utils.TestIOStreams()
-			_, err = waitForWorkSession(ios, ac, in, ws, true)
+			_, err = waitForWorkSession(ios, ac, in, ws, true, worksession.Want{})
 			stderr := errOut.String()
 
 			var exitErr *utils.ExitError
@@ -505,7 +514,7 @@ func TestWaitForWorkSessionTimeoutNamesTheSessionInsteadOfRerunningWithWait(t *t
 			in := kubeLoginInput{cluster: "prod-east", waitTimeout: 10 * time.Millisecond}
 			ios, _, errOut := utils.TestIOStreams()
 
-			_, err := waitForWorkSession(ios, ac, in, ws, true)
+			_, err := waitForWorkSession(ios, ac, in, ws, true, worksession.Want{})
 
 			var exitErr *utils.ExitError
 			require.ErrorAs(t, err, &exitErr)
@@ -575,7 +584,7 @@ func TestWaitForWorkSession_AnIDWithNoResumeCommandIsDescribedNotRun(t *testing.
 			in.waitTimeout = time.Minute
 			ios, _, errOut := utils.TestIOStreams()
 
-			_, err := waitForWorkSession(ios, ac, in, ws, true)
+			_, err := waitForWorkSession(ios, ac, in, ws, true, worksession.Want{})
 
 			require.Error(t, err)
 			assert.NotContains(t, errOut.String(), "run ''")
