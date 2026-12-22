@@ -70,14 +70,14 @@ func TestExecHeldCommandNamesWhoConfirms(t *testing.T) {
 			assert.Equal(t, utils.ExitCodePendingApproval, exitCode)
 			if tc.wantAssignee {
 				assert.Contains(t, stderr, assigneeBannerTitle+"\nsudo on prod needs your own confirmation. Confirm or reject it in the Alpacon web console.\n"+ts.URL+"/commands/8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f\n")
-				assert.Contains(t, stderr, "Confirmation required—this command is held for your own confirmation as the session's assignee, not for an approver.")
+				assert.Contains(t, stderr, "Confirmation required—this command is held for the work session assignee's own confirmation, not for an approver.")
 				assert.NotContains(t, stderr, "Approval required")
 				assert.NotContains(t, stderr, approverBannerTitle)
 				return
 			}
 			assert.Contains(t, stderr, approverBannerTitle)
 			assert.Contains(t, stderr, "Approval required—this command is held for human approval in the Alpacon web console.")
-			assert.NotContains(t, stderr, "your own confirmation")
+			assert.NotContains(t, stderr, "assignee's own confirmation")
 		})
 	}
 }
@@ -99,13 +99,13 @@ func TestExecLogsHeldCommandNamesWhoConfirms(t *testing.T) {
 			assert.Equal(t, utils.ExitCodePendingApproval, exitCode)
 			if tc.wantAssignee {
 				assert.Contains(t, stderr, assigneeBannerTitle)
-				assert.Contains(t, stderr, "Confirmation required—this command is awaiting your own confirmation as the session's assignee, not an approver's, in the Alpacon web console; status awaiting_approval. It runs automatically once confirmed.")
+				assert.Contains(t, stderr, "Confirmation required—this command is awaiting the work session assignee's own confirmation, not an approver's, in the Alpacon web console; status awaiting_approval. It runs automatically once confirmed.")
 				assert.NotContains(t, stderr, "Approval required")
 				return
 			}
 			assert.Contains(t, stderr, approverBannerTitle)
 			assert.Contains(t, stderr, "Approval required—this command is awaiting human approval in the Alpacon web console; status awaiting_approval.")
-			assert.NotContains(t, stderr, "your own confirmation")
+			assert.NotContains(t, stderr, "assignee's own confirmation")
 		})
 	}
 }
@@ -154,9 +154,9 @@ func TestHeldCommandJSONShapeIsTheSameForBothLanes(t *testing.T) {
 			require.Len(t, approverActions, 2)
 			assert.Equal(t, approverActions[0], assigneeActions[0])
 			assert.Equal(t, utils.NextAction{Description: "Approve it out of band in the Alpacon console (web/Slack)."}, approverActions[1])
-			assert.Equal(t, utils.NextAction{URL: link, Description: "Confirm or reject it yourself in the Alpacon web console."}, assigneeActions[1])
-			assert.Contains(t, assignee["message"], "your own confirmation")
-			assert.NotContains(t, approver["message"], "your own confirmation")
+			assert.Equal(t, utils.NextAction{URL: link, Description: "The work session's assignee must confirm or reject it in the Alpacon web console; an agent cannot decide it."}, assigneeActions[1])
+			assert.Contains(t, assignee["message"], "assignee's own confirmation")
+			assert.NotContains(t, approver["message"], "assignee's own confirmation")
 		})
 	}
 }

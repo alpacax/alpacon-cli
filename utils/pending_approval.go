@@ -50,7 +50,7 @@ func consoleGuidance(sessionStatus string, mayBePaused, noWait, assignee bool, c
 	}
 	lead, url := "Approve or confirm it in the Alpacon web console.", ""
 	if assignee {
-		lead, url = "Confirm or reject it yourself in the Alpacon web console.", consoleURL
+		lead, url = "The work session's assignee must confirm or reject it in the Alpacon web console; an agent cannot decide it.", consoleURL
 	}
 	switch {
 	case sessionStatus == "paused":

@@ -299,7 +299,7 @@ func TestApprovalWaitProgressUsesCurrentSessionStatus(t *testing.T) {
 				require.Len(t, progress, 1, "stderr: %s", stderr)
 				waiting := "Waiting for approval"
 				if lane == "assignee" {
-					waiting = "Waiting for your confirmation"
+					waiting = "Waiting for the assignee's confirmation"
 				}
 				assert.Contains(t, progress[0], waiting)
 				if status == "paused" {
@@ -365,7 +365,7 @@ func TestPausedLogsKeepAssigneeConfirmation(t *testing.T) {
 				text = stdout
 			}
 			assert.Contains(t, text, "Confirmation required")
-			assert.Contains(t, text, "your own confirmation")
+			assert.Contains(t, text, "assignee's own confirmation")
 			assert.Contains(t, text, "Resume")
 			assert.NotContains(t, text, "held for human approval")
 		})
@@ -1085,7 +1085,7 @@ func TestHeldCommandGuidanceNamesTheHeldJobNotARerunWithWait(t *testing.T) {
 				{Description: "Approve it out of band in the Alpacon console (web/Slack)."},
 			}
 			if tc.lane == "assignee" {
-				want[1] = utils.NextAction{URL: ts.URL + "/commands/" + tc.jobID, Description: "Confirm or reject it yourself in the Alpacon web console."}
+				want[1] = utils.NextAction{URL: ts.URL + "/commands/" + tc.jobID, Description: "The work session's assignee must confirm or reject it in the Alpacon web console; an agent cannot decide it."}
 			}
 			if tc.json {
 				var got pendingApprovalSignal

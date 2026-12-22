@@ -275,7 +275,7 @@ func TestHeldCommandNextActionFollowsTheApprovalLane(t *testing.T) {
 
 	const (
 		link     = "https://console.example/commands/1"
-		confirm  = "Confirm or reject it yourself in the Alpacon web console."
+		confirm  = "The work session's assignee must confirm or reject it in the Alpacon web console; an agent cannot decide it."
 		approve  = "Approve it out of band in the Alpacon console (web/Slack)."
 		inactive = "Check the command and work session in the Alpacon web console; the command cannot run unless its work session is active."
 	)
@@ -286,18 +286,19 @@ func TestHeldCommandNextActionFollowsTheApprovalLane(t *testing.T) {
 		name  string
 		cause heldPendingCause
 		want  NextAction
+		line  string // the table line, spelled out so a PlainText regression cannot hide
 	}{
-		{"assignee with link", heldPendingCause{assignee: true, consoleURL: link}, NextAction{URL: link, Description: confirm}},
-		{"assignee in active session", heldPendingCause{assignee: true, status: "active", consoleURL: link}, NextAction{URL: link, Description: confirm}},
-		{"assignee without link", heldPendingCause{assignee: true}, NextAction{Description: confirm}},
-		{"assignee with untrusted link", heldPendingCause{assignee: true, consoleURL: "https://evil.example/commands/1"}, NextAction{Description: confirm}},
-		{"assignee with control characters in link", heldPendingCause{assignee: true, consoleURL: link + "\x1b[2K"}, NextAction{Description: confirm}},
+		{"assignee with link", heldPendingCause{assignee: true, consoleURL: link}, NextAction{URL: link, Description: confirm}, "https://console.example/commands/1  # The work session's assignee must confirm or reject it in the Alpacon web console; an agent cannot decide it."},
+		{"assignee in active session", heldPendingCause{assignee: true, status: "active", consoleURL: link}, NextAction{URL: link, Description: confirm}, "https://console.example/commands/1  # The work session's assignee must confirm or reject it in the Alpacon web console; an agent cannot decide it."},
+		{"assignee without link", heldPendingCause{assignee: true}, NextAction{Description: confirm}, "The work session's assignee must confirm or reject it in the Alpacon web console; an agent cannot decide it."},
+		{"assignee with untrusted link", heldPendingCause{assignee: true, consoleURL: "https://evil.example/commands/1"}, NextAction{Description: confirm}, "The work session's assignee must confirm or reject it in the Alpacon web console; an agent cannot decide it."},
+		{"assignee with control characters in link", heldPendingCause{assignee: true, consoleURL: link + "\x1b[2K"}, NextAction{Description: confirm}, "The work session's assignee must confirm or reject it in the Alpacon web console; an agent cannot decide it."},
 		{"assignee paused", heldPendingCause{assignee: true, status: "paused", consoleURL: link},
-			NextAction{URL: link, Description: confirm + " An authorized person must also use Resume on the paused work session before the command can run."}},
+			NextAction{URL: link, Description: confirm + " An authorized person must also use Resume on the paused work session before the command can run."}, "https://console.example/commands/1  # The work session's assignee must confirm or reject it in the Alpacon web console; an agent cannot decide it. An authorized person must also use Resume on the paused work session before the command can run."},
 		{"assignee maybe paused", heldPendingCause{assignee: true, mayBePaused: true},
-			NextAction{Description: confirm + " If the work session is still paused, an authorized person must also use Resume before the command can run."}},
-		{"assignee in ended session", heldPendingCause{assignee: true, status: "expired", consoleURL: link}, NextAction{Description: inactive}},
-		{"approver with link", heldPendingCause{consoleURL: link}, NextAction{Description: approve}},
+			NextAction{Description: confirm + " If the work session is still paused, an authorized person must also use Resume before the command can run."}, "The work session's assignee must confirm or reject it in the Alpacon web console; an agent cannot decide it. If the work session is still paused, an authorized person must also use Resume before the command can run."},
+		{"assignee in ended session", heldPendingCause{assignee: true, status: "expired", consoleURL: link}, NextAction{Description: inactive}, "Check the command and work session in the Alpacon web console; the command cannot run unless its work session is active."},
+		{"approver with link", heldPendingCause{consoleURL: link}, NextAction{Description: approve}, "Approve it out of band in the Alpacon console (web/Slack)."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ios, out, errOut := TestIOStreams()
@@ -311,7 +312,7 @@ func TestHeldCommandNextActionFollowsTheApprovalLane(t *testing.T) {
 
 			require.NoError(t, ios.SetExplicitOutputFormat(OutputFormatTable))
 			ios.PrintPendingApprovalAwaitingWithError("held", "", tc.cause, wait, NextAction{}, extra)
-			assert.Contains(t, errOut.String(), "  "+tc.want.PlainText()+"\n")
+			assert.Contains(t, errOut.String(), "  "+tc.line+"\n")
 			assert.NotContains(t, errOut.String(), "\x1b[2K")
 		})
 	}
