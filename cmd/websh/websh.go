@@ -266,7 +266,7 @@ need 'alpacon login' without -t (on a machine without a browser, open the printe
   alpacon websh --share --read-only=true my-server
 
   # Join an existing shared session
-  alpacon websh join --url https://myws.us1.alpacon.io/websh/shared/abcd1234?channel=default --password my-session-pass
+  alpacon websh join "https://myws.us1.alpacon.io/websh/join?channel=550e8400-e29b-41d4-a716-446655440000&region=us1" -p my-session-pass
 
   # Session management
   alpacon websh ls                                                # List active sessions
