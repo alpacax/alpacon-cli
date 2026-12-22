@@ -10,12 +10,10 @@ func newApprovalCancelCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.
 	return &cobra.Command{
 		Use:   "cancel REQUEST_ID",
 		Short: "Cancel a pending approval request you submitted",
-		Long: `Cancel a pending approval request. Non-superusers may only cancel
-requests they personally submitted. Superusers may cancel any
-pending request.
+		Long: `Cancel a pending approval request you submitted. If you're a superuser,
+use the web console to cancel someone else's pending request.
 
-Cancelling a work_session request also cancels the linked work
-session.`,
+Canceling a work session request also cancels the linked session.`,
 		Args:    cobra.ExactArgs(1),
 		Example: `  alpacon approval cancel 550e8400-e29b-41d4-a716-446655440000`,
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
