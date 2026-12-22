@@ -6,7 +6,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func newAclCommandDeleteCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
+func newACLCommandDeleteCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "delete ACL_ID",
 		Aliases: []string{"rm"},
@@ -21,14 +21,14 @@ personal API token has no command list on the ledger.`,
   alpacon token acl command rm 550e8400-e29b-41d4-a716-446655440000`,
 		Args: cobra.ExactArgs(1),
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
-			return runCommandAclDelete(ios, cmd, args, newClient)
+			return runCommandACLDelete(ios, cmd, args, newClient)
 		}),
 	}
 	cmd.Flags().BoolP("yes", "y", false, "Skip confirmation prompt")
 	return cmd
 }
 
-func runCommandAclDelete(ios *utils.IOStreams, cmd *cobra.Command, args []string, newClient clientFactory) error {
+func runCommandACLDelete(ios *utils.IOStreams, cmd *cobra.Command, args []string, newClient clientFactory) error {
 	aclID := args[0]
 	yes, _ := cmd.Flags().GetBool("yes")
 
@@ -43,7 +43,7 @@ func runCommandAclDelete(ios *utils.IOStreams, cmd *cobra.Command, args []string
 		return utils.NewExitError("Connection to Alpacon API failed: %v. Consider re-logging.", err)
 	}
 
-	if err = security.DeleteCommandAcl(alpaconClient, aclID); err != nil {
+	if err = security.DeleteCommandACL(alpaconClient, aclID); err != nil {
 		return utils.NewExitError("Failed to delete command ACL: %v.", err)
 	}
 

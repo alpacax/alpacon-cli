@@ -396,7 +396,7 @@ func (usernameUnsetError) ErrorSource() string { return "" }
 func kubeSessionErrorHint(err error, clusterName string) string {
 	// The server's hint is the guidance when the refusal carries one, and the
 	// caller's fallback line prints it under the error.
-	if utils.RefusalHint(err) != "" {
+	if utils.KeepsOwnWording(err) {
 		return ""
 	}
 	code, _ := utils.ParseErrorResponse(err)
@@ -562,7 +562,7 @@ func createKubeSession(ac *client.AlpaconClient, hold *kubeconfigHold, opts kube
 		}
 		var err error
 		session, err = kubernetes.CreateSession(ac, req)
-		if utils.IsSubmissionError(err) && utils.HTTPStatusCode(err) != http.StatusTooManyRequests && !utils.HasIssuedRefusalStep(err) {
+		if utils.IsSubmissionError(err) && !utils.IsOutcomeUnknown(err) && utils.HTTPStatusCode(err) != http.StatusTooManyRequests && !utils.HasIssuedRefusalStep(err) {
 			refusalCode = utils.StructuredErrorCode(err)
 		}
 		return err

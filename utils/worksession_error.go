@@ -23,7 +23,7 @@ const (
 )
 
 // agentForbiddenScopes are the scopes an agent session cannot hold: an
-// interactive terminal, and exec into a pod.
+// interactive terminal, and exec into a pod. kube_write is allowed.
 var agentForbiddenScopes = []string{OperationWebsh, "kube_exec"}
 
 // IsAgentForbiddenScope reports whether an agent session cannot hold scope.
@@ -56,7 +56,8 @@ type workSessionErrorCtx struct {
 	CurrentWorksession *string  `json:"current_worksession"`
 	// TargetClusters is set only for kube, whose target is a cluster; kube
 	// keeps TargetServers an empty array so the field's type stays stable.
-	TargetClusters []string `json:"target_clusters,omitempty"`
+	TargetClusters []string      `json:"target_clusters,omitempty"`
+	Created        []CreatedStep `json:"created,omitempty"` // what the refused operation already created
 }
 
 var workSessionReasonMap = map[string]string{
@@ -90,7 +91,7 @@ type deniedCommand interface {
 
 // IsWorkSessionRefusal reports whether err is a WorkSession gate refusal, the error WorkSessionExitError turns into exit 3.
 func IsWorkSessionRefusal(err error) bool {
-	if err == nil {
+	if err == nil || IsOutcomeUnknown(err) { // a refused redirect hop says nothing of the write before it
 		return false
 	}
 	var denied deniedCommand
@@ -137,38 +138,44 @@ func workSessionExitError(err error, operation, target, authMethod, activeWS str
 	}
 	SignalPaused(WithSignalFields(err, fields))
 	hint := RefusalHint(err)
-	return &ExitError{
-		Code: ExitCodeWorkSessionDenied,
-		msg:  "%s: %s",
-		args: []any{workSessionText(operation, code, read).message, err},
-		print: func(w io.Writer, s *IOStreams) {
-			if s.IsJSON() {
-				envelope := buildWorkSessionErrorEnvelope(code, operation, target, authMethod, activeWS, hint, read)
-				envelope.NextActions = guidance(code, hint)
-				if HasRefusalOutcome(err) {
-					envelope.Server = serverErrorFields(err)
-					envelope.HTTPStatus = HTTPStatusCode(err)
-					envelope.RetryAfter = retryAfterSeconds(RetryAfter(err))
-					if outcome := refusalOutcome(err); outcome.executable() {
-						envelope.NextActions = []NextAction{outcome.action(s.outputFlag)}
-					}
-				}
-				if !then.isZero() {
-					envelope.NextActions = append(envelope.NextActions, then)
-				}
-				PrintJSONError(w, envelope)
-				return
-			}
-			_, _ = fmt.Fprintln(w, s.workSessionDiagnostic(code, operation, target, authMethod, activeWS, read, err, guidance(code, hint), then))
-		},
+	e := &ExitError{
+		Code:      ExitCodeWorkSessionDenied,
+		msg:       "%s: %s",
+		args:      []any{workSessionText(operation, code, read).message, err},
+		followUps: true,
 	}
+	e.print = func(w io.Writer, s *IOStreams, printed *ExitError) {
+		if s.IsJSON() {
+			envelope := buildWorkSessionErrorEnvelope(code, operation, target, authMethod, activeWS, hint, read)
+			envelope.NextActions = guidance(code, hint)
+			if envelope.Context.Created = CreatedSteps(err); len(envelope.Context.Created) == 0 {
+				envelope.Context.Created = printed.created
+			}
+			if HasRefusalOutcome(err) {
+				envelope.Server = serverErrorFields(err)
+				envelope.HTTPStatus = HTTPStatusCode(err)
+				envelope.RetryAfter = retryAfterSeconds(RetryAfter(err))
+				if outcome := refusalOutcome(err); outcome.executable() {
+					envelope.NextActions = []NextAction{outcome.action(s.outputFlag)}
+				}
+			}
+			if !then.isZero() {
+				envelope.NextActions = append(envelope.NextActions, then)
+			}
+			envelope.NextActions = append(envelope.NextActions, printed.next...)
+			PrintJSONError(w, envelope)
+			return
+		}
+		_, _ = fmt.Fprintln(w, s.workSessionDiagnostic(code, operation, target, authMethod, activeWS, read, err, guidance(code, hint), then, printed.next))
+	}
+	return e
 }
 
 func buildWorkSessionDiagnostic(code, operation, target, authMethod, activeWS, hint string) string {
-	return Stdio.workSessionDiagnostic(code, operation, target, authMethod, activeWS, false, nil, workSessionGuidance(code, operation, target, activeWS, hint), NextAction{})
+	return Stdio.workSessionDiagnostic(code, operation, target, authMethod, activeWS, false, nil, workSessionGuidance(code, operation, target, activeWS, hint), NextAction{}, nil)
 }
 
-func (s *IOStreams) workSessionDiagnostic(code, operation, target, authMethod, activeWS string, read bool, err error, next []NextAction, then NextAction) string {
+func (s *IOStreams) workSessionDiagnostic(code, operation, target, authMethod, activeWS string, read bool, err error, next []NextAction, then NextAction, also []NextAction) string {
 	text := workSessionText(operation, code, read)
 	reason := text.reason
 	authDisplay := authMethod
@@ -204,6 +211,12 @@ func (s *IOStreams) workSessionDiagnostic(code, operation, target, authMethod, a
 	}
 	if !then.isZero() {
 		fmt.Fprintf(&sb, "Then:\n  %s\n", then.PlainText())
+	}
+	if len(also) > 0 {
+		fmt.Fprintln(&sb, "Also:")
+		for _, action := range also {
+			fmt.Fprintf(&sb, "  %s\n", action.PlainText())
+		}
 	}
 	if read { // the session notes describe a request that carries one, which this read does not
 		return strings.TrimSuffix(sb.String(), "\n")
@@ -432,7 +445,7 @@ func kubeWorkSessionNextActions(code, clusterName, activeWS string) []NextAction
 	}
 	agentCreate := NextAction{
 		Command:     fmt.Sprintf(`alpacon work-session create --scope kube --cluster %s --expires-in 1h --purpose "<intent>" --requester-type agent`, cluster),
-		Description: fmt.Sprintf("AI agent: create an agent session, then run `alpacon kube login %s --work-session <ID>`", cluster),
+		Description: fmt.Sprintf("AI agent: create an agent session (use --scope kube,kube_write when the work changes resources), then run `alpacon kube login %s --work-session <ID>`", cluster),
 	}
 	reuse := NextAction{
 		Command:     "alpacon work-session ls --status active",

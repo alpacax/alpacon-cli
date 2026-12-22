@@ -17,14 +17,14 @@ func newRevokeRetryCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Com
 		Example: `alpacon revoke retry 550e8400-e29b-41d4-a716-446655440000`,
 		Args:    cobra.ExactArgs(1),
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
-			requestId := args[0]
+			requestID := args[0]
 
 			alpaconClient, err := newClient()
 			if err != nil {
 				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
 			}
 
-			_, err = cert.RetryRevokeRequest(alpaconClient, requestId)
+			_, err = cert.RetryRevokeRequest(alpaconClient, requestID)
 			if err != nil {
 				return utils.NewExitError("Failed to retry the revoke request: %s.", err)
 			}

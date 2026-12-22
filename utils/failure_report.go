@@ -14,19 +14,28 @@ type Failure struct {
 	Err            error
 	Message        string
 	Operation      string
+	CommandID      string
+	CommandStatus  string
 	WorkSessionID  string
 	RemoteExitCode *int
 	Partial        *PartialInfo
 	NextActions    []NextAction
-	FollowUps      []NextAction // appended after whichever next actions the envelope keeps
+	FollowUps      []NextAction  // appended after whichever next actions the envelope keeps
+	Created        []CreatedStep // used when Err records none: the steps an ExitError kept
 	HTTPStatus     int
 	RetryAfter     time.Duration
 	Server         map[string]any
+	SudoGrant      *SudoGrant
 }
 
 func (f Failure) envelope() JSONErrorEnvelope[cliErrorCtx] {
 	env := newFailureEnvelope(f.ExitCode, f.ErrorCode, f.Operation, f.Err, f.Message)
+	env.Context.CommandID = f.CommandID
+	env.Context.CommandStatus = f.CommandStatus
 	env.Context.WorkSessionID = f.WorkSessionID
+	if len(env.Context.Created) == 0 {
+		env.Context.Created = f.Created
+	}
 	env.RemoteExitCode = f.RemoteExitCode
 	env.Partial = f.Partial
 	if f.NextActions != nil && !HasExecutableRefusalStep(f.Err) {
@@ -41,6 +50,9 @@ func (f Failure) envelope() JSONErrorEnvelope[cliErrorCtx] {
 	}
 	if f.Server != nil {
 		env.Server = f.Server
+	}
+	if f.SudoGrant != nil {
+		env.setSudoGrant(f.SudoGrant)
 	}
 	return env
 }

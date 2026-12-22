@@ -23,7 +23,7 @@ func NewTokenCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
 		newTokenDeleteCmd(newClient, ios),
 		newTokenDuplicateCmd(newClient, ios),
 		newTokenScopesCmd(newClient, ios),
-		newAclCmd(newClient, ios),
+		newACLCmd(newClient, ios),
 	)
 	return cmd
 }

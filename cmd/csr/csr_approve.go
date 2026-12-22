@@ -17,14 +17,14 @@ func newCsrApproveCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Comm
 		Example: `alpacon csr approve 550e8400-e29b-41d4-a716-446655440000`,
 		Args:    cobra.ExactArgs(1),
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
-			csrId := args[0]
+			csrID := args[0]
 
 			alpaconClient, err := newClient()
 			if err != nil {
 				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
 			}
 
-			_, err = cert.ApproveCSR(alpaconClient, csrId)
+			_, err = cert.ApproveCSR(alpaconClient, csrID)
 			if err != nil {
 				return utils.NewExitError("Failed to approve the csr: %s.", err)
 			}

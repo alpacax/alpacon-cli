@@ -93,6 +93,7 @@ type JSONErrorEnvelope[T any] struct {
 	OK             bool           `json:"ok"`
 	ExitCode       int            `json:"exit_code"`
 	ErrorCode      string         `json:"error_code"`
+	OutcomeUnknown bool           `json:"outcome_unknown,omitempty"`
 	Message        string         `json:"message"`
 	Command        string         `json:"command,omitempty"`
 	Reason         string         `json:"reason,omitempty"`
@@ -103,28 +104,37 @@ type JSONErrorEnvelope[T any] struct {
 	RemoteExitCode *int           `json:"remote_exit_code,omitempty"`
 	Partial        *PartialInfo   `json:"partial,omitempty"`
 	NextActions    []NextAction   `json:"next_actions,omitempty"`
+	// The command's sudo approval state; see SudoGrant.
+	SudoGrantStatus json.RawMessage `json:"sudo_grant_status,omitempty"`
+	Held            json.RawMessage `json:"held,omitempty"`
+	SudoDenial      *SudoDenial     `json:"sudo_denial,omitempty"`
 }
 
-// NextAction is one actionable follow-up: Command is a runnable command with no inline comment,
-// for machine consumers, and Description the human hint. Either may be empty, as a guidance-only
-// pointer carries no command.
+// NextAction is one follow-up: Command a runnable command with no inline comment, URL a page a
+// person opens, Description the human hint; any may be empty.
 type NextAction struct {
 	Command     string   `json:"command,omitempty"`
+	URL         string   `json:"url,omitempty"`
 	Description string   `json:"description,omitempty"`
 	Argv        []string `json:"argv,omitempty"`
 }
 
-func (a NextAction) equal(b NextAction) bool {
-	return a.Command == b.Command && a.Description == b.Description && slices.Equal(a.Argv, b.Argv)
+func (e *JSONErrorEnvelope[T]) setSudoGrant(g *SudoGrant) {
+	f := g.fields()
+	e.SudoGrantStatus, e.Held, e.SudoDenial = f.SudoGrantStatus, f.Held, f.SudoDenial
 }
 
-// PlainText renders the action as a human-facing line: "command  # description",
-// or just the command or description when the other is empty. Sanitized here
-// because its callers write to the terminal outside the Cli* helpers and call
-// sites interpolate server-returned ids into Command; the JSON envelope marshals
-// the fields themselves and escapes via escapeJSONControls instead.
+func (a NextAction) equal(b NextAction) bool {
+	return a.Command == b.Command && a.URL == b.URL && a.Description == b.Description && slices.Equal(a.Argv, b.Argv)
+}
+
+// PlainText renders "command  # description", sanitized since callers print it outside the Cli*
+// helpers; a URL stands in for a missing command unless the description already holds it.
 func (a NextAction) PlainText() string {
 	command := SanitizeTerminalText(a.Command)
+	if command == "" && !strings.Contains(a.Description, a.URL) {
+		command = SanitizeTerminalText(a.URL)
+	}
 	description := SanitizeTerminalText(a.Description)
 	switch {
 	case command != "" && description != "":
@@ -295,9 +305,15 @@ func (s *IOStreams) PartialTableExitError(rows any, msg string, args ...any) err
 	if err := s.PrintTable(rows); err != nil {
 		return err
 	}
+	return NewPartialExitError(reflect.ValueOf(rows).Len(), msg, args...)
+}
+
+// NewPartialExitError reports how many entries were printed before a read failed.
+// The caller prints the partial data and any table-mode warning.
+func NewPartialExitError(count int, msg string, args ...any) error {
 	failure := envelopeFailure(ExitCodeGeneralError, "", msg, args)
 	failure.Message = SanitizeTerminalText(failure.Message)
-	failure.Partial = &PartialInfo{Count: reflect.ValueOf(rows).Len()}
+	failure.Partial = &PartialInfo{Count: count}
 	return NewFailureExitError(failure, nil /* table */)
 }
 
@@ -318,11 +334,11 @@ func PrintListTo[T any](s *IOStreams, rows []T, err error, failMsg string) error
 	return s.PrintTable(rows)
 }
 
-// PrintJson prints body to stdout as indented JSON, or returns the exit-1 failure when body is not JSON.
-func PrintJson(body []byte) error { return Stdio.PrintJson(body) }
+// PrintJSON prints body to stdout as indented JSON, or returns the exit-1 failure when body is not JSON.
+func PrintJSON(body []byte) error { return Stdio.PrintJSON(body) }
 
-// PrintJson prints body to s.Out as indented JSON, or returns the exit-1 failure when body is not JSON.
-func (s *IOStreams) PrintJson(body []byte) error {
+// PrintJSON prints body to s.Out as indented JSON, or returns the exit-1 failure when body is not JSON.
+func (s *IOStreams) PrintJSON(body []byte) error {
 	if s.IsJSON() {
 		var buf bytes.Buffer
 		if err := json.Indent(&buf, body, "", "  "); err != nil {
@@ -338,10 +354,10 @@ func (s *IOStreams) PrintJson(body []byte) error {
 		return notJSONError()
 	}
 
-	formattedJson := strings.ReplaceAll(string(escapeJSONControls(prettyJSON.Bytes())), "\\n", "\n")
-	formattedJson = strings.ReplaceAll(formattedJson, "\\t", "\t")
+	formattedJSON := strings.ReplaceAll(string(escapeJSONControls(prettyJSON.Bytes())), "\\n", "\n")
+	formattedJSON = strings.ReplaceAll(formattedJSON, "\\t", "\t")
 
-	_, _ = fmt.Fprintln(s.Out, formattedJson)
+	_, _ = fmt.Fprintln(s.Out, formattedJSON)
 	return nil
 }
 

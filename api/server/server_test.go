@@ -92,6 +92,28 @@ func TestGetServerList_PaginationBug(t *testing.T) {
 	}
 }
 
+func TestGetServerListKeepsTagFilterAcrossPages(t *testing.T) {
+	t.Parallel()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, []string{"team:ops"}, r.URL.Query()["tag"])
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Query().Get("page") {
+		case "1":
+			_, _ = io.WriteString(w, `{"next":2,"results":[{"name":"web-1"}]}`)
+		case "2":
+			_, _ = io.WriteString(w, `{"results":[{"name":"web-2","tags":{"team":"ops"}}]}`)
+		default:
+			t.Errorf("unexpected page in %s", r.URL)
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}))
+	defer ts.Close()
+	rows, err := GetServerList(&client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}, "team:ops")
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	assert.Equal(t, "team=ops", rows[1].Tags.String())
+}
+
 // TestGetServerIDByName puts the decoy first, so a dropped or wrong-key filter answers with it.
 func TestGetServerIDByName(t *testing.T) {
 	t.Parallel()
@@ -460,7 +482,7 @@ func TestGetRegistrationTokenAttributes_EmptyList(t *testing.T) {
 
 func TestGetAnsibleRegistrationGuideJSON(t *testing.T) {
 	t.Parallel()
-	want := AnsibleGuideJsonResponse{
+	want := AnsibleGuideJSONResponse{
 		RegistrationGuideMeta: RegistrationGuideMeta{
 			MethodID:         "ansible",
 			Platform:         "debian",
@@ -849,7 +871,57 @@ func TestServerListTableKeepsItsColumns(t *testing.T) {
 
 	require.NoError(t, ios.PrintTable(rows))
 
-	assert.Equal(t, "NAME    IP         OS             CONNECTED\nweb-1   10.0.0.5   Ubuntu 24.04   true\n", out.String())
+	assert.Equal(t, "NAME    IP         OS             CONNECTED   TAGS\nweb-1   10.0.0.5   Ubuntu 24.04   true        -\n", out.String())
+}
+
+func TestServerTagSummary(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name string
+		tags ServerTags
+		want string
+	}{
+		{"empty", ServerTags{}, "-"},
+		{"empty value", ServerTags{"role": ""}, "role="},
+		{"one value resembling two tags", ServerTags{"env": "prod, team=ops"}, `env="prod, team=ops"`},
+		{"value resembling a count", ServerTags{"team": "ops +2"}, `team="ops +2"`},
+		{"no room for quotes", ServerTags{"deployment-site": " ", "team": "ops"}, "deployment-site=…, team=ops"},
+		{"two sorted", ServerTags{"team": "ops", "env": "prod"}, "env=prod, team=ops"},
+		{"user tags first", ServerTags{
+			"cloud:region": "us1", "cloud:zone": "a", "team": "ops", "env": "prod", "role": "db",
+			"tier": "1", "rack": "42", "region": "us1", "zone": "a", "site": "west",
+		}, "env=prod, rack=42 +8"},
+		{"long value", ServerTags{"env": strings.Repeat("界", 255)}, "env=" + strings.Repeat("界", 35) + "…"},
+		{"long key", ServerTags{strings.Repeat("a", 63): "v", "team": "ops", "zone": "a"}, strings.Repeat("a", 14) + "…=v, team=ops +1"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, tt.tags.String())
+		})
+	}
+}
+
+func TestServerUpdateOmitsOnlyUnchangedTags(t *testing.T) {
+	t.Parallel()
+	original := []byte(`{"name":"old","tags":{"team":"ops","env":"prod"}}`)
+	for _, tt := range []struct {
+		name, edited, want string
+	}{
+		{"renamed", `{"name":"new","tags":{"env":"prod","team":"ops"}}`, `{"name":"new"}`},
+		{"changed", `{"name":"new","tags":{"env":"stage"}}`, `{"name":"new","tags":{"env":"stage"}}`},
+		{"cleared", `{"tags":{}}`, `{"tags":{}}`},
+		{"omitted", `{"name":"new"}`, `{"name":"new"}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var edited any
+			require.NoError(t, json.Unmarshal([]byte(tt.edited), &edited))
+			require.NoError(t, omitUnchangedTags(original, edited))
+			got, err := json.Marshal(edited)
+			require.NoError(t, err)
+			assert.JSONEq(t, tt.want, string(got))
+		})
+	}
 }
 
 func TestGetRegistrationTokenAttributes_JSONNormalizesExpiry(t *testing.T) {

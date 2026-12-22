@@ -60,7 +60,7 @@ one of them never exits 0, whether or not the rest of the edit was applied.`,
 				return utils.NewExitError("Failed to update the user info: %s.", err)
 			}
 
-			if err := ios.PrintJson(userDetail); err != nil {
+			if err := ios.PrintJSON(userDetail); err != nil {
 				return err
 			}
 

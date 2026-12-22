@@ -40,7 +40,7 @@ func newGroupUpdateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Com
 			}
 
 			ios.Success("Group updated: %s", groupName)
-			return ios.PrintJson(groupDetail)
+			return ios.PrintJSON(groupDetail)
 		}),
 	}
 }

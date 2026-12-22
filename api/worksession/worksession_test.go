@@ -671,7 +671,7 @@ func TestIsEndedStatus(t *testing.T) {
 
 func TestEndedStatuses_ListsEveryEndedStatus(t *testing.T) {
 	t.Parallel()
-	assert.ElementsMatch(t, []string{"completed", "expired", "revoked", "rejected", "cancelled"}, EndedStatuses())
+	assert.ElementsMatch(t, []string{StatusCompleted, StatusExpired, StatusRevoked, StatusRejected, StatusCancelled}, EndedStatuses())
 }
 
 func TestEndedStatuses_CallerCannotChangeTheList(t *testing.T) {

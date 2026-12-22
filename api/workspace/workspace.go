@@ -19,7 +19,7 @@ var ErrWorkspaceNotInToken = errors.New("not found in your account")
 func GetWorkspacesFromToken(accessToken string) ([]Workspace, error) {
 	claims, err := utils.DecodeJWTPayload(accessToken)
 	if err != nil {
-		return nil, fmt.Errorf("failed to decode access token: %v", err)
+		return nil, fmt.Errorf("failed to decode access token: %w", err)
 	}
 
 	claimKey := claimNamespace + "workspaces"
@@ -30,12 +30,12 @@ func GetWorkspacesFromToken(accessToken string) ([]Workspace, error) {
 
 	data, err := json.Marshal(rawWorkspaces)
 	if err != nil {
-		return nil, fmt.Errorf("failed to marshal workspaces claim: %v", err)
+		return nil, fmt.Errorf("failed to marshal workspaces claim: %w", err)
 	}
 
 	var workspaces []Workspace
 	if err := json.Unmarshal(data, &workspaces); err != nil {
-		return nil, fmt.Errorf("failed to parse workspaces claim: %v", err)
+		return nil, fmt.Errorf("failed to parse workspaces claim: %w", err)
 	}
 
 	return workspaces, nil

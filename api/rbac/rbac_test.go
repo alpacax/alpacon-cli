@@ -843,3 +843,30 @@ func TestUserIDDashMeansSelfAndReachesTheServer(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "/api/iam/users/-/effective-permissions/", path.Load())
 }
+
+type duplicateRefusal struct{}
+
+func (duplicateRefusal) Error() string       { return "request refused" }
+func (duplicateRefusal) ErrorCode() string   { return CodeRoleAssignmentDuplicate }
+func (duplicateRefusal) ErrorSource() string { return "" }
+
+func TestIsDuplicateBinding(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "answer to the grant", err: duplicateRefusal{}, want: true},
+		{name: "answer from a redirect hop", err: utils.MarkOutcomeUnknown(duplicateRefusal{})},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			duplicate := IsDuplicateBinding(tt.err)
+
+			assert.Equal(t, tt.want, duplicate)
+		})
+	}
+}

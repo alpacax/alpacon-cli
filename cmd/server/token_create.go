@@ -77,7 +77,7 @@ The token key is displayed once at creation time and cannot be retrieved again.`
 				if err != nil {
 					return utils.NewExitError("Failed to marshal response: %s.", err)
 				}
-				return ios.PrintJson(data)
+				return ios.PrintJSON(data)
 			}
 
 			ios.Success("Registration token created: %s", resp.Name)

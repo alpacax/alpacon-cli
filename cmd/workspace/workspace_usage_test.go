@@ -42,7 +42,7 @@ func TestRenderUsageEstimate_NullLimitRendersFairUseNoCap(t *testing.T) {
 	assert.InDelta(t, numericLimit, rendered.Services["server"].Limit, 0)
 
 	// The rendered value must also survive the actual JSON encoding the command
-	// sends to PrintJson: a null limit becomes the string, not `null`.
+	// sends to PrintJSON: a null limit becomes the string, not `null`.
 	data, err := json.Marshal(rendered)
 	require.NoError(t, err)
 

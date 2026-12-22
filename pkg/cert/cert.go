@@ -49,7 +49,7 @@ func CreateCSR(res cert.SignRequestResponse, certPath CertificatePath) ([]byte, 
 		Subject:            subject,
 		SignatureAlgorithm: x509.SHA256WithRSA,
 		DNSNames:           res.DomainList,
-		IPAddresses:        parseNetIP(res.IpList),
+		IPAddresses:        parseNetIP(res.IPList),
 	}
 
 	privateKey, err := generateKey(certPath.PrivateKeyPath)
@@ -90,7 +90,7 @@ func readPrivateKey(keyPath string) (*rsa.PrivateKey, error) {
 
 	key, err := x509.ParsePKCS1PrivateKey(block.Bytes)
 	if err != nil {
-		return nil, fmt.Errorf("failed to parse private key: %v", err)
+		return nil, fmt.Errorf("failed to parse private key: %w", err)
 	}
 
 	return key, nil
@@ -111,7 +111,7 @@ func parseNetIP(ipList []string) []net.IP {
 func savePrivateKey(fileName string, key *rsa.PrivateKey) error {
 	dir := filepath.Dir(fileName)
 	if err := os.MkdirAll(dir, 0700); err != nil {
-		return fmt.Errorf("failed to create directories: %v", err)
+		return fmt.Errorf("failed to create directories: %w", err)
 	}
 
 	keyPEM := pem.EncodeToMemory(&pem.Block{
@@ -122,7 +122,7 @@ func savePrivateKey(fileName string, key *rsa.PrivateKey) error {
 	// Staged in a temp file and renamed, so a write that fails partway never leaves a corrupt key
 	// for generateKey to pick back up.
 	if _, err := utils.SaveStreamAtomic(fileName, bytes.NewReader(keyPEM), 0600); err != nil {
-		return fmt.Errorf("failed to save private key file: %v", err)
+		return fmt.Errorf("failed to save private key file: %w", err)
 	}
 
 	return nil

@@ -12,7 +12,7 @@ import (
 func extendErrorMessage(id string, err error) string {
 	// The server's hint is the guidance when the refusal carries one; the
 	// error output prints it under this line.
-	if utils.RefusalHint(err) != "" {
+	if utils.KeepsOwnWording(err) {
 		return fmt.Sprintf("Failed to extend work session: %s.", err)
 	}
 	code, _ := utils.ParseErrorResponse(err)

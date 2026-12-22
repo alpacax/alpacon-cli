@@ -112,7 +112,7 @@ func ParseRefusalOutcome(fields map[string]any, status int) RefusalOutcome {
 func commandStatusPath(id string) string { return "/api/events/commands/" + id + "/" }
 
 func refusalOutcome(err error) RefusalOutcome {
-	for e := range codeChain(err) {
+	for e := range walkErrors(err, func(e error) bool { return isBatch(e) || isOutcomeMark(e) }) {
 		if carrier, ok := e.(interface{ ErrorRefusalOutcome() RefusalOutcome }); ok {
 			return carrier.ErrorRefusalOutcome()
 		}

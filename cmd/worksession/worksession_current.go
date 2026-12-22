@@ -31,7 +31,7 @@ func newWorkSessionCurrentCmd(newClient clientFactory, ios *utils.IOStreams) *co
 				return utils.NewEnvelopeExitError(opCurrent, err, "%s", err)
 			}
 			if err := printCurrent(ios, ac); err != nil {
-				if exitErr, ok := errors.AsType[*utils.ExitError](err); ok { // PrintJson's failure names no operation
+				if exitErr, ok := errors.AsType[*utils.ExitError](err); ok { // PrintJSON's failure names no operation
 					return exitErr
 				}
 				return utils.NewEnvelopeExitError(opCurrent, err, "%s", err)
@@ -93,7 +93,7 @@ func WriteCurrentRaw(ios *utils.IOStreams, ac *client.AlpaconClient, uuid string
 	if json.Unmarshal(body, &session) == nil {
 		warnIfEnded(ios, uuid, session.Status)
 	}
-	return ios.PrintJson(body)
+	return ios.PrintJSON(body)
 }
 
 // WriteCurrentTable projects the session through ProjectAttributes so the columns match

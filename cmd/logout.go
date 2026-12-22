@@ -122,7 +122,7 @@ func reportLogout(ios *utils.IOStreams, err error) error {
 // server's hint keeps it, printed under the error, in place of the advice to
 // try again later.
 func blacklistFailure(err error) error {
-	if utils.RefusalHint(err) != "" {
+	if utils.KeepsOwnWording(err) {
 		return utils.Reword(err, fmt.Sprintf("Failed to set black list: %s.", err))
 	}
 	return utils.Reword(err, "Failed to set black list. Please try again later.")

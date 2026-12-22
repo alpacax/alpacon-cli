@@ -19,7 +19,7 @@ func newCertDownloadCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Co
 	`,
 		Args: cobra.ExactArgs(1),
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
-			certId := args[0]
+			certID := args[0]
 			filePath, _ := cmd.Flags().GetString("out")
 			if filePath == "" {
 				if err := ios.AgentInputError("--out"); err != nil {
@@ -36,7 +36,7 @@ func newCertDownloadCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Co
 				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
 			}
 
-			err = cert.DownloadCertificate(alpaconClient, certId, filePath)
+			err = cert.DownloadCertificate(alpaconClient, certID, filePath)
 			if err != nil {
 				return utils.NewExitError("Failed to download the certificate from authority: %s.", err)
 			}

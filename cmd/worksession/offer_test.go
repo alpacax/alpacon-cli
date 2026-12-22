@@ -1273,7 +1273,7 @@ func TestCtrlCDuringAnOfferRequestEndsItWithoutSavingOrResending(t *testing.T) {
 		{name: "session list answers", method: http.MethodGet, path: "/api/work-sessions/sessions/", want: "Stopped; no WorkSession was selected."},
 		{name: "verification stalls", method: http.MethodGet, path: "/api/work-sessions/sessions/reuse-session/", stall: true, input: "y\n", want: "Stopped before WorkSession reuse-session was selected."},
 		{name: "verification answers", method: http.MethodGet, path: "/api/work-sessions/sessions/reuse-session/", input: "y\n", want: "Stopped before WorkSession reuse-session was selected."},
-		{name: "create stalls", method: http.MethodPost, path: "/api/work-sessions/sessions/", stall: true, input: "n\ny\nfix\n1h\n", want: "it may have been created"},
+		{name: "create stalls", method: http.MethodPost, path: "/api/work-sessions/sessions/", stall: true, input: "n\ny\nfix\n1h\n", want: "it may have been created, so check 'alpacon work-session ls --status all' before creating another."},
 		{name: "create answers", method: http.MethodPost, path: "/api/work-sessions/sessions/", input: "n\ny\nfix\n1h\n", want: "Stopped before WorkSession reuse-session was selected."},
 	}
 	for _, tt := range tests {

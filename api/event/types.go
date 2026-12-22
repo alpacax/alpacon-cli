@@ -1,6 +1,7 @@
 package event
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -67,6 +68,8 @@ type RemoteCommandError struct {
 	// Held is the open approval the command detail named, or the one the wait
 	// read last; nil when there is none or the server predates the field.
 	Held *utils.HeldRequest
+	// SudoGrant is the detail's sudo_grant_status and held as sent, or as the wait read them last.
+	SudoGrant SudoGrantWire
 }
 
 func (e *RemoteCommandError) ErrorHeld() *utils.HeldRequest { return e.Held }
@@ -108,8 +111,11 @@ func (e *CommandStatusError) Error() string {
 // ended on it, so it still prints. Only the hint is kept, not the refusal: its
 // code must not turn a timeout into that refusal (a work-session gate, say).
 type ClientTimeoutError struct {
-	hint string
-	run  bool
+	// A pending delivery carries the ID for follow-up. Only a confirmed run carries a status.
+	CommandID     string
+	CommandStatus string
+	hint          string
+	run           bool
 }
 
 func (e *ClientTimeoutError) ErrorHint() string { return e.hint }
@@ -151,9 +157,12 @@ type PendingApprovalError struct {
 	SessionPausedEarlier bool
 	// PauseEnded says a read saw the pause behind the marker end, so the marker alone suggests no Resume.
 	PauseEnded bool `json:"-"`
-	// Approved says the last read was the transient error status between approval and the run.
-	Approved            bool
-	commandDetailsKnown bool
+	// CommandStatus is the last read's status, empty when the wait recorded none.
+	CommandStatus string `json:"-"`
+	// VerificationStatus is the last read's own verification status, empty when it named none.
+	VerificationStatus string `json:"-"`
+	// Approved says the last read came between approval and the run.
+	Approved bool
 }
 
 // ApprovalLaneAssignee is the approval_lane of a held command whose
@@ -170,7 +179,7 @@ func (e *PendingApprovalError) AssigneeConfirms() bool {
 func (e *PendingApprovalError) LocalSignalAssignee() bool { return e.AssigneeConfirms() }
 
 // HasCommandDetails reports whether this result includes a successful command detail read.
-func (e *PendingApprovalError) HasCommandDetails() bool { return e.commandDetailsKnown }
+func (e *PendingApprovalError) HasCommandDetails() bool { return e.CommandStatus != "" }
 
 // FileExecutionSuggestion is a held command line the server recognized as a
 // script on the target, restated as a verified file: the script's path, its
@@ -256,6 +265,8 @@ type EventDetails struct {
 	// Held is the open approval deciding this command's sudo. Null, or absent on
 	// an older server, says nothing about whether a wait has ended.
 	Held *utils.HeldRequest `json:"held"`
+	// Only a decoded command detail fills SudoGrant.
+	SudoGrant SudoGrantWire `json:"-"`
 	// FileExecutionSuggestion is set on a held command line the server reads as
 	// a script on the target; absent otherwise and on older servers.
 	FileExecutionSuggestion *FileExecutionSuggestion `json:"file_execution_suggestion"`
@@ -284,13 +295,21 @@ type EventDetails struct {
 	// through WorkSessionID, never from either session field directly.
 	WorkSessionPaused bool   `json:"work_session_paused"`
 	FlatWorkSessionID string `json:"work_session_id"`
-	approvedHandoff   bool   // inferred during an existing wait when verification_status is absent
+	approvedHandoff   bool   // inferred during a wait when verification_status is absent
+	endedHold         bool
 }
 
 // CommandWorkSession is the work session a command detail names.
 type CommandWorkSession struct {
 	ID     string `json:"id"`
 	Status string `json:"status,omitempty"`
+}
+
+// SudoGrantWire holds sudo_grant_status and held verbatim; a nil field is a key the server did not
+// send, which an explicit null is not.
+type SudoGrantWire struct {
+	Status json.RawMessage `json:"sudo_grant_status"`
+	Held   json.RawMessage `json:"held"`
 }
 
 type CommandRequest struct {
@@ -444,6 +463,21 @@ func PhaseHint(phase string) string {
 	return ""
 }
 
+// AwaitingLateResult reports an acknowledgement without a timely result, both
+// on the original detail and after ExecutionStatus has labeled it running.
+func (d EventDetails) AwaitingLateResult() bool {
+	return (d.Status == "stuck" || d.Status == "running") && d.ErrorPhase != nil && *d.ErrorPhase == "agent_timeout"
+}
+
+// ExecutionStatus treats an acknowledged command as running while the server
+// still accepts a late result. Transfers keep the original status.
+func (d EventDetails) ExecutionStatus() string {
+	if d.AwaitingLateResult() {
+		return "running"
+	}
+	return d.Status
+}
+
 // IsRunningStatus reports whether status represents an in-progress (non-terminal) command.
 func IsRunningStatus(status string) bool {
 	switch status {
@@ -486,9 +520,8 @@ func IsDeniedStatus(status string) bool {
 	return status == "denied"
 }
 
-// IsStatusOnlyFailure reports the terminal failures whose whole outcome is a
-// line about the status: the command never reached a result worth printing. A new
-// status-only terminal state goes here, not at a caller.
+// IsStatusOnlyFailure reports failures with no printable result. For shell
+// commands use ExecutionStatus first, since the phase can change the outcome.
 func IsStatusOnlyFailure(status string) bool {
 	return status == "stuck" || status == "error" || status == "cancelled"
 }
@@ -543,6 +576,14 @@ func (d EventDetails) WorkSessionStatus() string {
 	return ""
 }
 
+// Failed reports whether the command ran and failed. A failed status needs no success field to say so.
+func (d EventDetails) Failed() bool {
+	if d.Success == nil {
+		return d.Status == "failed"
+	}
+	return !*d.Success
+}
+
 // StatusError returns d's status-only failure; the caller checks IsStatusOnlyFailure first.
 func (d EventDetails) StatusError() *CommandStatusError {
 	phase := ""
@@ -550,6 +591,12 @@ func (d EventDetails) StatusError() *CommandStatusError {
 		phase = *d.ErrorPhase
 	}
 	return &CommandStatusError{Status: d.Status, ErrorPhase: phase, Output: d.Result, ReportedExitCode: d.ExitCode}
+}
+
+// Equal reports whether both keys were sent alike with the same bytes.
+func (w SudoGrantWire) Equal(other SudoGrantWire) bool {
+	return (w.Status == nil) == (other.Status == nil) && bytes.Equal(w.Status, other.Status) &&
+		(w.Held == nil) == (other.Held == nil) && bytes.Equal(w.Held, other.Held)
 }
 
 func (e *RemoteCommandError) ErrorFields() map[string]any {

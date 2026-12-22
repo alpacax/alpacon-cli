@@ -62,7 +62,7 @@ func GetOrCreateDeviceID() (string, error) {
 	}
 
 	if err = os.MkdirAll(configDir, 0700); err != nil {
-		return "", fmt.Errorf("failed to create config directory: %v", err)
+		return "", fmt.Errorf("failed to create config directory: %w", err)
 	}
 
 	// Not a repeat of the call above: between the two, another process can create
@@ -98,7 +98,7 @@ func readDeviceID(path string) (string, error) {
 	defer func() { _ = file.Close() }()
 	data, err := io.ReadAll(file)
 	if err != nil {
-		return "", fmt.Errorf("failed to read device id file: %v", err)
+		return "", fmt.Errorf("failed to read device id file: %w", err)
 	}
 
 	deviceID := strings.TrimSpace(string(data))
@@ -200,7 +200,7 @@ func createDeviceIDFileWithoutLink(path, deviceID string) error {
 		err = closeErr
 	}
 	if err != nil {
-		return fmt.Errorf("failed to write device id file: %v", err)
+		return fmt.Errorf("failed to write device id file: %w", err)
 	}
 
 	return nil
@@ -217,7 +217,7 @@ func replaceDeviceIDFile(path, deviceID string) error {
 	defer func() { _ = os.Remove(tempPath) }()
 
 	if err = os.Rename(tempPath, path); err != nil {
-		return fmt.Errorf("failed to replace device id file: %v", err)
+		return fmt.Errorf("failed to replace device id file: %w", err)
 	}
 
 	return nil
@@ -246,7 +246,7 @@ func writeDeviceIDTempFile(path, deviceID string) (string, error) {
 	}
 	if err != nil {
 		_ = os.Remove(tempPath)
-		return "", fmt.Errorf("failed to prepare temporary device id file: %v", err)
+		return "", fmt.Errorf("failed to prepare temporary device id file: %w", err)
 	}
 
 	return tempPath, nil
@@ -270,11 +270,11 @@ func narrowToPublishedFileMode(file *os.File, path string) error {
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("failed to inspect device id file: %v", err)
+		return fmt.Errorf("failed to inspect device id file: %w", err)
 	}
 	tempInfo, err := file.Stat()
 	if err != nil {
-		return fmt.Errorf("failed to inspect temporary device id file: %v", err)
+		return fmt.Errorf("failed to inspect temporary device id file: %w", err)
 	}
 
 	tempPerm := tempInfo.Mode().Perm()
@@ -283,7 +283,7 @@ func narrowToPublishedFileMode(file *os.File, path string) error {
 		return nil
 	}
 	if err = file.Chmod(perm); err != nil {
-		return fmt.Errorf("failed to restrict temporary device id file permissions: %v", err)
+		return fmt.Errorf("failed to restrict temporary device id file permissions: %w", err)
 	}
 
 	return nil

@@ -7,7 +7,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func newAclCommandAddCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
+func newACLCommandAddCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "add TOKEN",
 		Short: "Add a command ACL rule to a token",
@@ -29,7 +29,7 @@ personal API token has no command list on the ledger.`,
   alpacon token acl command add my-api-token --command="systemctl status *" --username="*" --groupname="*"`,
 		Args: cobra.ExactArgs(1),
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
-			return runCommandAclAdd(ios, cmd, args, newClient)
+			return runCommandACLAdd(ios, cmd, args, newClient)
 		}),
 	}
 	cmd.Flags().StringP("command", "c", "", "Server-side shell command (supports * wildcard)")
@@ -39,7 +39,7 @@ personal API token has no command list on the ledger.`,
 	return cmd
 }
 
-func runCommandAclAdd(ios *utils.IOStreams, cmd *cobra.Command, args []string, newClient clientFactory) error {
+func runCommandACLAdd(ios *utils.IOStreams, cmd *cobra.Command, args []string, newClient clientFactory) error {
 	tokenArg := args[0]
 	command, _ := cmd.Flags().GetString("command")
 	username, _ := cmd.Flags().GetString("username")
@@ -55,13 +55,13 @@ func runCommandAclAdd(ios *utils.IOStreams, cmd *cobra.Command, args []string, n
 		return utils.NewExitError("Failed to resolve token: %v.", err)
 	}
 
-	req := security.CommandAclRequest{
+	req := security.CommandACLRequest{
 		Token:     tokenID,
 		Command:   command,
 		Username:  username,
 		Groupname: groupname,
 	}
-	if err = security.AddCommandAcl(alpaconClient, req); err != nil {
+	if err = security.AddCommandACL(alpaconClient, req); err != nil {
 		return utils.NewExitError("Failed to add the command ACL: %v.", err)
 	}
 

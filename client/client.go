@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -98,6 +99,8 @@ var axisDisplayNames = map[string]string{
 // retry without real Auth0 I/O.
 var refreshAccessToken = (*AlpaconClient).refreshLocked
 
+var commandRulePath = regexp.MustCompile(`^((entries\.[0-9]+\.)?command_pattern|(items\.[0-9]+\.)?command)$`)
+
 type apiError struct {
 	origin  localsignal.ConsoleOrigin
 	message string
@@ -181,6 +184,11 @@ func NewAlpaconAPIClient() (*AlpaconClient, error) {
 	}
 
 	return client, nil
+}
+
+// UsesAPIToken reports whether requests carry an API token rather than a login's access token.
+func (ac *AlpaconClient) UsesAPIToken() bool {
+	return ac.AccessToken() == "" && ac.Token != ""
 }
 
 func (ac *AlpaconClient) LoadCurrentUser() error {
@@ -453,7 +461,7 @@ func (ac *AlpaconClient) createRequest(method, url string, body io.Reader) (*htt
 
 // readJSONResponse reads the body and surfaces 401/403 with server detail.
 // A framing or content-type error returns the bytes read for refusal detection.
-func readJSONResponse(resp *http.Response) ([]byte, error) {
+func readJSONResponse(resp *http.Response, trace *writeTrace) ([]byte, error) {
 	body, readErr := io.ReadAll(resp.Body)
 	if err := checkAuthStatus(resp.StatusCode, body); err != nil {
 		return nil, withRetryAfter(withStatus(err, resp.StatusCode), resp.Header)
@@ -465,7 +473,7 @@ func readJSONResponse(resp *http.Response) ([]byte, error) {
 		if resp.StatusCode == http.StatusTooManyRequests {
 			readErr = withRetryAfter(readErr, resp.Header)
 		}
-		return body, readErr
+		return body, trace.markLost(readErr, resp)
 	}
 
 	// Empty content type is allowed for responses without content (e.g. PATCH).
@@ -481,8 +489,9 @@ func readJSONResponse(resp *http.Response) ([]byte, error) {
 //
 // The renewal belongs here rather than in each polling loop because only the
 // process-wide credential is stale, not the request: the server rejects a
-// stale token before the request is handled, so the first attempt changed
-// nothing and the replay is the same request rather than a second one. A
+// stale token before the request is handled, so the rejected request changed
+// nothing and the replay is the same request rather than a second one. After a
+// redirect the rejected request is the last hop, so that hop is what replays. A
 // client built at startup and held for a half-hour approval wait would
 // otherwise never re-enter the refresh that NewAlpaconAPIClient runs once.
 func (ac *AlpaconClient) sendRequest(req *http.Request) ([]byte, error) {
@@ -496,16 +505,37 @@ func (ac *AlpaconClient) sendRequestWithStatus(req *http.Request) ([]byte, int, 
 }
 
 func (ac *AlpaconClient) sendRequestFor(req *http.Request, workspace bool) ([]byte, int, error) {
-	body, status, err := ac.roundTripWithStatus(req, workspace)
-	retry, ok := ac.renewedRequest(req, err)
+	body, status, rejected, err := ac.roundTripWithStatus(req, workspace)
+	retry, ok := ac.renewedRequest(rejected, err)
 	if !ok {
 		return body, status, err
 	}
-	return ac.roundTripWithStatus(retry, workspace)
+	NotifyRenewal(retry.Context())
+	mayHaveLanded := utils.IsOutcomeUnknown(err)
+	body, status, _, err = ac.roundTripWithStatus(retry, workspace)
+	if mayHaveLanded {
+		err = markUnansweredResponse(err, status, true) // the replay answers the redirect hop, not the write before it
+	}
+	return body, status, err
 }
 
-// renewedRequest reports whether err is a renewable stale-token rejection and,
-// if the renewal succeeds, returns the request to replay.
+type renewalNoticeKey struct{}
+
+// WithRenewalNotice returns a context carrying notice. The client calls notice before it resends the
+// request the server rejected—after a redirect, the last hop—with a renewed access token.
+func WithRenewalNotice(ctx context.Context, notice func()) context.Context {
+	return context.WithValue(ctx, renewalNoticeKey{}, notice)
+}
+
+// NotifyRenewal calls the notice ctx carries, if any.
+func NotifyRenewal(ctx context.Context) {
+	if notice, ok := ctx.Value(renewalNoticeKey{}).(func()); ok {
+		notice()
+	}
+}
+
+// renewedRequest reports whether err, the server's answer to req, is a renewable stale-token rejection
+// and, if the renewal succeeds, returns req ready to replay.
 func (ac *AlpaconClient) renewedRequest(req *http.Request, err error) (*http.Request, bool) {
 	if ac.noRenewal || !isStaleCredential(err) {
 		return nil, false
@@ -601,17 +631,23 @@ func replayableClone(req *http.Request) (*http.Request, bool) {
 	return clone, true
 }
 
-// roundTripWithStatus returns the response body and HTTP status, including the
-// status on a failure when the server sent a response.
-func (ac *AlpaconClient) roundTripWithStatus(req *http.Request, workspace bool) ([]byte, int, error) {
-	resp, err := ac.HTTPClient.Do(req)
+// roundTripWithStatus returns the response body, the HTTP status, kept on a failure when a response came back,
+// and the request that response answers (see httpclient.RecordingLastHop), or req when Do failed.
+func (ac *AlpaconClient) roundTripWithStatus(req *http.Request, workspace bool) ([]byte, int, *http.Request, error) {
+	traced, trace := traceWrites(req)
+	hop := traced
+	resp, err := httpclient.RecordingLastHop(trace.clientFor(ac.HTTPClient), &hop).Do(traced)
 	if err != nil {
-		return nil, redirectRefusedStatus(resp), utils.WithRedirectStatus(utils.RedactURLError(err), resp)
+		err = trace.markLost(utils.RedactURLError(err), resp) // marked after redaction, which rebuilds err
+		return nil, redirectRefusedStatus(resp), req, utils.WithRedirectStatus(err, resp)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	warnWorkSessionRequiredSoon(resp.Header)
+	if path := trace.stoppedBefore(resp); path != "" {
+		return nil, resp.StatusCode, hop, withStatus(fmt.Errorf("redirect to %s not followed: it would start an upload", utils.SanitizeTerminalText(path)), resp.StatusCode)
+	}
 
-	respBody, err := readJSONResponse(resp)
+	respBody, err := readJSONResponse(resp, trace)
 	// Only a 409 needs its body to tell whether it is a refusal; every other status answers alone.
 	var fields map[string]any
 	if resp.StatusCode == http.StatusConflict {
@@ -619,7 +655,7 @@ func (ac *AlpaconClient) roundTripWithStatus(req *http.Request, workspace bool) 
 	}
 	workspaceRefusal := workspace && utils.IsRefusalResponse(resp.StatusCode, fields) && ac.IsWorkspaceResponse(resp)
 	if err != nil && (!workspaceRefusal || !hasIssuedRefusalBody(respBody, resp.StatusCode)) {
-		return nil, resp.StatusCode, ac.withRefusalNextFor(err, workspaceRefusal)
+		return nil, resp.StatusCode, hop, trace.markUnanswered(ac.withRefusalNextFor(err, workspaceRefusal), resp)
 	}
 
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
@@ -627,10 +663,10 @@ func (ac *AlpaconClient) roundTripWithStatus(req *http.Request, workspace bool) 
 		if resp.StatusCode == http.StatusPaymentRequired {
 			apiErr = ac.rewritePlanLimitMessage(apiErr)
 		}
-		return nil, resp.StatusCode, ac.withRefusalNextFor(apiErr, workspaceRefusal)
+		return nil, resp.StatusCode, hop, trace.markUnanswered(ac.withRefusalNextFor(apiErr, workspaceRefusal), resp)
 	}
 
-	return respBody, resp.StatusCode, nil
+	return respBody, resp.StatusCode, hop, nil
 }
 
 func hasIssuedRefusalBody(body []byte, status int) bool {
@@ -649,7 +685,7 @@ func (ac *AlpaconClient) withRefusalNextFor(err error, workspace bool) error {
 		ae.next = ""
 	}
 	ae.origin = ac.LocalSignalOrigin()
-	ae.nextUnderAPIToken = ac.AccessToken() == "" && ac.Token != ""
+	ae.nextUnderAPIToken = ac.UsesAPIToken()
 	if workspace {
 		fields, _ := utils.DecodeErrorObject(ae.body)
 		ae.outcome = utils.ParseRefusalOutcome(fields, ae.statusCode)
@@ -830,7 +866,7 @@ func (ac *AlpaconClient) SendRawRequest(method, path string, body io.Reader, hea
 // sendRawRequest sends req and, when the server reports the access token stale,
 // renews it and sends the request once more, mirroring sendRequest for the raw path.
 func (ac *AlpaconClient) sendRawRequest(req *http.Request, header http.Header) (*RawResponse, error) {
-	response, err := ac.rawRoundTrip(req)
+	response, rejected, err := ac.rawRoundTrip(req)
 	if err != nil {
 		return response, err
 	}
@@ -842,7 +878,7 @@ func (ac *AlpaconClient) sendRawRequest(req *http.Request, header http.Header) (
 	if response.StatusCode == http.StatusUnauthorized {
 		authErr = withStatus(checkAuthStatus(response.StatusCode, response.Body), response.StatusCode)
 	}
-	retry, ok := ac.renewedRequest(req, authErr)
+	retry, ok := ac.renewedRequest(rejected, authErr)
 	if !ok {
 		return response, nil
 	}
@@ -852,7 +888,15 @@ func (ac *AlpaconClient) sendRawRequest(req *http.Request, header http.Header) (
 		}
 		setHeaderValues(retry.Header, name, values)
 	}
-	return ac.rawRoundTrip(retry)
+	mayHaveLanded := response.OutcomeUnknown
+	response, _, err = ac.rawRoundTrip(retry)
+	if !mayHaveLanded {
+		return response, err
+	}
+	if response != nil && (response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices) {
+		response.OutcomeUnknown = true // the replay answers the redirect hop, not the write before it
+	}
+	return response, utils.MarkOutcomeUnknown(err)
 }
 
 func hasHeader(header http.Header, name string) bool {
@@ -917,19 +961,22 @@ func hasRawSpaceOrBadEscape(query string) bool {
 	return false
 }
 
-func (ac *AlpaconClient) rawRoundTrip(req *http.Request) (*RawResponse, error) {
-	resp, err := httpclient.StopAtCrossOrigin(ac.HTTPClient).Do(req)
+// rawRoundTrip sends req and returns the response with the request it answers (see httpclient.RecordingLastHop), or req when Do failed.
+func (ac *AlpaconClient) rawRoundTrip(req *http.Request) (*RawResponse, *http.Request, error) {
+	traced, trace := traceWrites(req)
+	hop := traced
+	resp, err := httpclient.RecordingLastHop(trace.clientFor(httpclient.StopAtCrossOrigin(ac.HTTPClient)), &hop).Do(traced)
 	if err != nil {
-		return nil, utils.WithRedirectStatus(err, resp)
+		return nil, req, utils.WithRedirectStatus(trace.markLost(utils.RedactURLError(err), resp), resp)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	warnWorkSessionRequiredSoon(resp.Header)
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil && resp.StatusCode != http.StatusTooManyRequests {
-		return nil, err
+		return nil, hop, trace.markLost(err, resp)
 	}
-	response := &RawResponse{Status: resp.Status, StatusCode: resp.StatusCode, Proto: resp.Proto, Header: resp.Header.Clone(), Body: respBody}
-	return response, withRetryAfter(withStatus(err, resp.StatusCode), resp.Header)
+	response := &RawResponse{Status: resp.Status, StatusCode: resp.StatusCode, Proto: resp.Proto, Header: resp.Header.Clone(), Body: respBody, OutcomeUnknown: trace.leftUnanswered(resp)}
+	return response, hop, withRetryAfter(withStatus(err, resp.StatusCode), resp.Header)
 }
 
 // SendGetRequest sends a GET request to the workspace.
@@ -1211,9 +1258,9 @@ func withStatus(err error, statusCode int) error {
 	return utils.WithHTTPStatus(err, statusCode)
 }
 
-// withRetryAfter tags err with the Retry-After delay, delta-seconds only: that is what a throttled
-// response sends, and misreading an HTTP-date would stall a poll. An *apiError in err also stores
-// the delay for planLimitMessage; other callers read it off the returned *retryAfterError.
+// withRetryAfter tags err with the Retry-After delay, read as delta-seconds or an HTTP-date by
+// utils.RetryAfterFromHeader. An *apiError in err also stores the delay for planLimitMessage;
+// other callers read it off the returned *retryAfterError.
 func withRetryAfter(err error, header http.Header) error {
 	if err == nil {
 		return nil
@@ -1315,6 +1362,9 @@ func parseAPIErrorPayload(body []byte, statusCode int) (message string, code str
 	gate, missing = parseGateAndMissing(parsed)
 	axis = stringField(parsed, "axis")
 	refusal := utils.IsRefusalResponse(statusCode, parsed)
+	if text := utils.WebFTPMessage(code); text != "" {
+		return text, code, source, gate, axis, missing, true
+	}
 
 	// Environment refusals name keys and reasons in these messages. Do not render
 	// other validation fields, which may contain environment values.
@@ -1343,6 +1393,11 @@ func parseAPIErrorPayload(body []byte, statusCode int) (message string, code str
 			return codeOnlyMessage(code), code, source, gate, axis, missing, true
 		}
 		fieldErrors, _ := parsed["field_errors"].(map[string]any)
+		if applyCommandSyntaxHints(fieldErrors) {
+			sentences, rest := explainGenericFieldErrors(fieldErrors)
+			messages := append(sentences, fieldErrorMessages(rest)...)
+			return strings.Join(messages, "; "), code, source, gate, axis, missing, true
+		}
 		for _, field := range []string{"username", "groupname"} {
 			entries, _ := fieldErrors[field].([]any)
 			for _, entry := range entries {
@@ -1507,6 +1562,44 @@ func isStringList(v any) bool {
 		}
 	}
 	return true
+}
+
+// A generic detail would otherwise hide the hints for individual rows.
+func applyCommandSyntaxHints(fieldErrors map[string]any) bool {
+	found := false
+	for path, raw := range fieldErrors {
+		if !commandRulePath.MatchString(path) {
+			continue
+		}
+		entries, _ := raw.([]any)
+		seen := make(map[string]bool)
+		kept := entries[:0]
+		for _, entry := range entries {
+			item, _ := entry.(map[string]any)
+			if hint := commandSyntaxHint(path, item); hint != "" {
+				if seen[hint] {
+					continue
+				}
+				seen[hint] = true
+				item["message"] = hint
+				found = true
+			}
+			kept = append(kept, entry)
+		}
+		if len(kept) < len(entries) {
+			fieldErrors[path] = kept
+		}
+	}
+	return found
+}
+
+func commandSyntaxHint(path string, item map[string]any) string {
+	code := stringField(item, "code")
+	if code == "acl_command_unsupported_syntax" || code == "acl_command_not_allowed" ||
+		(code == "invalid" && strings.HasSuffix(path, "command_pattern")) {
+		return utils.SanitizeServerHint(stringField(item, "syntax_hint"))
+	}
+	return ""
 }
 
 // explainGenericFieldErrors takes out each field error whose message is genericFieldMessage and whose

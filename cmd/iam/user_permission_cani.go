@@ -57,7 +57,7 @@ tell them apart in a script, drop -q and read the allowed field of --output json
 					return utils.NewExitError("Failed to explain the decision: %s.", describeRBACError(alpaconClient, gateRoleRead, err))
 				}
 
-				return ios.PrintJson(explanation)
+				return ios.PrintJSON(explanation)
 			}
 
 			allowed, err := rbac.CheckPermission(alpaconClient, subj.PK, permission)

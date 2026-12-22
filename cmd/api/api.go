@@ -44,10 +44,26 @@ type httpStatusError struct {
 	location   string
 	body       []byte
 	retryAfter time.Duration
-	cause      error // a response read error or an MFA wait that ended on this response
+	cause      error // a response read or output error, or the MFA handling that ended on this response
+
+	outcomeUnknown bool
 }
 
-type mfaRequiredError struct{}
+// mfaRequiredError is a response refused for MFA; status and retryAfter let a 429 among them be
+// waited out rather than resent.
+type mfaRequiredError struct {
+	hint       string
+	status     int
+	retryAfter time.Duration
+}
+
+func newMFARequiredError(response *client.RawResponse) mfaRequiredError {
+	return mfaRequiredError{
+		hint:       utils.ParseRefusalHint(response.Body, response.StatusCode),
+		status:     response.StatusCode,
+		retryAfter: utils.RetryAfterFromHeader(response.Header),
+	}
+}
 
 // unprocessedResponseError marks a retried response the server did not act on
 // (429 or 503), so the MFA wait rides through it.
@@ -76,9 +92,11 @@ func newHTTPStatusError(response *client.RawResponse) *httpStatusError {
 		status:     response.StatusCode,
 		body:       response.Body,
 		retryAfter: utils.RetryAfterFromHeader(response.Header),
+
+		outcomeUnknown: response.OutcomeUnknown,
 	}
 	if response.StatusCode >= http.StatusMultipleChoices && response.StatusCode < http.StatusBadRequest {
-		statusErr.location = response.Header.Get("Location")
+		statusErr.location = utils.RedactURL(safeTerminal(response.Header.Get("Location")))
 	}
 	return statusErr
 }
@@ -86,7 +104,17 @@ func newHTTPStatusError(response *client.RawResponse) *httpStatusError {
 func (e *httpStatusError) Error() string { return fmt.Sprintf("HTTP %d", e.status) }
 func (e *httpStatusError) Unwrap() error { return e.cause }
 
+func (e *httpStatusError) report(message string) error {
+	if e.outcomeUnknown {
+		return utils.MarkOutcomeUnknown(errors.New(message))
+	}
+	return errors.New(message)
+}
+
 func (e *httpStatusError) exitError() error {
+	if e.outcomeUnknown && e.cause != nil {
+		return utils.NewFailureExitErrorFunc(utils.ExitCodeGeneralError, e.failure, e.printTable, e.cause)
+	}
 	return utils.NewFailureExitErrorFunc(utils.ExitCodeGeneralError, e.failure, e.printTable)
 }
 
@@ -102,24 +130,34 @@ func (e *httpStatusError) errorCode() string {
 func (e *httpStatusError) failure() utils.Failure {
 	message := e.Error()
 	if e.location != "" {
-		message += "; redirect to " + safeTerminal(e.location) + " not followed"
+		message += "; redirect to " + e.location + " not followed"
 	}
 	if e.cause != nil {
 		message = e.cause.Error()
 	}
+	report := e.cause
+	if !utils.IsOutcomeUnknown(report) {
+		report = e.report(message)
+	}
 	return utils.Failure{
-		ErrorCode:  e.errorCode(),
-		Message:    message,
-		Operation:  "api",
-		HTTPStatus: e.status,
-		RetryAfter: e.retryAfter,
+		ErrorCode:   e.errorCode(),
+		Err:         report,
+		Message:     report.Error(),
+		Operation:   "api",
+		HTTPStatus:  e.status,
+		RetryAfter:  e.retryAfter,
+		NextActions: utils.RefusalNextActions(e.cause),
 	}
 }
 
 func (e *httpStatusError) printTable(w io.Writer, s *utils.IOStreams) {
-	_, _ = fmt.Fprintf(w, "HTTP %d\n", e.status)
+	status := error(e)
+	if !utils.IsOutcomeUnknown(e.cause) { // a marked cause states the warning on its own line
+		status = e.report(e.Error())
+	}
+	_, _ = fmt.Fprintln(w, status)
 	if e.location != "" {
-		_, _ = fmt.Fprintf(w, "redirect to %s not followed\n", safeTerminal(e.location))
+		_, _ = fmt.Fprintf(w, "redirect to %s not followed\n", e.location)
 	}
 	if e.cause == nil {
 		return
@@ -138,6 +176,13 @@ func (mfaRequiredError) Error() string       { return "MFA required" }
 func (mfaRequiredError) ErrorCode() string   { return utils.AuthMFARequired }
 func (mfaRequiredError) ErrorSource() string { return "" }
 
+// ErrorHint is the server's own guidance; an agent gets the MFA link after it.
+func (e mfaRequiredError) ErrorHint() string { return e.hint }
+
+func (e mfaRequiredError) HTTPStatusCode() int { return e.status }
+
+func (e mfaRequiredError) RetryAfter() time.Duration { return e.retryAfter }
+
 func (f *fieldFlag) String() string { return "" }
 func (f *fieldFlag) Type() string   { return "field" }
 func (f *fieldFlag) Set(value string) error {
@@ -145,17 +190,27 @@ func (f *fieldFlag) Set(value string) error {
 	return nil
 }
 
-func NewApiCmd(newAPIClient func() (*client.AlpaconClient, error)) *cobra.Command {
+func NewAPICmd(newAPIClient func() (*client.AlpaconClient, error)) *cobra.Command {
 	var opts options
 	cmd := &cobra.Command{
 		Use:   "api ENDPOINT",
 		Short: "Send a request to the Alpacon API",
 		Long: "Send a request to the Alpacon API. ENDPOINT is a path on the current workspace—an absolute URL is refused.\n" +
-			"Fields (-f/-F) go to the query string for GET, and to a JSON body otherwise. A non-2xx response's body is still printed\n" +
-			"to stdout, while `HTTP <code>` (an error envelope under --output json) goes to stderr and the command exits 1.\n" +
+			"Without -X, the method is POST with -f, -F, or --input and GET otherwise.\n" +
+			"Use -X GET to send fields in the query string. The same applies to HEAD and requests with --input.\n" +
+			"Otherwise, fields form the JSON body.\n\n" +
+			"A non-2xx response's body is still printed to stdout, while `HTTP <code>` (an error envelope under --output json)\n" +
+			"goes to stderr and the command exits 1.\n" +
 			"An MFA-required response opens the workspace MFA link and retries once MFA completes, like other commands—unless\n" +
 			"the request carries its own -H Authorization header.",
-		Example: "  alpacon api /api/iam/users/\n  alpacon api -X POST -F name=my-server /api/servers/servers/\n  alpacon api -i /api/iam/users/-/",
+		Example: `  alpacon api /api/iam/users/
+  alpacon api -i /api/iam/users/-/
+
+  # Use -X GET to filter by name
+  alpacon api -X GET -f name=my-server /api/servers/servers/
+
+  # Without -X, fields imply POST
+  alpacon api -F name=my-server /api/servers/servers/`,
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
 			if len(args) != 1 {
 				return utils.NewUsageExitError("expected one ENDPOINT")
@@ -183,7 +238,7 @@ func NewApiCmd(newAPIClient func() (*client.AlpaconClient, error)) *cobra.Comman
 			return nil
 		}),
 	}
-	cmd.Flags().StringVarP(&opts.Method, "method", "X", "GET", "HTTP method")
+	cmd.Flags().StringVarP(&opts.Method, "method", "X", "", "HTTP method (POST with -f, -F, or --input, otherwise GET)")
 	cmd.Flags().VarP(&fieldFlag{fields: &opts.Fields}, "raw-field", "f", "String field (key=value)")
 	cmd.Flags().VarP(&fieldFlag{fields: &opts.Fields, typed: true}, "field", "F", "Typed field (key=value)")
 	cmd.Flags().StringArrayVarP(&opts.Headers, "header", "H", nil, "Request header (key:value; Host, Transfer-Encoding, Trailer, Content-Length unsupported)")
@@ -286,7 +341,7 @@ func runAPI(ac *client.AlpaconClient, opts options, request preparedRequest, std
 		return utils.ExitCodeGeneralError, err
 	}
 
-	if mfaRequired, _ := refusalForMFA(response); mfaRequired && request.Headers.Get("Authorization") == "" {
+	if mfaRequired, _ := refusalForMFA(response); mfaRequired && !response.OutcomeUnknown && request.Headers.Get("Authorization") == "" {
 		// The MFA wait retries the request once a second for minutes. Under -v only
 		// the attempt that ends it is shown: the refused ones in between repeat the
 		// first exchange, which is already on stderr.
@@ -302,21 +357,26 @@ func runAPI(ac *client.AlpaconClient, opts options, request preparedRequest, std
 				return utils.MarkSubmission(sendErr)
 			}
 			response = retried
+			if response.OutcomeUnknown {
+				return utils.MarkOutcomeUnknown(newHTTPStatusError(response))
+			}
 			mfaRequired, issuedStep := refusalForMFA(response)
+			// A complete 429 or 503 arrives without an error. Tag the status so the wait can ride
+			// through it; an agent has no wait, so its MFA refusal stays one and keeps its hint.
+			unprocessed := response.StatusCode == http.StatusTooManyRequests || response.StatusCode == http.StatusServiceUnavailable
+			if unprocessed && (!mfaRequired || !utils.Stdio.AgentMode()) {
+				return utils.MarkSubmission(unprocessedResponseError{status: response.StatusCode, retryAfter: utils.RetryAfterFromHeader(response.Header)})
+			}
 			if issuedStep {
 				return newHTTPStatusError(response)
 			}
 			if mfaRequired {
-				return utils.MarkSubmission(mfaRequiredError{})
-			}
-			// A complete 429 or 503 arrives without an error. Tag the status so
-			// the wait can ride through it.
-			if response.StatusCode == http.StatusTooManyRequests || response.StatusCode == http.StatusServiceUnavailable {
-				return utils.MarkSubmission(unprocessedResponseError{status: response.StatusCode, retryAfter: utils.RetryAfterFromHeader(response.Header)})
+				return utils.MarkSubmission(newMFARequiredError(response))
 			}
 			return nil
 		}
-		handleErr := utils.HandleCommonErrors(utils.MarkSubmission(mfaRequiredError{}), "", mfa.WorkspaceErrorCallbacks(ac, retry))
+		refusal := newMFARequiredError(response)
+		handleErr := utils.HandleCommonErrors(utils.MarkSubmission(refusal), "", mfa.WorkspaceErrorCallbacks(ac, retry))
 		if exitErr, ok := errors.AsType[*utils.ExitError](handleErr); ok {
 			return exitErr.Code, exitErr
 		}
@@ -340,8 +400,15 @@ func runAPI(ac *client.AlpaconClient, opts options, request preparedRequest, std
 		}
 	}
 
-	utils.SignalResponse(response.StatusCode, response.Body, ac)
+	if !response.OutcomeUnknown { // the body answers a redirect hop, not the write
+		utils.SignalResponse(response.StatusCode, response.Body, ac)
+	}
 	if err := writeAPIResponse(opts, response, stdout); err != nil {
+		if response.OutcomeUnknown {
+			statusErr := newHTTPStatusError(response)
+			statusErr.cause = utils.MarkOutcomeUnknown(err)
+			return utils.ExitCodeGeneralError, statusErr
+		}
 		return utils.ExitCodeGeneralError, err
 	}
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
@@ -366,6 +433,9 @@ func sendAPIRequest(ac *client.AlpaconClient, opts options, request preparedRequ
 		if response != nil {
 			statusErr := newHTTPStatusError(response)
 			statusErr.cause = err
+			if response.OutcomeUnknown {
+				return nil, utils.MarkOutcomeUnknown(statusErr) // so no retry loop resends the write
+			}
 			return nil, statusErr
 		}
 		return nil, err
@@ -379,8 +449,7 @@ func sendAPIRequest(ac *client.AlpaconClient, opts options, request preparedRequ
 }
 
 func refusalForMFA(response *client.RawResponse) (required, issuedStep bool) {
-	if response.StatusCode == http.StatusTooManyRequests ||
-		response.StatusCode >= http.StatusOK && response.StatusCode < http.StatusMultipleChoices {
+	if response.StatusCode >= http.StatusOK && response.StatusCode < http.StatusMultipleChoices {
 		return false, false
 	}
 	parsed, ok := utils.DecodeErrorObject(response.Body)

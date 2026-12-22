@@ -45,7 +45,7 @@ func newAuthorityUpdateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra
 			}
 
 			ios.Success("Authority updated: %s", authorityName)
-			return ios.PrintJson(authorityDetail)
+			return ios.PrintJSON(authorityDetail)
 		}),
 	}
 }

@@ -15,7 +15,7 @@ import (
 // and any userinfo. A string that does not parse is cut at its first '?' or '#'.
 func RedactURL(raw string) string {
 	if parsed, err := url.Parse(raw); err == nil && parsed.Host != "" {
-		return (&url.URL{Scheme: parsed.Scheme, Host: parsed.Host, Path: parsed.Path}).String()
+		return (&url.URL{Scheme: parsed.Scheme, Host: parsed.Host, Path: parsed.Path, RawPath: parsed.RawPath}).String()
 	}
 	if i := strings.IndexAny(raw, "?#"); i >= 0 {
 		raw = raw[:i]

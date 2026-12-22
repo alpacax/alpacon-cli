@@ -5,7 +5,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func newAclFileCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
+func newACLFileCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "file",
 		Short: "Manage file ACL rules for a token",
@@ -17,9 +17,9 @@ Deny-by-default: if no file ACL exists for a token, all file transfers are denie
 		},
 	}
 	cmd.AddCommand(
-		newAclFileAddCmd(newClient, ios),
-		newAclFileListCmd(newClient, ios),
-		newAclFileDeleteCmd(newClient, ios),
+		newACLFileAddCmd(newClient, ios),
+		newACLFileListCmd(newClient, ios),
+		newACLFileDeleteCmd(newClient, ios),
 	)
 	return cmd
 }

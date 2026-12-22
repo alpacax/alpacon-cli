@@ -31,8 +31,8 @@ func GetWebhookList(ac *client.AlpaconClient) ([]WebhookAttributes, error) {
 	return webhookList, nil
 }
 
-func GetWebhookDetail(ac *client.AlpaconClient, webhookId string) ([]byte, error) {
-	pathID, err := api.RequireID(webhookId, "webhook")
+func GetWebhookDetail(ac *client.AlpaconClient, webhookID string) ([]byte, error) {
+	pathID, err := api.RequireID(webhookID, "webhook")
 	if err != nil {
 		return nil, err
 	}

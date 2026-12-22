@@ -162,8 +162,9 @@ const (
 
 	// Refusals of a work session create's targets and lifetime. A session
 	// targets servers or exactly one cluster, never both and never neither; a
-	// cluster session holds kube and optionally kube_exec, nothing else, and
-	// names no account; and its lifetime stays within the workspace's maximum.
+	// cluster session holds kube and optionally kube_write and kube_exec,
+	// nothing else, and names no account; and its lifetime stays within the
+	// workspace's maximum.
 	WorkSessionMixedTargets               = "work_session_mixed_targets"
 	WorkSessionNoServers                  = "work_session_no_servers"
 	WorkSessionTooManyClusters            = "work_session_too_many_clusters"
@@ -226,9 +227,9 @@ const (
 	ExitCodeServerBusy = 5
 
 	// ExitCodeNotApproved is the process exit code for an awaited approval that ended without the
-	// grant: rejected, expired, revoked, cancelled, or completed. Where ExitCodePendingApproval
-	// means the outcome is still open, this one tells scripts and AI agents to stop re-requesting
-	// approval. A command the server denied after submission (status denied) exits with it too.
+	// grant: rejected, expired, revoked, cancelled, completed, or used by another submission. Where
+	// ExitCodePendingApproval means the outcome is still open, this one tells scripts and AI agents
+	// to stop re-requesting approval. A command the server denied after submission (status denied) exits with it too.
 	ExitCodeNotApproved = 6
 
 	// ExitCodePurposeRequired is the process exit code for a command the verification gate parked
@@ -241,8 +242,7 @@ const (
 	// under --output json when a command is parked awaiting its purpose.
 	PurposeRequiredStatus = "purpose_required"
 
-	// CommandRunningStatus is the stable machine-readable status string `exec logs` emits under
-	// --output json for a command that has not finished. It exits 0: nothing failed or is held.
+	// CommandRunningStatus identifies an unfinished command on a single exec logs read.
 	CommandRunningStatus = "running"
 
 	// ExitCodeUpdateAvailable is the process exit code for `alpacon update --check` finding a newer
@@ -256,12 +256,15 @@ const (
 	// done, rather than fixing the command line or giving up.
 	ExitCodeMFARequired = 9
 
+	// ExitCodeCommandRunning means the CLI stopped waiting while the command was still running.
+	ExitCodeCommandRunning = 10
+
 	// ExitCodePlanStepWaiting is the process exit code for a command the server held, unsubmitted,
 	// because it is a step of its work session's execution plan and the previous step's command
 	// had not finished. exec reads that command for up to a minute and reports whether it
 	// finished or is still running; it exits with this code either way and never sends the held
 	// command again, so the caller decides what to send next.
-	ExitCodePlanStepWaiting = 10
+	ExitCodePlanStepWaiting = 11
 
 	// PlanStepWaitingStatus is the stable machine-readable status string emitted under
 	// --output json for a command held behind the previous step of its execution plan.
@@ -419,10 +422,10 @@ func endSubmission(err error) error {
 
 // IsUnprocessedRequestError reports whether a MarkSubmission-tagged request can be
 // safely resent. A 429 qualifies even when it carries an issued step. A failed
-// dial or a 503 qualifies only when there is no issued step. A lost response,
-// 502 or 504 can follow a request that ran.
+// dial or a 503 qualifies only when there is no issued step. An outcome-unknown
+// error never does, and a 502 or 504 can follow a request that ran.
 func IsUnprocessedRequestError(err error) bool {
-	if !IsSubmissionError(err) {
+	if !IsSubmissionError(err) || IsOutcomeUnknown(err) {
 		return false
 	}
 	status := HTTPStatusCode(err)
@@ -457,14 +460,30 @@ func IsTransientRequestError(err error) bool {
 	return !IsFatalClientError(status)
 }
 
-// RetryAfterFromHeader reads a Retry-After header as delta-seconds, the form a
-// throttled response sends. An HTTP-date, a non-positive or an unrepresentable
-// value reads as no hint, since misreading one would stall a wait.
+// RetryAfterFromHeader reads a Retry-After header as delta-seconds or as an
+// HTTP-date, the time to wait until. A non-positive delay, a date already past,
+// an unparsable or an unrepresentable value reads as no hint, since misreading
+// one would stall a wait. The wait loops cap the delay either form gives.
 func RetryAfterFromHeader(header http.Header) time.Duration {
-	seconds, err := strconv.Atoi(strings.TrimSpace(header.Get("Retry-After")))
+	return retryAfterAt(header, time.Now())
+}
+
+// retryAfterAt is RetryAfterFromHeader with now, the time an HTTP-date counts from.
+func retryAfterAt(header http.Header, now time.Time) time.Duration {
+	value := strings.TrimSpace(header.Get("Retry-After"))
+	var seconds int64
+	if n, err := strconv.Atoi(value); err == nil {
+		seconds = int64(n)
+	} else if date, err := http.ParseTime(value); err == nil {
+		// An HTTP-date has whole seconds; dropping now's fraction too can make
+		// the wait end later than the date, never earlier.
+		seconds = date.Unix() - now.Unix()
+	} else {
+		return 0
+	}
 	// The upper bound is what a time.Duration can hold: past it the
 	// multiplication wraps, and a wrapped delay is worse than no hint at all.
-	if err != nil || seconds <= 0 || int64(seconds) > math.MaxInt64/int64(time.Second) {
+	if seconds <= 0 || seconds > math.MaxInt64/int64(time.Second) {
 		return 0
 	}
 	return time.Duration(seconds) * time.Second
@@ -494,16 +513,33 @@ func typedCode(err error, accept func(code, source string) bool) (string, string
 
 // errorChain walks err and everything it wraps, joined errors included.
 func errorChain(err error) iter.Seq[error] {
-	return walkErrors(err, false)
+	return walkErrors(err, func(error) bool { return false })
 }
 
 // codeChain is errorChain without descending into a BatchError: an item's code
 // is not the batch's.
 func codeChain(err error) iter.Seq[error] {
-	return walkErrors(err, true)
+	return walkErrors(err, isBatch)
 }
 
-func walkErrors(err error, stopAtBatch bool) iter.Seq[error] {
+// answerChain is errorChain without descending into an outcome-unknown error: a refusal below the
+// mark answers a redirect hop, not the write.
+func answerChain(err error) iter.Seq[error] {
+	return walkErrors(err, isOutcomeMark)
+}
+
+func isBatch(err error) bool {
+	_, ok := err.(*BatchError)
+	return ok
+}
+
+func isOutcomeMark(err error) bool {
+	_, ok := err.(*outcomeUnknownError)
+	return ok
+}
+
+// walkErrors yields err and what it wraps, and does not descend into an error leaf reports true for.
+func walkErrors(err error, leaf func(error) bool) iter.Seq[error] {
 	return func(yield func(error) bool) {
 		var walk func(error) bool
 		walk = func(current error) bool {
@@ -513,7 +549,7 @@ func walkErrors(err error, stopAtBatch bool) iter.Seq[error] {
 			if !yield(current) {
 				return false
 			}
-			if _, isBatch := current.(*BatchError); isBatch && stopAtBatch {
+			if leaf(current) {
 				return true
 			}
 			switch wrapped := current.(type) {
@@ -540,7 +576,7 @@ const LoginWithoutTokenHint = "'alpacon login' without -t (on a machine without 
 // take; a scope refusal counts, since granting the scope only reaches the next refusal.
 // A refusal carrying the server's hint is returned as it is: the hint is the guidance.
 func InteractiveOnly(err error, action string) error {
-	if RefusalHint(err) != "" || HasExecutableRefusalStep(err) {
+	if KeepsOwnWording(err) || HasExecutableRefusalStep(err) {
 		return err
 	}
 	switch code, _ := ParseErrorResponse(err); code {

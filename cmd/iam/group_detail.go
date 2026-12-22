@@ -28,16 +28,16 @@ func newGroupDetailCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Com
 				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
 			}
 
-			groupId, err := iam.GetGroupIDByName(alpaconClient, groupName)
+			groupID, err := iam.GetGroupIDByName(alpaconClient, groupName)
 			if err != nil {
 				return utils.NewExitError("Failed to retrieve the group details: %s. Please check if the groupname is correct and try again.", err)
 			}
-			groupDetail, err := iam.GetGroupDetail(alpaconClient, groupId)
+			groupDetail, err := iam.GetGroupDetail(alpaconClient, groupID)
 			if err != nil {
 				return utils.NewExitError("Failed to retrieve the group details: %s.", err)
 			}
 
-			return ios.PrintJson(groupDetail)
+			return ios.PrintJSON(groupDetail)
 		}),
 	}
 }

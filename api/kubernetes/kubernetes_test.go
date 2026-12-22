@@ -595,6 +595,9 @@ func TestClusterCallsRefuseAPathTraversingIDBeforeAnyRequest(t *testing.T) {
 			_, err := GetSession(ac, badID)
 			return err
 		}},
+		{"DeleteCluster", func(ac *client.AlpaconClient) error {
+			return DeleteCluster(ac, badID)
+		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -640,6 +643,53 @@ func TestGetSession_Decodes(t *testing.T) {
 			}
 			require.NotNil(t, session.ClosedAt)
 			assert.Equal(t, time.Date(2026, 10, 8, 9, 0, 0, 0, time.UTC), session.ClosedAt.UTC())
+		})
+	}
+}
+
+func TestDeleteCluster_SendsDeleteToTheClusterPath(t *testing.T) {
+	t.Parallel()
+	requests := make(chan string, 1)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests <- r.Method + " " + r.URL.Path
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer ts.Close()
+
+	require.NoError(t, DeleteCluster(newTestClient(ts), "550e8400-e29b-41d4-a716-446655440000"))
+	require.Len(t, requests, 1)
+	assert.Equal(t, "DELETE /api/kubernetes/clusters/550e8400-e29b-41d4-a716-446655440000/", <-requests)
+}
+
+func TestDeleteCluster_CarriesTheServerRefusal(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name     string
+		status   int
+		body     string
+		wantCode string
+	}{
+		{name: "connected cluster", status: http.StatusBadRequest, body: `{"code":"cluster_cannot_be_deleted"}`, wantCode: CodeClusterCannotBeDeleted},
+		{name: "not a manager", status: http.StatusForbidden, body: `{"code":"permission_denied","detail":"You do not have permission to perform this action."}`, wantCode: "permission_denied"},
+		{name: "deleted meanwhile", status: http.StatusNotFound, body: `{"detail":"Not found."}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(tt.body))
+			}))
+			defer ts.Close()
+
+			err := DeleteCluster(newTestClient(ts), "550e8400-e29b-41d4-a716-446655440000")
+
+			require.Error(t, err)
+			assert.True(t, utils.IsSubmissionError(err), "%v", err)
+			assert.Equal(t, tt.status, utils.HTTPStatusCode(err))
+			code, _ := utils.ParseErrorResponse(err)
+			assert.Equal(t, tt.wantCode, code)
 		})
 	}
 }

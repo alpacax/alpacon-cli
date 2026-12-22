@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/alpacax/alpacon-cli/api/event"
+	"github.com/alpacax/alpacon-cli/api/mfa"
 	"github.com/alpacax/alpacon-cli/api/types"
 	"github.com/alpacax/alpacon-cli/client"
 	"github.com/alpacax/alpacon-cli/cmd/worksession"
@@ -205,6 +206,191 @@ func stubApprovalWaitSeams(t *testing.T, interval time.Duration, code string) *e
 	})
 	approvalWaitPollInterval = interval
 	return &event.RemoteCommandError{Output: denialLine(code), ReportedExitCode: new(1), CommandID: "8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f"}
+}
+
+// Serial: the wait reads through the getCommandByID seam.
+func TestApprovalWaitSettlesOnARefusalReadPastTheDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		denial := stubApprovalWaitSeams(t, 10*time.Millisecond, "SUDO_APPROVAL_REQUIRED")
+		runPresenceStepUp = func(*utils.IOStreams, *client.AlpaconClient, string, string, string, string, map[string]string, *worksession.Selection, string, io.Writer) error {
+			return denial
+		}
+		getCommandByID = func(context.Context, *client.AlpaconClient, string) (event.EventDetails, error) {
+			time.Sleep(2 * time.Second) // answers after the wait's one-second deadline
+			return event.EventDetails{Status: "completed", SudoGrantStatus: new("rejected")}, nil
+		}
+
+		err := RunExecWithApprovalWait(utils.Stdio, nil, "srv", "sudo whoami", "", "", nil, worksession.Fixed(""), "", time.Second, io.Discard)
+
+		_, rejected := errors.AsType[*event.CommandRejectedError](err)
+		assert.True(t, rejected, "a refusal read at the deadline is the answer, not a timeout: %v", err)
+	})
+}
+
+// Serial: the wait reads through the getCommandByID seam.
+func TestApprovalWaitStopsWhenAnotherSubmissionUsedTheGrant(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		denial := stubApprovalWaitSeams(t, 10*time.Millisecond, "SUDO_APPROVAL_REQUIRED")
+		submits := 0
+		runPresenceStepUp = func(*utils.IOStreams, *client.AlpaconClient, string, string, string, string, map[string]string, *worksession.Selection, string, io.Writer) error {
+			submits++
+			return denial
+		}
+		getCommandByID = func(context.Context, *client.AlpaconClient, string) (event.EventDetails, error) {
+			return event.EventDetails{
+				Status:          "completed",
+				SudoGrantStatus: new("used"),
+				SudoGrant:       event.SudoGrantWire{Status: json.RawMessage(`"used"`), Held: json.RawMessage(`null`)},
+			}, nil
+		}
+		started := time.Now()
+
+		err := RunExecWithApprovalWait(utils.Stdio, nil, "srv", "sudo whoami", "", "", nil, worksession.Fixed(""), "", time.Minute, io.Discard)
+
+		var exitErr *utils.ExitError
+		require.ErrorAs(t, err, &exitErr)
+		assert.Equal(t, utils.ExitCodeNotApproved, exitErr.Code)
+		assert.Less(t, time.Since(started), time.Second, "used is an answer, so the wait must not run out its timeout")
+		assert.Equal(t, 1, submits, "the grant is gone, so the command is not run again")
+		ios, _, errOut := utils.TestIOStreams()
+		require.NoError(t, ios.SetOutputFormat(utils.OutputFormatJSON))
+		ios.FprintExitError(errOut, exitErr)
+		assert.JSONEq(t, `{"sudo_grant_status":"used","held":null,"sudo_denial":{"category":"SUDO_APPROVAL_REQUIRED"}}`, sudoKeys(t, errOut.String()))
+		assert.NotContains(t, errOut.String(), `"command":"alpacon exec`, "a re-run would file a new approval without asking the user")
+	})
+}
+
+// Serial: the wait reads through the getCommandByID seam.
+func TestApprovalDenialAlreadySettledExitsNotApproved(t *testing.T) {
+	for _, status := range []string{"used", "rejected", "expired"} {
+		for name, wait := range map[string]time.Duration{"without a wait": 0, "with a wait shorter than the first poll": time.Second} {
+			t.Run(status+" "+name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					denial := stubApprovalWaitSeams(t, 5*time.Second, "SUDO_APPROVAL_REQUIRED")
+					denial.SudoGrant = event.SudoGrantWire{Status: json.RawMessage(`"` + status + `"`), Held: json.RawMessage(`null`)}
+					submits := 0
+					run := func() error {
+						submits++
+						return denial
+					}
+					ios, _, errOut := utils.TestIOStreams()
+					require.NoError(t, ios.SetOutputFormat(utils.OutputFormatJSON))
+					started := time.Now()
+
+					err := runWithApprovalWait(ios, nil, run, wait, io.Discard)
+
+					require.NoError(t, pendingApprovalFailure(ios, errOut, err, RemoteExecArgs{}), "a settled grant is not pending")
+					var exitErr *utils.ExitError
+					require.ErrorAs(t, commandResultFailure(ios, errOut, err, ExecInvocation), &exitErr)
+					assert.Equal(t, utils.ExitCodeNotApproved, exitErr.Code)
+					assert.Zero(t, time.Since(started), "the answer is already known, so nothing is waited for")
+					assert.Equal(t, 1, submits)
+					ios.FprintExitError(errOut, exitErr)
+					assert.JSONEq(t, `{"sudo_grant_status":"`+status+`","held":null,"sudo_denial":{"category":"SUDO_APPROVAL_REQUIRED"}}`, sudoKeys(t, errOut.String()))
+					assert.NotContains(t, errOut.String(), "next_actions")
+				})
+			})
+		}
+	}
+}
+
+// Serial: the wait reads through the getCommandByID and streamApprovedCommand seams.
+func TestHeldCommandDeniedWithASettledGrantExitsNotApproved(t *testing.T) {
+	for _, status := range []string{"used", "rejected", "expired"} {
+		for name, grantsBeforeHold := range map[string]int{"on the first run": 0, "on the re-run after a grant": 1} {
+			t.Run(status+" "+name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					denial := stubApprovalWaitSeams(t, time.Second, "SUDO_APPROVAL_REQUIRED")
+					settled := *denial
+					settled.SudoGrant = event.SudoGrantWire{Status: json.RawMessage(`"` + status + `"`), Held: json.RawMessage(`null`)}
+					submits := 0
+					run := func() error {
+						submits++
+						if submits <= grantsBeforeHold {
+							return denial
+						}
+						return &event.PendingApprovalError{CommandID: "held"}
+					}
+					polls := 0
+					getCommandByID = func(context.Context, *client.AlpaconClient, string) (event.EventDetails, error) {
+						polls++
+						return event.EventDetails{SudoGrantStatus: new("authorized")}, nil
+					}
+					streamApprovedCommand = func(*client.AlpaconClient, *event.PendingApprovalError, io.Writer, time.Duration) error {
+						return &settled
+					}
+					ios, _, errOut := utils.TestIOStreams()
+					require.NoError(t, ios.SetOutputFormat(utils.OutputFormatJSON))
+					wait := time.Duration(grantsBeforeHold)*time.Second + 500*time.Millisecond // ends before a poll after the hold
+
+					err := runWithApprovalWait(ios, nil, run, wait, io.Discard)
+					errOut.Reset() // a held re-run warns before the envelope
+
+					require.NoError(t, pendingApprovalFailure(ios, errOut, err, RemoteExecArgs{}), "a settled grant is not pending")
+					var exitErr *utils.ExitError
+					require.ErrorAs(t, commandResultFailure(ios, errOut, err, ExecInvocation), &exitErr)
+					assert.Equal(t, utils.ExitCodeNotApproved, exitErr.Code)
+					assert.Equal(t, grantsBeforeHold, polls, "the settled grant needs no read")
+					ios.FprintExitError(errOut, exitErr)
+					assert.JSONEq(t, `{"sudo_grant_status":"`+status+`","held":null,"sudo_denial":{"category":"SUDO_APPROVAL_REQUIRED"}}`, sudoKeys(t, errOut.String()))
+					assert.NotContains(t, errOut.String(), "next_actions")
+				})
+			})
+		}
+	}
+}
+
+// Serial: the wait reads through the getCommandByID seam.
+func TestApprovalWaitReportsAReRunWhoseGrantIsAlreadyUsed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		denial := stubApprovalWaitSeams(t, 10*time.Millisecond, "SUDO_APPROVAL_REQUIRED")
+		spent := *denial
+		spent.SudoGrant = event.SudoGrantWire{Status: json.RawMessage(`"used"`), Held: json.RawMessage(`null`)}
+		submits := 0
+		run := func() error {
+			submits++
+			if submits == 1 {
+				return denial
+			}
+			return &spent
+		}
+		getCommandByID = func(context.Context, *client.AlpaconClient, string) (event.EventDetails, error) {
+			return event.EventDetails{Status: "completed", SudoGrantStatus: new("authorized")}, nil
+		}
+		ios, _, errOut := utils.TestIOStreams()
+
+		err := runWithApprovalWait(ios, nil, run, time.Minute, io.Discard)
+
+		require.ErrorIs(t, err, errSudoGrantUsed)
+		assert.Equal(t, 2, submits)
+		assert.NotContains(t, errOut.String(), "Re-run the command", "the error says to ask the user first")
+	})
+}
+
+// Serial: the wait reads through the getCommandByID seam.
+func TestApprovalWaitTimeoutKeepsTheReadThatCrossedTheDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		denial := stubApprovalWaitSeams(t, 10*time.Millisecond, "SUDO_APPROVAL_REQUIRED")
+		denial.Held = &utils.HeldRequest{ApprovalRequest: heldRequestUUID, StatusPath: heldStatusPath}
+		denial.SudoGrant = event.SudoGrantWire{Status: json.RawMessage(`"pending_approval"`), Held: json.RawMessage(`{}`)}
+		runPresenceStepUp = func(*utils.IOStreams, *client.AlpaconClient, string, string, string, string, map[string]string, *worksession.Selection, string, io.Writer) error {
+			return denial
+		}
+		getCommandByID = func(context.Context, *client.AlpaconClient, string) (event.EventDetails, error) {
+			time.Sleep(2 * time.Second) // answers after the wait's one-second deadline
+			return event.EventDetails{
+				SudoGrantStatus: new("pending_approval"),
+				SudoGrant:       event.SudoGrantWire{Status: json.RawMessage(`"pending_approval"`), Held: json.RawMessage(`null`)},
+			}, nil
+		}
+
+		err := RunExecWithApprovalWait(utils.Stdio, nil, "srv", "sudo whoami", "", "", nil, worksession.Fixed(""), "", time.Second, io.Discard)
+
+		remoteErr, ok := errors.AsType[*event.RemoteCommandError](err)
+		require.True(t, ok, "the timeout must still return the denial: %v", err)
+		assert.Nil(t, remoteErr.Held, "the last read withdrew the hold")
+		assert.JSONEq(t, `null`, string(remoteErr.SudoGrant.Held))
+	})
 }
 
 func TestRunExecWithApprovalWait_NullHeldAfterCancelDoesNotEndTheWait(t *testing.T) {
@@ -715,7 +901,7 @@ func TestRunExecWithApprovalWait_FatalClientErrorEndsTheWaitOnThePendingContract
 
 	// The status read says nothing about the approval request, which is still open,
 	// so the wait ends on the pending denial the way the timeout does—not on an
-	// exit 1 an agent answers by filing a second request for the same command.
+	// exit 1 an agent answers with a re-run, which never sees the open request's status.
 	var remoteErr *event.RemoteCommandError
 	require.ErrorAs(t, err, &remoteErr)
 	assert.Contains(t, stderr, "server said 401")
@@ -888,7 +1074,7 @@ func TestApprovalOutcomeOf(t *testing.T) {
 		{"expired settles as a lapsed window", str("expired"), outcomeExpired},
 		{"pending_approval keeps waiting", str("pending_approval"), outcomePending},
 		{"pending_mfa keeps waiting", str("pending_mfa"), outcomePending},
-		{"used keeps waiting", str("used"), outcomePending},
+		{"used settles as a spent grant", str("used"), outcomeUsed},
 		{"empty keeps waiting", str(""), outcomePending},
 		{"absent keeps waiting", nil, outcomePending},
 	}
@@ -1020,10 +1206,10 @@ func TestPrintPresenceStepUpLink(t *testing.T) {
 	original := mfaLinkByServerName
 	t.Cleanup(func() { mfaLinkByServerName = original })
 
-	// The link is printed unconditionally: api/mfa never hands back an empty URL
-	// with a nil error, so there is nothing left for this caller to filter.
+	// The link is printed unconditionally: GetMFALinkByServerNameWithContext never returns an
+	// empty URL with a nil error, so there is nothing left for this caller to filter.
 	t.Run("prints the link", func(t *testing.T) {
-		mfaLinkByServerName = func(*client.AlpaconClient, string) (string, error) {
+		mfaLinkByServerName = func(context.Context, *client.AlpaconClient, string) (string, error) {
 			return "https://example.com/mfa", nil
 		}
 
@@ -1034,7 +1220,7 @@ func TestPrintPresenceStepUpLink(t *testing.T) {
 	})
 
 	t.Run("stays silent when the link cannot be fetched", func(t *testing.T) {
-		mfaLinkByServerName = func(*client.AlpaconClient, string) (string, error) {
+		mfaLinkByServerName = func(context.Context, *client.AlpaconClient, string) (string, error) {
 			return "", errors.New("failed to parse MFA URL response")
 		}
 
@@ -1048,16 +1234,22 @@ func TestAgentSudoPresenceDenialReportsOneEnvelope(t *testing.T) {
 	original := mfaLinkByServerName
 	t.Cleanup(func() { mfaLinkByServerName = original })
 	for _, tc := range []struct {
-		name    string
-		link    string
-		linkErr error
+		name      string
+		link      string
+		linkErr   error
+		wantLink  bool
+		wantFresh bool
+		uploaded  bool
 	}{
-		{name: "link available", link: "https://example.com/mfa"},
+		{name: "link available", link: "https://example.com/mfa", wantLink: true},
 		{name: "lookup fails", linkErr: errors.New("MFA link unavailable")},
+		{name: "non-https link is withheld", link: "javascript:alert(1)"},
+		{name: "MFA already fresh says to run again", linkErr: mfa.ErrNoMFALink, wantFresh: true},
+		{name: "MFA already fresh after an upload says to run again without it", linkErr: mfa.ErrNoMFALink, wantFresh: true, uploaded: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			lookups := 0
-			mfaLinkByServerName = func(_ *client.AlpaconClient, server string) (string, error) {
+			mfaLinkByServerName = func(_ context.Context, _ *client.AlpaconClient, server string) (string, error) {
 				lookups++
 				assert.Equal(t, "my-server", server)
 				return tc.link, tc.linkErr
@@ -1066,7 +1258,10 @@ func TestAgentSudoPresenceDenialReportsOneEnvelope(t *testing.T) {
 			ios.SetOutputDefaults("", true)
 			denial := &event.RemoteCommandError{Output: "Alpacon denied this sudo command (SUDO_PRESENCE_REQUIRED)."}
 			runs := 0
-			err := runWithPresenceStepUp(ios, nil, "my-server", func() error {
+			ac := &client.AlpaconClient{BaseURL: testutil.StubBaseURL, HTTPClient: testutil.StubClient(func(*http.Request) (int, string) {
+				return http.StatusOK, `{"completed": true}`
+			})}
+			err := runWithPresenceStepUp(ios, ac, "my-server", func() error {
 				runs++
 				return denial
 			})
@@ -1076,15 +1271,34 @@ func TestAgentSudoPresenceDenialReportsOneEnvelope(t *testing.T) {
 			assert.Empty(t, stdout.String())
 			assert.Empty(t, stderr.String())
 
-			exitErr := ios.CommandExitError(nil, nil, commandResultFailure(ios, stderr, err, ExecInvocation))
+			var uploaded []utils.CreatedStep
+			if tc.uploaded {
+				uploaded = []utils.CreatedStep{{Step: "upload", ID: "upload-1"}}
+			}
+			failure := commandResultFailure(ios, stderr, uploadedBefore(err, uploaded), ExecInvocation)
+			exitErr := ios.CommandExitError(nil, nil, keepUploadedScript(failure, uploaded))
 			ios.PrintExitError(exitErr)
 			assert.Equal(t, utils.ExitCodeGeneralError, exitErr.Code)
 			assert.Contains(t, stderr.String(), `"next_actions":[`)
-			assert.Contains(t, stderr.String(), "complete a step-up")
-			if tc.linkErr == nil {
-				assert.Contains(t, stderr.String(), "Ask a person to complete MFA in a browser: "+tc.link)
+			switch {
+			case tc.uploaded:
+				assert.Contains(t, stderr.String(), `{"description":"MFA is already complete: `+uploadedRerun+`"}`)
+				assert.Contains(t, stderr.String(), `"created":[{"step":"upload","id":"upload-1"}]`)
+				assert.NotContains(t, stderr.String(), "complete a step-up")
+			case tc.wantFresh:
+				assert.Contains(t, stderr.String(), `{"description":"`+utils.MFAFreshDescription+`"}`)
+				assert.NotContains(t, stderr.String(), "complete a step-up")
+			default:
+				assert.Contains(t, stderr.String(), "complete a step-up")
+			}
+			if tc.wantLink {
+				assert.Contains(t, stderr.String(), `{"url":"`+tc.link+`","description":"Ask a person to complete MFA at this link"}`)
 			} else {
-				assert.NotContains(t, stderr.String(), "Ask a person to complete MFA in a browser")
+				assert.NotContains(t, stderr.String(), `"url"`)
+				assert.NotContains(t, stderr.String(), utils.MFALinkDescription)
+				if tc.link != "" {
+					assert.NotContains(t, stderr.String(), tc.link)
+				}
 			}
 			assert.Equal(t, 1, strings.Count(stderr.String(), "\n"))
 		})
@@ -1436,8 +1650,8 @@ func TestCommandResultFailureReportsAStatusOnlyFailureInJSON(t *testing.T) {
 		},
 		{
 			name:     "status beside a phase",
-			err:      &event.CommandStatusError{Status: "stuck", ErrorPhase: "agent_timeout"},
-			wantJSON: `{"ok":false,"exit_code":1,"error_code":"remote_command_failed","message":"[agent_timeout] agent acknowledged the command but did not return a result in time (status=stuck)","context":{"operation":"command"}}`,
+			err:      &event.CommandStatusError{Status: "stuck", ErrorPhase: "agent_disconnected"},
+			wantJSON: `{"ok":false,"exit_code":1,"error_code":"remote_command_failed","message":"[agent_disconnected] agent never acknowledged the command (likely disconnected) (status=stuck)","context":{"operation":"command"}}`,
 		},
 	}
 	for _, tt := range tests {
@@ -1512,7 +1726,7 @@ func TestCommandResultFailureReportsRemoteStatus(t *testing.T) {
 		{name: "remote failure", reportedExit: new(23), wantCode: 23, wantJSON: `{"ok":false,"exit_code":23,"error_code":"remote_command_failed","message":"the remote command exited with status 23","context":{"operation":"command"},"remote_exit_code":23}`},
 		{name: "failure reported with exit code zero", reportedExit: new(0), wantCode: 1, wantJSON: `{"ok":false,"exit_code":1,"error_code":"remote_command_failed","message":"the remote command failed","context":{"operation":"command"},"remote_exit_code":0}`},
 		{name: "sanitized phase", reportedExit: new(23), wantCode: 23, phase: "bad\x1b[31mphase", wantJSON: `{"ok":false,"exit_code":23,"error_code":"remote_command_failed","message":"[badphase] badphase","context":{"operation":"command"},"remote_exit_code":23}`},
-		{name: "phase hint precedes sudo guidance", reportedExit: new(23), wantCode: 23, phase: "system_home_conflict", output: "Alpacon denied this sudo command (SUDO_NO_WORKSESSION_POLICY).", wantJSON: `{"ok":false,"exit_code":23,"error_code":"remote_command_failed","message":"[system_home_conflict] the account could not be created because its home directory already belongs to another account","context":{"operation":"command"},"remote_exit_code":23,"next_actions":[{"description":"Ask a server administrator to archive or clean up that directory."},{"description":"sudo was denied: this command is not covered by a session-authorized sudo policy in your work session. Add it and re-run (omit SESSION_ID to use the active session): alpacon work-session update [SESSION_ID] --sudo \"<command without sudo>\" The addition may require approval before it takes effect."}]}`},
+		{name: "phase hint precedes sudo guidance", reportedExit: new(23), wantCode: 23, phase: "system_home_conflict", output: "Alpacon denied this sudo command (SUDO_NO_WORKSESSION_POLICY).", wantJSON: `{"ok":false,"exit_code":23,"error_code":"remote_command_failed","message":"[system_home_conflict] the account could not be created because its home directory already belongs to another account","context":{"operation":"command"},"remote_exit_code":23,"next_actions":[{"description":"Ask a server administrator to archive or clean up that directory."},{"description":"sudo was denied: this command is not covered by a session-authorized sudo policy in your work session. Add it and re-run (omit SESSION_ID to use the active session): alpacon work-session update [SESSION_ID] --sudo \"<command without sudo>\" The addition may require approval before it takes effect."}],"sudo_denial":{"category":"SUDO_NO_WORKSESSION_POLICY"}}`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1696,4 +1910,37 @@ func TestMergePendingApprovalMetadataKeepsAnEndedSession(t *testing.T) {
 	mergePendingApprovalMetadata(latest, &event.PendingApprovalError{WorkSessionStatus: "expired"})
 
 	assert.Equal(t, "expired", latest.WorkSessionStatus, "an ended session never becomes active again")
+}
+
+// Serial: the wait reads through the getCommandByID seam.
+func TestApprovalWaitSettledWithoutAGrantReportsItInJSON(t *testing.T) {
+	for _, status := range []string{"rejected", "expired"} {
+		t.Run(status, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				denial := stubApprovalWaitSeams(t, 10*time.Millisecond, "SUDO_APPROVAL_REQUIRED")
+				runPresenceStepUp = func(*utils.IOStreams, *client.AlpaconClient, string, string, string, string, map[string]string, *worksession.Selection, string, io.Writer) error {
+					return denial
+				}
+				getCommandByID = func(context.Context, *client.AlpaconClient, string) (event.EventDetails, error) {
+					return event.EventDetails{
+						Status:          "completed",
+						SudoGrantStatus: new(status),
+						SudoGrant:       event.SudoGrantWire{Status: json.RawMessage(`"` + status + `"`), Held: json.RawMessage(`null`)},
+					}, nil
+				}
+				waitErr := RunExecWithApprovalWait(utils.Stdio, nil, "srv", "sudo whoami", "", "", nil, worksession.Fixed(""), "", time.Second, io.Discard)
+				ios, out, errOut := utils.TestIOStreams()
+				require.NoError(t, ios.SetOutputFormat(utils.OutputFormatJSON))
+
+				err := commandResultFailure(ios, errOut, waitErr, ExecInvocation)
+
+				var exitErr *utils.ExitError
+				require.ErrorAs(t, err, &exitErr)
+				assert.Equal(t, utils.ExitCodeNotApproved, exitErr.Code)
+				ios.FprintExitError(errOut, exitErr)
+				assert.Empty(t, out.String())
+				assert.JSONEq(t, `{"sudo_grant_status":"`+status+`","held":null,"sudo_denial":{"category":"SUDO_APPROVAL_REQUIRED"}}`, sudoKeys(t, errOut.String()))
+			})
+		})
+	}
 }

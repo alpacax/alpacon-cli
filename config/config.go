@@ -109,7 +109,7 @@ func saveConfig(config *Config) error {
 	}
 
 	if err = os.MkdirAll(dir, 0700); err != nil {
-		return fmt.Errorf("failed to create config directory: %v", err)
+		return fmt.Errorf("failed to create config directory: %w", err)
 	}
 
 	warnUnrestricted("config directory", restrictConfigDirectoryMode(dir))
@@ -124,6 +124,7 @@ func saveConfig(config *Config) error {
 
 	file, err := os.CreateTemp(filepath.Dir(configFile), ConfigFileName+".*.tmp")
 	if err != nil {
+		// Flattened, not wrapped: callers of saveConfig read fs.ErrNotExist as logged out.
 		return fmt.Errorf("failed to create config file: %v", err)
 	}
 	tempFile := file.Name()
@@ -135,20 +136,21 @@ func saveConfig(config *Config) error {
 	// The temp file holds the same credentials the config file does, so it
 	// carries the same mode from the moment it exists.
 	if err = file.Chmod(0600); err != nil {
-		return fmt.Errorf("failed to set config file permissions: %v", err)
+		return fmt.Errorf("failed to set config file permissions: %w", err)
 	}
 
 	encoder := json.NewEncoder(file)
 	encoder.SetIndent("", "    ")
 	if err = encoder.Encode(config); err != nil {
-		return fmt.Errorf("failed to encode config to JSON: %v", err)
+		return fmt.Errorf("failed to encode config to JSON: %w", err)
 	}
 
 	if err = file.Close(); err != nil {
-		return fmt.Errorf("failed to write config file: %v", err)
+		return fmt.Errorf("failed to write config file: %w", err)
 	}
 
 	if err = renameConfig(tempFile, configFile); err != nil {
+		// Flattened for the same reason as the CreateTemp error above.
 		return fmt.Errorf("failed to replace config file: %v", err)
 	}
 
@@ -240,7 +242,7 @@ func DeleteConfig(login Config) error {
 			return err
 		}
 		if err = os.Remove(configFile); err != nil {
-			return fmt.Errorf("failed to delete config file: %v", err)
+			return fmt.Errorf("failed to delete config file: %w", err)
 		}
 		return nil
 	})
@@ -330,7 +332,7 @@ func LoadConfig() (Config, error) {
 	var config Config
 	decoder := json.NewDecoder(file)
 	if err = decoder.Decode(&config); err != nil {
-		return Config{}, fmt.Errorf("failed to decode config file: %v", err)
+		return Config{}, fmt.Errorf("failed to decode config file: %v", err) // flattened: a read error after open is not a missing file
 	}
 	return config, nil
 }
@@ -373,12 +375,12 @@ func openCheckedConfigFile(configFile string) (*os.File, error) {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, fmt.Errorf("config file does not exist: %s: %w", configFile, err)
 		}
-		return nil, fmt.Errorf("failed to open config file: %v", err)
+		return nil, fmt.Errorf("failed to open config file: %w", err)
 	}
 	info, err := file.Stat()
 	if err != nil {
 		_ = file.Close()
-		return nil, fmt.Errorf("failed to inspect config file: %v", err)
+		return nil, fmt.Errorf("failed to inspect config file: %v", err) // flattened, as the decode error below
 	}
 	if err = refuseUnsafeConfigFile(file, info); err != nil {
 		_ = file.Close()
@@ -423,7 +425,7 @@ func resolveConfigWritePath(configFile string) (string, error) {
 	defer func() { _ = file.Close() }()
 	targetInfo, err := file.Stat()
 	if err != nil {
-		return "", fmt.Errorf("failed to inspect config file: %v", err)
+		return "", fmt.Errorf("failed to inspect config file: %v", err) // flattened, as the saveConfig errors
 	}
 	if err = refuseUnsafeConfigFile(file, targetInfo); err != nil {
 		return "", err

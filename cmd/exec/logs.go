@@ -30,28 +30,41 @@ on stdout instead, as "Job submitted: <id>" or as the job_id field, a
 purpose_required object carries it as command_id, and 'alpacon exec ls' lists
 every command's ID.
 
-If the command is still running, prints the current status and exits.
-Run the command again later to check for completion. With --wait it instead
-blocks until the command is over and reports it as below. --timeout sets the
-initial wait for dispatch, verification or approval, which rate limiting can
-extend; once the command is delivered, ALPACON_EXEC_TIMEOUT sets how long the
-CLI waits for it to finish. If the server refuses to run the command before
-delivery, the CLI exits 6. If the WorkSession gate refuses a status read, it
+If the command is still running, a single check prints its status and exits 0.
+With --wait, --timeout sets the initial wait for dispatch, verification or
+approval, which rate limiting can extend. Once the command is delivered,
+ALPACON_EXEC_TIMEOUT gives this check one window to wait for the result
+(default 30m). It never stops the remote command. Use a positive duration
+such as 45m or 1h. Zero or a negative duration exits 2 before the first
+--wait request. If the CLI cannot parse the duration, it warns and uses 30m.
+If the wait ends while the command is still running, the CLI exits 10.
+Do not run the command again. Use 'alpacon exec logs --wait JOB_ID' to follow it.
+With --output json, check error_code on the last line of stderr. A wait that
+ends first reports command_still_running with context.command_id and a
+follow-up command in next_actions. A remote command that exits 10 itself
+reports remote_command_failed.
+If the server refuses the command before delivery, the CLI exits 6.
+If the WorkSession gate refuses a status read, the CLI
 exits 3 and leaves the job in place. The CLI exits 4 when the initial wait
 ends before delivery or when a held command's work session has ended.
 Without --wait, an approved command that has yet to start also exits 4.
 
 A finished command's output goes to stdout as raw text, under --output json
-too. Under --output json the outcomes that are not a result print a status
-object on stdout instead: {"status":"running", ...} with exit 0 while the
-command is still in progress, {"status":"pending_approval", ...} with exit 4,
-and {"status":"purpose_required", ...} with exit 7. So exit 0 with a running
+too. Without --wait, a single check under --output json prints a
+{"status":"running", ...} object with command_id on stdout and exits 0
+while the command runs. A hold prints {"status":"pending_approval", ...} with exit 4 or
+{"status":"purpose_required", ...} with exit 7. So exit 0 with a running
 object means not finished, and exit 0 with anything else, an empty stdout
 included, is the finished command's output—unless that output is itself such
-an object. A command that failed with a remote exit status exits with it; one
-that ends stuck, error or cancelled, or reports no exit status, exits 1.
+an object. A failed command with a remote exit status exits with it. A command
+that ends in error, is cancelled or reports no exit status exits 1.
 Either way stderr ends with an error envelope, which carries remote_exit_code
-whenever the server reported an exit status.`,
+whenever the server reported an exit status. After a sudo denial a person can
+clear it also carries sudo_denial.category, and sudo_grant_status and held as
+the command detail sends them, null included; both are left out when no
+denial filed an approval and each is null or missing. A command that exits 0
+after such a denial ends stderr with one {"ok":true, ...} line carrying the
+same keys.`,
 		Example: `  alpacon exec logs 550e8400-e29b-41d4-a716-446655440000
   alpacon exec logs --wait --timeout 30m 550e8400-e29b-41d4-a716-446655440000`,
 		Args: cobra.ExactArgs(1),
@@ -67,6 +80,11 @@ whenever the server reported an exit status.`,
 			}
 			if timeout <= 0 {
 				return utils.NewUsageExitError("--timeout must be a positive duration, got %s", timeout)
+			}
+			if wait {
+				if err := event.ValidateExecTimeout(); err != nil {
+					return utils.NewUsageExitError("%s", err)
+				}
 			}
 
 			authMethod := config.ResolveAuthMethod()
@@ -100,7 +118,8 @@ whenever the server reported an exit status.`,
 				}
 				return utils.NewExitError("failed to fetch command result: %s", err)
 			}
-			if wait && details.Status == "" { // a read that says nothing about the command, which stays submitted
+			details.Status = details.ExecutionStatus()
+			if details.Status == "" {
 				return commandPollFailure(ios, stderr, event.ErrNoCommandStatus, &event.CommandPollError{CommandID: jobID, Err: event.ErrNoCommandStatus})
 			}
 			waitTimedOut, pausedEarlier, bannerShown, pauseSignaled := false, false, false, false
@@ -121,6 +140,15 @@ whenever the server reported an exit status.`,
 			}
 			held := (event.IsAwaitingApprovalStatus(details.Status) || event.IsApprovedHandoff(details)) && !apiworksession.IsEndedStatus(details.WorkSessionStatus())
 			if wait && (held || (event.IsRunningStatus(details.Status) && !event.IsApprovedHandoff(details))) { // an approval cannot run it in an ended session
+				lateResultShown := false
+				noticeLateResult := func(d event.EventDetails) bool {
+					if lateResultShown || !d.AwaitingLateResult() {
+						return false
+					}
+					lateResultShown = true
+					ios.Progress("The command is still running. Waiting for its result...")
+					return true
+				}
 				known, sawHold := details, false
 				sawDelivery := event.IsRunningStatus(details.Status) && !event.IsUndispatchedStatus(details.Status)
 				awaitsResume := func(d event.EventDetails) bool { // a delivery rolled back into a paused session cannot run until Resume
@@ -154,7 +182,9 @@ whenever the server reported an exit status.`,
 					return true
 				}
 				shown, approvedShown, runShown := noteResume(details), event.IsApprovedHandoff(details), sawDelivery
-				ios.Progress("%s", logsWaitMessage(details, !shown, pausedEarlier))
+				if !noticeLateResult(details) {
+					ios.Progress("%s", logsWaitMessage(details, !shown, pausedEarlier))
+				}
 				waited, ran, werr := event.WaitCommand(alpaconClient, jobID, details, readStarted, timeout, // the first read counts against both deadlines
 					apiworksession.IsEndedStatus, func(d event.EventDetails, readHeld bool) {
 						newMarker := d.WorkSessionPaused && !known.WorkSessionPaused // known keeps a marker a read omitted
@@ -174,6 +204,9 @@ whenever the server reported an exit status.`,
 							signalPause(d)
 						}
 						if !readHeld {
+							if noticeLateResult(d) {
+								runShown = true
+							}
 							if !runShown && event.IsRunningStatus(d.Status) && !event.IsUndispatchedStatus(d.Status) {
 								runShown = true
 								ios.Progress("%s", logsWaitMessage(d, true, pausedEarlier))
@@ -215,6 +248,9 @@ whenever the server reported an exit status.`,
 							resumeActions(pendingOf(details))...)...,
 					)
 					return utils.NewSilentExitError(utils.ExitCodePendingApproval)
+				}
+				if waitTimedOut && event.IsRunningStatus(details.Status) && !event.IsUndispatchedStatus(details.Status) {
+					return utils.NewCommandRunningExitError(jobID, details.Status, clientTimeout)
 				}
 				if waitTimedOut && (clientTimeout.DuringRun() || event.IsRunningStatus(details.Status)) {
 					then := []utils.NextAction{utils.ExecLogsAction(jobID, "Check the command again, or wait on it with a larger ALPACON_EXEC_TIMEOUT; it was not cancelled")}
@@ -360,6 +396,9 @@ whenever the server reported an exit status.`,
 			}
 			if exitCode == 0 {
 				_, _ = fmt.Fprint(stderr, stderrLine)
+				if ios.IsJSON() {
+					utils.FprintSudoGrantNotice(stderr, sudoGrantReport(details.SudoGrant, details.Result))
+				}
 				return nil
 			}
 			failure := func() utils.Failure { return logsFailure(details) }
@@ -409,8 +448,15 @@ func logsWaitResumeGuidance(details event.EventDetails, pausedEarlier bool) stri
 	return ""
 }
 
-// logsFailure is the --output json report of a failed command, matching logsCommandOutcome's branches.
+// logsFailure is the --output json report of a failed command, its sudo approval state included.
 func logsFailure(details event.EventDetails) utils.Failure {
+	failure := logsFailureOutcome(details)
+	failure.SudoGrant = sudoGrantReport(details.SudoGrant, details.Result)
+	return failure
+}
+
+// logsFailureOutcome matches logsCommandOutcome's branches.
+func logsFailureOutcome(details event.EventDetails) utils.Failure {
 	var phase string
 	if details.ErrorPhase != nil {
 		phase = *details.ErrorPhase
@@ -418,7 +464,7 @@ func logsFailure(details event.EventDetails) utils.Failure {
 	switch {
 	case event.IsStatusOnlyFailure(details.Status):
 		return remoteFailure(details.ExitCode, phase, details.Result, details.Status)
-	case details.Success != nil:
+	case details.Success != nil || details.Failed():
 		return remoteFailure(details.ExitCode, phase, details.Result, "" /* status */)
 	}
 	return utils.Failure{
@@ -546,7 +592,7 @@ func logsCommandOutcome(ios *utils.IOStreams, details event.EventDetails) (stdou
 		return "", stderrLine, 1
 	}
 
-	if details.Success != nil && !*details.Success {
+	if details.Failed() {
 		exitCode = 1
 		if details.ExitCode != nil {
 			exitCode = utils.ProcessExitCode(*details.ExitCode)
