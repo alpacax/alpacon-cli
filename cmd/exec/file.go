@@ -369,6 +369,9 @@ const fileExecInlineCredentialMessage = "server rejected this script—it carrie
 // script unreviewed, so it names neither.
 const fileExecInlineCredentialHint = "take the secret out of the script and have the script read it from a file or the environment on the host at run time, so it is not stored with the reviewed script.\n"
 
+// fileExecUploadedCopyNotice ends the message when --upload wrote the script, so server guidance never replaces it.
+const fileExecUploadedCopyNotice = ". The uploaded copy with the secret is still on the server: replace it with --upload --overwrite or delete it"
+
 func fileExecInlineCredentialRefusal(ios *utils.IOStreams, err error) (message, hint string, ok bool) {
 	if !isCommandInlineCredentialError(err) {
 		return "", "", false
@@ -392,12 +395,16 @@ func fileExecFailure(ios *utils.IOStreams, stderr io.Writer, err error, serverNa
 // file lane's hint and returns exit 1, or nil when err is something else.
 // Call it only on the file lane: the shell lane shares the code and answers it
 // in commandResultFailure with --env.
-func fileExecInlineCredentialFailure(ios *utils.IOStreams, stderr io.Writer, err error) error {
+func fileExecInlineCredentialFailure(ios *utils.IOStreams, stderr io.Writer, err error, uploaded bool) error {
 	message, hint, ok := fileExecInlineCredentialRefusal(ios, err)
 	if !ok {
 		return nil
 	}
-	return codedRefusal(ios, stderr, "command", err, message, hint)
+	remedy := utils.NextAction{Description: strings.TrimSuffix(fileExecInlineCredentialHint, "\n")}
+	if uploaded {
+		message += fileExecUploadedCopyNotice
+	}
+	return codedRefusalWithExit(ios, stderr, utils.ExitCodeGeneralError, "command", err, message, hint, inlineCredentialActions(err, remedy))
 }
 
 // useFileExecutionRefusal renders a use_file_execution rejection as a message and the file-lane
