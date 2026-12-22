@@ -1944,3 +1944,120 @@ func TestApprovalWaitSettledWithoutAGrantReportsItInJSON(t *testing.T) {
 		})
 	}
 }
+
+type pathedRefusal struct{ hintedRefusal }
+
+func (pathedRefusal) ErrorNext() string { return "/api/events/commands/" }
+
+type steppedRefusal struct{ hintedRefusal }
+
+func (steppedRefusal) ErrorRefusalOutcome() utils.RefusalOutcome {
+	const id = "550e8400-e29b-41d4-a716-446655440000"
+	return utils.ParseRefusalOutcome(map[string]any{
+		"code":         utils.CommandInlineCredential,
+		"reason_class": "policy",
+		"next_step":    map[string]any{"kind": "wait_for_command", "command": id, "status_path": "/api/events/commands/" + id + "/"},
+	}, http.StatusForbidden)
+}
+
+func TestCommandResultFailureOffersTheEnvRewriteInJSON(t *testing.T) {
+	t.Parallel()
+	const description = "Replace SECRET_NAME with the environment variable that holds the secret, db-server with the target server, " +
+		"and <command> with the remote command without the secret. --env reads the value from your shell. " +
+		"Keep the other flags of the original run, such as -u, -g, --work-session and user@."
+	execRewrite := utils.NextAction{Command: `alpacon exec --env="SECRET_NAME" db-server -- <command>`, Description: description}
+	websh := utils.NextAction{Command: `alpacon websh --env="SECRET_NAME" db-server '<command>'`, Description: description}
+	refusal := hintedRefusal{code: utils.CommandInlineCredential}
+	tests := []struct {
+		name      string
+		err       error
+		invokedAs Invocation
+		want      []utils.NextAction
+	}{
+		{name: "exec", err: refusal, invokedAs: ExecInvocation, want: []utils.NextAction{execRewrite}},
+		{name: "websh command mode", err: refusal, invokedAs: WebshInvocation, want: []utils.NextAction{websh}},
+		{name: "unset invocation falls back to exec", err: refusal, want: []utils.NextAction{execRewrite}},
+		{
+			name: "server hint replaces the rewrite",
+			err:  hintedRefusal{code: utils.CommandInlineCredential, hint: "server hint text"},
+			want: []utils.NextAction{{Description: "server hint text"}},
+		},
+		{
+			name: "rewrite comes before the server path",
+			err:  pathedRefusal{refusal},
+			want: []utils.NextAction{execRewrite, {Command: "alpacon api /api/events/commands/", Description: "Where the server says to check on this refusal"}},
+		},
+		{name: "unknown outcome offers no rewrite", err: utils.MarkOutcomeUnknown(refusal)},
+		{
+			name: "server step replaces the rewrite",
+			err:  steppedRefusal{refusal},
+			want: []utils.NextAction{{
+				Command: "alpacon exec logs 550e8400-e29b-41d4-a716-446655440000",
+				Argv:    []string{"alpacon", "exec", "logs", "550e8400-e29b-41d4-a716-446655440000"},
+			}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ios, out, errOut := utils.TestIOStreams()
+			require.NoError(t, ios.SetOutputFormat(utils.OutputFormatJSON))
+
+			err := commandResultFailure(ios, errOut, tt.err, tt.invokedAs)
+
+			var exitErr *utils.ExitError
+			require.ErrorAs(t, err, &exitErr)
+			assert.Equal(t, utils.ExitCodeGeneralError, exitErr.Code)
+			assert.Empty(t, out.String())
+			var envelope utils.JSONErrorEnvelope[map[string]any]
+			require.NoError(t, json.Unmarshal(errOut.Bytes(), &envelope), "stderr: %s", errOut.String())
+			assert.Equal(t, utils.CommandInlineCredential, envelope.ErrorCode)
+			assert.Equal(t, tt.want, envelope.NextActions)
+		})
+	}
+}
+
+func TestCommandResultFailureKeepsTheInlineCredentialTableOutput(t *testing.T) {
+	t.Parallel()
+	ios, out, errOut := utils.TestIOStreams()
+
+	err := commandResultFailure(ios, errOut, hintedRefusal{code: utils.CommandInlineCredential}, ExecInvocation)
+
+	var exitErr *utils.ExitError
+	require.ErrorAs(t, err, &exitErr)
+	assert.Equal(t, utils.ExitCodeGeneralError, exitErr.Code)
+	assert.Empty(t, out.String())
+	assert.Equal(t, "Error: "+commandInlineCredentialMessage+".\n"+credentialInlineHint(ios, ExecInvocation), errOut.String())
+}
+
+// Serial: runExecHelper swaps process state.
+func TestExecInlineCredentialEnvelopeNeverEchoesTheCommandLine(t *testing.T) {
+	ts := newInlineCredentialDenialServer()
+	defer ts.Close()
+
+	_, stderr, exitCode := runExecHelper(t, ts.URL, "--output", "json", "--env=DB_PASS=hunter3", "prod", "--", "mysql", "-phunter2")
+
+	assert.Equal(t, utils.ExitCodeGeneralError, exitCode)
+	assert.Contains(t, stderr, "next_actions")
+	for _, secret := range []string{"mysql", "hunter2", "hunter3", "DB_PASS"} {
+		assert.NotContains(t, stderr, secret)
+	}
+}
+
+// Serial: runExecHelper swaps process state.
+func TestExecDetachReportsTheInlineCredentialRefusalLikeAForegroundRun(t *testing.T) {
+	ts := newInlineCredentialDenialServer()
+	defer ts.Close()
+
+	for _, format := range []string{"table", "json"} {
+		t.Run(format, func(t *testing.T) {
+			_, foreground, _ := runExecHelper(t, ts.URL, "--output", format, "prod", "--", "mysql", "-phunter2")
+
+			stdout, stderr, exitCode := runExecHelper(t, ts.URL, "--output", format, "--detach", "prod", "--", "mysql", "-phunter2")
+
+			assert.Equal(t, utils.ExitCodeGeneralError, exitCode)
+			assert.Empty(t, stdout)
+			assert.Equal(t, foreground, stderr)
+		})
+	}
+}
