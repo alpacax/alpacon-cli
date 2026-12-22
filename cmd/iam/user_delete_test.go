@@ -1,6 +1,7 @@
 package iam
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -9,6 +10,7 @@ import (
 	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestUserDeleteArchiveHome(t *testing.T) {
@@ -90,4 +92,52 @@ func userDeleteTestCommand(t *testing.T, wantQuery string, status int, body stri
 	return func(ios *utils.IOStreams) *cobra.Command {
 		return newUserDeleteCmd(cmdtest.ClientFactory(ts), ios)
 	}
+}
+
+// sessionPrincipalRefusal is the whole body the server sends. Its hint offers a CLI sign-in, which
+// deleting and reactivating a user refuse where the workspace signs in through Auth0.
+const sessionPrincipalRefusal = `{"code":"auth_session_principal_required","gate":"presence","hint":"Only a person signed in can do this; an API or service token cannot. Sign in to the CLI or the web console, then retry.","decision":"denied","reason_class":"presence_needed","next_step":{"kind":"ask_human"}}`
+
+const consoleOnlyMessage = "This needs a signed-in person in the web console. Open the user's page in the Alpacon console to delete or reactivate them."
+
+func TestUserDeleteConsoleOnly(t *testing.T) {
+	t.Parallel()
+
+	for name, body := range map[string]string{
+		"current server":        sessionPrincipalRefusal,
+		"server without a hint": `{"code":"auth_session_principal_required"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			build := userDeleteTestCommand(t, "", http.StatusForbidden, body)
+			_, stderr, code := cmdtest.RunCaptured(build, "alice", "-y")
+			assertConsoleOnlyText(t, stderr, code)
+
+			_, stderr, code = cmdtest.RunJSON(build, "alice", "-y")
+			assertConsoleOnlyJSON(t, stderr, code)
+		})
+	}
+}
+
+func assertConsoleOnlyText(t *testing.T, stderr string, code int) {
+	t.Helper()
+	assert.Equal(t, utils.ExitCodeGeneralError, code)
+	assert.Contains(t, stderr, "Error: "+consoleOnlyMessage+"\n")
+	assert.NotContains(t, stderr, "Hint:")
+}
+
+func assertConsoleOnlyJSON(t *testing.T, stderr string, code int) {
+	t.Helper()
+	assert.Equal(t, utils.ExitCodeGeneralError, code)
+	var envelope struct {
+		ErrorCode  string `json:"error_code"`
+		HTTPStatus int    `json:"http_status"`
+		Message    string `json:"message"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(stderr), &envelope), stderr)
+	assert.Equal(t, utils.AuthSessionPrincipalRequired, envelope.ErrorCode)
+	assert.Equal(t, http.StatusForbidden, envelope.HTTPStatus)
+	assert.Equal(t, consoleOnlyMessage, envelope.Message)
+	assert.NotContains(t, stderr, "Sign in to the CLI")
 }

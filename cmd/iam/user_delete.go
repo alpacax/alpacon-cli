@@ -20,6 +20,10 @@ func newUserDeleteCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Comm
 	and move the home directory anyway. Services that use files in the home
 	directory may stop working after the move. Check the affected servers before
 	reusing the username.
+
+	The server refuses a deletion with an API token and, where the workspace signs
+	in through Auth0 as Alpacon Cloud does, from any CLI login. The command then
+	exits 1 and deletes nothing; delete the user in the web console instead.
 	`,
 		Example: `
 	alpacon user delete john
@@ -56,6 +60,9 @@ func newUserDeleteCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Comm
 
 			err = iam.DeleteUser(alpaconClient, userName, archiveHome)
 			if err != nil {
+				if refused := consoleOnlyRefusal(err); refused != nil {
+					return refused
+				}
 				return utils.NewExitError("Failed to delete the user: %s", err)
 			}
 
