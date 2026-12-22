@@ -173,8 +173,7 @@ func TestSendRequest_429ExposesRetryAfter(t *testing.T) {
 		{name: "padded delta-seconds", retryAfter: " 29 ", want: 29 * time.Second},
 		{name: "no header", retryAfter: "", want: 0},
 		{name: "zero is no hint", retryAfter: "0", want: 0},
-		// The poll loop's own backoff covers this; guessing a date would stall it.
-		{name: "HTTP-date is not parsed", retryAfter: "Wed, 21 Oct 2015 07:28:00 GMT", want: 0},
+		{name: "past HTTP-date is no hint", retryAfter: "Wed, 21 Oct 2015 07:28:00 GMT", want: 0},
 		// Parses fine, but seconds*time.Second would wrap past a Duration's range.
 		{name: "too large for a Duration", retryAfter: "99999999999", want: 0},
 	}
