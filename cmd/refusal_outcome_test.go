@@ -346,7 +346,7 @@ func TestExecLogsFollowsIssuedPredecessor(t *testing.T) {
 }
 
 // Websh command mode shares exec's path: a held plan step reads the previous step's command and
-// exits 10 with its state, and the held command is sent once.
+// exits 11 with its state, and the held command is sent once.
 func TestWebshHeldPlanStepReportsThePreviousStep(t *testing.T) {
 	const held = `{"code":"command_execution_plan_step_waiting","decision":"held","reason_class":"execution_order","next_step":` + refusalStep + `}`
 	server := cmdtest.Server(t, map[string]cmdtest.Reply{

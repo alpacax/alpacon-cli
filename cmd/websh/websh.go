@@ -225,10 +225,10 @@ Exit code 7 indicates the verification gate held the command and is asking what
 it is for. websh command mode has no --purpose, so it cannot state one up front:
 answer with 'alpacon exec purpose JOB_ID "..."', or submit through
 'alpacon exec --purpose' when the command is expected to be held.
-Exit code 10 indicates the server held the command, unsubmitted, because the
+Exit code 11 indicates the server held the command, unsubmitted, because the
 previous step of the work session's execution plan has not finished. websh
 reads that command for up to 60 seconds, reports whether it finished or is
-still running, and exits 10 either way; it never sends the held command again.
+still running, and exits 11 either way; it never sends the held command again.
 When websh runs a command, the server rejects it before it runs if its command
 line carries a credential—a -p/--password flag, a KEY=VALUE secret such as
 PGPASSWORD=..., or a user:pass@host connection string—with exit code 1. Pass

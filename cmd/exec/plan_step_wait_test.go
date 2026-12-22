@@ -35,7 +35,7 @@ func heldStepUnfinished(status string) string {
 }
 
 func heldStepJSON(message, previous string) string {
-	return `{"ok":false,"status":"plan_step_waiting","exit_code":10,"message":"` + message + `","decision":"held","reason_class":"execution_order","previous_command":` + previous + `,"next_actions":` + previousStepLogs + `}`
+	return `{"ok":false,"status":"plan_step_waiting","exit_code":11,"message":"` + message + `","decision":"held","reason_class":"execution_order","previous_command":` + previous + `,"next_actions":` + previousStepLogs + `}`
 }
 
 type heldStepReply struct {
@@ -240,7 +240,7 @@ func TestExecHelpDocumentsTheHeldPlanStepExit(t *testing.T) {
 	t.Parallel()
 	ios, _, _ := utils.TestIOStreams()
 	long := NewExecCmd(nil, ios).Long
-	assert.Contains(t, long, "Exit code 10")
+	assert.Contains(t, long, "Exit code 11")
 	assert.Contains(t, long, "finished")
 	assert.Contains(t, long, "still running")
 }
