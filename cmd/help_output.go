@@ -71,8 +71,9 @@ partial.count (rows already on stdout), context.work_session_id (the work
 session the failed command created or waited on), context.created (the
 uploads or downloads the server had already created, so check them before
 running the command again), and outcome_unknown (true when a workspace API
-write was sent but its own answer was lost, was a redirect the CLI did not
-follow, or was an error from the address it was redirected to; it was not
+or acl write was sent but its own answer was lost, was a redirect the CLI
+did not follow, or was an error from the address it was redirected to, or
+when the CLI cannot parse the answer to an exec submission; it was not
 resent, so check whether it landed before running it again).
 
 For exit 10, check error_code on the last line of stderr. When the CLI
