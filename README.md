@@ -305,6 +305,10 @@ $ alpacon server ls
 $ alpacon server ls --tag env=prod --tag team
 $ alpacon server ls --tag cloud:region=us-east-1
 $ alpacon server describe <server>
+$ alpacon server tag set my-server team=ops
+$ alpacon server tag delete my-server team
+$ alpacon server token tag set my-token cloud:region=us-east-1
+$ alpacon server token tag delete my-token cloud:region
 $ alpacon server create                          # interactive: prompts for name,
                                                  # platform (debian/rhel/suse/darwin/windows; suse is token-install only),
                                                  # and authorized groups
@@ -315,7 +319,15 @@ $ alpacon server rm <server>
 
 Keys containing a colon need a nonempty value. On servers that support filtering by keys containing a colon, `--tag cloud:region=us-east-1` matches either `cloud:region=us-east-1` or `cloud=region:us-east-1`. Older servers split the filter at the first colon and match only `cloud=region:us-east-1`.
 
-The `TAGS` column shows up to two `key=value` pairs, sorted by key with `cloud:` keys last. A dash means no tags, `…` marks shortened text, and `+N` counts the remaining tags. The JSON list omits tags. Use `alpacon server describe my-server --output json` for the complete `tags` object.
+The `TAGS` column shows up to two `key=value` pairs, sorted by key with `cloud:` keys last. A dash means no tags, `…` marks shortened text, and `+N` counts the remaining tags. The JSON list omits tags. Use `alpacon server describe my-server` for the complete `tags` object in either output format.
+
+#### Edit one tag
+
+Use `tag set` with `KEY=VALUE` to add or change a tag. Use `KEY=` for an empty value. To remove the key, use `tag delete` (alias `rm`) with the key alone. For a registration token, give its unique name. Its tags apply to servers registered with it from then on.
+
+Each command reads the current value and asks the server to change only that key. Success prints the full resulting `{"tags":{...}}` response. If someone changes the same key between the read and the write, the command exits 1. Check the current tags before retrying. With `--output json`, the error on stderr includes `server.current` when the server returns it.
+
+Registered policy tags require policy authority in the web console. The CLI shows the server's refusal and any guidance it provides. If an older server lacks the tag edit route, the command exits 1 without trying to replace all tags.
 
 When you edit other fields with `alpacon server update`, the CLI leaves unchanged tags out of the request so it preserves concurrent tag edits. Editing the tags themselves still replaces the whole map.
 
