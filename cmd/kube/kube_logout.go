@@ -41,8 +41,9 @@ session. Without CLUSTER, the current context is logged out if alpacon wrote it.
 Everything on this machine is removed first. When the server cannot close the
 session, because it cannot be reached or the session belongs to a workspace you
 are not logged in to, the command warns and still succeeds; the session stays
-open until its WorkSession ends. The WorkSession itself is not ended, and other
-contexts are left as they were.
+open until its WorkSession ends. When the answer to the close does not arrive,
+the warning names the command that shows whether the session closed. The
+WorkSession itself is not ended, and other contexts are left as they were.
 
 Without --kubeconfig, every file kubectl reads is cleaned: each one in
 KUBECONFIG, else ~/.kube/config. A current-context that named the removed context
@@ -307,17 +308,29 @@ func clusterOfCurrentContext(paths []string) (string, error) {
 	return cluster, nil
 }
 
-// quitLogout is what a second Ctrl+C runs: every lock goes first, since the
-// exit from the watcher's goroutine skips the deferred releases.
-func quitLogout(locks *logoutLocks, localDone *atomic.Bool, exit func(msg string)) func() {
+// quitLogout is what a second Ctrl+C runs: it releases every lock, since the exit skips the deferred
+// releases, then exits with closing, which is nil until the local cleanup has succeeded.
+func quitLogout(locks *logoutLocks, closing *atomic.Pointer[string], exit func(msg string)) func() {
 	return func() {
 		locks.release()
-		if localDone.Load() {
-			exit("Interrupted while closing the kube session. Everything on this machine was removed; the session stays open until its WorkSession ends.")
+		if msg := closing.Load(); msg != nil {
+			exit(*msg)
 			return
 		}
 		exit("Interrupted; the logout may be only partly done, so run it again.")
 	}
+}
+
+// closingInterruptedMessage names the sessions, since a forced exit prints no result.
+func closingInterruptedMessage(records []kubeSessionRecord) string {
+	var msg strings.Builder
+	msg.WriteString("Interrupted. Everything on this machine was removed.")
+	for _, r := range records {
+		if r.KubeSessionID != "" {
+			msg.WriteString(fmt.Sprintf(" The kube session %s in %s may still be open.", r.KubeSessionID, r.WorkspaceURL))
+		}
+	}
+	return msg.String() + " Check a session with 'alpacon kube sessions --all'."
 }
 
 func exitLogoutInterrupted(msg string) {
@@ -333,11 +346,11 @@ func kubeLogout(ios *utils.IOStreams, in kubeLogoutInput) (*kubeLogoutResult, er
 	result := &kubeLogoutResult{Cluster: in.cluster, Context: context, Kubeconfigs: []string{}, Sessions: []loggedOutSession{}}
 
 	locks := &logoutLocks{}
-	var localDone atomic.Bool
+	var closing atomic.Pointer[string]
 	// The watch runs until the command returns, so a first Ctrl+C during the
 	// close gives up on the close rather than killing the process before its
 	// result is printed.
-	watch := watchInterrupt(ios, logoutInterruptMessage, quitLogout(locks, &localDone, exitLogoutInterrupted))
+	watch := watchInterrupt(ios, logoutInterruptMessage, quitLogout(locks, &closing, exitLogoutInterrupted))
 	defer watch.stop()
 	defer locks.release()
 	interrupted := watch.fired.Load
@@ -427,7 +440,10 @@ func kubeLogout(ios *utils.IOStreams, in kubeLogoutInput) (*kubeLogoutResult, er
 		}
 	}
 	result.Found = removedAny || len(records) > 0 || len(unreadable) > 0
-	localDone.Store(true)
+	if len(failures) == 0 {
+		msg := closingInterruptedMessage(records)
+		closing.Store(&msg)
+	}
 
 	// Past this point a server that stops answering must not keep kubectl, or
 	// the next login of this cluster, locked out.
@@ -640,6 +656,18 @@ func warnOtherRecords(result *kubeLogoutResult, saved, picked []kubeSessionRecor
 	}
 }
 
+const checkClosedAdvice = "Check that 'alpacon kube sessions --all' lists it as closed."
+
+// closeUnconfirmed reports whether a close that failed with err may still have closed the session.
+// A timeout or an interrupt does not say whether the request was sent.
+func closeUnconfirmed(err error) bool {
+	switch utils.HTTPStatusCode(err) {
+	case http.StatusBadGateway, http.StatusGatewayTimeout: // a gateway error can arrive after the server acts
+		return true
+	}
+	return utils.IsOutcomeUnknown(err) || errors.Is(err, errNoAnswer) || errors.Is(err, errCallInterrupted)
+}
+
 func interruptedSession(result *kubeLogoutResult, record kubeSessionRecord) loggedOutSession {
 	result.warn("Interrupted before closing the kube session %s. It stays open until its WorkSession ends.", record.KubeSessionID)
 	return loggedOutSession{ID: record.KubeSessionID, Workspace: record.WorkspaceURL, CloseError: "interrupted"}
@@ -658,11 +686,9 @@ func closeLoggedOutSession(result *kubeLogoutResult, in kubeLogoutInput, record 
 	switch {
 	case err == nil:
 		session.Closed = true
-	case errors.Is(err, errCallInterrupted):
-		return interruptedSession(result, record)
-	case utils.IsOutcomeUnknown(err):
+	case closeUnconfirmed(err):
 		session.CloseError = err.Error()
-		result.warn("Could not confirm that the kube session %s closed: %s. Check it with 'alpacon kube sessions'.", record.KubeSessionID, err)
+		result.warn("Could not confirm that the kube session %s closed: %s. %s", record.KubeSessionID, err, checkClosedAdvice)
 	case utils.HTTPStatusCode(err) == http.StatusNotFound:
 		session.NotFound = true
 		result.warn("The server has no kube session %s that this login can see. It has ended, or another account opened it and it stays open until its WorkSession ends.", record.KubeSessionID)

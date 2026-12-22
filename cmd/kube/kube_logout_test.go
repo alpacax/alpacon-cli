@@ -154,10 +154,12 @@ func TestKubeLogoutCloseOutcomes(t *testing.T) {
 		{name: "closed", wantClosed: true},
 		{name: "not found", closeErr: statusError{404}, notFound: true, wantWarning: "has no kube session k-1 that this login can see"},
 		{name: "server error", closeErr: statusError{503}, wantWarning: "stays open until its WorkSession ends"},
-		{name: "no answer", closeErr: errNoAnswer, wantWarning: "stays open until its WorkSession ends"},
+		{name: "gateway timeout", closeErr: statusError{504}, wantWarning: "Could not confirm that the kube session k-1 closed"},
+		{name: "bad gateway", closeErr: statusError{502}, wantWarning: "Could not confirm that the kube session k-1 closed"},
+		{name: "no answer", closeErr: fmt.Errorf("%w within 5s", errNoAnswer), wantWarning: "Could not confirm that the kube session k-1 closed: no answer within 5s. Check that 'alpacon kube sessions --all' lists it as closed."},
 		{name: "refused", closeErr: statusError{403}, wantWarning: "Failed to close the kube session k-1"},
 		{name: "not found after a redirect", closeErr: utils.MarkOutcomeUnknown(statusError{404}), wantWarning: "Could not confirm that the kube session k-1 closed"},
-		{name: "interrupted", closeErr: errCallInterrupted, wantWarning: "Interrupted before closing the kube session k-1"},
+		{name: "interrupted", closeErr: errCallInterrupted, wantWarning: "Could not confirm that the kube session k-1 closed: interrupted."},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -829,12 +831,12 @@ func TestKubeLogoutReportsATokenItCouldNotDelete(t *testing.T) {
 func TestQuitLogoutReleasesEveryLockBeforeTheExit(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
-		name      string
-		localDone bool
-		wantMsg   string
+		name    string
+		closing []kubeSessionRecord
+		wantMsg string
 	}{
 		{name: "during the local cleanup", wantMsg: "may be only partly done"},
-		{name: "during the close", localDone: true, wantMsg: "Everything on this machine was removed"},
+		{name: "during the close", closing: []kubeSessionRecord{{KubeSessionID: "k-1", WorkspaceURL: "https://ws.example.com"}}, wantMsg: "Everything on this machine was removed. The kube session k-1 in https://ws.example.com may still be open."},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -845,11 +847,14 @@ func TestQuitLogoutReleasesEveryLockBeforeTheExit(t *testing.T) {
 			require.NoError(t, locks.lockStore(store, testKey("prod-east")))
 			_, err := locks.open(path)
 			require.NoError(t, err)
-			var done atomic.Bool
-			done.Store(tt.localDone)
+			var closing atomic.Pointer[string]
+			if tt.closing != nil {
+				msg := closingInterruptedMessage(tt.closing)
+				closing.Store(&msg)
+			}
 
 			var msg string
-			quitLogout(locks, &done, func(m string) {
+			quitLogout(locks, &closing, func(m string) {
 				msg = m
 				lock, err := store.lock(testKey("prod-east"))
 				if assert.NoError(t, err, "the store lock is released before the exit") {
