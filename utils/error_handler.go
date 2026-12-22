@@ -121,8 +121,7 @@ func (e mfaRecoveryRequired) ErrorHint() string {
 }
 
 // HandleCommonErrors settles a tagged submission refusal (MarkSubmission) through callbacks and retries, returning nil on success.
-// An untagged error came after the operation took effect and an outcome-unknown one may have: both are returned
-// without a retry. The returned error carries no tag.
+// An untagged or outcome-unknown error is returned without a retry; the returned error carries no tag.
 func HandleCommonErrors(err error, serverName string, callbacks ErrorHandlerCallbacks) error {
 	if !IsSubmissionError(err) {
 		return err

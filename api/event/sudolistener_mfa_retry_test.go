@@ -264,7 +264,6 @@ func TestSudoListener_HandleSudoMFA_StopsRetryingVerifyAtTheTimeout(t *testing.T
 	assert.Zero(t, stub.probes.Load(), "the wait must not ask a completion endpoint")
 }
 
-// A verification that may have landed is never sent again, whatever its status or code says.
 func TestSudoVerifyWhoseOutcomeIsUnknownIsNotSentAgain(t *testing.T) {
 	const verify = "/api/sudo/grants/grant-1/verify/"
 	const result = "/api/sudo/grants/grant-1/verify/result/"
