@@ -853,14 +853,61 @@ func TestExecFileInlineCredentialPrintsFileLaneHint(t *testing.T) {
 			"--output", "json", "--file", "/opt/rotate.sh", "--file-from", script, "prod")
 		assert.Equal(t, 1, exitCode)
 		assert.Empty(t, stdout)
-		var envelope struct {
-			ErrorCode string `json:"error_code"`
-			Message   string `json:"message"`
-		}
-		require.NoError(t, json.Unmarshal([]byte(stderr), &envelope), "stderr: %s", stderr)
-		assert.Equal(t, utils.CommandInlineCredential, envelope.ErrorCode)
-		assert.Contains(t, envelope.Message, fileExecInlineCredentialMessage)
+		assertFileLaneCredentialEnvelope(t, stderr)
 	})
+
+	t.Run("detach json", func(t *testing.T) {
+		var capture fileLaneHelperCapture
+		ts := newFileLaneServer(&capture, respond)
+		defer ts.Close()
+
+		stdout, stderr, exitCode := runExecHelper(t, ts.URL,
+			"--output", "json", "--detach", "--file", "/opt/rotate.sh", "--file-from", script, "prod")
+		assert.Equal(t, 1, exitCode)
+		assert.Empty(t, stdout)
+		assertFileLaneCredentialEnvelope(t, stderr)
+	})
+}
+
+func assertFileLaneCredentialEnvelope(t *testing.T, stderr string) {
+	t.Helper()
+	var envelope utils.JSONErrorEnvelope[map[string]any]
+	require.NoError(t, json.Unmarshal([]byte(stderr), &envelope), "stderr: %s", stderr)
+	assert.Equal(t, utils.CommandInlineCredential, envelope.ErrorCode)
+	assert.Contains(t, envelope.Message, fileExecInlineCredentialMessage)
+	assert.Equal(t, []utils.NextAction{{Description: strings.TrimSuffix(fileExecInlineCredentialHint, "\n")}}, envelope.NextActions)
+	assert.NotContains(t, stderr, "--env")
+	assert.NotContains(t, stderr, "-pSecret", "the rejected script must never be echoed back")
+}
+
+func TestFileExecInlineCredentialFailureOffersNoActionOfItsOwnWhenTheErrorKeepsItsWording(t *testing.T) {
+	t.Parallel()
+	refusal := hintedRefusal{code: utils.CommandInlineCredential}
+	tests := []struct {
+		name string
+		err  error
+		want []utils.NextAction
+	}{
+		{
+			name: "server hint",
+			err:  hintedRefusal{code: utils.CommandInlineCredential, hint: "server hint text"},
+			want: []utils.NextAction{{Description: "server hint text"}},
+		},
+		{name: "unknown outcome", err: utils.MarkOutcomeUnknown(refusal)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ios, _, errOut := utils.TestIOStreams()
+			require.NoError(t, ios.SetOutputFormat(utils.OutputFormatJSON))
+
+			require.Error(t, fileExecInlineCredentialFailure(ios, errOut, tt.err, false))
+
+			var envelope utils.JSONErrorEnvelope[map[string]any]
+			require.NoError(t, json.Unmarshal(errOut.Bytes(), &envelope), "stderr: %s", errOut.String())
+			assert.Equal(t, tt.want, envelope.NextActions)
+		})
+	}
 }
 
 func TestFileExecRefusalReuseHintsNeverPromiseAnIndefiniteGrant(t *testing.T) {
@@ -872,5 +919,32 @@ func TestFileExecRefusalReuseHintsNeverPromiseAnIndefiniteGrant(t *testing.T) {
 				assert.NotContains(t, entry.message, "indefinitely")
 			}
 		}
+	}
+}
+
+func TestInlineCredentialRefusalAfterAnUploadSaysTheCopyIsStillOnTheServer(t *testing.T) {
+	t.Parallel()
+	const leftover = "replace it with --upload --overwrite or delete it"
+	tests := []struct {
+		name   string
+		upload bool
+	}{
+		{name: "uploaded", upload: true},
+		{name: "already on the server"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			parsed := RemoteExecArgs{Server: "my-server", File: &FileExecArgs{Upload: tt.upload}}
+			refusal := hintedRefusal{code: utils.CommandInlineCredential}
+			for _, format := range []string{utils.OutputFormatTable, utils.OutputFormatJSON} {
+				ios, _, errOut := utils.TestIOStreams()
+				require.NoError(t, ios.SetOutputFormat(format))
+
+				require.Error(t, submitFailure(ios, errOut, refusal, parsed, true))
+
+				assert.Equal(t, tt.upload, strings.Contains(errOut.String(), leftover), "%s output: %s", format, errOut.String())
+			}
+		})
 	}
 }

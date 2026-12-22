@@ -505,6 +505,24 @@ func credentialInlineHint(ios *utils.IOStreams, invokedAs Invocation) string {
 		ios.Yellow("Hint:"), credentialInlineExample(invokedAs))
 }
 
+func credentialInlineAction(invokedAs Invocation) utils.NextAction {
+	return utils.NextAction{
+		Command: credentialInlineExample(invokedAs),
+		Description: "Replace SECRET_NAME with the environment variable that holds the secret, db-server with the target server, " +
+			"and <command> with the remote command without the secret. --env reads the value from your shell. " +
+			"Keep the other flags of the original run, such as -u, -g, --work-session and user@.",
+	}
+}
+
+// inlineCredentialActions adds local after the server's own next actions. It returns nil, leaving
+// only those, when err keeps its own wording or carries a step to run.
+func inlineCredentialActions(err error, local utils.NextAction) []utils.NextAction {
+	if utils.KeepsOwnWording(err) || utils.HasExecutableRefusalStep(err) {
+		return nil
+	}
+	return append(utils.RefusalNextActions(err), local)
+}
+
 // RunExecWithPresenceStepUp runs a command via RunCommandWithRetry and, when it is denied for a
 // missing recent MFA (SUDO_PRESENCE_REQUIRED) on an interactive terminal, offers an MFA step-up
 // and retries once. A non-interactive human gets the verification link for out-of-band MFA.
@@ -1226,7 +1244,8 @@ func commandResultFailure(ios *utils.IOStreams, stderr io.Writer, err error, inv
 		return commandRejectionFailure(ios, stderr, err, rejected)
 	}
 	if isCommandInlineCredentialError(err) {
-		return codedRefusal(ios, stderr, "command", err, commandInlineCredentialMessage, credentialInlineHint(ios, invokedAs))
+		return codedRefusalWithExit(ios, stderr, utils.ExitCodeGeneralError, "command", err, commandInlineCredentialMessage,
+			credentialInlineHint(ios, invokedAs), inlineCredentialActions(err, credentialInlineAction(invokedAs)))
 	}
 	return utils.NewExitError("%s", err)
 }
