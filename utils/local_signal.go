@@ -35,13 +35,17 @@ var deliverLocalSignal = func(kind localsignal.Kind, fields localsignal.Fields) 
 		return s
 	}
 	emitter := localsignal.New(TrackedStderr(), red, nil)
-	if fields.Origin != nil {
-		emitter.WorkspaceURL, emitter.BaseDomain = fields.Origin.WorkspaceURL, fields.Origin.BaseDomain
-	} else {
-		emitter.WorkspaceURL, emitter.BaseDomain = LocalSignalConsoleOrigin()
-	}
+	emitter.WorkspaceURL, emitter.BaseDomain = signalOrigin(fields.Origin)
 	emitter.JSON = OutputFormat == OutputFormatJSON
 	emitter.Emit(kind, fields)
+}
+
+// signalOrigin returns origin's console, or the saved login's when origin is nil.
+func signalOrigin(origin *localsignal.ConsoleOrigin) (workspaceURL, baseDomain string) {
+	if origin != nil {
+		return origin.WorkspaceURL, origin.BaseDomain
+	}
+	return LocalSignalConsoleOrigin()
 }
 
 type signalError struct {

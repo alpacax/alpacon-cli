@@ -766,12 +766,12 @@ func runWithApprovalWait(ios *utils.IOStreams, ac *client.AlpaconClient, run com
 func waitForHeldCommand(ac *client.AlpaconClient, pending *event.PendingApprovalError, out io.Writer, deadline time.Time) error {
 	waiting := "Waiting for approval in the Alpacon web console (output streams once approved)..."
 	if pending.AssigneeConfirms() {
-		waiting = "Waiting for your confirmation in the Alpacon web console (output streams once confirmed)..."
+		waiting = "Waiting for the assignee's confirmation in the Alpacon web console (output streams once confirmed)..."
 	}
 	if pending.WorkSessionStatus == apiworksession.StatusPaused {
 		action := "approval"
 		if pending.AssigneeConfirms() {
-			action = "your confirmation"
+			action = "the assignee's confirmation"
 		}
 		waiting = fmt.Sprintf("Waiting for %s in the Alpacon web console; an authorized person must also use Resume on the paused work session...", action)
 	}
@@ -1015,15 +1015,15 @@ func pendingApprovalFailure(ios *utils.IOStreams, stderr io.Writer, err error, p
 		message := "Approval required—this command is held for human approval in the Alpacon web console. " +
 			"It runs automatically once approved."
 		if pendingErr.AssigneeConfirms() {
-			message = "Confirmation required—this command is held for your own confirmation as the session's assignee, not for an approver. " +
-				"Confirm or reject it in the Alpacon web console through the console link. " +
+			message = "Confirmation required—this command is held for the work session assignee's own confirmation, not for an approver. " +
+				"The assignee must confirm or reject it in the Alpacon web console. " +
 				"It runs automatically once confirmed."
 		}
 		message = withSessionResumeGuidance(message, pendingErr)
 		ios.PrintPendingApprovalAwaitingWithError(
 			message,
 			"", // the command detail carries no approval request id
-			pendingErr,
+			utils.WithSignalFields(pendingErr, utils.SignalFields(err)), // keeps the client's console origin
 			heldJobAction(pendingErr.CommandID, pendingErr.WorkSessionStatus),
 			utils.NextAction{}, // retry: a re-run would submit it again
 			extra...,
@@ -1155,7 +1155,7 @@ func withSessionResumeGuidance(message string, pending *event.PendingApprovalErr
 	}
 	lead := "Approval required—this command is held for human approval in the Alpacon web console. "
 	if pending.AssigneeConfirms() {
-		lead = "Confirmation required—this command is held for your own confirmation as the session's assignee, not for an approver. "
+		lead = "Confirmation required—this command is held for the work session assignee's own confirmation, not for an approver. "
 	}
 	if status == "paused" {
 		return lead + "The work session is paused. Approval or confirmation alone will not run this command; " +

@@ -32,7 +32,7 @@ func TestWindowsToastCommand(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			link := consoleLink(tc.link, "https://console.example", "")
+			link := ConsoleLink(tc.link, "https://console.example", "")
 			cmd, err := windowsNotificationCommand(context.Background(), "title", "body", link)
 			require.NoError(t, err)
 			require.Len(t, cmd.Args, 5)
