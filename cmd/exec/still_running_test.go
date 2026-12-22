@@ -1,21 +1,38 @@
 package exec
 
 import (
+	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/alpacax/alpacon-cli/api/event"
+	"github.com/alpacax/alpacon-cli/pkg/testutil"
 	"github.com/alpacax/alpacon-cli/utils"
+	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 const acknowledgedJob = `{"status":"stuck","error_phase":"agent_timeout","success":false}`
+
+const (
+	deliveredJob     = `{"id":"` + logsWaitJobID + `","status":"delivered"}`
+	endedSessionID   = "3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47"
+	expiredSession   = `,"work_session":{"id":"` + endedSessionID + `","status":"expired"}}`
+	fileSuggestion   = `,"file_execution_suggestion":{"path":"/opt/deploy.sh","interpreter":"/bin/bash"}`
+	waitJobAction    = "alpacon exec logs --wait " + logsWaitJobID
+	readJobAction    = "alpacon exec logs " + logsWaitJobID
+	waitPathRunLimit = time.Minute
+	waitPathStream   = "stream"
+	waitPathEarlyFin = "stream_with_an_early_fin"
+	waitPathPolling  = "polling"
+)
 
 func TestAcknowledgedCommandWait(t *testing.T) {
 	t.Setenv("ALPACON_EXEC_TIMEOUT", "100ms")
@@ -250,4 +267,201 @@ func TestExecDetachedUploadIgnoresZeroTimeout(t *testing.T) {
 		"--detach", "--upload", "--file", "/tmp/deploy.sh", "--file-from", script, "my-server")
 	assert.NotZero(t, requests.Load())
 	assert.NotContains(t, stderr, "ALPACON_EXEC_TIMEOUT")
+}
+
+func TestExecWaitClassifiesCommandStatuses(t *testing.T) {
+	t.Setenv("ALPACON_EXEC_TIMEOUT", waitPathRunLimit.String())
+	const approvalWait = 30 * time.Second
+	held, running, delivered, finished := ok(heldJob), ok(runningJob), ok(deliveredJob), ok(finishedJob)
+	with := func(job, fields string) jobRead { return ok(strings.TrimSuffix(job, "}") + fields) }
+	status := func(name string) jobRead { return ok(`{"id":"` + logsWaitJobID + `","status":"` + name + `"}`) }
+	for _, tc := range []struct {
+		name         string
+		approval     bool // --wait-approval on a command whose first two reads are held
+		firstRead    bool // use reads from the first request
+		session      bool // --work-session names the session the reads carry
+		skipEarlyFin bool // the fin read is already covered by the TestStreamSubscribed_FinOn tests
+		reads        []jobRead
+		wantCode     int
+		wantOutput   string
+		wantAction   string
+		wantText     string
+		within       time.Duration
+	}{
+		{name: "failed_without_success", reads: []jobRead{running, with(`{"status":"failed"}`, `,"result":"boom"}`)}, wantCode: 1, wantOutput: "boom"},
+		{name: "failed_keeps_the_remote_exit_code", approval: true, reads: []jobRead{with(`{"status":"failed"}`, `,"success":null,"exit_code":23,"result":"boom"}`)}, wantCode: 23, wantOutput: "boom"},
+
+		{name: "queued_at_the_approval_deadline", approval: true, reads: []jobRead{ok(approvedQueuedJob)}, wantCode: 4, wantAction: waitJobAction, wantText: "was approved and has not started yet", within: approvalWait},
+		{name: "queued_with_no_verification_at_the_approval_deadline", approval: true, reads: []jobRead{status("queued")}, wantCode: 4, wantAction: waitJobAction, wantText: "was approved and has not started yet", within: approvalWait},
+		{name: "scheduled_at_the_approval_deadline", approval: true, reads: []jobRead{status("scheduled")}, wantCode: 4, wantAction: waitJobAction, wantText: "was approved and has not started yet", within: approvalWait},
+		{name: "approved_error_at_the_approval_deadline", approval: true, reads: []jobRead{ok(handoffJob)}, wantCode: 4, wantAction: waitJobAction, wantText: "was approved and has not started yet", within: approvalWait},
+		{name: "verifying_at_the_approval_deadline", approval: true, reads: []jobRead{status("verifying")}, wantCode: 4, wantAction: waitJobAction, wantText: "is still being verified", within: approvalWait},
+
+		{name: "running_past_the_exec_timeout_after_approval", skipEarlyFin: true, approval: true, reads: []jobRead{running}, wantCode: 10, wantAction: waitJobAction, wantText: "is still running", within: waitPathRunLimit},
+		{name: "queued_past_the_exec_timeout", reads: []jobRead{status("queued")}, wantCode: 1, wantAction: readJobAction, wantText: "[client_timeout]", within: waitPathRunLimit},
+
+		{name: "approved_delivery_rolls_back_after_a_hold", approval: true, reads: []jobRead{held, delivered, ok(handoffJob), finished}, wantOutput: "hello"},
+		{name: "delivery_reads_a_phaseless_error", reads: []jobRead{status("queued"), delivered, ok(transientJob), finished}, wantOutput: "hello"},
+		{name: "delivery_reads_a_phaseless_error_after_a_hold", approval: true, reads: []jobRead{delivered, ok(transientJob), finished}, wantOutput: "hello"},
+		{name: "phaseless_error_outlasts_the_run_limit", reads: []jobRead{delivered, ok(transientJob)}, wantCode: 1, wantAction: readJobAction, wantText: "[client_timeout]", within: waitPathRunLimit},
+		{name: "phaseless_error_outlasts_the_run_limit_after_a_hold", approval: true, reads: []jobRead{delivered, ok(transientJob)}, wantCode: 1, wantAction: readJobAction, wantText: "[client_timeout]", within: waitPathRunLimit},
+		{name: "phaseless_error_before_any_delivery", reads: []jobRead{ok(transientJob)}, wantCode: 1, within: 10 * time.Second},
+		{name: "phased_error_ends_the_run", reads: []jobRead{delivered, with(transientJob, `,"error_phase":"file_too_large"}`)}, wantCode: 1, wantText: "[file_too_large]", within: 10 * time.Second},
+
+		{name: "held_in_an_ended_session", approval: true, session: true, reads: []jobRead{held, with(heldJob, fileSuggestion+expiredSession)}, wantCode: 4, wantAction: readJobAction, wantText: "the work session has ended (expired)", within: 10 * time.Second},
+		{name: "first_read_held_in_an_ended_session", skipEarlyFin: true, approval: true, firstRead: true, session: true, reads: []jobRead{with(heldJob, expiredSession), {unanswered: true}}, wantCode: 4, wantAction: readJobAction, wantText: "the work session has ended (expired)", within: time.Second},
+		{name: "script_body_held_in_an_ended_session", approval: true, session: true, reads: []jobRead{with(heldJob, `,"script_body_suggestion":{"signal":"embedded_script"}`+expiredSession)}, wantCode: 4, wantAction: readJobAction, wantText: "the work session has ended (expired)", within: 10 * time.Second},
+		{name: "approved_in_an_ended_session", approval: true, session: true, reads: []jobRead{with(approvedQueuedJob, expiredSession)}, wantCode: 4, wantAction: readJobAction, wantText: "was approved and has not started yet", within: 10 * time.Second},
+		{name: "delivery_rolls_back_into_an_ended_session", session: true, reads: []jobRead{delivered, with(transientJob, expiredSession)}, wantCode: 4, wantAction: readJobAction, wantText: "has not started yet", within: 10 * time.Second},
+		{name: "running_in_an_ended_session", session: true, reads: []jobRead{with(runningJob, expiredSession), finished}, wantOutput: "hello"},
+
+		{name: "no_status", reads: []jobRead{ok(`{"success":true}`)}, wantCode: 1, wantAction: readJobAction, wantText: "was submitted and not cancelled"},
+		{name: "no_status_after_a_hold", approval: true, reads: []jobRead{held, ok(`{}`)}, wantCode: 1, wantAction: readJobAction, wantText: "was submitted and not cancelled"},
+	} {
+		for _, path := range []string{waitPathStream, waitPathEarlyFin, waitPathPolling} {
+			if path == waitPathEarlyFin && tc.skipEarlyFin {
+				continue
+			}
+			for _, format := range []string{utils.OutputFormatTable, utils.OutputFormatJSON} {
+				t.Run(tc.name+"/"+path+"/"+format, func(t *testing.T) {
+					reads, args := tc.reads, []string{"my-server", "--", "uptime"}
+					if tc.session {
+						args = append([]string{"--work-session", endedSessionID}, args...)
+					}
+					if tc.approval {
+						if !tc.firstRead {
+							reads = append([]jobRead{held, held}, reads...)
+						}
+						args = append([]string{"--wait-approval", approvalWait.String()}, args...)
+					}
+
+					stdout, stderr, code, elapsed := runExecCommandInBubble(t, waitPathHandler(t, path, reads...), "", format, args...)
+
+					assert.Equal(t, tc.wantCode, code, "stdout: %s\nstderr: %s", stdout, stderr)
+					assert.Contains(t, stdout+stderr, tc.wantText)
+					if tc.within != 0 {
+						assert.LessOrEqual(t, elapsed, tc.within+10*time.Second)
+					}
+					if code != utils.ExitCodePendingApproval {
+						assert.Equal(t, tc.wantOutput, stdout)
+					}
+					if tc.session && code != 0 {
+						assert.NotContains(t, stdout+stderr, "--work-session", "the session has ended")
+					}
+					if tc.wantAction == "" {
+						assert.NotContains(t, stderr, "alpacon exec logs")
+						return
+					}
+					if format == utils.OutputFormatTable {
+						assert.Regexp(t, `(?m)`+tc.wantAction+`\b`, stdout+stderr)
+						return
+					}
+					assert.Equal(t, tc.wantAction, firstNextAction(t, stdout, stderr))
+				})
+			}
+		}
+	}
+}
+
+func TestExecWaitCountsTheRunLimitOnceFromDelivery(t *testing.T) {
+	t.Setenv("ALPACON_EXEC_TIMEOUT", waitPathRunLimit.String())
+	const lastPollGap = 55 * time.Second // the delivery limit ends before the next read beside a stream
+	for _, deliveredAt := range []time.Duration{40 * time.Second, lastPollGap} {
+		runningAt := deliveredAt + 30*time.Second
+		for _, path := range []string{waitPathStream, waitPathPolling} {
+			for _, format := range []string{utils.OutputFormatTable, utils.OutputFormatJSON} {
+				t.Run(deliveredAt.String()+"/"+path+"/"+format, func(t *testing.T) {
+					next := waitPathHandler(t, path, ok(runningJob))
+					var started time.Time
+					var once sync.Once
+					handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						once.Do(func() { started = time.Now() })
+						status := ""
+						switch elapsed := time.Since(started); {
+						case elapsed < deliveredAt:
+							status = "queued"
+						case elapsed < runningAt:
+							status = "delivered"
+						}
+						if status == "" || r.URL.Path != "/api/events/commands/"+logsWaitJobID+"/" {
+							next.ServeHTTP(w, r)
+							return
+						}
+						w.Header().Set("Content-Type", "application/json")
+						_, _ = w.Write([]byte(`{"id":"` + logsWaitJobID + `","status":"` + status + `"}`))
+					})
+
+					stdout, stderr, code, elapsed := runExecCommandInBubble(t, handler, "", format, "my-server", "--", "uptime")
+
+					assert.Equal(t, utils.ExitCodeCommandRunning, code, "stderr: %s", stderr)
+					assertCommandWaitEnded(t, format, stdout, stderr)
+					assert.GreaterOrEqual(t, elapsed, deliveredAt+waitPathRunLimit, "the wait for delivery is not part of the run limit")
+					assert.LessOrEqual(t, elapsed, deliveredAt+waitPathRunLimit+15*time.Second, "a later running read keeps the limit")
+				})
+			}
+		}
+	}
+}
+
+// firstNextAction reads the action from stdout for a pending command and from stderr otherwise.
+func firstNextAction(t *testing.T, stdout, stderr string) string {
+	t.Helper()
+	envelope := stdout
+	if envelope == "" {
+		lines := strings.Split(strings.TrimSpace(stderr), "\n")
+		envelope = lines[len(lines)-1]
+	}
+	var got struct {
+		NextActions []utils.NextAction `json:"next_actions"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(envelope), &got), "envelope: %s", envelope)
+	require.NotEmpty(t, got.NextActions, "envelope: %s", envelope)
+	return got.NextActions[0].Command
+}
+
+func waitPathHandler(t *testing.T, path string, reads ...jobRead) http.Handler {
+	t.Helper()
+	stream := path != waitPathPolling
+	job, _ := jobReadHandler(reads...)
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	var submitted time.Time // set by the submission, which every read follows
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if stream && r.URL.Path == "/ws/" {
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if !assert.NoError(t, err) {
+				return
+			}
+			defer func() { _ = conn.Close() }()
+			if path == waitPathEarlyFin {
+				fin := time.AfterFunc(time.Second, func() { // after the first read behind the stream
+					_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"event_type":"command_fin","payload":{"type":"event","id":"`+logsWaitJobID+`"}}`))
+				})
+				defer fin.Stop()
+			}
+			for {
+				if _, _, err := conn.ReadMessage(); err != nil {
+					return
+				}
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch route := r.Method + " " + r.URL.Path; {
+		case route == "GET /api/servers/servers/":
+			_, _ = w.Write([]byte(`{"count":1,"results":[{"id":"srv-1","name":"my-server"}]}`))
+		case route == "POST /api/events/commands/":
+			submitted = time.Now()
+			_, _ = w.Write([]byte(`[{"id":"` + logsWaitJobID + `","server":{"id":"srv-1"}}]`))
+		case stream && route == "POST /api/events/sessions/":
+			_, _ = w.Write([]byte(`{"id":"s","websocket_url":"ws` + strings.TrimPrefix(testutil.PipeServerURL, "http") + `/ws/","channel_id":"ch"}`))
+		case stream && route == "POST /api/events/subscriptions/":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{}`))
+		case stream && r.Method == http.MethodDelete:
+			w.WriteHeader(http.StatusNoContent)
+		case route == "GET /api/events/commands/"+logsWaitJobID+"/" && time.Since(submitted) > 5*waitPathRunLimit:
+			_, _ = w.Write([]byte(finishedJob)) // End a wait that kept renewing its deadline.
+		default:
+			job.ServeHTTP(w, r)
+		}
+	})
 }

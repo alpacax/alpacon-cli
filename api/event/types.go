@@ -157,9 +157,12 @@ type PendingApprovalError struct {
 	SessionPausedEarlier bool
 	// PauseEnded says a read saw the pause behind the marker end, so the marker alone suggests no Resume.
 	PauseEnded bool `json:"-"`
-	// Approved says the last read was the transient error status between approval and the run.
-	Approved            bool
-	commandDetailsKnown bool
+	// CommandStatus is the last read's status, empty when the wait recorded none.
+	CommandStatus string `json:"-"`
+	// VerificationStatus is the last read's own verification status, empty when it named none.
+	VerificationStatus string `json:"-"`
+	// Approved says the last read came between approval and the run.
+	Approved bool
 }
 
 // ApprovalLaneAssignee is the approval_lane of a held command whose
@@ -176,7 +179,7 @@ func (e *PendingApprovalError) AssigneeConfirms() bool {
 func (e *PendingApprovalError) LocalSignalAssignee() bool { return e.AssigneeConfirms() }
 
 // HasCommandDetails reports whether this result includes a successful command detail read.
-func (e *PendingApprovalError) HasCommandDetails() bool { return e.commandDetailsKnown }
+func (e *PendingApprovalError) HasCommandDetails() bool { return e.CommandStatus != "" }
 
 // FileExecutionSuggestion is a held command line the server recognized as a
 // script on the target, restated as a verified file: the script's path, its
@@ -292,7 +295,8 @@ type EventDetails struct {
 	// through WorkSessionID, never from either session field directly.
 	WorkSessionPaused bool   `json:"work_session_paused"`
 	FlatWorkSessionID string `json:"work_session_id"`
-	approvedHandoff   bool   // inferred during an existing wait when verification_status is absent
+	approvedHandoff   bool   // inferred during a wait when verification_status is absent
+	endedHold         bool
 }
 
 // CommandWorkSession is the work session a command detail names.
@@ -570,6 +574,14 @@ func (d EventDetails) WorkSessionStatus() string {
 		return d.WorkSession.Status
 	}
 	return ""
+}
+
+// Failed reports whether the command ran and failed. A failed status needs no success field to say so.
+func (d EventDetails) Failed() bool {
+	if d.Success == nil {
+		return d.Status == "failed"
+	}
+	return !*d.Success
 }
 
 // StatusError returns d's status-only failure; the caller checks IsStatusOnlyFailure first.

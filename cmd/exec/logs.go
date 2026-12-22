@@ -119,7 +119,7 @@ same keys.`,
 				return utils.NewExitError("failed to fetch command result: %s", err)
 			}
 			details.Status = details.ExecutionStatus()
-			if wait && details.Status == "" { // a read that says nothing about the command, which stays submitted
+			if details.Status == "" {
 				return commandPollFailure(ios, stderr, event.ErrNoCommandStatus, &event.CommandPollError{CommandID: jobID, Err: event.ErrNoCommandStatus})
 			}
 			waitTimedOut, pausedEarlier, bannerShown, pauseSignaled := false, false, false, false
@@ -464,7 +464,7 @@ func logsFailureOutcome(details event.EventDetails) utils.Failure {
 	switch {
 	case event.IsStatusOnlyFailure(details.Status):
 		return remoteFailure(details.ExitCode, phase, details.Result, details.Status)
-	case details.Success != nil:
+	case details.Success != nil || details.Failed():
 		return remoteFailure(details.ExitCode, phase, details.Result, "" /* status */)
 	}
 	return utils.Failure{
@@ -592,7 +592,7 @@ func logsCommandOutcome(ios *utils.IOStreams, details event.EventDetails) (stdou
 		return "", stderrLine, 1
 	}
 
-	if details.Success != nil && !*details.Success {
+	if details.Failed() {
 		exitCode = 1
 		if details.ExitCode != nil {
 			exitCode = utils.ProcessExitCode(*details.ExitCode)

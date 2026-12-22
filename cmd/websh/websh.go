@@ -201,9 +201,10 @@ To send a literal metacharacter, wrap the argument in quotes:
 
 Executing a command (SERVER followed by COMMAND) runs through the same executor
 as 'alpacon exec'—identical output, exit codes, and sudo-approval handling.
-ALPACON_EXEC_TIMEOUT sets how long the CLI waits without hearing that the command
-is running (default 30m). Use a positive duration such as 45m. Zero or a
-negative duration exits 2 before submission. If the CLI cannot parse the
+ALPACON_EXEC_TIMEOUT sets how long the CLI waits for the command to be delivered
+and, once it is, for its result (default 30m). A command that keeps running does
+not renew the wait. Use a positive duration such as 45m. Zero or a negative
+duration exits 2 before submission. If the CLI cannot parse the
 duration, it warns and uses 30m. If the wait ends while the command is still
 running, the CLI exits 10. Follow it with 'alpacon exec logs --wait JOB_ID'.
 With --output json, the last line of stderr carries error_code

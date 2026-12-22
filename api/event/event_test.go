@@ -931,6 +931,164 @@ func throttleServer(t *testing.T, throttled int, retryAfter string) (*testutil.P
 	return ts, reqCount
 }
 
+func TestPollCommandExecution_FinReadOvertakesAPollRead(t *testing.T) {
+	t.Parallel()
+	delivered := EventDetails{Status: "delivered"}
+	for _, tc := range []struct {
+		name         string
+		waitApproval bool
+		first        string
+		finSaw       EventDetails
+		overtaken    string
+		wantStatus   string
+		wantReads    int32
+	}{
+		{name: "delivery rolled back", first: "queued", finSaw: delivered, overtaken: "error", wantStatus: "completed", wantReads: 3},
+		{name: "stale approval hold", waitApproval: true, first: "awaiting_approval", finSaw: delivered, overtaken: "awaiting_approval", wantStatus: "completed", wantReads: 3},
+		{name: "terminal result", first: "queued", finSaw: delivered, overtaken: "failed", wantStatus: "failed", wantReads: 2},
+		{name: "rejection beside an ended session", waitApproval: true, first: "awaiting_approval", finSaw: EventDetails{Status: "awaiting_approval", WorkSession: &CommandWorkSession{ID: "ses-1", Status: "expired"}}, overtaken: "rejected", wantStatus: "rejected", wantReads: 2},
+		{name: "hold in an ended session", waitApproval: true, first: "awaiting_approval", finSaw: EventDetails{Status: "awaiting_approval", WorkSession: &CommandWorkSession{ID: "ses-1", Status: "expired"}}, overtaken: "awaiting_approval", wantStatus: "awaiting_approval", wantReads: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				finReads := make(chan finRead, 1)
+				var reads atomic.Int32
+				ts := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					status := "completed"
+					switch reads.Add(1) {
+					case 1:
+						status = tc.first
+					case 2:
+						finReads <- finRead{details: tc.finSaw, at: time.Now()}
+						status = tc.overtaken
+					}
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(EventDetails{ID: "cmd-1", Status: status})
+				}))
+				ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+				seams := submissionSeams(newSubmissionHistory(nil), time.Now().Add(time.Minute))
+				seams.finRead = finReads
+
+				details, err := pollCommandExecution(ac, testPathID(t, "cmd-1"), time.Minute, CommandPollTick, tc.waitApproval, seams)
+
+				require.NoError(t, err)
+				assert.Equal(t, tc.wantStatus, details.Status)
+				assert.Equal(t, tc.wantReads, reads.Load())
+			})
+		})
+	}
+}
+
+func TestPollCommandExecution_RunLimitCountsFromTheFinRead(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const runLimit, slowRead = 5 * time.Second, 3 * time.Second
+		finReads := make(chan finRead, 1)
+		var delivered time.Time
+		var once sync.Once
+		ts := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			once.Do(func() {
+				delivered = time.Now()
+				finReads <- finRead{details: EventDetails{Status: "delivered"}, at: time.Now()}
+				time.Sleep(slowRead)
+			})
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(EventDetails{ID: "cmd-1", Status: "running"})
+		}))
+		ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+		seams := submissionSeams(newSubmissionHistory(nil), time.Now().Add(time.Minute))
+		seams.finRead = finReads
+
+		_, err := pollCommandExecution(ac, testPathID(t, "cmd-1"), runLimit, CommandPollTick, false, seams)
+
+		var timeout *ClientTimeoutError
+		require.ErrorAs(t, err, &timeout)
+		assert.True(t, timeout.DuringRun(), "the fin's read saw the command delivered")
+		assert.Equal(t, runLimit, time.Since(delivered))
+	})
+}
+
+func TestRefreshApprovalPoll_FinReadArrivesDuringTheRefresh(t *testing.T) {
+	t.Parallel()
+	const runLimit, slowRead = 5 * time.Second, 800 * time.Millisecond
+	delivered := EventDetails{Status: "delivered"}
+	expired := EventDetails{Status: "awaiting_approval", WorkSession: &CommandWorkSession{ID: "ses-1", Status: "expired"}}
+	active := &CommandWorkSession{ID: "ses-1", Status: "active"}
+	for _, tc := range []struct {
+		name        string
+		finSaw      EventDetails
+		refreshCode int
+		refreshed   string
+		session     *CommandWorkSession
+		later       string
+		wantStatus  string
+		wantSession string
+		wantTimeout bool
+		wantElapsed time.Duration
+	}{
+		{name: "ended session", finSaw: expired, refreshCode: 200, refreshed: "awaiting_approval", wantStatus: "awaiting_approval", wantSession: "expired", wantElapsed: slowRead},
+		{name: "ended session and a stale active one", finSaw: expired, refreshCode: 200, refreshed: "awaiting_approval", session: active, wantStatus: "awaiting_approval", wantSession: "expired", wantElapsed: slowRead},
+		{name: "ended session and a stale verification", finSaw: expired, refreshCode: 200, refreshed: "verifying", wantStatus: "awaiting_approval", wantSession: "expired", wantElapsed: slowRead},
+		{name: "ended session and a rejection", finSaw: expired, refreshCode: 200, refreshed: "rejected", session: active, wantStatus: "rejected", wantSession: "active", wantTimeout: true, wantElapsed: slowRead},
+		{name: "ended session and a failed refresh", finSaw: expired, refreshCode: 503, wantStatus: "awaiting_approval", wantSession: "expired", wantElapsed: slowRead},
+		{name: "delivery and a running refresh", finSaw: delivered, refreshCode: 200, refreshed: "running", later: "running", wantStatus: "running", wantTimeout: true, wantElapsed: runLimit},
+		{name: "delivery and a stale hold", finSaw: delivered, refreshCode: 200, refreshed: "awaiting_approval", later: "running", wantStatus: "running", wantTimeout: true, wantElapsed: runLimit},
+		{name: "delivery and a refresh with no status", finSaw: delivered, refreshCode: 200, later: "running", wantStatus: "running", wantTimeout: true, wantElapsed: runLimit},
+		{name: "delivery and a failed refresh", finSaw: delivered, refreshCode: 503, later: "running", wantStatus: "running", wantTimeout: true, wantElapsed: runLimit},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				finReads := make(chan finRead, 1)
+				var finAt time.Time
+				var once sync.Once
+				ts := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					code, status := http.StatusOK, tc.later
+					var session *CommandWorkSession
+					once.Do(func() {
+						finAt = time.Now()
+						finReads <- finRead{details: tc.finSaw, at: finAt}
+						time.Sleep(slowRead)
+						code, status, session = tc.refreshCode, tc.refreshed, tc.session
+					})
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(code)
+					_ = json.NewEncoder(w).Encode(EventDetails{ID: "cmd-1", Status: status, WorkSession: session})
+				}))
+				ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+				seams := submissionSeams(newSubmissionHistory(nil), time.Time{})
+				seams.finRead, seams.runTimeout = finReads, runLimit
+
+				details, err := refreshApprovalPoll(ac, testPathID(t, "cmd-1"), EventDetails{Status: "awaiting_approval"}, &ClientTimeoutError{}, CommandPollTick, seams)
+
+				if tc.wantTimeout {
+					var timeout *ClientTimeoutError
+					require.ErrorAs(t, err, &timeout)
+					assert.Equal(t, tc.wantStatus == "running", timeout.DuringRun())
+				} else {
+					require.NoError(t, err)
+				}
+				assert.Equal(t, tc.wantStatus, details.Status)
+				assert.Equal(t, tc.wantSession, details.WorkSessionStatus())
+				assert.Equal(t, tc.wantElapsed, time.Since(finAt))
+			})
+		})
+	}
+}
+
+func TestRefreshApprovalPoll_AReadWithNoStatusFails(t *testing.T) {
+	t.Parallel()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer ts.Close()
+	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+
+	_, err := refreshApprovalPoll(ac, testPathID(t, "cmd-1"), EventDetails{Status: "awaiting_approval"}, &ClientTimeoutError{}, CommandPollTick, submissionSeams(newSubmissionHistory(nil), time.Time{}))
+
+	assert.ErrorIs(t, err, ErrNoCommandStatus)
+}
+
 // fakePollClock records waits on the synctest clock; call it only inside a bubble.
 func fakePollClock() (pollSeams, func() []time.Duration) {
 	var delays []time.Duration
@@ -2048,6 +2206,31 @@ func TestStreamSubscribed_FinOnStillRunningStatusWaitsForPoll(t *testing.T) {
 	})
 }
 
+func TestStreamSubscribed_FinReadSeesTheSessionEnd(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const slowPollRead = 3 * time.Second
+		start := time.Now()
+		ac := newStreamingServers(t, streamingServerConfig{
+			cmdID:            "cmd-uuid",
+			serverID:         "srv-uuid",
+			wsFinFor:         "cmd-uuid",
+			runningFor:       time.Second, // the fin arrives while the poll's first read is still open
+			firstDetailDelay: slowPollRead,
+			heldPolls:        1, // the fin's read, the only one that names the session
+			heldFields:       `,"work_session":{"id":"ses-1","status":"expired"}`,
+			terminal:         EventDetails{Status: "awaiting_approval"},
+		})
+
+		err := awaitStream(t, startStream(t, ac, "cmd-uuid", "srv-uuid", io.Discard, true))
+
+		var pending *PendingApprovalError
+		require.ErrorAs(t, err, &pending)
+		assert.Equal(t, "expired", pending.WorkSessionStatus)
+		assert.Equal(t, slowPollRead, time.Since(start))
+	})
+}
+
 // Same fallback when the read the fin triggers fails outright.
 func TestStreamSubscribed_FinWithFailedReadWaitsForPoll(t *testing.T) {
 	t.Parallel()
@@ -2490,7 +2673,6 @@ func TestPollingFallback_ExpiredReadKeepsKnownHold(t *testing.T) {
 	}{
 		{"failed GET", http.StatusNotFound, "{}"},
 		{"invalid body", http.StatusOK, "{"},
-		{"missing status", http.StatusOK, "{}"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
@@ -2510,6 +2692,27 @@ func TestPollingFallback_ExpiredReadKeepsKnownHold(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestPollingFallback_ExpiredReadWithNoStatusFails(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var reads atomic.Int32
+		ts := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			reads.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, "{}")
+		}))
+		ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+
+		err := runCommandFallbackFromID(ac, testPathID(t, "held-1"), io.Discard, 0, time.Second, &streamApproval{held: &PendingApprovalError{CommandID: "held-1"}}, errors.New("no stream"))
+
+		var failed *CommandPollError
+		require.ErrorAs(t, err, &failed)
+		assert.Equal(t, "held-1", failed.CommandID)
+		require.ErrorIs(t, err, ErrNoCommandStatus)
+		assert.Equal(t, int32(1), reads.Load())
+	})
 }
 
 func TestPollingFallback_FinishedDuringApprovalWait(t *testing.T) {
@@ -2534,7 +2737,7 @@ func TestPollingFallback_FinishedDuringApprovalWait(t *testing.T) {
 	})
 }
 
-func TestPollingFallback_ErrorAfterRunningEndsExecution(t *testing.T) {
+func TestPollingFallback_PhasedErrorAfterRunningEndsExecution(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		var reads atomic.Int32
@@ -2548,14 +2751,14 @@ func TestPollingFallback_ErrorAfterRunningEndsExecution(t *testing.T) {
 				_, _ = io.WriteString(w, `{"status":"running"}`)
 				return
 			}
-			_, _ = io.WriteString(w, `{"status":"error"}`)
+			_, _ = io.WriteString(w, `{"status":"error","error_phase":"file_too_large"}`)
 		}))
 		ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 		approval := &streamApproval{held: &PendingApprovalError{CommandID: "held-1"}}
 		err := runCommandFallbackFromID(ac, testPathID(t, "held-1"), io.Discard, time.Second, time.Second, approval, errors.New("no stream"))
 		var commandError *CommandStatusError
 		require.ErrorAs(t, err, &commandError)
-		assert.Equal(t, "error", commandError.Status)
+		assert.Equal(t, "file_too_large", commandError.ErrorPhase)
 		assert.Equal(t, int32(2), reads.Load())
 	})
 }
@@ -3236,12 +3439,14 @@ func TestRunCommandStreaming_TerminalStatusErrors(t *testing.T) {
 			},
 		},
 		{
-			name:     "error status without phase keeps legacy message",
+			name:     "error status without phase is a delivery taken back",
 			terminal: EventDetails{Status: "error"},
 			check: func(t *testing.T, err error) {
 				t.Helper()
-				require.Error(t, err)
-				assert.Contains(t, err.Error(), "command failed with status: error")
+				var timeout *ClientTimeoutError
+				require.ErrorAs(t, err, &timeout)
+				assert.Equal(t, "cmd-uuid", timeout.CommandID)
+				assert.Empty(t, timeout.CommandStatus, "nothing says the command is still running")
 			},
 		},
 		{
