@@ -323,14 +323,13 @@ func quitLogout(locks *logoutLocks, closing *atomic.Pointer[string], exit func(m
 
 // closingInterruptedMessage names the sessions, since a forced exit prints no result.
 func closingInterruptedMessage(records []kubeSessionRecord) string {
-	var msg strings.Builder
-	msg.WriteString("Interrupted. Everything on this machine was removed.")
+	parts := []string{"Interrupted. Everything on this machine was removed."}
 	for _, r := range records {
 		if r.KubeSessionID != "" {
-			msg.WriteString(fmt.Sprintf(" The kube session %s in %s may still be open.", r.KubeSessionID, r.WorkspaceURL))
+			parts = append(parts, fmt.Sprintf("The kube session %s in %s may still be open.", r.KubeSessionID, r.WorkspaceURL))
 		}
 	}
-	return msg.String() + " Check a session with 'alpacon kube sessions --all'."
+	return strings.Join(append(parts, "Check a session with 'alpacon kube sessions --all'."), " ")
 }
 
 func exitLogoutInterrupted(msg string) {
