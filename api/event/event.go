@@ -1422,9 +1422,8 @@ func runCommandFallbackFromID(ac *client.AlpaconClient, cmdID api.PathID, out io
 		seams.firstReadGrace = approvalRefreshTimeout
 	}
 	details, err := pollCommandExecution(ac, cmdID, ExecutionTimeout(), tick, waitApproval, seams)
-	if expiredApproval && (err != nil || details.Status == "") {
-		// The immediate read was the final refresh. Fall back to the known hold
-		// if it supplied no status.
+	if expiredApproval && err != nil {
+		// The immediate read was the final refresh, so a failure leaves the known hold.
 		if details.Status == "" && !utils.IsWorkSessionRefusal(err) {
 			err = &ClientTimeoutError{hint: utils.RefusalHint(err)}
 		}

@@ -2609,7 +2609,6 @@ func TestPollingFallback_ExpiredReadKeepsKnownHold(t *testing.T) {
 	}{
 		{"failed GET", http.StatusNotFound, "{}"},
 		{"invalid body", http.StatusOK, "{"},
-		{"missing status", http.StatusOK, "{}"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
@@ -2629,6 +2628,27 @@ func TestPollingFallback_ExpiredReadKeepsKnownHold(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestPollingFallback_ExpiredReadWithNoStatusFails(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var reads atomic.Int32
+		ts := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			reads.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, "{}")
+		}))
+		ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+
+		err := runCommandFallbackFromID(ac, testPathID(t, "held-1"), io.Discard, 0, time.Second, &streamApproval{held: &PendingApprovalError{CommandID: "held-1"}}, errors.New("no stream"))
+
+		var failed *CommandPollError
+		require.ErrorAs(t, err, &failed)
+		assert.Equal(t, "held-1", failed.CommandID)
+		require.ErrorIs(t, err, ErrNoCommandStatus)
+		assert.Equal(t, int32(1), reads.Load())
+	})
 }
 
 func TestPollingFallback_FinishedDuringApprovalWait(t *testing.T) {
