@@ -505,6 +505,24 @@ func credentialInlineHint(ios *utils.IOStreams, invokedAs Invocation) string {
 		ios.Yellow("Hint:"), credentialInlineExample(invokedAs))
 }
 
+func credentialInlineAction(invokedAs Invocation) utils.NextAction {
+	return utils.NextAction{
+		Command: credentialInlineExample(invokedAs),
+		Description: "Replace SECRET_NAME with the environment variable that holds the secret, db-server with the target server, " +
+			"and <command> with the remote command without the secret. --env reads the value from your shell. " +
+			"Keep the other flags of the original run, such as -u, -g, --work-session and user@.",
+	}
+}
+
+// inlineCredentialActions puts local ahead of the server's own next actions. It returns nil, leaving
+// only those, when err keeps its own wording or carries a step to run.
+func inlineCredentialActions(err error, local utils.NextAction) []utils.NextAction {
+	if utils.KeepsOwnWording(err) || utils.HasExecutableRefusalStep(err) {
+		return nil
+	}
+	return append([]utils.NextAction{local}, utils.RefusalNextActions(err)...)
+}
+
 // RunExecWithPresenceStepUp runs a command via RunCommandWithRetry and, when it is denied for a
 // missing recent MFA (SUDO_PRESENCE_REQUIRED) on an interactive terminal, offers an MFA step-up
 // and retries once. A non-interactive human gets the verification link for out-of-band MFA.
@@ -748,12 +766,12 @@ func runWithApprovalWait(ios *utils.IOStreams, ac *client.AlpaconClient, run com
 func waitForHeldCommand(ac *client.AlpaconClient, pending *event.PendingApprovalError, out io.Writer, deadline time.Time) error {
 	waiting := "Waiting for approval in the Alpacon web console (output streams once approved)..."
 	if pending.AssigneeConfirms() {
-		waiting = "Waiting for your confirmation in the Alpacon web console (output streams once confirmed)..."
+		waiting = "Waiting for the assignee's confirmation in the Alpacon web console (output streams once confirmed)..."
 	}
 	if pending.WorkSessionStatus == apiworksession.StatusPaused {
 		action := "approval"
 		if pending.AssigneeConfirms() {
-			action = "your confirmation"
+			action = "the assignee's confirmation"
 		}
 		waiting = fmt.Sprintf("Waiting for %s in the Alpacon web console; an authorized person must also use Resume on the paused work session...", action)
 	}
@@ -997,15 +1015,15 @@ func pendingApprovalFailure(ios *utils.IOStreams, stderr io.Writer, err error, p
 		message := "Approval required—this command is held for human approval in the Alpacon web console. " +
 			"It runs automatically once approved."
 		if pendingErr.AssigneeConfirms() {
-			message = "Confirmation required—this command is held for your own confirmation as the session's assignee, not for an approver. " +
-				"Confirm or reject it in the Alpacon web console through the console link. " +
+			message = "Confirmation required—this command is held for the work session assignee's own confirmation, not for an approver. " +
+				"The assignee must confirm or reject it in the Alpacon web console. " +
 				"It runs automatically once confirmed."
 		}
 		message = withSessionResumeGuidance(message, pendingErr)
 		ios.PrintPendingApprovalAwaitingWithError(
 			message,
 			"", // the command detail carries no approval request id
-			pendingErr,
+			utils.WithSignalFields(pendingErr, utils.SignalFields(err)), // keeps the client's console origin
 			heldJobAction(pendingErr.CommandID, pendingErr.WorkSessionStatus),
 			utils.NextAction{}, // retry: a re-run would submit it again
 			extra...,
@@ -1137,7 +1155,7 @@ func withSessionResumeGuidance(message string, pending *event.PendingApprovalErr
 	}
 	lead := "Approval required—this command is held for human approval in the Alpacon web console. "
 	if pending.AssigneeConfirms() {
-		lead = "Confirmation required—this command is held for your own confirmation as the session's assignee, not for an approver. "
+		lead = "Confirmation required—this command is held for the work session assignee's own confirmation, not for an approver. "
 	}
 	if status == "paused" {
 		return lead + "The work session is paused. Approval or confirmation alone will not run this command; " +
@@ -1226,7 +1244,8 @@ func commandResultFailure(ios *utils.IOStreams, stderr io.Writer, err error, inv
 		return commandRejectionFailure(ios, stderr, err, rejected)
 	}
 	if isCommandInlineCredentialError(err) {
-		return codedRefusal(ios, stderr, "command", err, commandInlineCredentialMessage, credentialInlineHint(ios, invokedAs))
+		return codedRefusalWithExit(ios, stderr, utils.ExitCodeGeneralError, "command", err, commandInlineCredentialMessage,
+			credentialInlineHint(ios, invokedAs), inlineCredentialActions(err, credentialInlineAction(invokedAs)))
 	}
 	return utils.NewExitError("%s", err)
 }

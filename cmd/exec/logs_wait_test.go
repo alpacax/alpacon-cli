@@ -477,7 +477,7 @@ func TestLogsWaitMessageNamesWhatHoldsTheCommand(t *testing.T) {
 		{name: "running", details: event.EventDetails{Status: "running"}, want: "Waiting for the command to finish..."},
 		{name: "verifying", details: event.EventDetails{Status: "verifying"}, want: "Waiting for the command to be verified..."},
 		{name: "approver", details: event.EventDetails{Status: "awaiting_approval"}, want: "Waiting for approval in the Alpacon web console..."},
-		{name: "assignee", details: event.EventDetails{Status: "awaiting_approval", ApprovalLane: event.ApprovalLaneAssignee}, want: "Waiting for your confirmation in the Alpacon web console..."},
+		{name: "assignee", details: event.EventDetails{Status: "awaiting_approval", ApprovalLane: event.ApprovalLaneAssignee}, want: "Waiting for the assignee's confirmation in the Alpacon web console..."},
 		{name: "paused_session", details: event.EventDetails{Status: "awaiting_approval", WorkSession: &event.CommandWorkSession{Status: "paused"}}, want: "Waiting for approval in the Alpacon web console; an authorized person must also use Resume on the paused work session..."},
 		{name: "approved_in_a_paused_session", details: event.EventDetails{Status: "error", VerificationStatus: "approved", WorkSession: &event.CommandWorkSession{Status: "paused"}}, want: "Waiting for the approved command to start; an authorized person must also use Resume on the paused work session..."},
 		{name: "hold_paused_its_session_with_no_session_state", details: event.EventDetails{Status: "awaiting_approval", WorkSessionPaused: true}, want: "Waiting for approval in the Alpacon web console; if the work session is still paused, an authorized person must also use Resume on it..."},
@@ -714,7 +714,7 @@ func TestExecLogsWaitKeepsTheLaneAndSessionOfTheFirstHoldWhenLaterReadsLeaveThem
 		NextActions []utils.NextAction `json:"next_actions"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(stdout), &got), "stdout: %s", stdout)
-	assert.Contains(t, got.Message, "your own confirmation")
+	assert.Contains(t, got.Message, "assignee's own confirmation")
 	assert.Equal(t, map[string]any{
 		"work_session_paused": true,
 		"work_session_id":     "3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47",
@@ -1070,7 +1070,7 @@ func TestExecLogsWaitShowsTheApprovalBannerWhenAHoldFirstAppearsWhileWaiting(t *
 		wantProgress  string // printed only while the wait goes on, so it shows the hold was announced then
 	}{
 		{name: "approved_after_the_hold", hold: heldJob, code: 0, wantApprover: 1, wantProgress: "Waiting for approval in the Alpacon web console..."},
-		{name: "assignee_lane", hold: `{"id":"` + logsWaitJobID + `","status":"awaiting_approval","approval_lane":"assignee"}`, code: 0, wantAssignees: 1, wantProgress: "Waiting for your confirmation in the Alpacon web console..."},
+		{name: "assignee_lane", hold: `{"id":"` + logsWaitJobID + `","status":"awaiting_approval","approval_lane":"assignee"}`, code: 0, wantAssignees: 1, wantProgress: "Waiting for the assignee's confirmation in the Alpacon web console..."},
 		{name: "hold_pauses_the_session", hold: `{"id":"` + logsWaitJobID + `","status":"awaiting_approval","work_session_paused":true,"work_session":{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","status":"paused"}}`, code: 0, wantApprover: 1, wantPaused: 1, wantProgress: "an authorized person must also use Resume on the paused work session"},
 		{name: "paused_without_the_trigger", hold: `{"id":"` + logsWaitJobID + `","status":"awaiting_approval","work_session":{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","status":"paused"}}`, code: 0, wantApprover: 1, wantProgress: "an authorized person must also use Resume on the paused work session"},
 		{name: "earlier_pause_with_an_active_session", hold: `{"id":"` + logsWaitJobID + `","status":"awaiting_approval","work_session_paused":true,"work_session":{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","status":"active"}}`, code: 0, wantApprover: 1, wantProgress: "Waiting for approval in the Alpacon web console..."},

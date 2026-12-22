@@ -328,7 +328,8 @@ same keys.`,
 				message := heldCommandMessage(assignee, requestID, details.Status)
 				pending := pendingOf(details)
 				message = withSessionResumeGuidance(message, pending)
-				ios.PrintPendingApprovalAwaitingWithError(message, requestID, pending, heldJobAction(jobID, pending.WorkSessionStatus), utils.NextAction{} /* retry: a re-run would submit it again */)
+				cause := utils.WithSignalFields(pending, localsignal.Fields{}, alpaconClient) // the client's console origin
+				ios.PrintPendingApprovalAwaitingWithError(message, requestID, cause, heldJobAction(jobID, pending.WorkSessionStatus), utils.NextAction{} /* retry: a re-run would submit it again */)
 				return utils.NewSilentExitError(utils.ExitCodePendingApproval)
 			}
 
@@ -431,7 +432,7 @@ func logsWaitMessage(details event.EventDetails, resumeShown, pausedEarlier bool
 	}
 	action := "approval"
 	if details.ApprovalLane == event.ApprovalLaneAssignee {
-		action = "your confirmation"
+		action = "the assignee's confirmation"
 	}
 	return fmt.Sprintf("Waiting for %s in the Alpacon web console%s...", action, resume)
 }
@@ -527,7 +528,7 @@ func heldCommandMessage(assignee bool, requestID, status string) string {
 		request = fmt.Sprintf(" (approval request: %s)", utils.SanitizeTerminalText(requestID))
 	}
 	if assignee {
-		return fmt.Sprintf("Confirmation required—this command is awaiting your own confirmation as the session's assignee, not an approver's%s, in the Alpacon web console; status %s. It runs automatically once confirmed.", request, status)
+		return fmt.Sprintf("Confirmation required—this command is awaiting the work session assignee's own confirmation, not an approver's%s, in the Alpacon web console; status %s. It runs automatically once confirmed.", request, status)
 	}
 	return fmt.Sprintf("Approval required—this command is awaiting human approval%s in the Alpacon web console; status %s. It runs automatically once approved.", request, status)
 }
