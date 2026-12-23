@@ -1757,11 +1757,14 @@ func isUnconfirmed(err error) bool {
 	return ok
 }
 
+// MayHaveLanded reports whether err, from an upload, leaves open that the file reached the server.
+func MayHaveLanded(err error) bool { return isTransferPending(err) || isUnconfirmed(err) }
+
 func settledResult(kind transferKind, fileID string, err error) TransferResult {
 	result := TransferResult{FileID: fileID, Status: TransferCompleted, kind: kind}
 	switch {
 	case err == nil:
-	case isTransferPending(err) || isUnconfirmed(err):
+	case MayHaveLanded(err):
 		result.Status, result.cause = TransferPending, err
 	default:
 		result.Status, result.Message, result.cause = TransferFailed, err.Error(), err

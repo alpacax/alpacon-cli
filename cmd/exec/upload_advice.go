@@ -15,6 +15,7 @@ const (
 	uploadedSameFile    = "if you run this command again, leave out --upload and --overwrite: the file is already on the server"
 	uploadedNewContent  = "the uploaded copy is still on the server: replace it with --upload --overwrite if you change the file, or delete it if nothing uses it"
 	uploadedAnotherPath = "the uploaded copy is still on the server: leave out --upload and --overwrite if --file stays the same, or delete that copy if you choose another path"
+	uploadUnclear       = "the file may already be on the server: check there before you run this command again, and if it holds a secret, replace it with --upload --overwrite or delete it"
 )
 
 // uploadedAdvice holds the advice for a refusal that the same file at the same path does not
@@ -34,15 +35,23 @@ type afterUploadError struct{ error }
 
 func (e *afterUploadError) Unwrap() error { return e.error }
 
+// unclearUploadError marks an upload that failed without saying whether the file reached the server.
+type unclearUploadError struct{ error }
+
+func (e *unclearUploadError) Unwrap() error { return e.error }
+
 func isAfterUpload(err error) bool {
 	_, ok := errors.AsType[*afterUploadError](err)
 	return ok
 }
 
-// uploadAdvice says what a re-run does about the file --upload already wrote, for every report of
-// a failure after the upload. It returns nil when nothing was uploaded, or when the failure
-// already says it or gives no reason to submit the same file again.
+// uploadAdvice says what a re-run does about the file --upload wrote or may have written, for every
+// report of a failure since the transfer began. It returns nil when nothing was uploaded, or when
+// the failure already says it or gives no reason to submit the same file again.
 func uploadAdvice(err error) []utils.NextAction {
+	if _, ok := errors.AsType[*unclearUploadError](err); ok {
+		return []utils.NextAction{{Description: uploadUnclear}}
+	}
 	if !isAfterUpload(err) || errors.Is(err, errLateSudoApproval) {
 		return nil
 	}

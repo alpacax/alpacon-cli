@@ -185,14 +185,22 @@ func uploadFile(ios *utils.IOStreams, stderr io.Writer, ac *client.AlpaconClient
 	if err == nil {
 		return created, nil
 	}
+	if ftpapi.MayHaveLanded(err) {
+		err = &unclearUploadError{err}
+	}
 	if exitErr, ok := errors.AsType[*utils.ExitError](err); ok {
-		return utils.CreatedStep{}, exitErr.KeepCreatedSteps(err)
+		exitErr = exitErr.KeepCreatedSteps(err)
+		exitErr.AppendFollowUps(uploadAdvice(err))
+		return utils.CreatedStep{}, exitErr
 	}
 	signalArgs := parsed
 	signalArgs.WorkSessionID = selection.ID()
 	err = utils.WithSignalFields(err, commandSignalFields(err, signalArgs), ac)
 	utils.SignalRefusal(err)
 	if wsErr := workSessionFailure(err, utils.OperationWebFTP, parsed, authMethod, selection.ID()); wsErr != nil {
+		if exitErr, ok := errors.AsType[*utils.ExitError](wsErr); ok {
+			exitErr.AppendFollowUps(uploadAdvice(err))
+		}
 		return utils.CreatedStep{}, wsErr
 	}
 	var hint string

@@ -3,6 +3,7 @@ package exec
 import (
 	"errors"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -26,8 +27,8 @@ func (s *refusedFileStream) RunFileCommand(string, event.FileExecution, string, 
 	return s.err
 }
 
-// Every failure after --upload wrote the file says what a re-run does about that file, once, and
-// none of them sends the caller back to the command as typed.
+// Every failure since the transfer began says what a re-run does about the file, once, and none of
+// them sends the caller back to the command as typed.
 func TestExecFailureAfterUploadSaysWhatToDoWithTheFile(t *testing.T) {
 	coded := func(code string) error { return utils.MarkSubmission(execUserCodedErr{code: code}) }
 	denied := func(output string) error { return &event.RemoteCommandError{CommandID: "cmd-1", Output: output} }
@@ -39,7 +40,10 @@ func TestExecFailureAfterUploadSaysWhatToDoWithTheFile(t *testing.T) {
 	)
 	tests := []struct {
 		name    string
-		err     error
+		err     error // of the run; nil when the upload itself fails, as the next three fields say
+		status  string
+		code    int // of the status read
+		trigger int
 		submit  bool // --detach meets it too
 		run     bool // the file lane that runs the script instead of --install-to
 		want    string
@@ -73,6 +77,13 @@ func TestExecFailureAfterUploadSaysWhatToDoWithTheFile(t *testing.T) {
 		{name: "failed read of the command", err: &event.CommandPollError{CommandID: "cmd-1", Err: errors.New("connection reset")}, want: uploadedSameFile},
 		{name: "timeout during the run", err: &event.ClientTimeoutError{CommandID: "cmd-1", CommandStatus: "running"}, want: "Do not run it again", without: "--upload"},
 		{name: "the command ran and failed", err: denied("backup.sh: No space left on device\n"), without: "--upload"},
+		{name: "upload without an end in time", status: `{"success":null}`, want: uploadUnclear},
+		{name: "upload status refused", status: `{"code":"work_session_expired"}`, code: http.StatusForbidden, want: uploadUnclear},
+		{name: "upload status refused for MFA", status: `{"code":"auth_mfa_required"}`, code: http.StatusForbidden, want: uploadUnclear},
+		{name: "upload status unreadable", status: `{"success":`, want: uploadUnclear},
+		{name: "upload trigger answered by a gateway error", trigger: http.StatusBadGateway, want: uploadUnclear},
+		{name: "upload trigger refused", trigger: http.StatusForbidden, want: "failed to upload the file", without: uploadUnclear},
+		{name: "upload failed on the server", status: `{"success":false,"message":"disk full"}`, want: "disk full", without: uploadUnclear},
 	}
 	for _, tt := range tests {
 		lanes := map[string][]string{"wait": nil}
@@ -83,7 +94,11 @@ func TestExecFailureAfterUploadSaysWhatToDoWithTheFile(t *testing.T) {
 			for _, format := range []string{utils.OutputFormatTable, utils.OutputFormatJSON} {
 				t.Run(tt.name+"/"+lane+"/"+format, func(t *testing.T) {
 					t.Setenv("ALPACON_NO_BROWSER", "1")
-					var s fileUploadServer
+					s := fileUploadServer{statusCode: tt.code, triggerCode: tt.trigger}
+					status := tt.status
+					if tt.err != nil {
+						status = `{"success":true}`
+					}
 					originalStream, originalSubmit := newCommandStream, submitFileCommand
 					t.Cleanup(func() { newCommandStream, submitFileCommand = originalStream, originalSubmit })
 					newCommandStream = func(*client.AlpaconClient) commandStream { return &refusedFileStream{err: tt.err} }
@@ -97,7 +112,7 @@ func TestExecFailureAfterUploadSaysWhatToDoWithTheFile(t *testing.T) {
 						args = append(args, "--install-to", "/etc/backup.sh", "--mode", "755")
 					}
 
-					stdout, stderr, exitCode, _ := runExecCommandInBubble(t, fileUploadHandler(&s, `{"success":true}`), "", format, append(args, "prod")...)
+					stdout, stderr, exitCode, _ := runExecCommandInBubble(t, fileUploadHandler(&s, status), "", format, append(args, "prod")...)
 
 					assert.NotZero(t, exitCode)
 					assert.Contains(t, s.steps, "upload-trigger")
