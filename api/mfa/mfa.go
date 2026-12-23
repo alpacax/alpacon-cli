@@ -280,6 +280,10 @@ func stepUpForSudo(ac *client.AlpaconClient, serverName string, pollInterval, ti
 			return utils.HintOnly(timedOut, lastRefusal)
 		case <-ticker.C:
 			completed, cerr := CheckMFACompletion(ac)
+			if utils.IsAgentBlocked(cerr) {
+				spinner.Stop()
+				return cerr
+			}
 			lastRefusal = nil
 			if cerr != nil && utils.IsRefusalStatus(utils.HTTPStatusCode(cerr)) {
 				lastRefusal = cerr

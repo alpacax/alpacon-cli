@@ -143,6 +143,8 @@ func agentMFARecovery(err error, serverName string, callbacks ErrorHandlerCallba
 	switch {
 	case link != "":
 		return WithMFALink(err, link)
+	case IsAgentBlocked(fetchErr):
+		return fetchErr
 	case fetchErr != nil:
 		return withoutMFALink(err, callbacks.MFARecoveryRun)
 	case HTTPStatusCode(err) == http.StatusTooManyRequests || callbacks.RetryOperation == nil:

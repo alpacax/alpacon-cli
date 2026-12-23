@@ -85,6 +85,11 @@ func runWatch(ios *utils.IOStreams, cmd *cobra.Command, newClient func() (*clien
 		select {
 		case <-sigChan:
 			return nil
+		case <-watcher.Done():
+			if err := watcher.Err(); err != nil {
+				return utils.NewEnvelopeExitError(opWatch, err, "%s.", strip(err.Error()))
+			}
+			return nil
 		case <-watcher.Reconnected():
 			ios.Warning("Reconnected to the event channel. Events published while disconnected were not delivered.")
 		case failErr := <-watcher.ReconnectFailed():

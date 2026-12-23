@@ -918,6 +918,9 @@ func waitForApproval(ctx context.Context, ios *utils.IOStreams, ac *client.Alpac
 		requestCtx, cancel := context.WithDeadline(ctx, deadline) // a stalled response cannot outlast the wait
 		s, err := wsapi.GetWorkSessionWithContext(requestCtx, ac, id)
 		cancel()
+		if utils.IsAgentBlocked(err) {
+			return nil, fmt.Errorf("polling failed: %w", err)
+		}
 		if ctx.Err() != nil || err != nil && !time.Now().Before(deadline) {
 			return nil, timedOut()
 		}

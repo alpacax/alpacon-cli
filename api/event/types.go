@@ -40,6 +40,15 @@ const (
 	genericFilePhaseHint        = "Run `alpacon exec --file` again; if it keeps failing, update the CLI and contact your workspace admin."
 )
 
+// BlockTermination returns what to say of a command terminated because its AI agent was blocked,
+// or "" for any other end.
+func BlockTermination(phase, denialCode string) string {
+	if phase != "terminated" || denialCode != utils.AgentBlocked {
+		return ""
+	}
+	return "Command terminated because this AI agent was blocked. Stop and tell the person you are working for; do not retry."
+}
+
 // phaseHints gives the next step for phases with actionable guidance.
 var phaseHints = map[string]string{
 	"system_home_conflict": "Ask a server administrator to archive or clean up that directory.",
@@ -60,6 +69,7 @@ type RemoteCommandError struct {
 	Output           string
 	ReportedExitCode *int // the server's exit_code, nil when it sent none
 	ErrorPhase       string
+	DenialCode       string
 	// CommandID identifies the job this failure came from, so an approval wait
 	// has something to poll. ApprovalRequestID is filled in by that wait, not
 	// by the server response this error is built from.
@@ -89,11 +99,15 @@ func (e *RemoteCommandError) reportedExitCode() int {
 type CommandStatusError struct {
 	Status           string
 	ErrorPhase       string
+	DenialCode       string
 	Output           string
 	ReportedExitCode *int // the server's exit_code, nil when it sent none
 }
 
 func (e *CommandStatusError) Error() string {
+	if message := BlockTermination(e.ErrorPhase, e.DenialCode); message != "" {
+		return message
+	}
 	if e.ErrorPhase == "" {
 		return "command failed with status: " + e.Status
 	}
@@ -416,6 +430,9 @@ func (r CommandRequest) MarshalJSON() ([]byte, error) {
 }
 
 func (e *RemoteCommandError) Error() string {
+	if message := BlockTermination(e.ErrorPhase, e.DenialCode); message != "" {
+		return message
+	}
 	if e.ErrorPhase != "" {
 		return fmt.Sprintf("remote command failed (%s, exit %d)", e.ErrorPhase, e.reportedExitCode())
 	}
@@ -590,7 +607,7 @@ func (d EventDetails) StatusError() *CommandStatusError {
 	if d.ErrorPhase != nil {
 		phase = *d.ErrorPhase
 	}
-	return &CommandStatusError{Status: d.Status, ErrorPhase: phase, Output: d.Result, ReportedExitCode: d.ExitCode}
+	return &CommandStatusError{Status: d.Status, ErrorPhase: phase, DenialCode: d.DenialCode.Value, Output: d.Result, ReportedExitCode: d.ExitCode}
 }
 
 // Equal reports whether both keys were sent alike with the same bytes.

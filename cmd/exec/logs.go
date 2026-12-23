@@ -322,6 +322,9 @@ same keys.`,
 					requestID, lookupErr = approval.FindCommandApprovalRequestIDWithContext(lookupCtx, alpaconClient, jobID)
 					cancelLookup()
 				}
+				if utils.IsAgentBlocked(lookupErr) {
+					return utils.NewExitError("failed to read approval request: %s", lookupErr)
+				}
 				if lookupErr != nil {
 					ios.Warning("failed to read approval request: %s", lookupErr)
 				}
@@ -389,7 +392,7 @@ same keys.`,
 			// The command's own failure carries the remote exit code this command
 			// propagates, so it outranks an unreadable output—the order
 			// runCommandFallbackFromID keeps on the polling path.
-			if exitCode == 0 && readErr != nil {
+			if exitCode == 0 && readErr != nil && !utils.IsAgentBlocked(readErr) {
 				return utils.NewExitError("failed to read command output: %s", readErr)
 			}
 			if stdoutLine != "" {
@@ -400,12 +403,13 @@ same keys.`,
 				if ios.IsJSON() {
 					utils.FprintSudoGrantNotice(stderr, sudoGrantReport(details.SudoGrant, details.Result))
 				}
-				return nil
+				return warnOfBlockAfter(ios, stderr, alpaconClient, nil, nil)
 			}
 			failure := func() utils.Failure { return logsFailure(details) }
-			return utils.NewFailureExitErrorFunc(exitCode, failure, func(w io.Writer, _ *utils.IOStreams) {
+			outcome := utils.NewFailureExitErrorFunc(exitCode, failure, func(w io.Writer, _ *utils.IOStreams) {
 				_, _ = fmt.Fprint(w, stderrLine)
 			})
+			return warnOfBlockAfter(ios, stderr, alpaconClient, details.StatusError(), outcome)
 		}),
 	}
 	cmd.Flags().BoolVar(&wait, "wait", false, "Block while the command waits to be dispatched, verified or approved, and while it runs, then report its result")
@@ -464,9 +468,9 @@ func logsFailureOutcome(details event.EventDetails) utils.Failure {
 	}
 	switch {
 	case event.IsStatusOnlyFailure(details.Status):
-		return remoteFailure(details.ExitCode, phase, details.Result, details.Status)
+		return remoteFailure(details.ExitCode, phase, details.DenialCode.Value, details.Result, details.Status)
 	case details.Success != nil || details.Failed():
-		return remoteFailure(details.ExitCode, phase, details.Result, "" /* status */)
+		return remoteFailure(details.ExitCode, phase, details.DenialCode.Value, details.Result, "" /* status */)
 	}
 	return utils.Failure{
 		ErrorCode:      utils.ErrorCodeCLI,
@@ -580,8 +584,14 @@ func logsCommandOutcome(ios *utils.IOStreams, details event.EventDetails) (stdou
 	// These lines are written raw, outside the Cli* helpers. A Status that reached a branch equals
 	// the literal it was compared against and needs no strip; an unknown phase and the
 	// unrecognized-status fallback carry the server's own text and do.
+	blocked := ""
+	if details.ErrorPhase != nil {
+		blocked = blockTerminationLine(ios, *details.ErrorPhase, details.DenialCode.Value)
+	}
 	if event.IsStatusOnlyFailure(details.Status) {
-		if details.ErrorPhase != nil && *details.ErrorPhase != "" {
+		if blocked != "" {
+			stderrLine = blocked
+		} else if details.ErrorPhase != nil && *details.ErrorPhase != "" {
 			phase, desc := sanitizedPhaseParts(*details.ErrorPhase)
 			stderrLine = fmt.Sprintf("%s: [%s] %s (status=%s)\n",
 				ios.Red("Error"), phase, desc, details.Status) +
@@ -598,7 +608,9 @@ func logsCommandOutcome(ios *utils.IOStreams, details event.EventDetails) (stdou
 		if details.ExitCode != nil {
 			exitCode = utils.ProcessExitCode(*details.ExitCode)
 		}
-		if details.ErrorPhase != nil && *details.ErrorPhase != "" {
+		if blocked != "" {
+			stderrLine = blocked
+		} else if details.ErrorPhase != nil && *details.ErrorPhase != "" {
 			phase, desc := sanitizedPhaseParts(*details.ErrorPhase)
 			stderrLine = fmt.Sprintf("%s: [%s] %s\n", ios.Red("Error"), phase, desc) +
 				phaseHintLine(*details.ErrorPhase)

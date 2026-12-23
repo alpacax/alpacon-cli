@@ -701,3 +701,33 @@ func TestLinkForAgent_StalledRequestIsCancelledAtTheDeadline(t *testing.T) {
 		})
 	}
 }
+
+func TestStepUpForSudo_ABlockedAgentEndsTheWait(t *testing.T) {
+	const tick = 10 * time.Millisecond
+	for _, body := range []string{testutil.AgentBlockedBody, testutil.WorkspaceAgentsBlockedBody} {
+		var polls testutil.PollRecorder
+		ac := &client.AlpaconClient{
+			BaseURL:       testutil.StubBaseURL,
+			WorkspaceName: "pinned-ws",
+			HTTPClient: testutil.StubClient(func(r *http.Request) (int, string) {
+				switch r.URL.Path {
+				case mfaURL + "/":
+					return http.StatusOK, `{"mfa_url": "https://example.com/mfa"}`
+				case mfaCompletionURL:
+					polls.Record()
+					return http.StatusForbidden, body
+				default:
+					return http.StatusOK, `{"count": 1, "results": [{"id": "server-id"}]}`
+				}
+			}),
+		}
+
+		var err error
+		synctest.Test(t, func(*testing.T) {
+			err = stepUpForSudo(ac, "my-server", tick, 10*tick+tick/2)
+		})
+
+		assert.True(t, utils.IsAgentBlocked(err), "%v", err)
+		assert.Equal(t, 1, polls.Count())
+	}
+}

@@ -634,6 +634,9 @@ func replayableClone(req *http.Request) (*http.Request, bool) {
 // roundTripWithStatus returns the response body, the HTTP status, kept on a failure when a response came back,
 // and the request that response answers (see httpclient.RecordingLastHop), or req when Do failed.
 func (ac *AlpaconClient) roundTripWithStatus(req *http.Request, workspace bool) ([]byte, int, *http.Request, error) {
+	if err := ac.AgentBlock(); err != nil {
+		return nil, http.StatusForbidden, req, err
+	}
 	traced, trace := traceWrites(req)
 	hop := traced
 	resp, err := httpclient.RecordingLastHop(trace.clientFor(ac.HTTPClient), &hop).Do(traced)
@@ -648,9 +651,16 @@ func (ac *AlpaconClient) roundTripWithStatus(req *http.Request, workspace bool) 
 	}
 
 	workspaceRefusal := workspace && utils.IsRefusalStatus(resp.StatusCode) && ac.IsWorkspaceResponse(resp)
+	refused := func(err error) error {
+		err = ac.withRefusalNextFor(err, workspaceRefusal)
+		if workspaceRefusal && utils.IsAgentBlocked(err) {
+			ac.agentBlock.CompareAndSwap(nil, &err)
+		}
+		return trace.markUnanswered(err, resp)
+	}
 	respBody, err := readJSONResponse(resp, trace)
 	if err != nil && (!workspaceRefusal || !hasIssuedRefusalBody(respBody, resp.StatusCode)) {
-		return nil, resp.StatusCode, hop, trace.markUnanswered(ac.withRefusalNextFor(err, workspaceRefusal), resp)
+		return nil, resp.StatusCode, hop, refused(err)
 	}
 
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
@@ -658,10 +668,21 @@ func (ac *AlpaconClient) roundTripWithStatus(req *http.Request, workspace bool) 
 		if resp.StatusCode == http.StatusPaymentRequired {
 			apiErr = ac.rewritePlanLimitMessage(apiErr)
 		}
-		return nil, resp.StatusCode, hop, trace.markUnanswered(ac.withRefusalNextFor(apiErr, workspaceRefusal), resp)
+		return nil, resp.StatusCode, hop, refused(apiErr)
 	}
 
 	return respBody, resp.StatusCode, hop, nil
+}
+
+// AgentBlock returns the refusal that told this client its AI agent is blocked, or nil.
+func (ac *AlpaconClient) AgentBlock() error {
+	if ac == nil {
+		return nil
+	}
+	if err := ac.agentBlock.Load(); err != nil {
+		return *err
+	}
+	return nil
 }
 
 func hasIssuedRefusalBody(body []byte, status int) bool {

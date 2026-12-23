@@ -406,6 +406,8 @@ func runWebsh(ios *utils.IOStreams, cmd *cobra.Command, args []string, newClient
 			return utils.NewExitErrorWithCode(utils.ExitCodeGeneralError, "Could not reconnect to the session.")
 		case errors.Is(err, websh.ErrSessionGone):
 			return utils.NewExitErrorWithCode(utils.ExitCodeGeneralError, "The session is no longer open.")
+		case utils.IsAgentBlocked(err):
+			return utils.NewExitError("Could not reconnect to the session: %s.", err)
 		default:
 			return utils.NewExitErrorWithCode(utils.ExitCodeGeneralError, "Websh session ended with error: %s.", err)
 		}

@@ -637,6 +637,10 @@ func (wsClient *WebsocketClient) redial() bool {
 
 		websocketURL, err := r.provision()
 		if err != nil {
+			if utils.IsAgentBlocked(err) {
+				wsClient.finish(err)
+				return false
+			}
 			// A 4xx is the server refusing rather than failing: the session was
 			// closed while the link was down, and asking again only asks again.
 			if utils.IsFatalClientError(utils.HTTPStatusCode(err)) {
