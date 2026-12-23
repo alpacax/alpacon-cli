@@ -22,7 +22,7 @@ import (
 const (
 	admissionID = testutil.RecordedWorkSessionID
 	// approvePointer sends a person to the console to approve now.
-	approvePointer = "Approve it out of band"
+	approvePointer = "Approve it in the Alpacon web console"
 )
 
 type sessionEdit = func(map[string]any)
@@ -333,7 +333,7 @@ func TestWorkSessionCreateOnAnOlderServer(t *testing.T) {
 // A wait that runs out says what the session last waited for, which the create answer predates.
 func TestTimedOutWaitNamesWhatTheSessionWaitsFor(t *testing.T) {
 	t.Parallel()
-	const stillOpen = "timed out waiting for approval after 3s. The outcome is still open"
+	const stillOpen = "timed out waiting for approval after 3s. The outcome is still unknown"
 	const notActive = "timed out waiting for activation after 3s. "
 	paused := func(scenario string, edits ...sessionEdit) recorded {
 		return recorded{scenario: scenario, edits: append(edits, testutil.WithStatus(wsapi.StatusPaused))}
@@ -351,8 +351,8 @@ func TestTimedOutWaitNamesWhatTheSessionWaitsFor(t *testing.T) {
 		wantRating   string
 		wantPointer  bool
 	}{
-		{name: "the rating", created: createdForRating, read: recorded{scenario: "waiting_for_rating"}, wantProgress: "Waiting for the AI risk rating... (", wantMessage: "timed out waiting for the AI risk rating after 3s. The outcome is still open: it is waiting for the AI risk rating.", wantState: "risk_band_pending"},
-		{name: "an approver", created: createdForRating, read: recorded{scenario: "rated_waiting_for_approver"}, wantProgress: "Waiting for approval... (", wantMessage: stillOpen + ": it is waiting for an approver.", wantState: "approval_pending", wantPointer: true},
+		{name: "the rating", created: createdForRating, read: recorded{scenario: "waiting_for_rating"}, wantProgress: "Waiting for the AI risk rating... (", wantMessage: "timed out waiting for the AI risk rating after 3s. The outcome is still unknown. At the last check, the session was waiting for the AI risk rating.", wantState: "risk_band_pending"},
+		{name: "an approver", created: createdForRating, read: recorded{scenario: "rated_waiting_for_approver"}, wantProgress: "Waiting for approval... (", wantMessage: stillOpen + ". At the last check, the session was waiting for an approver.", wantState: "approval_pending", wantPointer: true},
 		{
 			name: "the start of a session a rule opened", created: createdForRating, read: notStarted("opened_by_rule_after_rating"), wantProgress: "Waiting for activation... (",
 			wantMessage: notActive + "It was opened by a rule without an approver but is not active yet. Risk rating: low.", wantState: "opened_by_rule", wantRating: "low",

@@ -40,7 +40,7 @@ func runNoteList(ios *utils.IOStreams, newClient clientFactory, tail int, server
 
 	alpaconClient, err := newClient()
 	if err != nil {
-		return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+		return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 	}
 
 	noteList, err := note.GetNoteList(alpaconClient, serverName, tail, pinnedOnly)

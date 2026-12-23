@@ -91,7 +91,7 @@ same keys.`,
 
 			alpaconClient, err := newClient()
 			if err != nil {
-				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 
 			resume := utils.ExecLogsAction(jobID, "Check the command's status again with a credential that permits you to read the command")
@@ -440,10 +440,10 @@ func logsWaitMessage(details event.EventDetails, resumeShown, pausedEarlier bool
 func logsWaitResumeGuidance(details event.EventDetails, pausedEarlier bool) string {
 	switch details.WorkSessionStatus() {
 	case apiworksession.StatusPaused:
-		return "; an authorized person must also use Resume on the paused work session"
+		return "; an authorized person must also select Resume for the paused Work Session"
 	case "":
 		if details.WorkSessionPaused || pausedEarlier { // an earlier read's pause, when this one names no session
-			return "; if the work session is still paused, an authorized person must also use Resume on it"
+			return "; if the work session is still paused, an authorized person must also select Resume"
 		}
 	}
 	return ""

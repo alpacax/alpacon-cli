@@ -28,7 +28,7 @@ The exit code gives the outcome, so a script never has to parse prose:
   1  the wait could not run: connection failed, the subscription was
      rejected, or the current-state read answered for another target
   2  a flag or argument was rejected
-  4  timed out or interrupted—the outcome is still open
+  4  timed out or interrupted—the outcome is still unknown
   6  an event in the failure set arrived, or the current-state read
      showed one. Only a type with a built-in end condition has a failure
      set (work_session's is rejected, expired, revoked, cancelled, or
@@ -119,7 +119,7 @@ func runWait(ios *utils.IOStreams, cmd *cobra.Command, newClient func() (*client
 
 	alpaconClient, err := newClient()
 	if err != nil {
-		return utils.NewEnvelopeExitError(opWait, err, "Connection to Alpacon API failed: %s. Consider re-logging.", err)
+		return utils.NewEnvelopeExitError(opWait, err, "Connection to Alpacon API failed: %s. Try logging in again.", err)
 	}
 	opts = attachCatchUp(alpaconClient, eventapi.EventType(eventType), target, opts)
 
@@ -162,9 +162,9 @@ func runWait(ios *utils.IOStreams, cmd *cobra.Command, newClient func() (*client
 	}
 
 	if outcome == eventapi.OutcomeTimeout || outcome == eventapi.OutcomeCanceled {
-		message := fmt.Sprintf("Timed out after %s with no matching %s event. The outcome is still open.", timeout, displayType)
+		message := fmt.Sprintf("Timed out after %s with no matching %s event. The outcome is still unknown.", timeout, displayType)
 		if outcome == eventapi.OutcomeCanceled {
-			message = fmt.Sprintf("Interrupted before a matching %s event arrived. The outcome is still open.", displayType)
+			message = fmt.Sprintf("Interrupted before a matching %s event arrived. The outcome is still unknown.", displayType)
 		}
 		ios.PrintPendingOutcome(message, openWaitActions(eventapi.EventType(eventType), target)...)
 		return utils.NewSilentExitError(utils.ExitCodePendingApproval)

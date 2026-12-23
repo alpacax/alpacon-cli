@@ -41,7 +41,7 @@ from the CLI; edits that tighten these settings or leave them unchanged are save
 
 			alpaconClient, err := newClient()
 			if err != nil {
-				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 
 			data, err := workspace.EditAccessControl(alpaconClient)

@@ -62,7 +62,7 @@ func newWorkSessionCreateCmd(newClient clientFactory, ios *utils.IOStreams) *cob
 		Long: `Create a new work session.
 
 Without a terminal, --purpose, --scope, --server (or --cluster) and --expires-in
-or --expires-at are required. The assessor checks each command against the
+or --expires-at are required. Alpacon reviews each command against the
 purpose; an agent should also pass --purpose on each exec, which prevents the
 server from asking for the command's purpose.
 
@@ -243,7 +243,7 @@ session itself.`,
 
 			ac, err := newClient()
 			if err != nil {
-				return utils.NewEnvelopeExitError(opCreate, err, "Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewEnvelopeExitError(opCreate, err, "Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 			// Check --use before the create, so it never leaves a session it cannot attach.
 			if useAfterCreate && ac.WorkspaceName == "" {
@@ -738,7 +738,7 @@ func ShellWord(value string) (quoted string, ok bool) { return utils.ShellWord(v
 func eventWaitAction(id string) utils.NextAction {
 	quoted, ok := ShellWord(id)
 	if !ok {
-		return utils.NextAction{Description: "run alpacon event wait --type work_session --until activated,resumed --fail-fast --timeout 10m with this session's ID in --target; running create again would file a second session"}
+		return utils.NextAction{Description: "run alpacon event wait --type work_session --until activated,resumed --fail-fast --timeout 10m with this session's ID in --target; running create again would create a second session"}
 	}
 	return utils.NextAction{
 		Command:     fmt.Sprintf("alpacon event wait --type work_session --target %s --until activated,resumed --fail-fast --timeout 10m", quoted),

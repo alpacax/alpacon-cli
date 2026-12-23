@@ -55,7 +55,7 @@ reason once the request is no longer pending.`,
 
 			ac, err := newClient()
 			if err != nil {
-				return utils.NewEnvelopeExitError(opExtend, err, "Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewEnvelopeExitError(opExtend, err, "Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 
 			req := wsapi.WorkSessionExtendRequest{ExpiresAt: expiresAtVal, Reason: strings.TrimSpace(extendReason)}
@@ -99,7 +99,7 @@ func printExtendPending(ios *utils.IOStreams, id string, req *wsapi.PendingExten
 	describeCmd := fmt.Sprintf("alpacon work-session describe %s", id)
 	next := []utils.NextAction{
 		{Command: describeCmd, Description: "check status; --output json shows pending_extension_request"},
-		{Description: "retry 'work-session extend' with a new reason after the request settles"},
+		{Description: "retry 'work-session extend' with a new reason once the request is no longer pending"},
 	}
 	if ios.IsJSON() {
 		envelope := extendPendingJSON{

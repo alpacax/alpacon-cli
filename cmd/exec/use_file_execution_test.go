@@ -51,7 +51,7 @@ func TestUseFileExecutionRefusal(t *testing.T) {
 			name:        "env values are warned about",
 			server:      "prod",
 			withEnv:     true,
-			wantMessage: wantMessage + ". --env values cannot ride the file lane, so the script must read them on the host",
+			wantMessage: wantMessage + ". --env doesn't work with verified file execution, so the script must read the values on the host",
 			wantCommands: []string{
 				"alpacon exec --upload --file /path/to/script.sh --file-from ./script.sh prod",
 				"alpacon exec --file /path/to/script.sh --from-server prod",
@@ -337,7 +337,7 @@ func TestApprovalRejectionCauseMessages(t *testing.T) {
 	}{
 		{name: "expired", cause: event.RejectionCauseApprovalExpired, code: event.RejectionCauseApprovalExpired, message: "its approval request expired with no decision"},
 		{name: "reviewer", cause: event.RejectionCauseApprovalRejected, code: event.RejectionCauseApprovalRejected, message: "an approver rejected it"},
-		{name: "other", cause: "risk_denied", code: "risk_denied", message: "the risk assessor refused it"},
+		{name: "other", cause: "risk_denied", code: "risk_denied", message: "Alpacon's risk review refused it"},
 		{name: "older server", code: utils.ErrorCodeNotApproved, message: "the server did not record why", grantMessage: "was rejected by a reviewer"},
 	}
 	for _, cause := range causes {

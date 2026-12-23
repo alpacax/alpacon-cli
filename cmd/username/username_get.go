@@ -20,7 +20,7 @@ func newUsernameGetCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Com
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
 			alpaconClient, err := newClient()
 			if err != nil {
-				return utils.NewEnvelopeExitError(opGet, err, "Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewEnvelopeExitError(opGet, err, "Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 
 			user, err := iam.GetCurrentUser(alpaconClient)

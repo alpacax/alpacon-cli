@@ -61,7 +61,7 @@ Pass --unset (with no SESSION_ID) to clear the active work-session.`,
 			}
 			ac, err := newClient()
 			if err != nil {
-				return utils.NewEnvelopeExitError(opUse, err, "Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewEnvelopeExitError(opUse, err, "Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 			ws, err := RunUseSession(ac, args[0])
 			if errors.Is(err, ErrClusterSessionNotAttachable) {

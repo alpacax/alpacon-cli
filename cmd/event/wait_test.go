@@ -83,8 +83,8 @@ func TestWaitAndWatch_RefuseWhatTheyCannotRun(t *testing.T) {
 		{name: "wait with a zero timeout", command: opWait, args: []string{"--type", "work_session", "--timeout", "0s"}, wantCode: utils.ExitCodeUsageError, wantLine: "--timeout must be positive."},
 		{name: "wait for an unknown type without until", command: opWait, args: []string{"--type", "notification"}, wantCode: utils.ExitCodeUsageError, wantLine: "--until is required for notification"},
 		{name: "wait fail-fast on a type with no failure set", command: opWait, args: []string{"--type", "notification", "--until", "created", "--fail-fast"}, wantCode: utils.ExitCodeUsageError, wantLine: "--fail-fast needs a type with built-in failure subtypes"},
-		{name: "wait without a client", command: opWait, args: []string{"--type", "work_session"}, wantCode: utils.ExitCodeGeneralError, wantLine: "Connection to Alpacon API failed: no client. Consider re-logging.", wantClient: true},
-		{name: "watch without a client", command: opWatch, args: []string{"--type", "work_session"}, wantCode: utils.ExitCodeGeneralError, wantLine: "Connection to Alpacon API failed: no client. Consider re-logging.", wantClient: true},
+		{name: "wait without a client", command: opWait, args: []string{"--type", "work_session"}, wantCode: utils.ExitCodeGeneralError, wantLine: "Connection to Alpacon API failed: no client. Try logging in again.", wantClient: true},
+		{name: "watch without a client", command: opWatch, args: []string{"--type", "work_session"}, wantCode: utils.ExitCodeGeneralError, wantLine: "Connection to Alpacon API failed: no client. Try logging in again.", wantClient: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -264,8 +264,8 @@ func TestRunWait_TimeoutOnATargetedSessionGivesTheSameAdviceWhateverTheRunSaw(t 
 				"--type", "work_session", "--target", sessionID, "--until", tt.until, "--timeout", "1s")
 
 			assert.Equal(t, utils.ExitCodePendingApproval, code)
-			assert.JSONEq(t, `{"ok":false,"status":"pending_approval","exit_code":4,"message":"Timed out after 1s with no matching work_session event. The outcome is still open.","context":{},"next_actions":[`+
-				`{"description":"run alpacon work-session describe with the --target ID to see the session's current state: it may already be active or ended, and a paused session needs an authorized person to use Resume on it in the Alpacon web console before it can be used again. describe shows only the current state, not the changes the session went through to reach it"},`+
+			assert.JSONEq(t, `{"ok":false,"status":"pending_approval","exit_code":4,"message":"Timed out after 1s with no matching work_session event. The outcome is still unknown.","context":{},"next_actions":[`+
+				`{"description":"run alpacon work-session describe with the --target ID to see the session's current state: it may already be active or ended, and a paused session needs an authorized person to select Resume in the Alpacon web console before it can be used again. describe shows only the current state, not the changes the session went through to reach it"},`+
 				`{"description":"if alpacon work-session describe shows the session has not ended, run the same command again, or raise --timeout, to wait for the next matching change. Events are not replayed: the new run sees a change made before it subscribes only through its current-state read, which finds the state the session is in, never a resume"}]}`, stdout)
 		})
 	}
@@ -404,7 +404,7 @@ func TestRunWait_TimeoutWithoutCatchUpPointsAtTheSourceFirst(t *testing.T) {
 
 			// With no target or no state reader there is nothing to describe, so the source check is the whole guidance.
 			assert.Equal(t, utils.ExitCodePendingApproval, code)
-			assert.JSONEq(t, `{"ok":false,"status":"pending_approval","exit_code":4,"message":"Timed out after 1s with no matching `+tt.eventType+` event. The outcome is still open.","context":{},"next_actions":[{"description":"an event published before the next run starts is not delivered to it, so check its source for one first; then run the same command again to wait for later events, or raise --timeout"}]}`, stdout)
+			assert.JSONEq(t, `{"ok":false,"status":"pending_approval","exit_code":4,"message":"Timed out after 1s with no matching `+tt.eventType+` event. The outcome is still unknown.","context":{},"next_actions":[{"description":"an event published before the next run starts is not delivered to it, so check its source for one first; then run the same command again to wait for later events, or raise --timeout"}]}`, stdout)
 		})
 	}
 }

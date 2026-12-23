@@ -31,8 +31,8 @@ const (
 	handoffJob        = `{"id":"` + logsWaitJobID + `","status":"error","verification_status":"approved"}`
 	approvedQueuedJob = `{"id":"` + logsWaitJobID + `","status":"queued","verification_status":"approved"}`
 	finishedJob       = `{"id":"` + logsWaitJobID + `","status":"completed","success":true,"exit_code":0,"result":"hello"}`
-	resumeProgress    = "Waiting for the approved command to start; an authorized person must also use Resume on the paused work session..."
-	conditionalResume = "Waiting for the approved command to start; if the work session is still paused, an authorized person must also use Resume on it..."
+	resumeProgress    = "Waiting for the approved command to start; an authorized person must also select Resume for the paused Work Session..."
+	conditionalResume = "Waiting for the approved command to start; if the work session is still paused, an authorized person must also select Resume..."
 )
 
 func newJobServer(t *testing.T, reads ...jobRead) (*httptest.Server, *atomic.Int64) {
@@ -270,7 +270,7 @@ func TestExecLogsReportsAnApprovedJobThatHasNotStartedAsOpen(t *testing.T) {
 			assert.Equal(t, "alpacon exec logs --wait "+logsWaitJobID, got.NextActions[0].Command, "the server confirmed the approval, so a fresh --wait follows it")
 			if tc.wantResume {
 				require.Len(t, got.NextActions, 2)
-				assert.Contains(t, got.NextActions[1].Description, "must use Resume on the paused work session")
+				assert.Contains(t, got.NextActions[1].Description, "must select Resume for the paused Work Session")
 			}
 		})
 	}
@@ -286,7 +286,7 @@ func TestExecLogsWaitNamesTheResumeStepForAnApprovedJobInAPausedSession(t *testi
 	require.NoError(t, json.Unmarshal([]byte(stdout), &got), "stdout: %s", stdout)
 	require.Len(t, got.NextActions, 2)
 	assert.Equal(t, "alpacon exec logs "+logsWaitJobID, got.NextActions[0].Command)
-	assert.Contains(t, got.NextActions[1].Description, "must use Resume on the paused work session")
+	assert.Contains(t, got.NextActions[1].Description, "must select Resume for the paused Work Session")
 }
 
 func TestExecLogsWaitNamesTheJobAfterAWorkSessionRefusal(t *testing.T) {
@@ -478,9 +478,9 @@ func TestLogsWaitMessageNamesWhatHoldsTheCommand(t *testing.T) {
 		{name: "verifying", details: event.EventDetails{Status: "verifying"}, want: "Waiting for the command to be verified..."},
 		{name: "approver", details: event.EventDetails{Status: "awaiting_approval"}, want: "Waiting for approval in the Alpacon web console..."},
 		{name: "assignee", details: event.EventDetails{Status: "awaiting_approval", ApprovalLane: event.ApprovalLaneAssignee}, want: "Waiting for the assignee's confirmation in the Alpacon web console..."},
-		{name: "paused_session", details: event.EventDetails{Status: "awaiting_approval", WorkSession: &event.CommandWorkSession{Status: "paused"}}, want: "Waiting for approval in the Alpacon web console; an authorized person must also use Resume on the paused work session..."},
-		{name: "approved_in_a_paused_session", details: event.EventDetails{Status: "error", VerificationStatus: "approved", WorkSession: &event.CommandWorkSession{Status: "paused"}}, want: "Waiting for the approved command to start; an authorized person must also use Resume on the paused work session..."},
-		{name: "hold_paused_its_session_with_no_session_state", details: event.EventDetails{Status: "awaiting_approval", WorkSessionPaused: true}, want: "Waiting for approval in the Alpacon web console; if the work session is still paused, an authorized person must also use Resume on it..."},
+		{name: "paused_session", details: event.EventDetails{Status: "awaiting_approval", WorkSession: &event.CommandWorkSession{Status: "paused"}}, want: "Waiting for approval in the Alpacon web console; an authorized person must also select Resume for the paused Work Session..."},
+		{name: "approved_in_a_paused_session", details: event.EventDetails{Status: "error", VerificationStatus: "approved", WorkSession: &event.CommandWorkSession{Status: "paused"}}, want: "Waiting for the approved command to start; an authorized person must also select Resume for the paused Work Session..."},
+		{name: "hold_paused_its_session_with_no_session_state", details: event.EventDetails{Status: "awaiting_approval", WorkSessionPaused: true}, want: "Waiting for approval in the Alpacon web console; if the work session is still paused, an authorized person must also select Resume..."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -602,7 +602,7 @@ func TestExecLogsWaitKeepsTheSessionFieldsALaterReadLeavesOut(t *testing.T) {
 		"console_url":         "https://example.com/console",
 	}, got.Server)
 	require.Len(t, got.NextActions, 2)
-	assert.Contains(t, got.NextActions[1].Description, "If the work session is still paused", "the last read does not say the session is still paused")
+	assert.Contains(t, got.NextActions[1].Description, "If the Work Session is still paused", "the last read does not say the session is still paused")
 }
 
 func TestExecLogsWaitKeepsTheSessionFieldsOfAHoldSeenWhileWaiting(t *testing.T) {
@@ -624,7 +624,7 @@ func TestExecLogsWaitKeepsTheSessionFieldsOfAHoldSeenWhileWaiting(t *testing.T) 
 		"console_url":         "https://example.com/console",
 	}, got.Server)
 	require.Len(t, got.NextActions, 2)
-	assert.Contains(t, got.NextActions[1].Description, "If the work session is still paused", "the last read does not say the session is still paused")
+	assert.Contains(t, got.NextActions[1].Description, "If the Work Session is still paused", "the last read does not say the session is still paused")
 }
 
 func TestExecLogsWaitKeepsATopLevelSessionIDALaterReadLeavesOut(t *testing.T) {
@@ -721,7 +721,7 @@ func TestExecLogsWaitKeepsTheLaneAndSessionOfTheFirstHoldWhenLaterReadsLeaveThem
 		"console_url":         "https://example.com/console",
 	}, got.Server)
 	require.NotEmpty(t, got.NextActions)
-	assert.Contains(t, got.NextActions[len(got.NextActions)-1].Description, "If the work session is still paused")
+	assert.Contains(t, got.NextActions[len(got.NextActions)-1].Description, "If the Work Session is still paused")
 }
 
 func TestExecLogsWaitDoesNotClaimTheHoldPausedASessionItOnlySawPaused(t *testing.T) {
@@ -738,7 +738,7 @@ func TestExecLogsWaitDoesNotClaimTheHoldPausedASessionItOnlySawPaused(t *testing
 	require.NoError(t, json.Unmarshal([]byte(stdout), &got), "stdout: %s", stdout)
 	assert.Equal(t, map[string]any{"work_session_id": "3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47"}, got.Server, "work_session_paused says the hold paused it")
 	require.Len(t, got.NextActions, 2)
-	assert.Contains(t, got.NextActions[1].Description, "If the work session is still paused")
+	assert.Contains(t, got.NextActions[1].Description, "If the Work Session is still paused")
 }
 
 func TestExecLogsWaitBoundsAFirstReadThatNeverAnswers(t *testing.T) {
@@ -1071,8 +1071,8 @@ func TestExecLogsWaitShowsTheApprovalBannerWhenAHoldFirstAppearsWhileWaiting(t *
 	}{
 		{name: "approved_after_the_hold", hold: heldJob, code: 0, wantApprover: 1, wantProgress: "Waiting for approval in the Alpacon web console..."},
 		{name: "assignee_lane", hold: `{"id":"` + logsWaitJobID + `","status":"awaiting_approval","approval_lane":"assignee"}`, code: 0, wantAssignees: 1, wantProgress: "Waiting for the assignee's confirmation in the Alpacon web console..."},
-		{name: "hold_pauses_the_session", hold: `{"id":"` + logsWaitJobID + `","status":"awaiting_approval","work_session_paused":true,"work_session":{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","status":"paused"}}`, code: 0, wantApprover: 1, wantPaused: 1, wantProgress: "an authorized person must also use Resume on the paused work session"},
-		{name: "paused_without_the_trigger", hold: `{"id":"` + logsWaitJobID + `","status":"awaiting_approval","work_session":{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","status":"paused"}}`, code: 0, wantApprover: 1, wantProgress: "an authorized person must also use Resume on the paused work session"},
+		{name: "hold_pauses_the_session", hold: `{"id":"` + logsWaitJobID + `","status":"awaiting_approval","work_session_paused":true,"work_session":{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","status":"paused"}}`, code: 0, wantApprover: 1, wantPaused: 1, wantProgress: "an authorized person must also select Resume for the paused Work Session"},
+		{name: "paused_without_the_trigger", hold: `{"id":"` + logsWaitJobID + `","status":"awaiting_approval","work_session":{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","status":"paused"}}`, code: 0, wantApprover: 1, wantProgress: "an authorized person must also select Resume for the paused Work Session"},
 		{name: "earlier_pause_with_an_active_session", hold: `{"id":"` + logsWaitJobID + `","status":"awaiting_approval","work_session_paused":true,"work_session":{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","status":"active"}}`, code: 0, wantApprover: 1, wantProgress: "Waiting for approval in the Alpacon web console..."},
 		{name: "ended_session", hold: `{"id":"` + logsWaitJobID + `","status":"awaiting_approval","work_session":{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","status":"expired"}}`, code: utils.ExitCodePendingApproval},
 	} {
@@ -1104,13 +1104,13 @@ func TestExecLogsWaitKeepsTheRunDeadlineWhenAnApprovedDeliveryRollsBackToAPaused
 
 	assert.Equal(t, utils.ExitCodeGeneralError, exitCode, "stderr: %s", stderr)
 	assert.Contains(t, stderr, "[client_timeout]")
-	assert.Equal(t, 1, strings.Count(stderr, "an authorized person must also use Resume on the paused work session"), "stderr: %s", stderr)
+	assert.Equal(t, 1, strings.Count(stderr, "an authorized person must also select Resume for the paused Work Session"), "stderr: %s", stderr)
 	assert.Less(t, time.Since(start), 3*time.Second, "the rollback keeps ALPACON_EXEC_TIMEOUT, not --timeout")
 }
 
 func TestExecLogsWaitNamesTheResumeStepOncePerKindOfPause(t *testing.T) {
-	const pausedHold = "Waiting for approval in the Alpacon web console; an authorized person must also use Resume on the paused work session..."
-	const conditionalHold = "Waiting for approval in the Alpacon web console; if the work session is still paused, an authorized person must also use Resume on it..."
+	const pausedHold = "Waiting for approval in the Alpacon web console; an authorized person must also select Resume for the paused Work Session..."
+	const conditionalHold = "Waiting for approval in the Alpacon web console; if the work session is still paused, an authorized person must also select Resume..."
 	markedHold := ok(strings.TrimSuffix(heldJob, "}") + `,"work_session_paused":true}`)
 	activeHold := ok(strings.TrimSuffix(heldJob, "}") + `,"work_session":{"status":"active"}}`)
 	pausedHoldRead := ok(strings.TrimSuffix(heldJob, "}") + `,"work_session":{"status":"paused"}}`)
@@ -1158,8 +1158,8 @@ func TestExecLogsWaitNamesResumeOnceAcrossARolledBackDeliveryAndItsApproval(t *t
 
 	assert.Equal(t, 0, exitCode, "stderr: %s", stderr)
 	assert.Equal(t, "hello\n", stdout)
-	assert.Equal(t, 1, strings.Count(stderr, "an authorized person must also use Resume on the paused work session"), "stderr: %s", stderr)
-	assert.Contains(t, stderr, "Waiting for the command to be dispatched; an authorized person must also use Resume on the paused work session...")
+	assert.Equal(t, 1, strings.Count(stderr, "an authorized person must also select Resume for the paused Work Session"), "stderr: %s", stderr)
+	assert.Contains(t, stderr, "Waiting for the command to be dispatched; an authorized person must also select Resume for the paused Work Session...")
 }
 
 func TestExecLogsWaitDoesNotCallAJobApprovedWhenTheLastReadSaysOtherwise(t *testing.T) {
@@ -1209,7 +1209,7 @@ func TestExecLogsWaitKeepsTheResumeStepInAnAgentsRunTimeout(t *testing.T) {
 	assert.Equal(t, utils.ExitCodeGeneralError, exitCode, "stderr: %s", stderr)
 	assert.Contains(t, stderr, "[client_timeout]")
 	assert.Contains(t, stderr, "alpacon exec logs "+logsWaitJobID)
-	assert.Contains(t, stderr, "An authorized person must use Resume on the paused work session")
+	assert.Contains(t, stderr, "An authorized person must select Resume for the paused Work Session")
 }
 
 func TestExecLogsWaitReportsAnEndedSessionWithoutApprovalEvidenceNeutrally(t *testing.T) {
@@ -1248,7 +1248,7 @@ func TestExecLogsWaitKeepsAPauseReportedOnlyDuringVerification(t *testing.T) {
 
 			assert.Equal(t, utils.ExitCodePendingApproval, exitCode, "stdout: %s", stdout)
 			if tt.wantConditional {
-				assert.Contains(t, stdout, "If the work session is still paused")
+				assert.Contains(t, stdout, "If the Work Session is still paused")
 				assert.NotContains(t, stdout, `"work_session_paused": true`)
 			} else {
 				assert.NotContains(t, stdout, "Resume")
@@ -1275,7 +1275,7 @@ func TestExecLogsWaitShowsAPauseReportedDuringVerificationWhileItWaits(t *testin
 			_, stderr, exitCode, _ := runExecCommandInBubble(t, handler, "logs", utils.OutputFormatTable, "--wait", "--timeout", "10s", logsWaitJobID)
 
 			assert.Equal(t, 0, exitCode, "stderr: %s", stderr)
-			assert.Equal(t, 1, strings.Count(stderr, "Waiting for the command to be verified; an authorized person must also use Resume on the paused work session"), "stderr: %s", stderr)
+			assert.Equal(t, 1, strings.Count(stderr, "Waiting for the command to be verified; an authorized person must also select Resume for the paused Work Session"), "stderr: %s", stderr)
 			assert.Equal(t, tt.wantConditional, strings.Count(stderr, "if the work session is still paused"), "stderr: %s", stderr)
 		})
 	}
@@ -1328,7 +1328,7 @@ func TestExecLogsWaitNamesResumeForADeliveryRolledBackIntoAPausedSession(t *test
 
 	assert.Equal(t, utils.ExitCodeGeneralError, exitCode, "stderr: %s", stderr)
 	assert.Contains(t, stderr, "[client_timeout]")
-	assert.Contains(t, stderr, "An authorized person must use Resume on the paused work session")
+	assert.Contains(t, stderr, "An authorized person must select Resume for the paused Work Session")
 	assert.NotContains(t, stderr, "was approved")
 }
 
@@ -1340,7 +1340,7 @@ func TestExecLogsWaitShowsResumeWhileADeliveryRolledBackIntoAPausedSessionWaits(
 	_, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatTable, "--wait", "--timeout", "10s", logsWaitJobID)
 
 	assert.Equal(t, 0, exitCode, "stderr: %s", stderr)
-	assert.Equal(t, 1, strings.Count(stderr, "an authorized person must also use Resume on the paused work session"), "stderr: %s", stderr)
+	assert.Equal(t, 1, strings.Count(stderr, "an authorized person must also select Resume for the paused Work Session"), "stderr: %s", stderr)
 }
 
 func TestExecLogsWaitWarnsOnceAboutAnInvalidExecTimeout(t *testing.T) {
@@ -1378,7 +1378,7 @@ func TestExecLogsWaitNamesAConditionalResumeWhenARolledBackDeliveryLosesItsSessi
 
 	assert.Equal(t, utils.ExitCodeGeneralError, exitCode, "stderr: %s", stderr)
 	assert.Contains(t, stderr, "[client_timeout]")
-	assert.Contains(t, stderr, "If the work session is still paused")
+	assert.Contains(t, stderr, "If the Work Session is still paused")
 	assert.NotContains(t, stderr, "was approved")
 }
 
@@ -1421,7 +1421,7 @@ func TestExecLogsWaitDoesNotSignalAPauseFromAMarkerALaterReadOnlyCarriedForward(
 
 	assert.Equal(t, 0, exitCode, "stderr: %s", stderr)
 	assert.Equal(t, 0, strings.Count(stderr, "==== ALPACON: SESSION PAUSED ===="), "stderr: %s", stderr)
-	assert.Contains(t, stderr, "an authorized person must also use Resume on the paused work session")
+	assert.Contains(t, stderr, "an authorized person must also select Resume for the paused Work Session")
 }
 
 func TestExecLogsWaitShowsResumeWhileADeliveryRolledBackToAnErrorHandoffWaits(t *testing.T) {
@@ -1431,7 +1431,7 @@ func TestExecLogsWaitShowsResumeWhileADeliveryRolledBackToAnErrorHandoffWaits(t 
 	_, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatTable, "--wait", "--timeout", "10s", logsWaitJobID)
 
 	assert.Equal(t, 0, exitCode, "stderr: %s", stderr)
-	assert.Equal(t, 1, strings.Count(stderr, "Waiting for the command to be dispatched; an authorized person must also use Resume on the paused work session..."), "stderr: %s", stderr)
+	assert.Equal(t, 1, strings.Count(stderr, "Waiting for the command to be dispatched; an authorized person must also select Resume for the paused Work Session..."), "stderr: %s", stderr)
 	assert.NotContains(t, stderr, "Waiting for approval")
 }
 
@@ -1447,7 +1447,7 @@ func TestExecLogsWaitNamesResumeForADeliveryRolledBackToAnErrorHandoffInAPausedS
 
 	assert.Equal(t, utils.ExitCodeGeneralError, exitCode, "stderr: %s", stderr)
 	assert.Contains(t, stderr, "[client_timeout]")
-	assert.Contains(t, stderr, "An authorized person must use Resume on the paused work session")
+	assert.Contains(t, stderr, "An authorized person must select Resume for the paused Work Session")
 }
 
 func TestExecLogsWaitDoesNotSignalAPauseOnARejectionAfterTheSessionWasSeenActive(t *testing.T) {
@@ -1476,5 +1476,5 @@ func TestExecLogsWaitNamesAConditionalResumeForARolledBackDeliveryCarryingOnlyTh
 	_, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatTable, "--wait", "--timeout", "10s", logsWaitJobID)
 
 	assert.Equal(t, 0, exitCode, "stderr: %s", stderr)
-	assert.Equal(t, 1, strings.Count(stderr, "if the work session is still paused, an authorized person must also use Resume on it"), "stderr: %s", stderr)
+	assert.Equal(t, 1, strings.Count(stderr, "if the work session is still paused, an authorized person must also select Resume"), "stderr: %s", stderr)
 }

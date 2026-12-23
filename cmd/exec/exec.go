@@ -63,7 +63,7 @@ intended for the remote command (e.g., -U, -d) are not interpreted as alpacon fl
 
 All flags must be placed before the server name.
 
-The assessor evaluates each command against the session purpose. An agent
+Alpacon reviews each command against the session purpose. An agent
 should pass --purpose with each command, so the server won't ask for the
 command's purpose later.
 
@@ -80,7 +80,7 @@ command line: the platform hashes the bytes the reviewer sees, and the agent
 verifies at execution time that the file it runs on the server matches those
 bytes. The file must already exist at that path on the target server, or
 --upload writes it there first; the CLI reads the content from the same path
-locally (or from --file-from) so the reviewer and the assessor evaluate what you
+locally (or from --file-from) so the reviewer and the AI review check what you
 are about to run.
 A script that exists only on the server takes --from-server: the CLI reads the
 file from the server as the account the script runs as, and submits those
@@ -173,14 +173,13 @@ Flags:
                                 Overrides the workspace's active session set via
                                 'alpacon work-session use'.
   --purpose "TEXT"              State what this command is for (max 2000 chars).
-                                The assessor takes it into account when
-                                evaluating the command, so a command that would
-                                otherwise queue for a human may clear on its
-                                own. State a fact specific to this host that the
-                                session description does not already imply;
-                                general knowledge adds nothing the assessor
-                                lacks, and a purpose cannot lower a command's
-                                intrinsic risk.
+                                Alpacon takes it into account when reviewing the
+                                command, so a command that would otherwise queue
+                                for a human may clear on its own. State a fact
+                                specific to this host that the session
+                                description does not already imply; general
+                                knowledge adds nothing the AI review lacks, and
+                                a purpose cannot lower a command's intrinsic risk.
   --detach                      Submit the command and return immediately without
                                 waiting for completion. Prints the job ID to stdout.
                                 Use 'alpacon exec logs JOB_ID' to retrieve the result;
@@ -188,11 +187,11 @@ Flags:
                                 Inside an agent-requester work session, the server
                                 may hold a command for about a minute while it
                                 waits for you to state its purpose. Without a
-                                purpose, the command is reassessed. It runs,
-                                waits for a human approver (who is notified
-                                then), or is refused. Pass --purpose to skip the
-                                hold, or read the result with 'exec logs'; do
-                                not resubmit.
+                                purpose, Alpacon reviews the command again. The
+                                command runs, waits for a human approver (who is
+                                notified then), or is refused. Pass --purpose to
+                                skip the hold, or read the result with 'exec
+                                logs'; do not resubmit.
   --wait                        Wait for approval in the Alpacon console (web), up to
                                 5m by default. Stream a held command once it starts,
                                 or retry a denied sudo command after approval.
@@ -268,7 +267,7 @@ This is client guidance; personal-token enforcement depends on the server versio
   # Block up to 30 minutes for a reviewer to approve a sudo command
   alpacon exec --wait-approval 30m root@prod-docker -- systemctl restart nginx
 
-  # State the command's purpose so the assessor can consider it
+  # State the command's purpose so Alpacon can consider it
   alpacon exec --purpose 'chronyd drifted 40s; the renewed cert reads as future-dated' \
     prod-web -- systemctl restart chronyd
 
@@ -348,7 +347,7 @@ func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 
 	alpaconClient, err := newClient()
 	if err != nil {
-		return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+		return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 	}
 
 	operation := worksession.Command
@@ -655,7 +654,7 @@ func scriptBodyAction(parsed RemoteExecArgs, s *event.ScriptBodySuggestion) (uti
 		"(for code that runs inside a container, put the container command and the program in that one script; see 'alpacon exec --help'), " +
 		"adding --overwrite to replace a file already at that path and " + interpreterNote
 	if len(parsed.Env) > 0 {
-		action.Description += ". --env values cannot ride the file lane, so the script must read them on the host"
+		action.Description += ". --env doesn't work with verified file execution, so the script must read the values on the host"
 	}
 	action.Description += heldNote
 	return action, true

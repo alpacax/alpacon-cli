@@ -170,7 +170,7 @@ func TestOfferWaitTimeoutReturnsPendingExitAndResumeAction(t *testing.T) {
 	assert.Contains(t, out, "alpacon work-session use pending-session")
 	assert.Contains(t, out, "-u root")
 	assert.Contains(t, out, "  "+eventWaitAction("pending-session").PlainText()+"\n")
-	assert.Less(t, strings.Index(out, "alpacon event wait"), strings.Index(out, "Approve it out of band"))
+	assert.Less(t, strings.Index(out, "alpacon event wait"), strings.Index(out, "Approve it in the Alpacon web console"))
 	assert.NotContains(t, out, "only when passed on the first run")
 	assert.Equal(t, "old-session", selection.ID())
 }

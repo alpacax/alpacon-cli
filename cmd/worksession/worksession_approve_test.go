@@ -27,7 +27,7 @@ func TestWorkSessionApproveAndRejectFailWithoutARequest(t *testing.T) {
 			assert.Equal(t, utils.ExitCodeGeneralError, exitCode)
 			assert.Empty(t, stdout)
 			assert.JSONEq(t, `{"ok":false,"exit_code":1,"error_code":"cli_error","context":{"operation":""},
-				"message":"Approvals must be done in the Alpacon console (web), not the CLI. The CLI is an execution and request surface only; approval and rejection happen out of band. Use 'alpacon work-session ls' to track a session's status."}`, stderr)
+				"message":"Approvals must be done in the Alpacon console (web), not the CLI. You can run commands and submit requests in the CLI, but approval and rejection happen out of band. Use 'alpacon work-session ls' to track a session's status."}`, stderr)
 		})
 	}
 }

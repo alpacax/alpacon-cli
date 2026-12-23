@@ -144,7 +144,7 @@ ALPACON_WORK_SESSION environment variable, then the workspace's active session
 
 			ac, err := newClient()
 			if err != nil {
-				return utils.NewEnvelopeExitError(opUpdate, err, "Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewEnvelopeExitError(opUpdate, err, "Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 
 			sessionID := updateTargetSession(ac, args)

@@ -188,7 +188,7 @@ var sudoDenialHints = []sudoDenialEntry{
 		// Restating the session's purpose does not clear this: the server queues that edit for an
 		// approval of its own, so the reviewer is the only way out and the entry is not selfService.
 		code: "SUDO_INTENT_DEVIATION",
-		guidance: "sudo needs approval: the assessor found that the command falls outside your Work Session's stated purpose, so an approval request was created. Re-run after a reviewer approves it.\n" +
+		guidance: "sudo needs approval: Alpacon found that the command falls outside your Work Session's stated purpose, so an approval request was created. Re-run after a reviewer approves it.\n" +
 			"If the session's stated purpose understated the work, it can be restated, but that edit is itself queued for approval and is not a way around the reviewer.\n",
 		pendingApproval: true,
 	},
@@ -773,7 +773,7 @@ func waitForHeldCommand(ac *client.AlpaconClient, pending *event.PendingApproval
 		if pending.AssigneeConfirms() {
 			action = "the assignee's confirmation"
 		}
-		waiting = fmt.Sprintf("Waiting for %s in the Alpacon web console; an authorized person must also use Resume on the paused work session...", action)
+		waiting = fmt.Sprintf("Waiting for %s in the Alpacon web console; an authorized person must also select Resume for the paused Work Session...", action)
 	}
 	spinner := utils.NewSpinner(waiting)
 	spinner.Start()
@@ -1064,7 +1064,7 @@ func pendingApprovalFailure(ios *utils.IOStreams, stderr io.Writer, err error, p
 // heldJobAction replaces the advice to re-run with --wait, which would submit a held command twice.
 func heldJobAction(commandID, sessionStatus string) utils.NextAction {
 	if apiworksession.IsEndedStatus(sessionStatus) {
-		return utils.ExecLogsAction(commandID, "Read the held command's state; it cannot run in its ended work session")
+		return utils.ExecLogsAction(commandID, "Check the held command's status. It can't run because its Work Session has ended")
 	}
 	return utils.ExecLogsWaitAction(commandID, "Wait for the held command to be decided; running the command again would submit it a second time")
 }
@@ -1089,7 +1089,7 @@ func approvedNotStarted(ios *utils.IOStreams, commandID string, pending *event.P
 
 func notStarted(ios *utils.IOStreams, commandID string, pending *event.PendingApprovalError, confirmed bool, state string) error {
 	sessionStatus := pending.WorkSessionStatus
-	read := utils.ExecLogsAction(commandID, "Read the command again shortly")
+	read := utils.ExecLogsAction(commandID, "Check the command's status again shortly")
 	if confirmed {
 		read = utils.ExecLogsWaitAction(commandID, "Wait for the command to run")
 	}
@@ -1113,9 +1113,9 @@ func notStarted(ios *utils.IOStreams, commandID string, pending *event.PendingAp
 func resumeActions(pending *event.PendingApprovalError) []utils.NextAction {
 	switch {
 	case pending.WorkSessionStatus == apiworksession.StatusPaused:
-		return []utils.NextAction{{Description: "An authorized person must use Resume on the paused work session in the Alpacon web console before the command can run."}}
+		return []utils.NextAction{{Description: "An authorized person must select Resume for the paused Work Session in the Alpacon web console before the command can run."}}
 	case pending.WorkSessionStatus == "" && pending.SessionMayBePaused():
-		return []utils.NextAction{{Description: "If the work session is still paused, an authorized person must use Resume on it in the Alpacon web console before the command can run."}}
+		return []utils.NextAction{{Description: "If the Work Session is still paused, an authorized person must select Resume in the Alpacon web console before the command can run."}}
 	}
 	return nil
 }
@@ -1159,10 +1159,10 @@ func withSessionResumeGuidance(message string, pending *event.PendingApprovalErr
 	}
 	if status == "paused" {
 		return lead + "The work session is paused. Approval or confirmation alone will not run this command; " +
-			"an authorized person must also use Resume in the Alpacon web console."
+			"an authorized person must also select Resume in the Alpacon web console."
 	}
 	return lead + "Approval or confirmation alone will not run this command while the work session is paused. " +
-		"If it is still paused, an authorized person must use Resume in the Alpacon web console."
+		"If it is still paused, an authorized person must select Resume in the Alpacon web console."
 }
 
 // RunCommandWithRetry streams a command and handles submission retries on one event stream.

@@ -459,9 +459,9 @@ func TestFileExecRefusal(t *testing.T) {
 			wantOK: true,
 		},
 		{
-			name:          "assessor disabled",
+			name:          "AI review turned off",
 			err:           coded("file_exec_assessor_disabled"),
-			wantMessage:   "this deployment has the command assessor disabled, so 'prod-web' cannot run a verified file",
+			wantMessage:   "AI review is turned off in this deployment, so 'prod-web' cannot run a verified file",
 			wantHintParts: []string{"alpacon exec prod-web -- /bin/bash"},
 			wantOK:        true,
 		},
@@ -741,7 +741,7 @@ func TestExecFileRefusalPrintsGuidance(t *testing.T) {
 		assert.False(t, envelope.OK)
 		assert.Equal(t, 1, envelope.ExitCode)
 		assert.Equal(t, "file_exec_assessor_disabled", envelope.ErrorCode)
-		assert.Contains(t, envelope.Message, "command assessor disabled")
+		assert.Contains(t, envelope.Message, "AI review is turned off")
 	})
 }
 

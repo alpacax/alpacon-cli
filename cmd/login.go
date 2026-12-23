@@ -172,7 +172,7 @@ with the saved target as the default. Non-interactive login requires a HOST or
 
 			ac, err := newClient()
 			if err != nil {
-				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 			who, whoErr := auth.GetWhoami(ac)
 			switch classifyWhoamiVerification(whoErr) {

@@ -38,7 +38,7 @@ func TestRejectedCommandReportsCauseGateAndNextStep(t *testing.T) {
 		{
 			name:        "gated cause",
 			extra:       map[string]any{"rejection_cause": "risk_denied", "rejection_gate": "risk"},
-			wantMessage: "was rejected: the risk assessor refused it (rejection_cause: risk_denied, rejection_gate: risk)",
+			wantMessage: "was rejected: Alpacon's risk review refused it (rejection_cause: risk_denied, rejection_gate: risk)",
 			wantCode:    "risk_denied",
 			wantServer:  map[string]any{"rejection_cause": "risk_denied", "rejection_gate": "risk"},
 			wantNext:    utils.NextAction{Description: "The workspace risk policy refuses this command; the same command is refused the same way."},
@@ -74,7 +74,7 @@ func TestRejectedCommandReportsCauseGateAndNextStep(t *testing.T) {
 				"rejection_cause": "command_acl_denied", "rejection_gate": "command_acl", "denial_code": "command_rejected_by_parser",
 				"result": "The command ACL could not read the unquoted `$!`. Write `\"$!\"`.",
 			},
-			wantMessage: "was rejected: the command ACL couldn't read this command's shell syntax (denial_code: command_rejected_by_parser, rejection_cause: command_acl_denied, rejection_gate: command_acl). The command ACL could not read the unquoted `$!`. Write `\"$!\"`",
+			wantMessage: "was rejected: the Command ACL couldn't read this command's shell syntax (denial_code: command_rejected_by_parser, rejection_cause: command_acl_denied, rejection_gate: command_acl). The command ACL could not read the unquoted `$!`. Write `\"$!\"`",
 			wantCode:    "command_rejected_by_parser",
 			wantServer: map[string]any{
 				"rejection_cause": "command_acl_denied", "rejection_gate": "command_acl", "denial_code": "command_rejected_by_parser",
@@ -195,9 +195,9 @@ func TestCommandACLRefusalResult(t *testing.T) {
 	const aclHint = "The command needs a pre-approved command entry in this workspace; without one it is refused the same way."
 	const parserHint = "Run the command as a script a rule allows by name."
 	const noRule = "This command is not in the token's pre-approved list; ask a Command ACL admin to add it."
-	const rejected = "command was rejected: the command ACL did not admit it (rejection_cause: command_acl_denied, rejection_gate: command_acl)"
+	const rejected = "command was rejected: the Command ACL did not allow it (rejection_cause: command_acl_denied, rejection_gate: command_acl)"
 	const denied = "command was denied; the command did not run"
-	const parserRejection = "command was rejected: the command ACL couldn't read this command's shell syntax (denial_code: command_rejected_by_parser, rejection_cause: command_acl_denied, rejection_gate: command_acl)."
+	const parserRejection = "command was rejected: the Command ACL couldn't read this command's shell syntax (denial_code: command_rejected_by_parser, rejection_cause: command_acl_denied, rejection_gate: command_acl)."
 	const parserDenial = denied + " (denial_code: command_rejected_by_parser)."
 	const banner = "==== ALPACON: COMMAND DENIED ====\nCommand on prod was refused by the command_acl gate and did not run.\n================================\n"
 	clean := strings.Repeat("x", 255)
@@ -206,12 +206,12 @@ func TestCommandACLRefusalResult(t *testing.T) {
 		wantMessage, wantHint, wantResult string
 	}{
 		{"rejected without a rule", "rejected", "command_acl_no_match", noRule, rejected + ". " + noRule, aclHint, noRule},
-		{"denied without a rule", "denied", "command_acl_no_match", noRule, denied + " (denial_code: command_acl_no_match). the command ACL did not admit it. " + noRule, aclHint, noRule},
+		{"denied without a rule", "denied", "command_acl_no_match", noRule, denied + " (denial_code: command_acl_no_match). the Command ACL did not allow it. " + noRule, aclHint, noRule},
 		{"parser rejection with an empty result", "rejected", "command_rejected_by_parser", "", parserRejection, parserHint, ""},
 		{"parser rejection cuts off the rewrite", "rejected", "command_rejected_by_parser", clean + "é. Rewrite the command as a script.", parserRejection + " " + clean + ".", parserHint, clean},
 		{"parser denial cuts off the rewrite", "denied", "command_rejected_by_parser", clean + "é. Rewrite the command as a script.", parserDenial + " " + clean + ".", parserHint, clean},
 		{"rejection sanitizes and bounds the result", "rejected", "command_acl_no_match", "\x1b[31m\n" + clean + "é\a", rejected + ". " + clean + ".", aclHint, clean},
-		{"denial sanitizes and bounds the result", "denied", "command_acl_no_match", "\x1b[31m\n" + clean + "é\a", denied + " (denial_code: command_acl_no_match). the command ACL did not admit it. " + clean + ".", aclHint, clean},
+		{"denial sanitizes and bounds the result", "denied", "command_acl_no_match", "\x1b[31m\n" + clean + "é\a", denied + " (denial_code: command_acl_no_match). the Command ACL did not allow it. " + clean + ".", aclHint, clean},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

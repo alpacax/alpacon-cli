@@ -58,7 +58,7 @@ func runWatch(ios *utils.IOStreams, cmd *cobra.Command, newClient func() (*clien
 
 	alpaconClient, err := newClient()
 	if err != nil {
-		return utils.NewEnvelopeExitError(opWatch, err, "Connection to Alpacon API failed: %s. Consider re-logging.", err)
+		return utils.NewEnvelopeExitError(opWatch, err, "Connection to Alpacon API failed: %s. Try logging in again.", err)
 	}
 
 	watcher := eventapi.NewWatcher(alpaconClient, eventapi.EventType(eventType), target)

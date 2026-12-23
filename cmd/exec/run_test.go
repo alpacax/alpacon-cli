@@ -1789,7 +1789,7 @@ func TestPendingApprovalFailureNamesTheResumeStepForAnApprovedCommandInAPausedSe
 	}
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &got), "stdout: %s", stdout)
 	require.Len(t, got.NextActions, 2)
-	assert.Contains(t, got.NextActions[1].Description, "must use Resume on the paused work session")
+	assert.Contains(t, got.NextActions[1].Description, "must select Resume for the paused Work Session")
 }
 
 func TestPendingApprovalFailureKeepsTheServerFieldsForAnApprovedCommand(t *testing.T) {

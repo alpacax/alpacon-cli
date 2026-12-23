@@ -60,7 +60,7 @@ func newCsrCreateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Comma
 
 			alpaconClient, err := newClient()
 			if err != nil {
-				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 
 			var signRequest certapi.SignRequest
@@ -232,7 +232,7 @@ func createSignRequestErrorText(err error, validDays int) string {
 func EnsureSecureConnection(ios *utils.IOStreams, client *client.AlpaconClient) error {
 	isTLS, err := client.IsUsingHTTPS()
 	if err != nil {
-		return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+		return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 	}
 	if !isTLS {
 		if err := ios.AgentInputError(""); err != nil {

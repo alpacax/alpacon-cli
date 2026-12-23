@@ -50,7 +50,7 @@ counts are unavailable.`,
 
 			ac, err := newClient()
 			if err != nil {
-				return utils.NewEnvelopeExitError(opKubeSessions, err, "Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewEnvelopeExitError(opKubeSessions, err, "Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 
 			rows, err := listKubeSessions(ios, ac, cluster, all)

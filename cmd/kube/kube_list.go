@@ -22,7 +22,7 @@ connected. A version or node count the agent has not reported yet is blank.
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
 			ac, err := newClient()
 			if err != nil {
-				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 
 			clusterList, err := kubernetes.GetClusterList(ac)

@@ -27,7 +27,7 @@ func newNoteUpdateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Comm
 
 			alpaconClient, err := newClient()
 			if err != nil {
-				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 
 			noteDetail, err := note.UpdateNote(alpaconClient, noteID)

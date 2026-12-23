@@ -88,7 +88,7 @@ same way. Under --output json the error envelope holds the link in next_actions.
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
 			ac, err := newClient()
 			if err != nil {
-				return utils.NewEnvelopeExitError(opKubeMFA, err, "Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewEnvelopeExitError(opKubeMFA, err, "Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 			return runKubeMFA(ios, ac, opts)
 		}),

@@ -53,7 +53,7 @@ var fileExecRefusals = []struct {
 	},
 	{
 		code:        "file_exec_assessor_disabled",
-		message:     "this deployment has the command assessor disabled, so '%s' cannot run a verified file",
+		message:     "AI review is turned off in this deployment, so '%s' cannot run a verified file",
 		hint:        "run the script as an ordinary command instead:\n  alpacon exec %s -- /bin/bash /path/to/script.sh\n",
 		needsServer: true,
 	},
@@ -421,7 +421,7 @@ func useFileExecutionRefusal(commandID, server string, accountFlags []string, wi
 	message = fmt.Sprintf("the server refused command %s on '%s': its command line contains a script body, which runs only as a verified file (%s)",
 		utils.SanitizeTerminalText(commandID), server, event.RejectionCauseUseFileExecution)
 	if withEnv {
-		message += ". --env values cannot ride the file lane, so the script must read them on the host"
+		message += ". --env doesn't work with verified file execution, so the script must read the values on the host"
 	}
 	if accountNote != "" {
 		message += ". " + accountNote

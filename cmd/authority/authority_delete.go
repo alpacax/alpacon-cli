@@ -41,7 +41,7 @@ func newAuthorityDeleteCmd(newClient clientFactory, ios *utils.IOStreams) *cobra
 
 			alpaconClient, err := newClient()
 			if err != nil {
-				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 
 			authorityID, err := cert.GetAuthorityIDByName(alpaconClient, authorityName)

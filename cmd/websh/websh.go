@@ -362,7 +362,7 @@ func runWebsh(ios *utils.IOStreams, cmd *cobra.Command, args []string, newClient
 
 	alpaconClient, err := newClient()
 	if err != nil {
-		return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+		return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 	}
 
 	sel, err := selectWorkSession(ios, alpaconClient, parsed.WorkSessionID, worksession.Need{Operation: worksession.Websh, Server: serverName, Account: username})

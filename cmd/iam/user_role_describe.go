@@ -33,7 +33,7 @@ list was filtered.`,
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
 			alpaconClient, err := newClient()
 			if err != nil {
-				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 
 			role, err := rbac.ResolveRole(alpaconClient, args[0])

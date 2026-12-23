@@ -29,7 +29,7 @@ var waitAdapters = map[eventapi.EventType]waitAdapter{
 		ok:      []string{"approved", workSessionActivatedEvent},
 		fail:    wsapi.EndedStatuses(),
 		catchUp: workSessionCatchUp,
-		check:   utils.NextAction{Description: "run alpacon work-session describe with the --target ID to see the session's current state: it may already be active or ended, and a paused session needs an authorized person to use Resume on it in the Alpacon web console before it can be used again. describe shows only the current state, not the changes the session went through to reach it"},
+		check:   utils.NextAction{Description: "run alpacon work-session describe with the --target ID to see the session's current state: it may already be active or ended, and a paused session needs an authorized person to select Resume in the Alpacon web console before it can be used again. describe shows only the current state, not the changes the session went through to reach it"},
 		again:   utils.NextAction{Description: "if alpacon work-session describe shows the session has not ended, run the same command again, or raise --timeout, to wait for the next matching change. Events are not replayed: the new run sees a change made before it subscribes only through its current-state read, which finds the state the session is in, never a resume"},
 	},
 }

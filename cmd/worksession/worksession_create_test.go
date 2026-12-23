@@ -1116,7 +1116,7 @@ func TestWaitExitErrorReturnsTheExitInsteadOfTakingIt(t *testing.T) {
 		wantText string
 	}{
 		{name: "settled", err: &terminalWaitError{message: "work session was rejected", sessionID: session.ID}, wantCode: utils.ExitCodeNotApproved, wantText: "work session was rejected"},
-		{name: "still_pending", err: &pendingWaitError{message: "timed out waiting for approval after 1s"}, wantCode: utils.ExitCodePendingApproval, wantText: "The outcome is still open.\n  alpacon event wait"},
+		{name: "still_pending", err: &pendingWaitError{message: "timed out waiting for approval after 1s"}, wantCode: utils.ExitCodePendingApproval, wantText: "The outcome is still unknown.\n  alpacon event wait"},
 		{name: "polling_failed", err: fmt.Errorf("polling failed: %w", os.ErrDeadlineExceeded), wantCode: utils.ExitCodeGeneralError, wantText: "polling failed"},
 	}
 	for _, tc := range cases {
@@ -1418,7 +1418,7 @@ func TestWorkSessionCreatePendingEnvelopeNamesTheCreatedSession(t *testing.T) {
 	}{
 		{name: "without_wait", wantMessage: "Approval required—work session ses-x is pending."},
 		{name: "use_on_a_pending_session", extra: []string{"--use"}, wantMessage: "--use requires the session to be active"},
-		{name: "wait_timed_out", extra: []string{"--wait-approval", "1ms"}, wantMessage: "The outcome is still open."},
+		{name: "wait_timed_out", extra: []string{"--wait-approval", "1ms"}, wantMessage: "The outcome is still unknown."},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

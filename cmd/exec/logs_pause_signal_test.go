@@ -216,14 +216,14 @@ func TestExecLogsWaitNamesResumeForACommandVerifiedInAPausedSession(t *testing.T
 	_, stderr, exitCode, _ := runExecCommandInBubble(t, handler, "logs", utils.OutputFormatTable, "--wait", "--timeout", "10s", logsWaitJobID)
 
 	assert.Equal(t, utils.ExitCodePendingApproval, exitCode, "stderr: %s", stderr)
-	assert.Contains(t, stderr, "Waiting for the command to be verified; an authorized person must also use Resume on the paused work session")
-	assert.Contains(t, stderr, "An authorized person must use Resume on the paused work session")
+	assert.Contains(t, stderr, "Waiting for the command to be verified; an authorized person must also select Resume for the paused Work Session")
+	assert.Contains(t, stderr, "An authorized person must select Resume for the paused Work Session")
 }
 
 func TestExecLogsWaitNamesResumeForEachPauseItReads(t *testing.T) {
 	const (
 		session = `,"work_session":{"id":"550e8400-e29b-41d4-a716-446655440000","status":`
-		resume  = "an authorized person must also use Resume on the paused work session"
+		resume  = "an authorized person must also select Resume for the paused Work Session"
 	)
 	read := func(fields string) jobRead { return ok(`{"id":"` + logsWaitJobID + `",` + fields + `}`) }
 	tests := []struct {

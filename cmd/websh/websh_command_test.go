@@ -110,7 +110,7 @@ func TestWebshSubcommandsReportAClientThatCannotBeBuilt(t *testing.T) {
 			stderr, code := executeWebsh(noClient, tt.args...)
 
 			assert.Equal(t, utils.ExitCodeGeneralError, code)
-			assert.Contains(t, stderr, "Connection to Alpacon API failed: no client in this test. Consider re-logging.\n")
+			assert.Contains(t, stderr, "Connection to Alpacon API failed: no client in this test. Try logging in again.\n")
 			assert.Contains(t, stderr, "For issues, check the latest version or report on")
 		})
 	}

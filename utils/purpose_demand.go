@@ -10,7 +10,7 @@ import (
 // open demand. `exec` and `exec logs` differ only in what they add after it, so
 // keeping the shared half here stops one from being reworded without the other.
 const PurposeDemandLead = "Purpose required—the verification gate held this command and is asking what it is for. " +
-	"No approver has been notified: state the purpose and it is judged again, once, with that in hand."
+	"No approver has been notified yet. State the purpose, and Alpacon reviews the command once more."
 
 // commandPurposeNotDemandedCode is the server's refusal of an answer no open demand is waiting for.
 const commandPurposeNotDemandedCode = "command_purpose_not_demanded"
@@ -19,7 +19,7 @@ const commandPurposeNotDemandedCode = "command_purpose_not_demanded"
 // response rather than living only in help text: an agent reads the answer to
 // its own call far more reliably than documentation that context compaction may
 // have dropped.
-const purposeGuidance = "State a fact local to this host that the work session's description does not already imply—clock skew against a certificate's notBefore window, a duplicate config block overriding the edited value, contention for a single JVM attach slot. General knowledge adds nothing: the assessor already has it. A purpose cannot lower a command's intrinsic risk, cannot outrank the session description, and cannot make an unmeasurable command measurable; an attempt to argue the verdict down is reported and denied."
+const purposeGuidance = "State a fact local to this host that the work session's description does not already imply—clock skew against a certificate's notBefore window, a duplicate config block overriding the edited value, contention for a single JVM attach slot. General knowledge adds nothing: the AI review already has it. A purpose cannot lower a command's intrinsic risk, cannot override the session description, and cannot change whether Alpacon can assess a command's risk; an attempt to argue for a less restrictive decision is reported separately and denied."
 
 // purposeRequiredCtx is the machine-readable context for a purpose demand, addressed by command
 // id. DeadlineSeconds is what remains of the window by the server's own timestamp, omitted when
@@ -66,8 +66,8 @@ func remainingPurposeWindow(expiresAt *time.Time) *int {
 // Answering leads; checking the outcome afterwards is the fallback for a demand
 // that has already expired by the time anyone reads this.
 func purposeNextActions(commandID string) (actions []NextAction, logs NextAction) {
-	logs = ExecLogsAction(commandID, "Read the outcome if the demand already expired; do not re-submit the command")
-	answer := execPurposeAction(commandID, "Answer now—the demand expires shortly and there is one per command")
+	logs = ExecLogsAction(commandID, "Check the outcome if the purpose request already expired; do not re-submit the command")
+	answer := execPurposeAction(commandID, "Answer now—the request expires shortly and there is one per command")
 	return []NextAction{answer, logs}, logs
 }
 
@@ -93,7 +93,7 @@ func (s *IOStreams) PrintPurposeDemand(message, commandID string, expiresAt *tim
 	if logs.Command != "" {
 		readResult = "Read the result with `" + logs.Command + "`"
 	}
-	message += fmt.Sprintf(" If no purpose arrives by %s, the command is judged again without one: it runs, waits for a human approver (who is notified then), or is refused. %s; do not resubmit.", deadline, readResult)
+	message += fmt.Sprintf(" If no purpose arrives by %s, Alpacon reviews the command again without one: the command runs, waits for a human approver (who is notified then), or is refused. %s; do not resubmit.", deadline, readResult)
 
 	if s.IsJSON() {
 		envelope := purposeRequiredJSON{
@@ -141,9 +141,9 @@ func PrintPurposeAccepted(commandID string) { Stdio.PrintPurposeAccepted(command
 
 // PrintPurposeAccepted is the package-level PrintPurposeAccepted on s.
 func (s *IOStreams) PrintPurposeAccepted(commandID string) {
-	next := ExecLogsAction(commandID, "Read the outcome; the command is being judged again")
+	next := ExecLogsAction(commandID, "Check the outcome; Alpacon is reviewing the command again")
 	commandID = SanitizeTerminalText(commandID)
-	message := "Purpose recorded. The command is being judged again with it in hand."
+	message := "Purpose recorded. Alpacon is reviewing the command again."
 
 	if s.IsJSON() {
 		envelope := purposeAnswerJSON{

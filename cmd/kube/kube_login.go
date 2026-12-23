@@ -213,7 +213,7 @@ func runKubeLogin(ios *utils.IOStreams, cmd *cobra.Command, args []string, flags
 
 	ac, err := newClient()
 	if err != nil {
-		return utils.NewEnvelopeExitError(opKubeLogin, err, "Connection to Alpacon API failed: %s. Consider re-logging.", err)
+		return utils.NewEnvelopeExitError(opKubeLogin, err, "Connection to Alpacon API failed: %s. Try logging in again.", err)
 	}
 	// A kube session is opened only by a login with a person behind it; a
 	// token is refused, so it must not first create a WorkSession and an

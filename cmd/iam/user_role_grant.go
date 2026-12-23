@@ -40,7 +40,7 @@ catalog' to see the names this workspace defines.`,
 
 			alpaconClient, err := newClient()
 			if err != nil {
-				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 
 			// Role first: resolving the user first would fail before the transposed-argument hint fires.

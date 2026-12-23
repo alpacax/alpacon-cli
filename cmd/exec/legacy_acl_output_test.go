@@ -21,17 +21,17 @@ Warning: real-time output unavailable (failed to create event session: server re
 	const rejectedExecTable = execPrefix + `==== ALPACON: COMMAND DENIED ====
 uptime on prod was refused by the command_acl gate and did not run.
 ================================
-Error: command a1b2c3d4-5678-abcd-ef01-234567890abc was rejected: the command ACL did not admit it (rejection_cause: command_acl_denied, rejection_gate: command_acl).
+Error: command a1b2c3d4-5678-abcd-ef01-234567890abc was rejected: the Command ACL did not allow it (rejection_cause: command_acl_denied, rejection_gate: command_acl).
 Hint: The command needs a pre-approved command entry in this workspace; without one it is refused the same way.
 `
-	const rejectedExecJSON = execPrefix + `{"ok":false,"exit_code":6,"error_code":"command_acl_denied","message":"command a1b2c3d4-5678-abcd-ef01-234567890abc was rejected: the command ACL did not admit it (rejection_cause: command_acl_denied, rejection_gate: command_acl).","context":{"operation":"command"},"server":{"rejection_cause":"command_acl_denied","rejection_gate":"command_acl"},"next_actions":[{"description":"The command needs a pre-approved command entry in this workspace; without one it is refused the same way."}]}` + "\n"
+	const rejectedExecJSON = execPrefix + `{"ok":false,"exit_code":6,"error_code":"command_acl_denied","message":"command a1b2c3d4-5678-abcd-ef01-234567890abc was rejected: the Command ACL did not allow it (rejection_cause: command_acl_denied, rejection_gate: command_acl).","context":{"operation":"command"},"server":{"rejection_cause":"command_acl_denied","rejection_gate":"command_acl"},"next_actions":[{"description":"The command needs a pre-approved command entry in this workspace; without one it is refused the same way."}]}` + "\n"
 	const rejectedLogsTable = `==== ALPACON: COMMAND DENIED ====
 Command on prod was refused by the command_acl gate and did not run.
 ================================
-Error: command was rejected: the command ACL did not admit it (rejection_cause: command_acl_denied, rejection_gate: command_acl).
+Error: command was rejected: the Command ACL did not allow it (rejection_cause: command_acl_denied, rejection_gate: command_acl).
 Hint: The command needs a pre-approved command entry in this workspace; without one it is refused the same way.
 `
-	const rejectedLogsJSON = `{"ok":false,"exit_code":6,"error_code":"command_acl_denied","message":"command was rejected: the command ACL did not admit it (rejection_cause: command_acl_denied, rejection_gate: command_acl).","context":{"operation":"command"},"server":{"rejection_cause":"command_acl_denied","rejection_gate":"command_acl"},"next_actions":[{"description":"The command needs a pre-approved command entry in this workspace; without one it is refused the same way."}]}` + "\n"
+	const rejectedLogsJSON = `{"ok":false,"exit_code":6,"error_code":"command_acl_denied","message":"command was rejected: the Command ACL did not allow it (rejection_cause: command_acl_denied, rejection_gate: command_acl).","context":{"operation":"command"},"server":{"rejection_cause":"command_acl_denied","rejection_gate":"command_acl"},"next_actions":[{"description":"The command needs a pre-approved command entry in this workspace; without one it is refused the same way."}]}` + "\n"
 	const deniedExecTable = execPrefix + `==== ALPACON: COMMAND DENIED ====
 uptime on prod was refused by the command_acl gate and did not run.
 ================================

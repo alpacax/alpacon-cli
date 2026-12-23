@@ -43,7 +43,7 @@ admin. Revoke 'superuser' first, or pass --cascade to that command.`,
 
 			alpaconClient, err := newClient()
 			if err != nil {
-				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 
 			role, err := resolveRoleForBinding(alpaconClient, "revoke", args[0], args[1])
@@ -130,7 +130,7 @@ admin. Revoke 'superuser' first, or pass --cascade to that command.`,
 		}),
 	}
 	cmd.Flags().Bool("cascade", false, "For superuser: also revoke the companion admin binding, superuser first. Nothing is revoked if the user holds no superuser binding")
-	cmd.Flags().String("reason", "", "Justification recorded on the change, readable with 'alpacon user role history'; a reader who does not reach the binding's target sees it withheld")
+	cmd.Flags().String("reason", "", "Justification recorded on the change, readable with 'alpacon user role history'; readers without access to the binding's target see '(withheld)' instead")
 	cmd.Flags().Bool("dry-run", false, "Print what would be deleted and exit without writing")
 	cmd.Flags().BoolP("yes", "y", false, "Skip the confirmation prompt")
 	return cmd

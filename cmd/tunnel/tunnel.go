@@ -151,7 +151,7 @@ func runTunnel(ios *utils.IOStreams, cmd *cobra.Command, args []string, flags tu
 	flags.authMethod = config.ResolveAuthMethod()
 	ac, err := newAPIClient()
 	if err != nil {
-		return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+		return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 	}
 	if flags.sel, err = selectTunnelWorkSession(ios, ac, flags.workSessionID, worksession.Need{Operation: worksession.Tunnel, Server: args[0], Account: flags.username}); err != nil {
 		return utils.NewExitError("%s", err)

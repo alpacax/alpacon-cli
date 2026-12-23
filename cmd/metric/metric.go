@@ -72,7 +72,7 @@ func newHistoryCmd(newClient clientFactory, ios *utils.IOStreams, family, label,
 			}
 			ac, err := newClient()
 			if err != nil {
-				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 			query.Servers, err = resolveIDs(ac, "server", q.Servers, server.GetServerIDByName)
 			if err != nil {

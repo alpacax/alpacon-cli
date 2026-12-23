@@ -33,11 +33,11 @@ const (
 
 var (
 	reRunAction   = utils.NextAction{Command: "alpacon exec prod -- sudo reboot"}
-	consoleAction = utils.NextAction{Description: "Approve it out of band in the Alpacon console (web/Slack). Where supported, --wait (or --wait-approval DURATION for a longer timeout) blocks until approval only when passed on the first run."}
+	consoleAction = utils.NextAction{Description: "Approve it in the Alpacon web console or Slack. Where supported, --wait (or --wait-approval DURATION for a longer timeout) blocks until approval only when passed on the first run."}
 	heldActions   = []utils.NextAction{
 		{Description: "Approval request: " + heldRequestUUID},
-		{Description: "The approval must be decided by " + heldDeadline},
-		{Command: "alpacon api " + heldStatusPath, Description: "Where to read the command's sudo_grant_status while waiting; once it reads authorized, re-run the command"},
+		{Description: "The request must be approved or rejected by " + heldDeadline},
+		{Command: "alpacon api " + heldStatusPath, Description: "Where to check the command's sudo_grant_status while waiting; once it shows authorized, re-run the command"},
 	}
 )
 
@@ -346,9 +346,9 @@ func TestEndedSessionApprovalDoesNotPromiseExecution(t *testing.T) {
 				require.Len(t, got.NextActions, 2)
 				assert.Equal(t, utils.NextAction{
 					Command:     "alpacon exec logs " + jobID,
-					Description: "Read the held command's state; it cannot run in its ended work session",
+					Description: "Check the held command's status. It can't run because its Work Session has ended",
 				}, got.NextActions[0])
-				assert.NotContains(t, got.NextActions[1].Description, "Approve it out of band")
+				assert.NotContains(t, got.NextActions[1].Description, "Approve it in the Alpacon web console")
 			})
 		}
 	}
@@ -753,7 +753,7 @@ func TestExecExpiredGrantSignalsOnlyNonLapseRejection(t *testing.T) {
 			name:    "risk denial",
 			cause:   "risk_denied",
 			gate:    "risk",
-			message: "was rejected: the risk assessor refused it (rejection_cause: risk_denied, rejection_gate: risk)",
+			message: "was rejected: Alpacon's risk review refused it (rejection_cause: risk_denied, rejection_gate: risk)",
 			hint:    "The workspace risk policy refuses this command; the same command is refused the same way.",
 			denied:  true,
 		},
@@ -1082,7 +1082,7 @@ func TestHeldCommandGuidanceNamesTheHeldJobNotARerunWithWait(t *testing.T) {
 			assert.NotContains(t, strings.ReplaceAll(stdout+stderr, heldWait, ""), "--wait", "only the wait on the held job may name --wait")
 			want := []utils.NextAction{
 				{Command: heldWait, Description: "Wait for the held command to be decided; running the command again would submit it a second time"},
-				{Description: "Approve it out of band in the Alpacon console (web/Slack)."},
+				{Description: "Approve it in the Alpacon web console or Slack."},
 			}
 			if tc.lane == "assignee" {
 				want[1] = utils.NextAction{URL: ts.URL + "/commands/" + tc.jobID, Description: "The work session's assignee must confirm or reject it in the Alpacon web console; an agent cannot decide it."}
@@ -1149,7 +1149,7 @@ func TestExecSudoApprovalDenialReportsTheGrantInJSON(t *testing.T) {
 	assert.JSONEq(t, `{"ok":false,"status":"pending_approval","exit_code":4,
 		"message":"Approval required—a human must approve this sudo command in the Alpacon web console. Re-run after approval. Next time, run sudo commands with 'alpacon exec --wait' (or --wait-approval DURATION for a longer wait) from the start to block until they are approved.",
 		"request_id":"`+heldRequestUUID+`","context":{"request_id":"`+heldRequestUUID+`"},
-		"next_actions":[{"command":"alpacon exec '' -- "},{"description":"Approve it out of band in the Alpacon console (web/Slack). Where supported, --wait (or --wait-approval DURATION for a longer timeout) blocks until approval only when passed on the first run."},{"description":"Approval request: `+heldRequestUUID+`"},{"command":"alpacon api `+heldStatusPath+`","description":"Where to read the command's sudo_grant_status while waiting; once it reads authorized, re-run the command"}],
+		"next_actions":[{"command":"alpacon exec '' -- "},{"description":"Approve it in the Alpacon web console or Slack. Where supported, --wait (or --wait-approval DURATION for a longer timeout) blocks until approval only when passed on the first run."},{"description":"Approval request: `+heldRequestUUID+`"},{"command":"alpacon api `+heldStatusPath+`","description":"Where to check the command's sudo_grant_status while waiting; once it shows authorized, re-run the command"}],
 		"sudo_grant_status":"pending_approval","held":`+held+`,"sudo_denial":{"category":"SUDO_APPROVAL_REQUIRED"}}`, stdout.String())
 }
 
