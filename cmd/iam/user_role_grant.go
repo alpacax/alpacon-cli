@@ -27,8 +27,8 @@ operator—the server creates the companion 'admin' binding for you, so grant
 Re-running a grant the user already holds changes nothing and succeeds, so this is
 safe to put in a script that cannot know the current state.
 
-The role name is matched exactly and is case-sensitive. Run 'alpacon user role
-catalog' to see the names this workspace defines.`,
+The role name is matched exactly and is case-sensitive. Run
+'alpacon user role catalog' to see the names this workspace defines.`,
 		Example: `  alpacon user role grant john operator --reason "on-call rotation Q3"
   alpacon user role grant john superuser --reason "SEC-1421" -y
   alpacon user role grant john auditor --dry-run`,

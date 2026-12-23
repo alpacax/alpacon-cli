@@ -89,8 +89,8 @@ When an AI agent drives the CLI, the session is an agent session. The CLI detect
 Claude Code, Codex, Gemini CLI, GitHub Copilot, Cursor, Cline, and Goose; for any
 other agent, set AI_AGENT=<name>. An agent session refuses --use and the websh
 scope and runs only as the --account it names. Pass --work-session SESSION_ID
-before the server on each command: 'alpacon exec --work-session SESSION_ID
-web-01 -- uptime'.
+before the server on each command:
+'alpacon exec --work-session SESSION_ID web-01 -- uptime'.
 
 --cluster targets a Kubernetes cluster instead of servers. A cluster session takes
 only the kube scopes: kube is always included and allows reads (get, list,
@@ -101,9 +101,9 @@ kube_write; in a workspace that enforces approvals each of its writes still
 waits for a person's approval. Your role mappings on the cluster also limit the
 session, though RBAC bindings made outside Alpacon can grant it more where the
 workspace policy lets the session open with a warning. A cluster session refuses
---account, --sudo and --use. Open it with 'alpacon kube login CLUSTER
---work-session SESSION_ID', or let 'alpacon kube login CLUSTER' create the
-session itself.`,
+--account, --sudo and --use. Open it with
+'alpacon kube login CLUSTER --work-session SESSION_ID',
+or let 'alpacon kube login CLUSTER' create the session itself.`,
 		Example: `  alpacon work-session create --scope command,websh --server web-01 --expires-in 2h --purpose "restart nginx on web-01 to clear 502s"
   alpacon work-session create --scope command --server web-01,db-01 --expires-at 2027-01-15T10:00:00Z --purpose "deploy" --wait
   alpacon work-session create --scope command --server web-01 --expires-in 1h --purpose "hotfix" --use
