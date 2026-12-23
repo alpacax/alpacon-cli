@@ -17,15 +17,15 @@ func newUserRoleDescribeCmd(newClient clientFactory, ios *utils.IOStreams) *cobr
 		Long: `Show the permissions a workspace role carries and the users bound to it.
 
 The role is matched by exact, case-sensitive name, or by UUID. A role you cannot
-see reads the same as one that does not exist, because the server narrows the
-catalog rather than refusing—run 'alpacon user role catalog' to see what is
-visible to you.
+see reads the same as one that does not exist, because the server filters the
+catalog instead of rejecting the request—run 'alpacon user role catalog' to see
+what is visible to you.
 
 Holders are listed at every scope tier, so an object-scoped binding of the same
 role appears alongside the workspace-wide ones that decide admin and superuser
 status. Only the holders your account may see are listed—a workspace admin sees
-them all, and everyone else sees just their own binding, with nothing to say the
-list was narrowed.`,
+them all, and everyone else sees just their own binding, with no indication that the
+list was filtered.`,
 		Example: `  alpacon user role describe operator
   alpacon user role describe superuser
   alpacon user role describe security_admin --output json`,

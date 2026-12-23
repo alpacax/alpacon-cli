@@ -305,7 +305,7 @@ func TestExecLogsWaitNamesTheJobAfterAWorkSessionRefusal(t *testing.T) {
 	for _, action := range got.NextActions[:len(got.NextActions)-1] {
 		assert.Empty(t, action.Command, "the read sends no session, so no session or rerun command can change its answer")
 	}
-	assert.Contains(t, got.NextActions[0].Description, "creating or selecting one does not change its answer")
+	assert.Contains(t, got.NextActions[0].Description, "creating or selecting one won't change the result")
 }
 
 func TestExecLogsWaitPointsAtAPlainReadWhenTheTimeoutEndsOnAnApprovedJob(t *testing.T) {
@@ -410,7 +410,7 @@ func TestExecLogsWaitNamesTheJobWhenAReadFailsWhileWaiting(t *testing.T) {
 		wantText string
 	}{
 		{name: "not_found", failure: jobRead{code: http.StatusNotFound, body: `{"detail":"Not found."}`}, wantExit: 1, wantText: "command " + logsWaitJobID + " was submitted and not cancelled"},
-		{name: "work_session_refusal", failure: jobRead{code: http.StatusForbidden, body: `{"code":"work_session_required","source":"command","detail":"WorkSession required"}`}, wantExit: utils.ExitCodeWorkSessionDenied, wantText: "WorkSession"},
+		{name: "work_session_refusal", failure: jobRead{code: http.StatusForbidden, body: `{"code":"work_session_required","source":"command","detail":"WorkSession required"}`}, wantExit: utils.ExitCodeWorkSessionDenied, wantText: "Work Session"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ts, _ := newJobServer(t, ok(heldJob), tc.failure)
@@ -673,7 +673,7 @@ func TestExecLogsWaitWordsAWorkSessionRefusalAsARefusedRead(t *testing.T) {
 	_, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatTable, "--wait", logsWaitJobID)
 
 	assert.Equal(t, utils.ExitCodeWorkSessionDenied, exitCode)
-	assert.Contains(t, stderr, "refused to read this command")
+	assert.Contains(t, stderr, "blocked the request to read this command")
 	assert.Contains(t, stderr, "alpacon exec logs --wait "+logsWaitJobID)
 	for _, unreachable := range []string{"active work session", "no WorkSession selected", "require an active, approved WorkSession"} {
 		assert.NotContains(t, stderr, unreachable, "a session cannot change a read that sends none")
@@ -1310,7 +1310,7 @@ func TestExecLogsSignalsTheSessionPauseOfAnApprovedCommandAwaitingDelivery(t *te
 
 			assert.Equal(t, tt.wantCode, exitCode, "stderr: %s", stderr)
 			assert.Equal(t, 1, strings.Count(stderr, "==== ALPACON: SESSION PAUSED ===="), "stderr: %s", stderr)
-			assert.Contains(t, stderr, "use Resume on it in the Alpacon web console")
+			assert.Contains(t, stderr, "select Resume in the Alpacon web console")
 			assert.NotContains(t, stderr, "critical denial")
 		})
 	}

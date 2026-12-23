@@ -330,7 +330,7 @@ func TestSendRequest_403ConsoleOnlyCodesNameTheConsole(t *testing.T) {
 	tests := []struct{ code, want string }{
 		{"workspace_execution_control_console_only", "this change loosens execution control and can only be made from the web console"},
 		{"approval_policy_console_only", "approval policies can only be created, changed or deleted from the web console"},
-		{"sudo_policy_console_only", "sudo policies are created or widened from the web console only; to run a command with sudo on a work session that an approver decides, use 'alpacon work-session update <ID> --sudo \"<command without sudo>\"'"},
+		{"sudo_policy_console_only", "sudo policies are created or widened from the web console only; to request approval to run a command with sudo in a Work Session, use 'alpacon work-session update <ID> --sudo \"<command without sudo>\"'"},
 		{"work_session_sudo_bypass_console_only", "this workspace adds session-authorized sudo to a work session from the web console only; open the session in the console and add Sudo there, or use your standing sudo access"},
 		{"work_session_session_authorized_sudo_console_only", "this workspace adds session-authorized sudo to a work session from the web console only; open the session in the console and add Sudo there, or use your standing sudo access"},
 	}
@@ -3032,19 +3032,19 @@ func TestSendRequest_CursorPaginationCodesExplainTheRemedy(t *testing.T) {
 			name:   "expired snapshot",
 			status: http.StatusBadRequest,
 			code:   utils.APICursorExpired,
-			want:   "the search snapshot this page was read from expired—read the listing again from the start",
+			want:   "the search snapshot for this page expired—restart the search from the beginning",
 		},
 		{
 			name:   "refused cursor",
 			status: http.StatusBadRequest,
 			code:   utils.APIInvalidCursor,
-			want:   "the server would not take this page's cursor—read the listing again from the start",
+			want:   "the server rejected this page's cursor—restart the search from the beginning",
 		},
 		{
 			name:   "refused search",
 			status: http.StatusServiceUnavailable,
 			code:   utils.APISearchUnavailable,
-			want:   "the search backend would not start this read right now—try again in a moment",
+			want:   "the search backend can't run this query right now—try again in a moment",
 		},
 	}
 
@@ -3072,8 +3072,8 @@ func TestSendRequest_CursorPaginationCodesExplainTheRemedy(t *testing.T) {
 func TestSendRequest_403SessionAuthorizedAgentSessionRefusalsNameTheNextStep(t *testing.T) {
 	t.Parallel()
 	tests := []struct{ code, want string }{
-		{utils.SudoPolicyBypassAgentSessionNeedsPresence, "an AI agent session cannot be given session-authorized sudo (--sudo) unless a person is present, which the server reads from a sign-in that completed MFA shortly before—run 'alpacon login' again from your own terminal, completing MFA, then retry right away"},
-		{"sudo_policy_session_authorized_agent_session_needs_presence", "an AI agent session cannot be given session-authorized sudo (--sudo) unless a person is present, which the server reads from a sign-in that completed MFA shortly before—run 'alpacon login' again from your own terminal, completing MFA, then retry right away"},
+		{utils.SudoPolicyBypassAgentSessionNeedsPresence, "an AI agent session cannot be given session-authorized sudo (--sudo) unless a person is present, which the server infers from a recent sign-in with MFA—run 'alpacon login' again from your own terminal, completing MFA, then retry right away"},
+		{"sudo_policy_session_authorized_agent_session_needs_presence", "an AI agent session cannot be given session-authorized sudo (--sudo) unless a person is present, which the server infers from a recent sign-in with MFA—run 'alpacon login' again from your own terminal, completing MFA, then retry right away"},
 		{utils.SudoPolicyBypassAgentSessionNeedsApproval, "session-authorized sudo cannot be bound to an AI agent session directly—request it on the work session with 'alpacon work-session update <ID> --sudo \"<command without sudo>\"', and a person approves the change"},
 		{"sudo_policy_session_authorized_agent_session_needs_approval", "session-authorized sudo cannot be bound to an AI agent session directly—request it on the work session with 'alpacon work-session update <ID> --sudo \"<command without sudo>\"', and a person approves the change"},
 	}
@@ -3144,7 +3144,7 @@ func TestAPIErrorFieldsKeepEveryKeyButTheEnvelopeCode(t *testing.T) {
 func TestCodeOnlyMessage_TargetAccountRefusals(t *testing.T) {
 	cases := map[string]string{
 		utils.WorkSessionTargetAccountAbsent:       "the account does not exist on at least one target server and will not be created there—drop that server or name a different account with --account",
-		utils.WorkSessionTargetAccountNotReachable: "your roles cannot open that account on at least one target server—ask for a group role on that server, or name an account you can open with --account",
+		utils.WorkSessionTargetAccountNotReachable: "on at least one target server, your roles don't allow you to use that account for this Work Session—ask for a group role on that server, or use --account to specify an account your roles allow you to use",
 		utils.TargetAccountOtherPerson:             "that account belongs to another person on at least one target server, and no session may run as it—name your own account or a shared one with --account",
 	}
 	for code, want := range cases {

@@ -308,9 +308,9 @@ func Format(kind Kind, f Fields, folded int) (title, body string) {
 		}
 		switch {
 		case f.Held && f.Unconfirmed:
-			body += " may be paused by a held command. If it is, an authorized person must use Resume on it in the Alpacon web console before the command can run."
+			body += " may be paused by a held command. If it is, an authorized person must select Resume in the Alpacon web console before the command can run."
 		case f.Held:
-			body += " is paused by a held command. An authorized person must use Resume on it in the Alpacon web console before the command can run."
+			body += " is paused by a held command. An authorized person must select Resume in the Alpacon web console before the command can run."
 		default:
 			body += " is paused after a critical denial. Open the web console for the available recovery actions."
 		}

@@ -477,7 +477,7 @@ func TestAbandonedWaitSaysWhetherTheSessionIsStillPending(t *testing.T) {
 
 			var pending *pendingWaitError
 			require.ErrorAs(t, err, &pending)
-			assert.Contains(t, errOut.String(), "Approval wait gave up after")
+			assert.Contains(t, errOut.String(), "Stopped waiting after")
 			assert.Contains(t, errOut.String(), tc.want)
 		})
 	}

@@ -684,7 +684,7 @@ func TestExecLogsReportsAReadWithNoStatusAsFailed(t *testing.T) {
 
 			assert.Equal(t, utils.ExitCodeGeneralError, exitCode, "stderr: %s", stderr)
 			assert.Empty(t, stdout)
-			assert.Contains(t, stderr, "the command detail carried no status")
+			assert.Contains(t, stderr, "the command details included no status")
 			if format == utils.OutputFormatJSON {
 				assert.Equal(t, readJobAction, firstNextAction(t, stdout, stderr))
 				return

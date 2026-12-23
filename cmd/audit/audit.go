@@ -16,7 +16,7 @@ func NewAuditCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
 		Aliases: []string{"audit-log"},
 		Short:   "Retrieve and display audit activity logs",
 		Long: `
-	Retrieve and display audit activity logs from the Alpacon, with options to filter by user,
+	Retrieve and display audit activity logs from Alpacon, with options to filter by user,
 	application, and model. Use the '--tail' flag to show the newest N entries.
 	`,
 		Example: `

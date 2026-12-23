@@ -115,7 +115,7 @@ func warnKeptWiderMode(fileName string, replacing bool, keptPerm, newFilePerm os
 	if !replacing || !keptModeIsWider(keptPerm, newFilePerm) {
 		return
 	}
-	CliWarning("%s already existed at %04o and kept that mode; a new file would have been at most %04o. Remove it first for owner-only permissions.",
+	CliWarning("%s already existed and retained its original mode of %04o; a new file would have been at most %04o. Remove it first for owner-only permissions.",
 		fileName, keptPerm, newFilePerm)
 }
 

@@ -12,7 +12,7 @@ func newGroupListCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Comma
 		Aliases: []string{"list"},
 		Short:   "List groups",
 		Long: `
-	Display a detailed list of all groups registered in the Alpacon.
+	Display a detailed list of all groups registered in Alpacon.
 	This command provides information such as name, members, servers, and other relevant details.
 	`,
 		Example: `

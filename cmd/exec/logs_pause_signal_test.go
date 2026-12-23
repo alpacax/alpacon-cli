@@ -12,8 +12,8 @@ import (
 
 const (
 	pausedBannerTitle    = "==== ALPACON: SESSION PAUSED ===="
-	definiteHoldPause    = "is paused by a held command. An authorized person must use Resume on it"
-	conditionalHoldPause = "may be paused by a held command. If it is, an authorized person must use Resume on it"
+	definiteHoldPause    = "is paused by a held command. An authorized person must select Resume"
+	conditionalHoldPause = "may be paused by a held command. If it is, an authorized person must select Resume"
 )
 
 // TestHeldCommandPauseBannerFollowsTheCurrentSessionState pins when a hold's pause marker raises the banner.

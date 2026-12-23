@@ -119,7 +119,7 @@ func TestMFACallbacks_StopRetryingAtTheTimeout(t *testing.T) {
 				err = utils.HandleCommonErrors(first, "my-server", tc.make(ac, gated))
 			})
 
-			require.ErrorContains(t, err, "MFA authentication timed out after 3m0s")
+			require.ErrorContains(t, err, "MFA timed out after 3m0s")
 			// One attempt a second over three minutes, plus the first call.
 			assert.Greater(t, stub.gatedCalls.Load(), int32(1), "the refused request must be retried")
 			assert.LessOrEqual(t, stub.gatedCalls.Load(), int32(1+181), "the timeout must bound the retries")

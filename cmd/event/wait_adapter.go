@@ -104,7 +104,7 @@ func uuidHex(s string) (string, bool) {
 func resolveWaitOptions(eventType eventapi.EventType, until []string, failFast bool, timeout time.Duration) (eventapi.WaitOptions, error) {
 	adapter, registered := waitAdapters[eventType]
 	if failFast && len(adapter.fail) == 0 {
-		return eventapi.WaitOptions{}, fmt.Errorf("--fail-fast needs a type with built-in failure sub types, and %s has none", eventType)
+		return eventapi.WaitOptions{}, fmt.Errorf("--fail-fast needs a type with built-in failure subtypes, and %s has none", eventType)
 	}
 
 	opts := eventapi.WaitOptions{Timeout: timeout}

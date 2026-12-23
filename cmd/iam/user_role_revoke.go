@@ -18,7 +18,8 @@ func newUserRoleRevokeCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.
 		Long: `Remove a user's workspace-wide binding to an RBAC role.
 
 Revoking a role the user does not hold changes nothing and succeeds, and that
-outranks everything below: a revoke with no binding to delete is never refused.
+takes precedence over everything below: a revoke with no binding to delete is
+never refused.
 
 Revoking 'superuser' demotes the user to admin: the companion 'admin' binding the
 superuser grant created stays, and so does workspace administrator access. Pass

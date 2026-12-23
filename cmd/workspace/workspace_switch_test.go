@@ -145,7 +145,7 @@ func TestCommitSwitch_FailedConnectionLeavesALoginMadeMeanwhile(t *testing.T) {
 			err = commitSwitch(orig, "https://next.us1.alpacon.io", "next", false, nil, verify)
 
 			require.ErrorIs(t, err, tt.wantErr)
-			require.ErrorContains(t, err, `failed to connect to "next": connection refused; left the config as another login or switch set it since`)
+			require.ErrorContains(t, err, `failed to connect to "next": connection refused; didn't revert the config because another login or workspace switch had already changed it`)
 			cfg, err := config.LoadConfig()
 			require.NoError(t, err)
 			assert.Equal(t, want, cfg)

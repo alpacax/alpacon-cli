@@ -99,7 +99,7 @@ func insertField(current any, exists bool, parts []string, value any, empty bool
 			return nil, fmt.Errorf("empty array marker requires brackets")
 		}
 		if exists {
-			return nil, fmt.Errorf("unexpected override existing field")
+			return nil, fmt.Errorf("cannot override an existing field")
 		}
 		return value, nil
 	}

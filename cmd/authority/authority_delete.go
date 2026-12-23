@@ -14,7 +14,7 @@ func newAuthorityDeleteCmd(newClient clientFactory, ios *utils.IOStreams) *cobra
 		Aliases: []string{"rm"},
 		Short:   "Delete a CA that has no certificate history",
 		Long: `
-	This command removes a Certificate Authority (CA) that has never received a certificate sign request.
+	This command removes a Certificate Authority (CA) that has never received a certificate signing request.
 	A CA that has received one cannot be deleted: the server refuses and keeps the CA along with
 	its sign requests, issued certificates and revoke requests.
 	To stop using such a CA, remove the server it runs on (the Server column of 'alpacon authority ls'):

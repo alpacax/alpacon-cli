@@ -172,10 +172,10 @@ func PrintPurposeRefused(commandID string, cause error) { Stdio.PrintPurposeRefu
 
 // PrintPurposeRefused is the package-level PrintPurposeRefused on s.
 func (s *IOStreams) PrintPurposeRefused(commandID string, cause error) {
-	next := ExecLogsAction(commandID, "Read the command's state; do not re-submit it, which would create a second command")
+	next := ExecLogsAction(commandID, "Check the command's status; do not re-submit it, which would create a second command")
 	commandID = SanitizeTerminalText(commandID)
 	message := fmt.Sprintf(
-		"failed to state the purpose for %s: %s. The demand may have expired, it may already have been answered, "+
+		"failed to state the purpose for %s: %s. The purpose request may have expired, it may already have been answered, "+
 			"or this credential may not be the one that submitted the command.",
 		commandID, cause,
 	)

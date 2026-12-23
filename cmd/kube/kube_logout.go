@@ -41,9 +41,10 @@ session. Without CLUSTER, the current context is logged out if alpacon wrote it.
 Everything on this machine is removed first. When the server cannot close the
 session, because it cannot be reached or the session belongs to a workspace you
 are not logged in to, the command warns and still succeeds; the session stays
-open until its WorkSession ends. When the answer to the close does not arrive,
-the warning names the command that shows whether the session closed. The
-WorkSession itself is not ended, and other contexts are left as they were.
+open until its WorkSession ends. If the CLI doesn't receive a response to the
+close request, the warning names the command that shows whether the session
+closed. The WorkSession itself is not ended, and other contexts are left as they
+were.
 
 Without --kubeconfig, every file kubectl reads is cleaned: each one in
 KUBECONFIG, else ~/.kube/config. A current-context that named the removed context

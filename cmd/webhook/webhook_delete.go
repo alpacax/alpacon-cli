@@ -12,7 +12,7 @@ func newWebhookDeleteCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.C
 		Aliases: []string{"rm"},
 		Short:   "Delete a webhook",
 		Long: `
-	This command permanently deletes a specified webhook from the Alpacon.
+	This command permanently deletes a specified webhook from Alpacon.
 	The command requires the webhook name as its argument.
 	`,
 		Example: `

@@ -359,7 +359,7 @@ func TestSudoDenialHintCodelessDenial(t *testing.T) {
 		{
 			name:         "the codeless line points at the console",
 			output:       codelessLine,
-			wantContains: []string{"no code", "Alpacon console"},
+			wantContains: []string{"without an error code", "Alpacon console"},
 		},
 		{
 			// Fires deliberately, not by accident—see sudoDenialHint's codeless
@@ -372,13 +372,13 @@ func TestSudoDenialHintCodelessDenial(t *testing.T) {
 			name:            "a code the table carries still wins on the same output",
 			output:          denialLine("SUDO_RISK_DENIED") + codelessLine,
 			wantContains:    []string{"runtime risk assessment"},
-			wantNotContains: []string{"no code"},
+			wantNotContains: []string{"without an error code"},
 		},
 		{
 			name:            "a code the table does not carry still wins on the same output",
 			output:          denialLine("SUDO_BRAND_NEW_CODE") + codelessLine,
 			wantContains:    []string{"SUDO_BRAND_NEW_CODE"},
-			wantNotContains: []string{"no code"},
+			wantNotContains: []string{"without an error code"},
 		},
 	}
 

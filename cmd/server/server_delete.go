@@ -12,7 +12,7 @@ func newServerDeleteCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Co
 		Aliases: []string{"rm"},
 		Short:   "Delete a specified server",
 		Long: `
-	This command is used to permanently delete a specified server from the Alpacon.
+	This command is used to permanently delete a specified server from Alpacon.
 	It is crucial to ensure that you have the appropriate permissions to delete a server before attempting this operation.
 	The command requires the exact server name as an argument.
 	`,

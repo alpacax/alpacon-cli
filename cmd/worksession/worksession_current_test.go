@@ -270,5 +270,5 @@ func TestWorkSessionCurrentCmd_NonJSONBodyFailsWithNoOperationInTheEnvelope(t *t
 
 	assert.Equal(t, utils.ExitCodeGeneralError, exitCode)
 	assertCommandFailure(t, utils.OutputFormatJSON, "", stdout, stderr, utils.ExitCodeGeneralError,
-		utils.ErrorCodeCLI, "Parsing data: Expected a JSON format.")
+		utils.ErrorCodeCLI, "Failed to parse data: expected JSON.")
 }

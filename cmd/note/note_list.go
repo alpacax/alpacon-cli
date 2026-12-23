@@ -28,7 +28,7 @@ and --pinned to show only pinned notes.`,
 		}),
 	}
 	cmd.Flags().IntP("tail", "t", 25, "Number of notes to show, newest first")
-	cmd.Flags().StringP("server", "s", "", "Specify server for notes")
+	cmd.Flags().StringP("server", "s", "", "Show only notes for this server")
 	cmd.Flags().Bool("pinned", false, "Show only pinned notes")
 	return cmd
 }

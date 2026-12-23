@@ -18,10 +18,11 @@ type clientFactory = func() (*client.AlpaconClient, error)
 const historyRequirement = "The command needs a server that returns metrics history for several servers."
 
 const historyHelp = historyRequirement + `
-Older servers answer with a clear message naming the missing support.
+With older servers, the CLI explains that this feature requires metric history
+for multiple servers.
 
-Select servers with --server, --tag or --group. Repeat each flag to match
-any listed server, every tag and any listed group together.
+Select servers with --server, --tag or --group. Repeat a flag to list more
+values. Results match any listed server, all listed tags, and any listed group.
 As in alpacon server ls, use --tag KEY to check for a tag or --tag KEY=VALUE
 to match its value. A key containing a colon needs a nonempty value, as in
 --tag cloud:region=us-east-1. Use one flag per tag and omit commas.
@@ -29,8 +30,8 @@ Specify --start and optionally --end as RFC 3339 timestamps with offsets.
 
 Hourly history covers up to 31 days and daily history up to 365 days.
 Realtime covers the last 12 hours for one --server without tags or groups.
-The CLI reads all matching servers in order. Use --output json for one
-document with the window, limits and measurements grouped by server.`
+The CLI fetches metric history for all matching servers in order. Use --output
+json for one document with the window, limits and measurements grouped by server.`
 
 func NewMetricCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
 	cmd := &cobra.Command{
@@ -82,7 +83,7 @@ func newHistoryCmd(newClient clientFactory, ios *utils.IOStreams, family, label,
 				return err
 			}
 			history, err := metric.FetchAllPages(cmd.Context(), ac, query, func(read, total int) {
-				ios.Info("Read metric history for %d of %d servers. Fetching more…", read, total)
+				ios.Info("Loaded metric history for %d of %d servers. Fetching more…", read, total)
 			})
 			return printHistory(ios, history, historyError(err))
 		}),

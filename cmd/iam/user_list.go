@@ -12,7 +12,7 @@ func newUserListCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Comman
 		Aliases: []string{"list"},
 		Short:   "List users",
 		Long: `
-	Display a detailed list of all users registered in the Alpacon.
+	Display a detailed list of all users registered in Alpacon.
 	This command provides information such as name, email, status, and other relevant details.
 	`,
 		Example: `

@@ -104,7 +104,7 @@ catalog' to see the names this workspace defines.`,
 			return nil
 		}),
 	}
-	cmd.Flags().String("reason", "", "Justification recorded on the change, readable with 'alpacon user role history'; a reader who does not reach the binding's target sees it withheld")
+	cmd.Flags().String("reason", "", "Justification recorded on the change, readable with 'alpacon user role history'; readers without access to the binding's target see '(withheld)' instead")
 	cmd.Flags().Bool("dry-run", false, "Print what would be sent and exit without writing")
 	cmd.Flags().BoolP("yes", "y", false, "Skip the confirmation prompt")
 	return cmd

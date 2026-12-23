@@ -37,7 +37,7 @@ func newMemberDeleteCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Co
 
 			err = iam.DeleteMember(alpaconClient, memberDeleteRequest)
 			if err != nil {
-				return utils.NewExitError("Failed to remove the member from group: %s.", err)
+				return utils.NewExitError("Failed to remove the member from the group: %s.", err)
 			}
 
 			ios.Success("Member %s removed from group %s", memberDeleteRequest.User, memberDeleteRequest.Group)

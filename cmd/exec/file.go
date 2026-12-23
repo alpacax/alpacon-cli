@@ -47,8 +47,8 @@ var fileExecRefusals = []struct {
 }{
 	{
 		code:        "file_exec_unsupported_agent",
-		message:     "the agent on '%s' does not offer the file lane; it needs Alpamon 2.8.3 or newer on a platform that has the file lane",
-		hint:        "if the server runs Alpamon older than 2.8.3, update it to 2.8.3 or newer.\nOn a platform without the file lane, such as Windows, updating does not help.\nEither way, run the script as an ordinary command with an interpreter the server has, for example:\n  alpacon exec %s -- /bin/bash /path/to/script.sh\n",
+		message:     "the agent on '%s' does not support verified file execution; it needs Alpamon 2.8.3 or newer on a supported platform",
+		hint:        "if the server runs Alpamon older than 2.8.3, update it to 2.8.3 or newer.\nOn a platform without verified file execution, such as Windows, updating does not help.\nEither way, run the script as an ordinary command with an interpreter the server has, for example:\n  alpacon exec %s -- /bin/bash /path/to/script.sh\n",
 		needsServer: true,
 	},
 	{
@@ -72,12 +72,12 @@ var fileExecRefusals = []struct {
 	},
 	{
 		code:    "file_exec_line_too_long",
-		message: "the interpreter, the path and the arguments together exceed the server's command line ceiling",
+		message: "the interpreter, the path and the arguments together exceed the server's command line limit",
 		hint:    "shorten the arguments, or read them from a file inside the script.\n",
 	},
 	{
 		code:    "file_exec_env_not_allowed",
-		message: "the server refused the request: environment variables are not allowed on the file lane",
+		message: "the server refused the request: you can't pass environment variables with a verified file",
 		hint:    "set the variables inside the script, where they are reviewed and hashed with it.\n",
 	},
 	{
@@ -87,7 +87,7 @@ var fileExecRefusals = []struct {
 	},
 	{
 		code:    "file_exec_reuse_exceeds_max",
-		message: "the server refused the reuse proposal: this workspace's file execution grant ceiling is shorter than the duration proposed",
+		message: "the server refused the reuse proposal: the proposed duration exceeds this workspace's limit for file execution grants",
 		hint:    "resubmit with a shorter --reuse-days, or omit it; the approver may then still grant reuse up to the workspace ceiling (1 to 366 days, default 90).\n",
 	},
 	{
@@ -287,9 +287,9 @@ func readScriptContent(r io.Reader, label string) (string, string) {
 	case len(data) == 0:
 		return "", fmt.Sprintf("'%s' is empty; a verified file needs content to hash", label)
 	case len(data) > FileContentMaxBytes:
-		return "", fmt.Sprintf("'%s' exceeds %d bytes (64 KB), the ceiling for a verified file", label, FileContentMaxBytes)
+		return "", fmt.Sprintf("'%s' exceeds %d bytes (64 KB), the limit for a verified file", label, FileContentMaxBytes)
 	case !utf8.Valid(data):
-		return "", fmt.Sprintf("'%s' is not valid UTF-8; the content travels as JSON text, which would alter the bytes the agent hashes", label)
+		return "", fmt.Sprintf("'%s' is not valid UTF-8; the content is sent as JSON text, which would alter the bytes the agent hashes", label)
 	}
 	return string(data), ""
 }
@@ -362,7 +362,7 @@ func fileExecRefusal(ios *utils.IOStreams, err error, serverName string) (messag
 	return "", "", false
 }
 
-const fileExecInlineCredentialMessage = "server rejected this script—it carries a credential"
+const fileExecInlineCredentialMessage = "server rejected this script—it contains a credential"
 
 // fileExecInlineCredentialHint replaces credentialInlineHint on the file lane.
 // --env is refused alongside --file, and an ordinary command line would run the
@@ -418,7 +418,7 @@ func fileExecInlineCredentialFailure(ios *utils.IOStreams, stderr io.Writer, err
 // placeholders.
 func useFileExecutionRefusal(commandID, server string, accountFlags []string, withEnv bool, accountNote string) (message string, actions []utils.NextAction) {
 	server = displayServer(server)
-	message = fmt.Sprintf("the server refused command %s on '%s': its command line carries a script body, which runs only as a verified file (%s)",
+	message = fmt.Sprintf("the server refused command %s on '%s': its command line contains a script body, which runs only as a verified file (%s)",
 		utils.SanitizeTerminalText(commandID), server, event.RejectionCauseUseFileExecution)
 	if withEnv {
 		message += ". --env values cannot ride the file lane, so the script must read them on the host"

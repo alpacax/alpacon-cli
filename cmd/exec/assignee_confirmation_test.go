@@ -182,7 +182,7 @@ func TestExecLogsRuleChangedRejection(t *testing.T) {
 	_, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatTable, assigneeJobID)
 	assert.Equal(t, utils.ExitCodeNotApproved, exitCode)
 	assert.Contains(t, stderr, "the approval rule changed while it waited")
-	assert.Contains(t, stderr, "Sending the command again applies the rule that holds now.")
+	assert.Contains(t, stderr, "Sending the command again applies the current rule.")
 	for _, judgment := range []string{"score", "reasoning", "confidence"} {
 		assert.NotContains(t, stderr, judgment)
 	}

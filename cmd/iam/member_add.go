@@ -31,7 +31,7 @@ func newMemberAddCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Comma
 
 			err = iam.AddMember(alpaconClient, memberRequest)
 			if err != nil {
-				return utils.NewExitError("Failed to add the member to group: %s.", err)
+				return utils.NewExitError("Failed to add the member to the group: %s.", err)
 			}
 
 			ios.Success("Member %s added to group %s", memberRequest.User, memberRequest.Group)

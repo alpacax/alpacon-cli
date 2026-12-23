@@ -65,7 +65,7 @@ func TestRejectedCommandReportsCauseGateAndNextStep(t *testing.T) {
 			wantMessage: "was rejected: the agent could not verify the file's signature (rejection_cause: signature_invalid)",
 			wantCode:    "signature_invalid",
 			wantServer:  map[string]any{"rejection_cause": "signature_invalid", "rejection_gate": nil},
-			wantNext:    utils.NextAction{Description: "The file's signature has to verify; the agent refuses one that does not."},
+			wantNext:    utils.NextAction{Description: "The agent refuses to run the file unless it can verify the signature."},
 			wantExit:    utils.ExitCodeGeneralError,
 		},
 		{

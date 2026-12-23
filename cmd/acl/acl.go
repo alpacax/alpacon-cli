@@ -18,7 +18,7 @@ func NewACLCmd(ios *utils.IOStreams) *cobra.Command {
 		Use:   "acl",
 		Short: "Manage pre-approved commands",
 		Long: `Manage the command pre-approval ledger: the pre-approved commands a service
-token may run without each run being judged again, and the Command ACL admins
+token can run without a new assessment each time, and the Command ACL admins
 who may change them. The web console shows the same entries under
 Pre-approved commands on a service token's page. A personal API token has no
 command list on the ledger.

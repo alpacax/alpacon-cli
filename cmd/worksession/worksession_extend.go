@@ -29,7 +29,7 @@ workspace's approval policy, the same rule as requesting a new session. When it
 is queued for review the CLI reports that and exits (see "Exit codes" in the
 README) rather than waiting. Check back with
 'alpacon work-session describe SESSION_ID', or run 'extend' again with a new
-reason once the request settles.`,
+reason once the request is no longer pending.`,
 		Args: cobra.ExactArgs(1),
 		Example: `  alpacon work-session extend 550e8400-e29b-41d4-a716-446655440000 --expires-in 2h --reason "customer escalation, still triaging"
   alpacon work-session extend 550e8400-e29b-41d4-a716-446655440000 --expires-at 2026-05-09T10:00:00Z --reason "customer escalation, still triaging"`,

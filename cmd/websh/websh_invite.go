@@ -35,7 +35,7 @@ An invitation email will be sent to each specified address.`,
 				return utils.NewExitError("Failed to invite users to websh session: %s.", utils.InteractiveOnly(err, "invite users to a Websh session"))
 			}
 
-			ios.Success("Invitations have been successfully sent to invitees.")
+			ios.Success("Invitations sent.")
 			return nil
 		}),
 	}

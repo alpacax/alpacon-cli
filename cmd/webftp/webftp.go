@@ -16,7 +16,7 @@ func NewWebFTPCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command 
 		Aliases: []string{"webftp-logs"},
 		Short:   "Retrieve and display WebFTP transfer logs",
 		Long: `
-	Retrieve and display WebFTP file transfer logs from the Alpacon, with options to filter by
+	Retrieve and display WebFTP file transfer logs from Alpacon, with options to filter by
 	server, user, and action. Use the '--tail' flag to show the newest N entries.
 	`,
 		Example: `

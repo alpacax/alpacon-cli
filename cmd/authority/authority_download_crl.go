@@ -51,7 +51,7 @@ func newAuthorityDownloadCrlCmd(newClient clientFactory, ios *utils.IOStreams) *
 		}),
 	}
 	var filePath string
-	cmd.Flags().StringVarP(&filePath, "out", "o", "", "path where CRL should be stored")
+	cmd.Flags().StringVarP(&filePath, "out", "o", "", "path where the CRL should be stored")
 	return cmd
 }
 

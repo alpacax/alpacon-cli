@@ -1333,7 +1333,7 @@ func downloadCommandFailure(status event.EventDetails) error {
 		case result == "":
 			return errors.New("download command failed on the server")
 		case mayNameURL.MatchString(result):
-			return errors.New("download command failed on the server; its output is not shown because it names a URL that may carry credentials")
+			return errors.New("download command failed on the server; its output is not shown because it includes a URL that may contain credentials")
 		default:
 			return errors.New(result)
 		}

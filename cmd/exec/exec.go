@@ -52,9 +52,9 @@ place of output.
 
 ALPACON_EXEC_TIMEOUT sets how long the CLI waits for the command to be delivered
 and, once it is, for its result (default 30m). A command that keeps running does
-not renew the wait, so set a longer duration for a longer command. It never stops
-the remote command. Use a positive duration such as 45m or 1h. Zero or a negative
-duration exits 2 before submission.
+not extend the timeout, so set a longer duration for a longer command. It never
+stops the remote command. Use a positive duration such as 45m or 1h. Zero or a
+negative duration exits 2 before submission.
 If the CLI cannot parse the duration, it warns and uses 30m. --detach skips
 the wait, except for the download that --from-server makes first.
 
@@ -63,8 +63,9 @@ intended for the remote command (e.g., -U, -d) are not interpreted as alpacon fl
 
 All flags must be placed before the server name.
 
-The session purpose is what the assessor judges each command against. An agent
-should pass --purpose with each command, which skips the purpose demand entirely.
+The assessor evaluates each command against the session purpose. An agent
+should pass --purpose with each command, so the server won't ask for the
+command's purpose later.
 
 Subcommand names (ls, logs, purpose) win over a server of the same name. To reach
 a server literally named 'ls', 'logs' or 'purpose', put -- before it:
@@ -74,27 +75,28 @@ Shell metacharacters (;, |, &, $) pass through unquoted to the remote shell.
 To send a literal metacharacter, wrap the argument in quotes:
   alpacon exec server 'echo hello;world'
 
-Verified file execution (--file) submits a script as structure instead of a
+Verified file execution (--file) submits a script as structured data instead of a
 command line: the platform hashes the bytes the reviewer sees, and the agent
-proves at execution time that the file it runs on the server is those bytes. The
-file must already exist at that path on the target server, or --upload writes it
-there first; the CLI reads the content from the same path locally (or from
---file-from) so the reviewer and the assessor judge what you are about to run.
+verifies at execution time that the file it runs on the server matches those
+bytes. The file must already exist at that path on the target server, or
+--upload writes it there first; the CLI reads the content from the same path
+locally (or from --file-from) so the reviewer and the assessor evaluate what you
+are about to run.
 A script that exists only on the server takes --from-server: the CLI reads the
 file from the server as the account the script runs as, and submits those
 bytes, so no local copy is needed. With --upload the bytes written are the bytes submitted, and the agent still
 hashes the file at execution and refuses a mismatch. A file --upload wrote stays
-on the server even when the submission is then refused. An approval binds
+on the server even when the submission is then refused. An approval applies to
 exactly those bytes, on that server, as that account, with those arguments—it
 does not mean "the file is safe". Environment, libraries, the interpreter's
-version and anything the script fetches at run time are yours; only the first
-entrypoint is verified. Composition (pipes, redirection, &&) goes inside the
-script, where it is reviewed and hashed with it; a one-off composition around a
-script stays on the ordinary command line. A reviewer can mark an approval
-standing, and an unchanged re-run then stops asking anyone—one changed byte
-re-queues review. The approver decides whether to grant reuse, and a grant
-always expires: after the days --reuse-days proposed, or at the workspace
-ceiling (1 to 366 days, default 90).
+version and anything the script fetches at run time are your responsibility;
+only the first entrypoint is verified. Composition (pipes, redirection, &&) goes
+inside the script, where it is reviewed and hashed with it; a one-off
+composition around a script stays on the ordinary command line. A reviewer can
+mark an approval standing, and you can reuse that approval for unchanged runs
+until it expires. Changing even one byte sends the script back for review. The
+approver decides whether to grant reuse, and a grant always expires: after the
+days --reuse-days proposed, or at the workspace ceiling (1 to 366 days, default 90).
 
 --file runs the verified file on the host, so it cannot reach into a container
 or pod. For code that runs inside one (docker, podman, nerdctl or kubectl
@@ -171,31 +173,33 @@ Flags:
                                 Overrides the workspace's active session set via
                                 'alpacon work-session use'.
   --purpose "TEXT"              State what this command is for (max 2000 chars).
-                                The assessor judges the command with it in hand,
-                                so a command that would otherwise queue for a
-                                human may clear on its own. State a fact local to
-                                this host that the session description does not
-                                already imply; general knowledge adds nothing the
-                                assessor lacks, and a purpose cannot lower a
-                                command's intrinsic risk.
+                                The assessor takes it into account when
+                                evaluating the command, so a command that would
+                                otherwise queue for a human may clear on its
+                                own. State a fact specific to this host that the
+                                session description does not already imply;
+                                general knowledge adds nothing the assessor
+                                lacks, and a purpose cannot lower a command's
+                                intrinsic risk.
   --detach                      Submit the command and return immediately without
                                 waiting for completion. Prints the job ID to stdout.
                                 Use 'alpacon exec logs JOB_ID' to retrieve the result;
                                 its help lists what it prints before the command ends.
-                                Inside an agent-requester work session, a command
-                                the gate holds for its purpose can sit for about a
-                                minute. Without a purpose it is judged again: it
-                                runs, waits for a human approver (who is notified
+                                Inside an agent-requester work session, the server
+                                may hold a command for about a minute while it
+                                waits for you to state its purpose. Without a
+                                purpose, the command is reassessed. It runs,
+                                waits for a human approver (who is notified
                                 then), or is refused. Pass --purpose to skip the
-                                hold, or read the result with 'exec logs'; do not
-                                resubmit.
+                                hold, or read the result with 'exec logs'; do
+                                not resubmit.
   --wait                        Wait for approval in the Alpacon console (web), up to
                                 5m by default. Stream a held command once it starts,
                                 or retry a denied sudo command after approval.
   --wait-approval DURATION      Like --wait with a custom wait timeout (e.g. 30m;
                                 default 5m). Implies --wait.
 
-A command admitted by a standing file-execution grant is marked in the result.
+A command allowed by a standing file-execution grant is marked in the result.
 
 Exit code 3 indicates a WorkSession gate denial; run with --output json to
 parse a machine-readable diagnostic on stderr.
@@ -210,23 +214,24 @@ approval emits {"status":"pending_approval", ...} on stdout.
 Exit code 7 indicates the verification gate held the command and is asking what
 it is for. Nobody has been notified and no approval request exists: answer with
 'alpacon exec purpose JOB_ID "..."' within about a minute, or pass --purpose up
-front and skip the demand. --wait does not apply—the answer is yours to give,
-not somebody else's to grant. --output json emits {"status":"purpose_required",
-...} on stdout, carrying the command id and what makes a purpose useful.
+front to skip the question. --wait does not apply—only you can answer the
+purpose request. An approver may still need to review the command. --output json
+emits {"status":"purpose_required", ...} on stdout, carrying the command id and
+what makes a purpose useful.
 Exit code 10 means the CLI stopped waiting while the command was still running.
 Do not run it again. Follow it with 'alpacon exec logs --wait JOB_ID'.
 With --output json, check error_code on the last line of stderr. A wait that
 ends first reports command_still_running with context.command_id and a
 follow-up command in next_actions. Stdout keeps the remote output received
 so far. A remote command that exits 10 itself reports remote_command_failed.
-The server rejects a command whose command line carries a credential—a
+The server rejects a command whose command line contains a credential—a
 -p/--password flag, a KEY=VALUE secret such as PGPASSWORD=..., or a
 user:pass@host connection string—before it runs, with exit code 1. Pass the
-secret with --env="KEY" instead. A --file script that carries a credential is
+secret with --env="KEY" instead. A --file script that contains a credential is
 refused the same way; take the secret out of the script and have the script
 read it on the host at run time. --output json emits an error envelope on
 stderr with error_code command_inline_credential.
-A command whose line carries a script body—a heredoc, a multi-line -c or -e
+A command with a script body on its command line—a heredoc, a multi-line -c or -e
 body, or a decoded payload piped into a shell—can be refused when the
 workspace approval policy blocks script bodies, with exit code 6 and the code
 use_file_execution. Then save the script to a local file and run it on the
@@ -263,7 +268,7 @@ This is client guidance; personal-token enforcement depends on the server versio
   # Block up to 30 minutes for a reviewer to approve a sudo command
   alpacon exec --wait-approval 30m root@prod-docker -- systemctl restart nginx
 
-  # State what the command is for, so it is judged with that in hand
+  # State the command's purpose so the assessor can consider it
   alpacon exec --purpose 'chronyd drifted 40s; the renewed cert reads as future-dated' \
     prod-web -- systemctl restart chronyd
 
@@ -466,7 +471,7 @@ func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 		return lineTooLongFailure(ios, stderr, err, parsed)
 	}
 	if pollFailure, ok := errors.AsType[*event.CommandPollError](err); ok { // submitted: a resubmission would run it twice
-		then := utils.ExecLogsAction(pollFailure.CommandID, "Read the submitted command again with a credential the server lets read it; it was not cancelled")
+		then := utils.ExecLogsAction(pollFailure.CommandID, "The submitted command wasn't canceled. Check its status again with a credential that permits you to read the command")
 		if failure := utils.WorkSessionReadExitError(err, utils.OperationCommand, authMethod, then); failure != nil {
 			return failure
 		}

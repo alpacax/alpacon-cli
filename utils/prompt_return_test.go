@@ -64,7 +64,7 @@ func TestMFAFailureReturnsBeforeRetryAndRunsCleanup(t *testing.T) {
 	var exitErr *ExitError
 	require.ErrorAs(t, err, &exitErr)
 	require.ErrorIs(t, err, cause)
-	require.EqualError(t, err, "MFA authentication failed: step-up unavailable")
+	require.EqualError(t, err, "MFA failed: step-up unavailable")
 	assert.Equal(t, 1, exitErr.Code)
 	assert.True(t, cleaned, "deferred cleanup must run after MFA fails")
 	assert.False(t, retried, "a failed step-up must not retry the operation")

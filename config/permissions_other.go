@@ -17,5 +17,5 @@ func restrictSearchableDirectory(path string) error {
 }
 
 func unsupportedSearchableDirectory(path string) error {
-	return fmt.Errorf("%s needs owner read permission to narrow: opening a directory for search alone is unsupported on %s: %w", path, runtime.GOOS, os.ErrPermission)
+	return fmt.Errorf("%s needs owner read permission before its permissions can be restricted: opening a directory for search alone is unsupported on %s: %w", path, runtime.GOOS, os.ErrPermission)
 }

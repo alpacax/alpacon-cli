@@ -11,7 +11,7 @@ func newApprovalRejectCmd() *cobra.Command {
 		Short: "Reject a request (moved to the Alpacon console)",
 		Long: `Rejecting requests has moved to the Alpacon console (web).
 
-The CLI is an execution and request surface only; a human approves or rejects
+You can run commands and submit requests in the CLI, but a human approves or rejects
 out of band in the web console or Slack. The server rejects approve/reject from
 the CLI credential channel. Use 'alpacon approval ls' to track status.`,
 		Args: cobra.ArbitraryArgs,

@@ -20,8 +20,8 @@ workspace-wide bindings that decide admin and superuser status; anything else is
 an object-scoped binding managed by the resource that owns it.
 
 Reading another user's bindings needs a workspace admin. Without that the server
-narrows the answer to your own rather than refusing, so an empty table can mean
-"not visible to you" rather than "holds nothing".`,
+limits results to your own bindings instead of rejecting the request, so an
+empty table can mean "not visible to you" rather than "holds nothing".`,
 		Example: `  alpacon user role ls
   alpacon user role ls john
   alpacon user role ls john --output json`,

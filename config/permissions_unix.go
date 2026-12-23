@@ -57,7 +57,7 @@ func refuseHardLinked(file *os.File) error {
 		return err
 	}
 	if sys.Nlink != 1 {
-		return fmt.Errorf("%s answers to %d names, so it may live outside the config directory", file.Name(), sys.Nlink)
+		return fmt.Errorf("%s has %d hard links, so it may live outside the config directory", file.Name(), sys.Nlink)
 	}
 	return nil
 }

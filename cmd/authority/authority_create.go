@@ -65,7 +65,7 @@ func promptForAuthority(ac *client.AlpaconClient) (cert.AuthorityRequest, error)
 	if authorityRequest.DefaultValidDays, err = utils.ReadIntInput("Child certificate validity in days (default: 365): ", 365); err != nil {
 		return cert.AuthorityRequest{}, err
 	}
-	if authorityRequest.MaxValidDays, err = utils.ReadIntInput("Maximum valid days that users can request (default: 730): ", 365*2); err != nil {
+	if authorityRequest.MaxValidDays, err = utils.ReadIntInput("Maximum validity in days that users can request (default: 730): ", 365*2); err != nil {
 		return cert.AuthorityRequest{}, err
 	}
 
@@ -87,5 +87,5 @@ func installAuthorityInfo(ios *utils.IOStreams, response cert.AuthorityCreateRes
 	ios.PrintHeader("Installation instruction")
 	_, _ = fmt.Fprintln(ios.ErrOut)
 	_, _ = fmt.Fprintln(ios.ErrOut, response.Instruction)
-	ios.Warning("After leaving this page, you cannot obtain the script again for security.")
+	ios.Warning("For security reasons, you won't be able to retrieve this script again.")
 }

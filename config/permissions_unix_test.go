@@ -146,7 +146,7 @@ func TestRestrictConfigFileModeRefusesAHardLink(t *testing.T) {
 	require.NoError(t, os.Chmod(outside, 0644))
 	require.NoError(t, os.Link(outside, filepath.Join(dir, ConfigFileName)))
 	err := narrowConfigFile(filepath.Join(dir, ConfigFileName))
-	require.ErrorContains(t, err, "answers to 2 names")
+	require.ErrorContains(t, err, "has 2 hard links")
 	info, err := os.Stat(outside)
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0644), info.Mode().Perm())

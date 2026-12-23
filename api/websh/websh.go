@@ -768,7 +768,7 @@ func (c *connection) readFromServer() {
 			c.replay.epoch = origin.Epoch
 			c.replay.offset = origin.Offset
 			if origin.Truncated && c.reconnected && !warned {
-				_, _ = fmt.Fprint(c.notice, "[Some output from the disconnect was not kept; showing what remains.]\r\n")
+				_, _ = fmt.Fprint(c.notice, "[Some output from the time you were disconnected is unavailable. Showing what remains.]\r\n")
 				warned = true
 			}
 		case websocket.BinaryMessage:

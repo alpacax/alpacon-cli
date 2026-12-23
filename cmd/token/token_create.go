@@ -65,7 +65,7 @@ func newTokenCreateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Com
 	var expiresAt int
 	var limit bool
 	var name string
-	cmd.Flags().StringVarP(&name, "name", "n", "", "A name to remember the token easily.")
+	cmd.Flags().StringVarP(&name, "name", "n", "", "A name to identify the token.")
 	cmd.Flags().BoolVarP(&limit, "limit", "l", true, "Set to true to apply usage limits.")
 	cmd.Flags().IntVar(&expiresAt, "expiration-in-days", 0, "Days until the token expires (0 = the workspace's maximum token lifetime).")
 	cmd.Flags().String("scopes", "", `Comma-separated list of scopes (e.g. "server:read,role_audit_log:read"). Omit to get the scopes your roles allow.`)
@@ -97,7 +97,7 @@ func promptForToken(ios *utils.IOStreams) (auth.APITokenRequest, error) {
 
 func promptForExpiryDays(ios *utils.IOStreams) (int, error) {
 	for {
-		days, err := utils.ReadRequiredIntInput("Valid days for the token: ")
+		days, err := utils.ReadRequiredIntInput("Days until the token expires: ")
 		if err != nil {
 			return 0, err
 		}

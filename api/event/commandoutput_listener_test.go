@@ -279,7 +279,7 @@ func TestCommandOutputListener_SurfacesAFatalSessionFailure(t *testing.T) {
 
 func TestListenerFailureFallsBackToTheConnectBudget(t *testing.T) {
 	t.Parallel()
-	assert.Contains(t, listenerFailure(NewCommandOutputListener(nil)).Error(), "connect timeout")
+	assert.Contains(t, listenerFailure(NewCommandOutputListener(nil)).Error(), "timed out connecting")
 }
 
 func TestCommandOutputListener_KeepsRetryingAfterTheFirstSubscribe(t *testing.T) {

@@ -46,7 +46,7 @@ func newCertDownloadCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Co
 		}),
 	}
 	var filePath string
-	cmd.Flags().StringVarP(&filePath, "out", "o", "", "path where certificate should be stored")
+	cmd.Flags().StringVarP(&filePath, "out", "o", "", "path where the certificate should be stored")
 	return cmd
 }
 

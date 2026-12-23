@@ -397,7 +397,7 @@ func TestLoadFileExecution(t *testing.T) {
 	t.Run("refuses a file over the ceiling", func(t *testing.T) {
 		t.Parallel()
 		_, msg := loadFileExecution(FileExecArgs{Path: overCeiling})
-		assert.Equal(t, "'"+overCeiling+"' exceeds 65536 bytes (64 KB), the ceiling for a verified file", msg)
+		assert.Equal(t, "'"+overCeiling+"' exceeds 65536 bytes (64 KB), the limit for a verified file", msg)
 	})
 
 	t.Run("a directory is refused with the path once", func(t *testing.T) {
@@ -449,10 +449,10 @@ func TestFileExecRefusal(t *testing.T) {
 		{
 			name:        "unsupported agent names the server and the version",
 			err:         coded("file_exec_unsupported_agent"),
-			wantMessage: "the agent on 'prod-web' does not offer the file lane; it needs Alpamon 2.8.3 or newer on a platform that has the file lane",
+			wantMessage: "the agent on 'prod-web' does not support verified file execution; it needs Alpamon 2.8.3 or newer on a supported platform",
 			wantHintParts: []string{
 				"if the server runs Alpamon older than 2.8.3, update it to 2.8.3 or newer",
-				"On a platform without the file lane, such as Windows, updating does not help",
+				"On a platform without verified file execution, such as Windows, updating does not help",
 				"Either way, run the script as an ordinary command",
 				"  alpacon exec prod-web -- /bin/bash /path/to/script.sh\n",
 			},
@@ -489,14 +489,14 @@ func TestFileExecRefusal(t *testing.T) {
 		{
 			name:          "line too long",
 			err:           coded("file_exec_line_too_long"),
-			wantMessage:   "the interpreter, the path and the arguments together exceed the server's command line ceiling",
+			wantMessage:   "the interpreter, the path and the arguments together exceed the server's command line limit",
 			wantHintParts: []string{"shorten the arguments"},
 			wantOK:        true,
 		},
 		{
 			name:          "env not allowed",
 			err:           coded("file_exec_env_not_allowed"),
-			wantMessage:   "the server refused the request: environment variables are not allowed on the file lane",
+			wantMessage:   "the server refused the request: you can't pass environment variables with a verified file",
 			wantHintParts: []string{"inside the script"},
 			wantOK:        true,
 		},
@@ -510,7 +510,7 @@ func TestFileExecRefusal(t *testing.T) {
 		{
 			name:          "reuse past the ceiling says to shorten or drop it",
 			err:           coded("file_exec_reuse_exceeds_max"),
-			wantMessage:   "the server refused the reuse proposal: this workspace's file execution grant ceiling is shorter than the duration proposed",
+			wantMessage:   "the server refused the reuse proposal: the proposed duration exceeds this workspace's limit for file execution grants",
 			wantHintParts: []string{"shorter --reuse-days, or omit it; the approver may then still grant reuse up to the workspace ceiling (1 to 366 days, default 90)"},
 			wantOK:        true,
 		},

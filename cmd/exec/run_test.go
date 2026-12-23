@@ -1404,7 +1404,7 @@ func TestRunWithApprovalWait_AnnouncesNewHeldRetryOnce(t *testing.T) {
 					} else {
 						assert.Zero(t, streamCalls)
 					}
-					assert.Contains(t, stderr.String(), "holding the command for a fresh approval")
+					assert.Contains(t, stderr.String(), "holding the command for a new approval")
 					assert.NotContains(t, stderr.String(), "Re-run the command")
 					var exitErr *utils.ExitError
 					require.ErrorAs(t, pendingApprovalFailure(ios, stderr, err, RemoteExecArgs{}), &exitErr)

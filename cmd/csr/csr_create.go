@@ -21,7 +21,7 @@ const (
 	infoMessage = "Please specify the paths for the private key and CSR files.\n" +
 		"If an existing key is found at the specified path, it will be used.\n" +
 		"Otherwise, a new key will be generated.\n" +
-		"Note: Root permission may be required for certain paths."
+		"Note: Some paths may require root privileges."
 )
 
 func newCsrCreateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
@@ -111,7 +111,7 @@ func newCsrCreateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Comma
 
 			err = certapi.SubmitCSR(alpaconClient, csr, response)
 			if err != nil {
-				return utils.NewExitError("Failed to submit CSR file to server: %s.", err)
+				return utils.NewExitError("Failed to submit the CSR file to the server: %s.", err)
 			}
 
 			ios.Success("CSR created (ID: %s). After approval, run: alpacon csr download-crt %s", response.ID, response.ID)
@@ -204,7 +204,7 @@ func parseValidDaysInput(input string) (int, error) {
 	}
 	validDays, err := strconv.Atoi(input)
 	if err != nil || validDays <= 0 {
-		return 0, errors.New("valid days must be a positive integer")
+		return 0, errors.New("validity period in days must be a positive integer")
 	}
 	return validDays, nil
 }
@@ -224,7 +224,7 @@ func createSignRequestErrorText(err error, validDays int) string {
 			"(Max Valid Days in 'alpacon authority ls'). Request a validity within the maximum, or leave "+
 			"it out to use the CA's default.", validDays)
 	}
-	return fmt.Sprintf("Failed to send sign request to server: %s.", err)
+	return fmt.Sprintf("Failed to send the signing request to the server: %s.", err)
 }
 
 // EnsureSecureConnection checks if the server uses HTTPS and prompts the user

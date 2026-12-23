@@ -48,7 +48,7 @@ func NewTunnelCmd(newAPIClient func() (*client.AlpaconClient, error), ios *utils
 	Create a TCP tunnel that forwards local TCP traffic to a remote server port.
 	Use -l/--local and -r/--remote to configure local and remote ports.
 	If '-- COMMAND [ARGS...]' is provided, Alpacon runs the local command
-	in the same session with the tunnel lifecycle attached.
+	in the same session. When the local command exits, Alpacon closes the tunnel.
 
 	Use '--' before the local command so Alpacon parses tunnel flags and forwards
 	the rest to the local program exactly as provided.

@@ -265,7 +265,7 @@ func TestExecFileFromServerRefusalsNeverSubmit(t *testing.T) {
 		{
 			name:    "over the ceiling",
 			content: []byte(strings.Repeat("#", FileContentMaxBytes+1)),
-			want:    "'prod:/opt/deploy.sh' exceeds 65536 bytes (64 KB), the ceiling for a verified file",
+			want:    "'prod:/opt/deploy.sh' exceeds 65536 bytes (64 KB), the limit for a verified file",
 			fetched: true,
 		},
 	}

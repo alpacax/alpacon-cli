@@ -17,7 +17,7 @@ func newUserCreateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Comm
 		Use:   "create",
 		Short: "Create a new user",
 		Long: `
-	Create a new user in the Alpacon. 
+	Create a new user in Alpacon. 
 	This command allows you to add a new user by specifying required user information such as username and other relevant details.
 	The server generates the password and the command prints it once on stdout.
 	`,
@@ -86,7 +86,7 @@ func promptForUser(ac *client.AlpaconClient) (iam.UserCreateRequest, error) {
 		{&userRequest.Phone, "Phone number(optional): ", false},
 		{&userRequest.Tags, "Tags (optional, comma-separated, e.g., #dev, #ops): ", false},
 		{&userRequest.Description, "Description(optional): ", false},
-		{&userRequest.Shell, "Shell(optional, An absolute path for a shell of choice. default: /bin/bash): ", false},
+		{&userRequest.Shell, "Shell(optional, enter the absolute path to the user's shell. default: /bin/bash): ", false},
 	}
 	for _, f := range fields {
 		read := utils.ReadInput
