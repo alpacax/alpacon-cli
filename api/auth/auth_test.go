@@ -169,7 +169,7 @@ func TestLoginAndSaveCredentialsRefusesRedirectToHTTP(t *testing.T) {
 			assert.Empty(t, received, "the http listener must not be contacted")
 			mu.Unlock()
 			require.Error(t, err)
-			assert.Contains(t, err.Error(), "refusing redirect from "+workspace.URL+tt.path+" to "+target.URL+tt.path)
+			assert.Contains(t, err.Error(), "refusing redirect from "+workspace.URL+" to "+target.URL)
 			assert.Equal(t, http.StatusTemporaryRedirect, utils.HTTPStatusCode(err))
 		})
 	}

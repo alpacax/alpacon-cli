@@ -157,7 +157,7 @@ func confirmFreshMFA(ios *utils.IOStreams, ac *client.AlpaconClient, noLink erro
 // without a terminal reads. A hint the wait's last refusal carried leads them.
 func kubeMFAPending(link, message string, waitErr error) error {
 	next := append(utils.RefusalNextActions(waitErr),
-		utils.NextAction{Description: "Open this link in a browser and finish MFA: " + link},
+		utils.NextAction{URL: link, Description: "Open this link in a browser and finish MFA: " + link},
 		utils.NextAction{Command: kubeMFACommand, Description: "run it again once MFA is done to confirm, then retry the Kubernetes request"},
 	)
 	return utils.NewMFARequiredExitError(opKubeMFA, message, next)

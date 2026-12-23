@@ -1,0 +1,42 @@
+[
+  {
+    "status": 413,
+    "code": "webftp_file_too_large",
+    "message": "This file exceeds the 5,368,709,120-byte transfer limit."
+  },
+  {
+    "status": 400,
+    "code": "webftp_invalid_metadata",
+    "message": "The file name, byte count, or SHA-256 metadata is invalid."
+  },
+  {
+    "status": 409,
+    "code": "webftp_not_ready",
+    "message": "The file is still being prepared. Check its status again."
+  },
+  {
+    "status": 422,
+    "code": "webftp_checksum_mismatch",
+    "message": "File integrity verification failed. Start a new transfer."
+  },
+  {
+    "status": 404,
+    "code": "webftp_file_not_found",
+    "message": "This file has expired or is no longer available. Request it again."
+  },
+  {
+    "status": 404,
+    "code": "webftp_transfer_not_found",
+    "message": "Transfer not found."
+  },
+  {
+    "status": 409,
+    "code": "webftp_transfer_conflict",
+    "message": "This report conflicts with the recorded transfer. Check its status."
+  },
+  {
+    "status": 503,
+    "code": "webftp_storage_unavailable",
+    "message": "Storage is temporarily unavailable. Retry this operation."
+  }
+]

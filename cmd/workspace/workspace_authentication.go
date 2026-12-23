@@ -35,7 +35,7 @@ func newWorkspaceAuthenticationCmd(newClient clientFactory, ios *utils.IOStreams
 				return utils.NewExitError("Failed to retrieve authentication settings: %s.", err)
 			}
 
-			return ios.PrintJson(authenticationDetail)
+			return ios.PrintJSON(authenticationDetail)
 		}),
 	}
 	cmd.AddCommand(newWorkspaceAuthenticationUpdateCmd(newClient, ios))

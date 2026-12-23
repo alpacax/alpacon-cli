@@ -45,7 +45,7 @@ func refusedBlobClient(status int, blob string) *client.AlpaconClient {
 }
 
 // downloadInBubble runs DownloadFileToPath on the fake clock, where the
-// command poll's tick and the fetch retries' backoff pass at once.
+// fetch retries run without a real delay.
 func downloadInBubble(t *testing.T, ac *client.AlpaconClient) error {
 	t.Helper()
 	localPath := filepath.Join(t.TempDir(), "a.txt")
@@ -85,21 +85,23 @@ func TestDownloadOutcomeRequiresWorkspaceOrigin(t *testing.T) {
 		want         utils.NextAction
 	}{
 		{"workspace", testutil.StubBaseURL, utils.NextAction{Command: "alpacon exec logs " + job, Argv: []string{"alpacon", "exec", "logs", job}}},
-		{"external storage", "https://store.example", utils.NextAction{Description: "Read the status."}},
+		{"external storage", "https://store.example", utils.NextAction{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ac := refusedBlobClient(http.StatusForbidden, body)
-			_, err := fetchFromURL(ac, tc.origin+"/blob", 1)
+			_, err := fetchFromURL(ac, downloadSource{legacyURL: tc.origin + "/blob"}, 1)
 			var got fetchStatusError
 			require.ErrorAs(t, err, &got)
+			if tc.origin != testutil.StubBaseURL {
+				assert.Empty(t, utils.RefusalNextActions(err))
+				assert.Empty(t, got.ErrorFields())
+				return
+			}
 			assert.Equal(t, []utils.NextAction{tc.want}, utils.RefusalNextActions(err))
 			encoded, marshalErr := json.Marshal(got.ErrorFields())
 			require.NoError(t, marshalErr)
 			assert.NotContains(t, string(encoded), "CANARY")
-			if tc.origin != testutil.StubBaseURL {
-				assert.JSONEq(t, `{"code":"permission_denied","hint":"Read the status."}`, string(encoded))
-			}
 		})
 	}
 }
@@ -124,7 +126,7 @@ func TestDownloadThrottleHonorsRetryAfter(t *testing.T) {
 					w.WriteHeader(http.StatusTooManyRequests)
 					_, _ = w.Write([]byte(tc.body))
 				}))}
-				_, err := fetchFromURL(ac, ac.BaseURL+"/blob", 2)
+				_, err := fetchFromURL(ac, downloadSource{legacyURL: ac.BaseURL + "/blob"}, 2)
 				require.Error(t, err)
 				assert.Equal(t, tc.action, utils.HasExecutableRefusalStep(err))
 				assert.Equal(t, 3*time.Second, utils.RetryAfter(err))
@@ -171,7 +173,7 @@ func TestPollTransferStatus_TimeoutWhileThrottledKeepsTheHint(t *testing.T) {
 	var err error
 	_, stderr := testutil.CaptureOutput(t, func() {
 		synctest.Test(t, func(t *testing.T) {
-			_, _, err = pollTransferStatus(ac, downloadTransfer, testPathID(t, "t-1"), 2*time.Second, 100*time.Millisecond)
+			_, err = pollTransferStatus(ac, downloadTransfer, testPathID(t, "t-1"), 2*time.Second, 100*time.Millisecond, nil)
 		})
 	})
 	require.Error(t, err, "stderr: %s", stderr)
@@ -182,9 +184,7 @@ func TestPollTransferStatus_TimeoutWhileThrottledKeepsTheHint(t *testing.T) {
 	assert.Empty(t, code)
 }
 
-// bulkStatusRefusalServer runs a bulk upload of two files whose status polls
-// are refused with hintFor's hint for each file's transfer.
-func bulkStatusRefusalServer(t *testing.T, hintFor func(id string) string) *client.AlpaconClient {
+func bulkStatusRefusalServer(t *testing.T, refusalFor func(id string) string) *client.AlpaconClient {
 	t.Helper()
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -202,18 +202,23 @@ func bulkStatusRefusalServer(t *testing.T, hintFor func(id string) string) *clie
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/status/"):
 			id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, uploadAPIURL), "/status/")
 			w.WriteHeader(http.StatusForbidden)
-			_, _ = fmt.Fprintf(w, `{"code": "api_token_scope_missing", "gate": "token_scope", "hint": %q}`, hintFor(id))
+			_, _ = io.WriteString(w, refusalFor(id))
 		}
 	}))
 	t.Cleanup(ts.Close)
 	return &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL, Token: "test-token"}
 }
 
+func tokenScopeRefusal(hint string) string {
+	return fmt.Sprintf(`{"code": "api_token_scope_missing", "gate": "token_scope", "hint": %q}`, hint)
+}
+
 func uploadTwoFiles(t *testing.T, ac *client.AlpaconClient) error {
 	t.Helper()
 	request := &BulkUploadRequest{Names: []string{"a.txt", "b.txt"}, Path: "/home/alice", Server: "srv-id"}
 	files := []io.Reader{bytes.NewReader([]byte("a")), bytes.NewReader([]byte("b"))}
-	return executeBulkUpload(ac, request, files, []int64{1, 1})
+	_, err := executeBulkUpload(ac, request, files, []int64{1, 1})
+	return err
 }
 
 // A bulk upload whose status polls are refused keeps every refusal behind the
@@ -225,9 +230,9 @@ func TestExecuteBulkUpload_StatusRefusalsKeepTheirHints(t *testing.T) {
 
 	t.Run("the same hint on both files", func(t *testing.T) {
 		t.Parallel()
-		err := uploadTwoFiles(t, bulkStatusRefusalServer(t, func(string) string { return hint }))
+		err := uploadTwoFiles(t, bulkStatusRefusalServer(t, func(string) string { return tokenScopeRefusal(hint) }))
 		require.Error(t, err)
-		assert.True(t, strings.HasPrefix(err.Error(), "upload failed for 2 file(s):\n  a.txt: failed to check transfer status: "), "err: %q", err.Error())
+		assert.True(t, strings.HasPrefix(err.Error(), "could not confirm the upload of 2 file(s):\n  a.txt: failed to check transfer status: "), "err: %q", err.Error())
 		assert.Contains(t, err.Error(), "\n  b.txt: failed to check transfer status: ")
 		assert.Equal(t, hint, utils.RefusalHint(err))
 		assert.Equal(t, []utils.NextAction{{Description: hint}}, utils.RefusalNextActions(err))
@@ -239,7 +244,7 @@ func TestExecuteBulkUpload_StatusRefusalsKeepTheirHints(t *testing.T) {
 
 	t.Run("a different hint on each file", func(t *testing.T) {
 		t.Parallel()
-		err := uploadTwoFiles(t, bulkStatusRefusalServer(t, func(id string) string { return "Hint for " + id + "." }))
+		err := uploadTwoFiles(t, bulkStatusRefusalServer(t, func(id string) string { return tokenScopeRefusal("Hint for " + id + ".") }))
 		require.Error(t, err)
 		assert.Equal(t, []utils.NextAction{{Description: "Hint for id-1."}, {Description: "Hint for id-2."}}, utils.RefusalNextActions(err))
 	})
@@ -251,30 +256,14 @@ func TestExecuteBulkUpload_StatusRefusalsKeepTheirHints(t *testing.T) {
 func TestExecuteBulkUpload_WorkSessionRefusalStaysInTheBatch(t *testing.T) {
 	const gateHint = "This work session does not cover this server; use a session that does."
 	const scopeHint = "This token does not hold a scope this action needs; use a token that has the scope, then retry."
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case r.Method == http.MethodPost && r.URL.Path == uploadBulkAPIURL:
-			w.WriteHeader(http.StatusCreated)
-			_ = json.NewEncoder(w).Encode([]UploadResponse{
-				{ID: "id-1", Name: "a.txt", UploadURL: "http://" + r.Host + "/s3/a"},
-				{ID: "id-2", Name: "b.txt", UploadURL: "http://" + r.Host + "/s3/b"},
-			})
-		case r.Method == http.MethodPut:
-			w.WriteHeader(http.StatusOK)
-		case r.Method == http.MethodPost && r.URL.Path == uploadBulkTriggerURL:
-			w.WriteHeader(http.StatusCreated)
-		case strings.HasSuffix(r.URL.Path, "/id-1/status/"):
-			w.WriteHeader(http.StatusForbidden)
-			_, _ = fmt.Fprintf(w, `{"code": %q, "source": "webftp", "hint": %q}`, utils.WorkSessionServerNotAllowed, gateHint)
-		case strings.HasSuffix(r.URL.Path, "/id-2/status/"):
-			w.WriteHeader(http.StatusForbidden)
-			_, _ = fmt.Fprintf(w, `{"code": "api_token_scope_missing", "gate": "token_scope", "hint": %q}`, scopeHint)
+	ac := bulkStatusRefusalServer(t, func(id string) string {
+		if id == "id-1" {
+			return fmt.Sprintf(`{"code": %q, "source": "webftp", "hint": %q}`, utils.WorkSessionServerNotAllowed, gateHint)
 		}
-	}))
-	defer ts.Close()
+		return tokenScopeRefusal(scopeHint)
+	})
 
-	err := uploadTwoFiles(t, &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL, Token: "test-token"})
+	err := uploadTwoFiles(t, ac)
 	require.Error(t, err)
 	code, _ := utils.ParseErrorResponse(err)
 	assert.Empty(t, code)
@@ -283,7 +272,7 @@ func TestExecuteBulkUpload_WorkSessionRefusalStaysInTheBatch(t *testing.T) {
 	_, stderr := testutil.CaptureOutput(t, func() {
 		utils.CliError("Failed to upload to '%s': %s", "my-server:/home/alice", err)
 	})
-	assert.Contains(t, stderr, "upload failed for 2 file(s):\n  a.txt: ")
+	assert.Contains(t, stderr, "could not confirm the upload of 2 file(s):\n  a.txt: ")
 	assert.Contains(t, stderr, "\n  b.txt: ")
 	assert.Equal(t, 1, strings.Count(stderr, "Hint: "+gateHint), "stderr: %q", stderr)
 	assert.Equal(t, 1, strings.Count(stderr, "Hint: "+scopeHint), "stderr: %q", stderr)

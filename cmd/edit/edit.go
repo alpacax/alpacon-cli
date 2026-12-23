@@ -14,6 +14,7 @@ import (
 	"github.com/alpacax/alpacon-cli/api/event"
 	ftpapi "github.com/alpacax/alpacon-cli/api/ftp"
 	"github.com/alpacax/alpacon-cli/api/mfa"
+	"github.com/alpacax/alpacon-cli/api/server"
 	"github.com/alpacax/alpacon-cli/client"
 	"github.com/alpacax/alpacon-cli/cmd/worksession"
 	"github.com/alpacax/alpacon-cli/config"
@@ -31,6 +32,7 @@ const uploadCommand = "cp" // the alpacon command that uploads the edited copy
 
 var (
 	selectWorkSession = worksession.Select
+	lookupEditServer  = server.GetServerByName
 	downloadEditFile  = ftpapi.DownloadFileToPath
 	uploadEditFile    = ftpapi.UploadLocalFileAs
 	localEditorRunner = runLocalEditor
@@ -60,6 +62,9 @@ func NewEditCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
 changes back to the original path when the editor exits.
 
 The command uses the same WebFTP transport and permission behavior as 'alpacon cp'.
+If ALPACON_EXEC_TIMEOUT is zero or negative, edit exits 2 before downloading
+the file. If the CLI cannot parse the duration, it warns and uses 30m when
+waiting for the download command.
 Use -u/--username and -g/--groupname the same way you would with 'alpacon cp'.
 Interactive browser login requires an active WorkSession with the webftp scope.
 Exit code 3 indicates a WorkSession gate denial; run with --output json to
@@ -87,6 +92,9 @@ redirections, or '&&' will not work.`,
 			if err != nil {
 				return utils.NewUsageExitError("%s", err)
 			}
+			if err := event.ValidateExecTimeout(); err != nil {
+				return utils.NewUsageExitError("%s", err)
+			}
 			editorFlag = explicitEditor(editorFlag)
 			if editorFlag == "" {
 				if err := ios.AgentInputError("--editor or ALPACON_EDITOR"); err != nil {
@@ -100,6 +108,21 @@ redirections, or '&&' will not work.`,
 			if err != nil {
 				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
 			}
+			srv, err := lookupEditServer(alpaconClient, target.Server)
+			if err != nil {
+				err = utils.HandleCommonErrors(utils.MarkSubmission(err), target.Server, mfa.ErrorCallbacks(alpaconClient, func() error {
+					var retryErr error
+					srv, retryErr = lookupEditServer(alpaconClient, target.Server)
+					return utils.MarkSubmission(retryErr)
+				}))
+			}
+			if exitErr, ok := errors.AsType[*utils.ExitError](err); ok {
+				return exitErr
+			}
+			if err != nil {
+				return utils.NewExitError("Failed to edit '%s:%s': %s", target.Server, target.RemotePath, err)
+			}
+			target.Windows = srv.Windows()
 			sel, err := selectWorkSession(ios, alpaconClient, flagWorkSession, worksession.Need{Operation: worksession.Transfer, Server: target.Server, Account: target.Username, Command: "edit"})
 			if err != nil {
 				return utils.NewExitError("%s", err)
@@ -117,7 +140,7 @@ redirections, or '&&' will not work.`,
 			if err != nil {
 				printPreservedTempPath(ios, result)
 				if exitErr, ok := errors.AsType[*utils.ExitError](err); ok {
-					return exitErr
+					return exitErr.KeepCreatedSteps(err)
 				}
 				if exitErr := utils.WorkSessionExitError(err, utils.OperationWebFTP, target.Server, authMethod, sel.ID()); exitErr != nil {
 					return exitErr
@@ -152,6 +175,7 @@ type editTarget struct {
 	Server     string
 	RemotePath string
 	Username   string
+	Windows    bool
 }
 
 type editOptions struct {
@@ -413,9 +437,12 @@ func normalizeEditDeps(deps editDeps) editDeps {
 }
 
 func editTempPath(root string, target editTarget) (string, error) {
-	base, err := utils.RemoteFileName(target.RemotePath)
+	base, err := utils.RemoteFileName(target.RemotePath, target.Windows)
 	if err != nil {
 		return "", err
+	}
+	if wire := utils.WindowsWirePath(target.RemotePath); target.Windows && !utils.WindowsPathFromRoot(wire) && !strings.HasPrefix(wire, "~/") { // the server expands ~/ to the home
+		return "", utils.MarkUsageError(fmt.Errorf("remote path on a Windows server must start at a drive's root, such as C:\\, or at the home directory (~\\): %s", target.RemotePath))
 	}
 	if root == "" {
 		root = defaultEditRoot()

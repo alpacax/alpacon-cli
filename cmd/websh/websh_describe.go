@@ -27,7 +27,7 @@ func newDescribeCommand(newClient clientFactory, ios *utils.IOStreams) *cobra.Co
 				return utils.NewExitError("Failed to retrieve websh session details: %s.", err)
 			}
 
-			return ios.PrintJson(detail)
+			return ios.PrintJSON(detail)
 		}),
 	}
 }

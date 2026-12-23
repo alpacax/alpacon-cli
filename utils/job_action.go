@@ -9,6 +9,14 @@ func ExecLogsAction(commandID, description string) NextAction {
 	return NextAction{Command: "alpacon exec logs " + commandID, Description: description} // a UUID is one bare word in every shell
 }
 
+// ExecLogsWaitAction is ExecLogsAction for 'alpacon exec logs --wait', which follows a held command to its result.
+func ExecLogsWaitAction(commandID, description string) NextAction {
+	if !IsUUID(commandID) {
+		return ExecLogsAction(commandID, description)
+	}
+	return NextAction{Command: "alpacon exec logs --wait " + commandID, Description: description}
+}
+
 // execPurposeAction is the 'alpacon exec purpose' follow-up that answers the command's purpose demand,
 // or says the CLI cannot answer it when the ID is not a UUID.
 func execPurposeAction(commandID, description string) NextAction {

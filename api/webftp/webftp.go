@@ -51,7 +51,7 @@ func GetWebFTPLogList(ac *client.AlpaconClient, tail int, serverName string, use
 			Server:   entryServerName,
 			FileName: entry.FileName,
 			Action:   entry.Action,
-			Size:     entry.Size,
+			Size:     (*transferSize)(entry.Size),
 			Success:  entry.Success,
 			User:     entryUserName,
 			RemoteIP: entry.RemoteIP,

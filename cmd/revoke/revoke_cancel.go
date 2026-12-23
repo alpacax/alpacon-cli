@@ -20,11 +20,11 @@ func newRevokeCancelCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Co
 	`,
 		Args: cobra.ExactArgs(1),
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
-			requestId := args[0]
+			requestID := args[0]
 
 			yes, _ := cmd.Flags().GetBool("yes")
 			if !yes {
-				if proceed, err := utils.Confirm("Cancel revoke request '%s'?", requestId); err != nil || !proceed {
+				if proceed, err := utils.Confirm("Cancel revoke request '%s'?", requestID); err != nil || !proceed {
 					return err
 				}
 			}
@@ -34,12 +34,12 @@ func newRevokeCancelCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Co
 				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
 			}
 
-			err = cert.CancelRevokeRequest(alpaconClient, requestId)
+			err = cert.CancelRevokeRequest(alpaconClient, requestID)
 			if err != nil {
 				return utils.NewExitError("Failed to cancel the revoke request: %s.", err)
 			}
 
-			ios.Success("Revoke request cancelled: %s", requestId)
+			ios.Success("Revoke request cancelled: %s", requestID)
 			return nil
 		}),
 	}

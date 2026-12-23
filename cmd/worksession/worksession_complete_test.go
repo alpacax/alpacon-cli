@@ -351,3 +351,29 @@ func TestEndSessionDiagnosticLookupUsesTimeout(t *testing.T) {
 		})
 	}
 }
+
+// The refusal answers a redirect hop, so the session may have ended and cancel is no advice.
+func TestEndSessionRedirectedToARefusalReportsTheOutcomeAsUnknown(t *testing.T) {
+	t.Parallel()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost:
+			http.Redirect(w, r, "/result/", http.StatusSeeOther)
+		case r.URL.Path == "/result/":
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"code":"work_session_not_active"}`))
+		default:
+			_, _ = w.Write([]byte(`{"status":"pending"}`))
+		}
+	}))
+	defer ts.Close()
+
+	_, stderr, code := cmdtest.RunJSON(func(ios *utils.IOStreams) *cobra.Command {
+		return newWorkSessionCompleteCmd(cmdtest.ClientFactory(ts), ios)
+	}, "session")
+
+	assert.Equal(t, utils.ExitCodeGeneralError, code)
+	assert.Contains(t, stderr, `"outcome_unknown":true`)
+	assert.NotContains(t, stderr, "work-session cancel")
+}

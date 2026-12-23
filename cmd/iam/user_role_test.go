@@ -667,3 +667,12 @@ func TestResolveRoleForBinding_NamesTransposedArguments(t *testing.T) {
 		})
 	}
 }
+
+func TestDescribeRBACErrorReturnsAnUnknownOutcomeUnchanged(t *testing.T) {
+	t.Parallel()
+	marked := utils.MarkOutcomeUnknown(codedForbiddenError{code: codeRolePermissionRequired, gate: "role"})
+
+	got := describeRBACError(&client.AlpaconClient{}, gateRoleWrite, marked)
+
+	assert.Equal(t, marked, got)
+}

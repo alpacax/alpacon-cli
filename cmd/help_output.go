@@ -19,6 +19,7 @@ var exitCodes = []exitCode{
 	{utils.ExitCodePurposeRequired, "purpose required: answer what the command is for"},
 	{utils.ExitCodeUpdateAvailable, "a newer release exists"},
 	{utils.ExitCodeMFARequired, "MFA required: finish MFA in a browser, then run the command again"},
+	{utils.ExitCodeCommandRunning, "command still running (command_still_running): follow it with alpacon exec logs --wait JOB_ID"},
 }
 
 type exitCode struct {
@@ -65,12 +66,26 @@ password prompt exits 1 with the message "password entry cancelled". The fields 
 (false), exit_code (the process exit code, never 0), error_code, message,
 context.operation, and usually command. Optional fields, only ever added:
 http_status, retry_after, reason (why a work session refused it), server,
-next_actions, and partial.count (rows already on stdout).
+next_actions (its url is a page a person opens, such as an MFA link),
+partial.count (rows already on stdout), context.work_session_id (the work
+session the failed command created or waited on), context.created (the
+uploads or downloads the server had already created, so check them before
+running the command again), and outcome_unknown (true when a workspace API
+or acl write was sent but its own answer was lost, was a redirect the CLI
+did not follow, or was an error from the address it was redirected to, or
+when the CLI cannot parse the answer to an exec submission; it was not
+resent, so check whether it landed before running it again).
+
+For exit 10, check error_code on the last line of stderr. When the CLI
+stops waiting, command_still_running includes context.command_id,
+context.command_status and a follow-up command in next_actions. Stdout
+keeps the remote output. A remote command that exits 10 itself reports
+remote_command_failed.
 
 error_code is the server's code when it sent one, otherwise the CLI's own:
 usage_error, confirmation_required, not_logged_in, network_error,
-not_approved, mfa_required, cli_error, remote_command_failed,
-local_command_failed, purpose_refused, or http_<status>.
+not_approved, mfa_required, cli_error, command_still_running,
+remote_command_failed, local_command_failed, purpose_refused, or http_<status>.
 
 Exit codes:
 ` + exitCodeLines(),

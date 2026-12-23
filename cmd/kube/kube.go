@@ -19,9 +19,10 @@ workspace requires a recent MFA for writes and deletes, 'alpacon kube mfa'
 confirms it.
 
 Clusters are registered by the agent running inside each cluster, not from
-the CLI. This group appears only when the server reports that Kubernetes
-support is enabled for the workspace; 'alpacon login' and
-'alpacon workspace switch' refresh that answer.`,
+the CLI; 'alpacon kube delete' removes one whose agent has been uninstalled.
+This group appears only when the server reports that Kubernetes support is
+enabled for the workspace; 'alpacon login' and 'alpacon workspace switch'
+refresh that answer.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return utils.RequireSubcommand(cmd)
 		},
@@ -29,6 +30,7 @@ support is enabled for the workspace; 'alpacon login' and
 	cmd.AddCommand(
 		newKubeListCmd(newClient, ios),
 		newKubeDescribeCmd(newClient, ios),
+		newKubeDeleteCmd(newClient, ios),
 		newKubeLoginCmd(newClient, ios),
 		newKubeLogoutCmd(newClient, ios),
 		newKubeSessionsCmd(newClient, ios),

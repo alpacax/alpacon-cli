@@ -51,7 +51,7 @@ names and status and tags as the server stores them.`,
 				if err != nil {
 					return utils.NewExitError("Failed to retrieve the cluster: %s.", err)
 				}
-				return ios.PrintJson(body)
+				return ios.PrintJSON(body)
 			}
 
 			cluster, err := kubernetes.GetClusterDetail(ac, clusterID)

@@ -48,7 +48,7 @@ func apiTestClientFactory(fn apiRoundTripFunc) func() (*client.AlpaconClient, er
 // executeAPI runs the api command in process and prints its ExitError the way cmd.Execute does.
 func executeAPI(newClient func() (*client.AlpaconClient, error), stdin string, args ...string) (stdout, stderr string, err error) {
 	var outBuf, errBuf bytes.Buffer
-	command := NewApiCmd(newClient)
+	command := NewAPICmd(newClient)
 	command.SetArgs(args)
 	command.SetIn(strings.NewReader(stdin))
 	command.SetOut(&outBuf)
@@ -637,6 +637,127 @@ func TestAPICommand_RedirectLinePrintsOnlyForRedirectWithLocation(t *testing.T) 
 	}
 }
 
+func TestAPICommandReportsAnUnfollowedRedirectOfAWriteAsOutcomeUnknownInEachFormat(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name       string
+		json       bool
+		wantStderr string
+	}{
+		{name: "table", wantStderr: "HTTP 302; the request was not resent: the server may already have acted on it\nredirect to https://other.example/y not followed\n"},
+		{name: "json", json: true, wantStderr: `{"ok":false,"exit_code":1,"error_code":"http_302","outcome_unknown":true,"message":"HTTP 302; redirect to https://other.example/y not followed; the request was not resent: the server may already have acted on it","context":{"operation":"api"},"http_status":302}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var posts atomic.Int32
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				posts.Add(1)
+				http.Redirect(w, r, "https://other.example/y", http.StatusFound)
+			}))
+			defer ts.Close()
+			ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL, WorkspaceName: "my-workspace"}
+			ac.SetAccessToken("token")
+			build := func(_ *utils.IOStreams) *cobra.Command {
+				return NewAPICmd(func() (*client.AlpaconClient, error) { return ac, nil })
+			}
+			run := cmdtest.RunCaptured
+			if tt.json {
+				run = cmdtest.RunJSON
+			}
+
+			_, stderr, code := run(build, "-X", "POST", "/x")
+
+			assert.Equal(t, 1, code)
+			if tt.json {
+				assert.JSONEq(t, tt.wantStderr, stderr)
+			} else {
+				assert.Equal(t, tt.wantStderr, stderr)
+			}
+			assert.Equal(t, int32(1), posts.Load())
+		})
+	}
+}
+
+type failingAPIWriter struct{ err error }
+
+func (w failingAPIWriter) Write([]byte) (int, error) { return 0, w.err }
+
+func TestAPICommandReportsOutcomeUnknownWhenWritingTheResponseFails(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		format  string
+		include bool
+	}{
+		{name: "table headers", format: utils.OutputFormatTable, include: true},
+		{name: "table body", format: utils.OutputFormatTable},
+		{name: "json headers", format: utils.OutputFormatJSON, include: true},
+		{name: "json body", format: utils.OutputFormatJSON},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var posts atomic.Int32
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost {
+					t.Errorf("unexpected request method %s", r.Method)
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				posts.Add(1)
+				w.Header().Set("Location", "https://other.example/y")
+				w.WriteHeader(http.StatusFound)
+				_, _ = io.WriteString(w, "redirect response")
+			}))
+			defer ts.Close()
+			ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL, WorkspaceName: "my-workspace"}
+			ac.SetAccessToken("token")
+			writeErr := errors.New("stdout write failed")
+			ios, _, stderr := utils.TestIOStreams()
+			require.NoError(t, ios.SetOutputFormat(tt.format))
+			command := NewAPICmd(func() (*client.AlpaconClient, error) { return ac, nil })
+			command.SilenceErrors, command.SilenceUsage = true, true
+			command.SetOut(failingAPIWriter{err: writeErr})
+			command.SetErr(stderr)
+			args := []string{"-X", "POST", "/x"}
+			if tt.include {
+				args = append(args, "-i")
+			}
+			command.SetArgs(args)
+
+			err := command.Execute()
+
+			var exitErr *utils.ExitError
+			require.ErrorAs(t, err, &exitErr)
+			ios.PrintExitError(exitErr)
+			assert.Equal(t, 1, exitErr.Code)
+			require.ErrorIs(t, err, writeErr)
+			assert.Contains(t, stderr.String(), "the server may already have acted on it")
+			assert.Contains(t, stderr.String(), writeErr.Error())
+			if tt.format == utils.OutputFormatJSON {
+				assert.Contains(t, stderr.String(), `"outcome_unknown":true`)
+			}
+			assert.Equal(t, int32(1), posts.Load())
+		})
+	}
+}
+
+func TestHTTPStatusErrorWithAnOutcomeUnknownCauseStatesTheWarningOnceInEachFormat(t *testing.T) {
+	t.Parallel()
+	statusErr := newHTTPStatusError(&client.RawResponse{StatusCode: http.StatusTooManyRequests, OutcomeUnknown: true})
+	statusErr.cause = utils.MarkOutcomeUnknown(io.ErrUnexpectedEOF)
+
+	failure := statusErr.failure()
+	ios, _, _ := utils.TestIOStreams()
+	var table bytes.Buffer
+	statusErr.printTable(&table, ios)
+
+	assert.Equal(t, "unexpected EOF; the request was not resent: the server may already have acted on it", failure.Message)
+	assert.True(t, utils.IsOutcomeUnknown(failure.Err), "error: %v", failure.Err)
+	assert.Equal(t, 1, strings.Count(table.String(), "the request was not resent"), "table: %s", table.String())
+}
+
 func TestAPICommand_FlagErrorKeepsCobraErrorLineAndUsage(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -660,6 +781,21 @@ func TestAPICommand_FlagErrorKeepsCobraErrorLineAndUsage(t *testing.T) {
 			assert.Contains(t, stdout, "Usage:\n  api ENDPOINT [flags]")
 		})
 	}
+}
+
+func TestAPICommand_HelpExplainsMethodDefaults(t *testing.T) {
+	t.Parallel()
+	stdout, stderr, code := cmdtest.RunCaptured(func(*utils.IOStreams) *cobra.Command {
+		return NewAPICmd(cmdtest.NoClient)
+	}, "--help")
+
+	require.Zero(t, code, stderr)
+	assert.Contains(t, stdout, "Without -X, the method is POST with -f, -F, or --input and GET otherwise.")
+	assert.Contains(t, stdout, "Use -X GET to send fields in the query string.")
+	assert.Contains(t, stdout, "HTTP method (POST with -f, -F, or --input, otherwise GET)")
+	assert.NotContains(t, stdout, `(default "GET")`)
+	assert.Contains(t, stdout, "alpacon api -X GET -f name=my-server /api/servers/servers/")
+	assert.Contains(t, stdout, "# Without -X, fields imply POST\n  alpacon api -F name=my-server /api/servers/servers/")
 }
 
 func TestAPICommand_FlagsReachTheRequest(t *testing.T) {
@@ -828,6 +964,134 @@ func TestRunAPI_MFARequiredOpensLinkAndRetriesOnce(t *testing.T) {
 	assert.Equal(t, int32(2), calls.Load(), "the endpoint must be hit exactly twice")
 }
 
+func TestRunAPI_AgentMFARefusalCarriesTheLinkInTheEnvelope(t *testing.T) {
+	const hint = "Finish MFA in the web console, then retry."
+	const linkAction = `{"url":"https://example.com/mfa","description":"Ask a person to complete MFA at this link"}`
+	tests := []struct {
+		name     string
+		status   int
+		body     string
+		wantNext string
+	}{
+		{name: "link alone", status: http.StatusUnauthorized, body: `{"code":"auth_mfa_required"}`, wantNext: `"next_actions":[` + linkAction + `]`},
+		{name: "server hint kept beside the link", status: http.StatusForbidden, body: `{"code":"auth_mfa_required","hint":"` + hint + `"}`, wantNext: `"next_actions":[{"description":"` + hint + `"},` + linkAction + `]`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ac, calls := mfaTestServer(t, func(int) (int, string, string) {
+				return tt.status, "application/json", tt.body
+			})
+			original := utils.Stdio
+			t.Cleanup(func() { utils.Stdio = original })
+			utils.Stdio, _, _ = utils.TestIOStreams()
+			utils.Stdio.SetOutputDefaults("", true)
+			var stdout, stderr bytes.Buffer
+
+			_, err := runAPITest(ac, options{Endpoint: "/x"}, &stdout, &stderr, strings.NewReader(""))
+
+			statusErr, ok := errors.AsType[*httpStatusError](err)
+			require.True(t, ok, "want an HTTP status failure, got %v", err)
+			exitErr, ok := statusErr.exitError().(*utils.ExitError)
+			require.True(t, ok, "want *utils.ExitError, got %T", statusErr.exitError())
+			ios, _, errOut := utils.TestIOStreams()
+			ios.SetOutputDefaults("", true)
+			ios.FprintExitError(errOut, exitErr)
+			assert.Contains(t, errOut.String(), tt.wantNext)
+			assert.Equal(t, int32(1), calls.Load(), "an agent must not wait and retry")
+		})
+	}
+}
+
+// A 429 refused for MFA is the caller's to wait out: an agent gets the link, or with MFA already
+// fresh the rerun after Retry-After, and the request is never sent again.
+func TestRunAPI_AgentThrottledMFARefusalNamesItsStepWithoutResending(t *testing.T) {
+	tests := []struct {
+		name     string
+		fresh    bool
+		wantNext string
+	}{
+		{name: "link", wantNext: `"next_actions":[{"url":"https://example.com/mfa","description":"Ask a person to complete MFA at this link"}]`},
+		{name: "MFA already fresh", fresh: true, wantNext: `"next_actions":[{"description":"` + utils.MFAFreshDescription + ` after 7s"}]`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ac, calls := mfaTestServer(t, func(int) (int, string, string) {
+				return http.StatusTooManyRequests, "application/json", `{"code":"auth_mfa_required"}`
+			})
+			inner := ac.HTTPClient.Transport
+			ac.HTTPClient.Transport = apiRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+				switch {
+				case tt.fresh && r.URL.Path == "/api/auth0/mfa/":
+					return apiTestResponse(http.StatusOK, "application/json", `{}`), nil
+				case r.URL.Path == "/api/auth0/mfa/completion/":
+					return apiTestResponse(http.StatusOK, "application/json", `{"completed":true}`), nil
+				}
+				resp, err := inner.RoundTrip(r)
+				if err == nil && resp.StatusCode == http.StatusTooManyRequests {
+					resp.Header.Set("Retry-After", "7")
+				}
+				return resp, err
+			})
+			original := utils.Stdio
+			t.Cleanup(func() { utils.Stdio = original })
+			utils.Stdio, _, _ = utils.TestIOStreams()
+			utils.Stdio.SetOutputDefaults("", true)
+			var stdout, stderr bytes.Buffer
+
+			_, err := runAPITest(ac, options{Endpoint: "/x"}, &stdout, &stderr, strings.NewReader(""))
+
+			statusErr, ok := errors.AsType[*httpStatusError](err)
+			require.True(t, ok, "want an HTTP status failure, got %v", err)
+			exitErr, ok := statusErr.exitError().(*utils.ExitError)
+			require.True(t, ok, "want *utils.ExitError, got %T", statusErr.exitError())
+			ios, _, errOut := utils.TestIOStreams()
+			ios.SetOutputDefaults("", true)
+			ios.FprintExitError(errOut, exitErr)
+			assert.Contains(t, errOut.String(), `"http_status":429`)
+			assert.Contains(t, errOut.String(), tt.wantNext)
+			assert.Equal(t, int32(1), calls.Load(), "a throttled request must not be resent")
+		})
+	}
+}
+
+func TestRunAPI_AgentResendThrottledForMFAKeepsTheServerHint(t *testing.T) {
+	const hint = "Finish MFA in the web console, then retry."
+	ac, calls := mfaTestServer(t, func(call int) (int, string, string) {
+		if call == 1 {
+			return http.StatusForbidden, "application/json", `{"code":"auth_mfa_required"}`
+		}
+		return http.StatusTooManyRequests, "application/json", `{"code":"auth_mfa_required","hint":"` + hint + `"}`
+	})
+	inner := ac.HTTPClient.Transport
+	ac.HTTPClient.Transport = apiRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case "/api/auth0/mfa/":
+			return apiTestResponse(http.StatusOK, "application/json", `{}`), nil
+		case "/api/auth0/mfa/completion/":
+			return apiTestResponse(http.StatusOK, "application/json", `{"completed":true}`), nil
+		}
+		return inner.RoundTrip(r)
+	})
+	original := utils.Stdio
+	t.Cleanup(func() { utils.Stdio = original })
+	utils.Stdio, _, _ = utils.TestIOStreams()
+	utils.Stdio.SetOutputDefaults("", true)
+	var stdout, stderr bytes.Buffer
+
+	_, err := runAPITest(ac, options{Endpoint: "/x"}, &stdout, &stderr, strings.NewReader(""))
+
+	statusErr, ok := errors.AsType[*httpStatusError](err)
+	require.True(t, ok, "want an HTTP status failure, got %v", err)
+	var exitErr *utils.ExitError
+	require.ErrorAs(t, statusErr.exitError(), &exitErr)
+	ios, _, errOut := utils.TestIOStreams()
+	ios.SetOutputDefaults("", true)
+	ios.FprintExitError(errOut, exitErr)
+	assert.Contains(t, errOut.String(), `"http_status":429`)
+	assert.Contains(t, errOut.String(), `"next_actions":[{"description":"`+hint+`"}]`)
+	assert.Equal(t, int32(2), calls.Load(), "the request must be resent once")
+}
+
 // The MFA wait is the retried request itself: it keeps going while the endpoint
 // still refuses for MFA and ends on the first answer that is not that refusal.
 // mfaTestServer fails any completion probe as an unexpected request.
@@ -936,7 +1200,7 @@ func runAPICommandUntilMFATimesOut(t *testing.T, run func(cmdtest.Build, ...stri
 		return http.StatusForbidden, "application/json", `{"code":"auth_mfa_required"}`
 	})
 	build := func(*utils.IOStreams) *cobra.Command {
-		return NewApiCmd(func() (*client.AlpaconClient, error) { return ac, nil })
+		return NewAPICmd(func() (*client.AlpaconClient, error) { return ac, nil })
 	}
 	synctest.Test(t, func(*testing.T) {
 		stdout, stderr, code = run(build, "/x")
@@ -1084,6 +1348,118 @@ func TestRunAPI_MFAWaitStopsOnIssuedStepAndPreservesResponseFields(t *testing.T)
 	}
 }
 
+func TestAPICommandDoesNotResendAWriteWhoseRedirectTargetRequiresMFA(t *testing.T) {
+	const refusal = `{"code":"auth_mfa_required"}`
+	tests := []struct {
+		name         string
+		refusedPosts int32
+		wantPosts    int32
+	}{
+		{name: "first_attempt_redirected", wantPosts: 1},
+		{name: "attempt_after_mfa_redirected", refusedPosts: 1, wantPosts: 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("ALPACON_NO_BROWSER", "1")
+			synctest.Test(t, func(t *testing.T) {
+				var posts atomic.Int32
+				ts := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					switch {
+					case r.URL.Path == "/api/auth0/mfa/":
+						_, _ = io.WriteString(w, `{"mfa_url":"https://example.com/mfa"}`)
+					case r.Method == http.MethodPost && posts.Add(1) > tt.refusedPosts:
+						http.Redirect(w, r, "/x/result/", http.StatusSeeOther)
+					default:
+						w.WriteHeader(http.StatusForbidden)
+						_, _ = io.WriteString(w, refusal)
+					}
+				}))
+				ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL, WorkspaceName: "my-workspace"}
+				ac.SetAccessToken("token")
+				build := func(_ *utils.IOStreams) *cobra.Command {
+					return NewAPICmd(func() (*client.AlpaconClient, error) { return ac, nil })
+				}
+
+				stdout, stderr, code := cmdtest.RunJSON(build, "-X", "POST", "/x")
+
+				assert.Equal(t, 1, code)
+				assert.JSONEq(t, refusal, stdout)
+				assert.JSONEq(t, `{"ok":false,"exit_code":1,"error_code":"auth_mfa_required","outcome_unknown":true,"message":"HTTP 403; the request was not resent: the server may already have acted on it","context":{"operation":"api"},"http_status":403}`, stderr)
+				assert.Equal(t, tt.wantPosts, posts.Load())
+			})
+		})
+	}
+}
+
+// Serial: the pause banner goes to the process stderr.
+func TestAPICommandAnnouncesAPauseOnlyWhenItAnswersTheRequestItself(t *testing.T) {
+	tests := []struct {
+		name       string
+		redirect   bool
+		wantBanner bool
+	}{
+		{name: "direct", wantBanner: true},
+		{name: "redirected", redirect: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tt.redirect && r.Method == http.MethodPost {
+					http.Redirect(w, r, "/x/result/", http.StatusSeeOther)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, `{"code":"session_paused"}`)
+			}))
+			defer ts.Close()
+			build := func(_ *utils.IOStreams) *cobra.Command { return NewAPICmd(cmdtest.ClientFactory(ts)) }
+
+			var code int
+			_, stderr := testutil.CaptureOutput(t, func() { _, _, code = cmdtest.RunCaptured(build, "-X", "POST", "/x") })
+
+			assert.Equal(t, utils.ExitCodeGeneralError, code)
+			assert.Equal(t, tt.wantBanner, strings.Contains(stderr, "==== ALPACON"), "stderr: %s", stderr)
+		})
+	}
+}
+
+func TestAPICommandDoesNotResendAWriteWhoseRedirectTargetThrottlesWithACutShortBody(t *testing.T) {
+	t.Setenv("ALPACON_NO_BROWSER", "1")
+	synctest.Test(t, func(t *testing.T) {
+		var posts atomic.Int32
+		ts := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.URL.Path == "/api/auth0/mfa/":
+				_, _ = io.WriteString(w, `{"mfa_url":"https://example.com/mfa"}`)
+			case r.Method == http.MethodPost && posts.Add(1) > 1:
+				http.Redirect(w, r, "/x/result/", http.StatusSeeOther)
+			case r.Method == http.MethodPost:
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, `{"code":"auth_mfa_required"}`)
+			default:
+				w.Header().Set("Content-Length", "100") // more than is sent, so the body read fails
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = io.WriteString(w, `{"code":`)
+			}
+		}))
+		ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL, WorkspaceName: "my-workspace"}
+		ac.SetAccessToken("token")
+		build := func(_ *utils.IOStreams) *cobra.Command {
+			return NewAPICmd(func() (*client.AlpaconClient, error) { return ac, nil })
+		}
+
+		stdout, stderr, code := cmdtest.RunJSON(build, "-X", "POST", "/x")
+
+		assert.Equal(t, 1, code)
+		assert.Empty(t, stdout)
+		assert.JSONEq(t, `{"ok":false,"exit_code":1,"error_code":"http_429","outcome_unknown":true,"message":"unexpected EOF; the request was not resent: the server may already have acted on it","context":{"operation":"api"},"http_status":429}`, stderr)
+		assert.Equal(t, int32(2), posts.Load())
+	})
+}
+
 func TestAPICommandReportsTheLastTruncatedThrottle(t *testing.T) {
 	ac, calls := mfaTestServer(t, func(n int) (int, string, string) {
 		if n == 1 {
@@ -1101,7 +1477,7 @@ func TestAPICommandReportsTheLastTruncatedThrottle(t *testing.T) {
 		return resp, err
 	})
 	build := func(_ *utils.IOStreams) *cobra.Command {
-		return NewApiCmd(func() (*client.AlpaconClient, error) { return ac, nil })
+		return NewAPICmd(func() (*client.AlpaconClient, error) { return ac, nil })
 	}
 	synctest.Test(t, func(t *testing.T) {
 		stdout, stderr, code := cmdtest.RunJSON(build, "/x")
@@ -1142,7 +1518,7 @@ func TestAPICommandJSONReportsHTTPFailureAndPreservesTheBody(t *testing.T) {
 			}))
 			t.Cleanup(ts.Close)
 			factory := cmdtest.ClientFactory(ts)
-			build := func(_ *utils.IOStreams) *cobra.Command { return NewApiCmd(factory) }
+			build := func(_ *utils.IOStreams) *cobra.Command { return NewAPICmd(factory) }
 
 			stdout, stderr, code := cmdtest.RunJSON(build, "/x")
 
@@ -1153,6 +1529,43 @@ func TestAPICommandJSONReportsHTTPFailureAndPreservesTheBody(t *testing.T) {
 				assert.Equal(t, tt.body, stdout)
 			}
 			assert.JSONEq(t, fmt.Sprintf(`{"ok":false,"exit_code":1,"error_code":%q,"message":%q,"context":{"operation":"api"},"http_status":%d%s}`, tt.errorCode, tt.message, tt.status, tt.extra), stderr)
+		})
+	}
+}
+
+func TestAPICommandHidesTheQueryOfARedirectItDidNotFollowInEachFormat(t *testing.T) {
+	t.Parallel()
+	const trigger = "/api/webftp/uploads/550e8400-e29b-41d4-a716-446655440000/upload/"
+	tests := []struct {
+		name     string
+		run      func(cmdtest.Build, ...string) (string, string, int)
+		location string
+	}{
+		{name: "upload_trigger_table", run: cmdtest.RunCaptured, location: trigger},
+		{name: "upload_trigger_json", run: cmdtest.RunJSON, location: trigger},
+		{name: "another_origin_table", run: cmdtest.RunCaptured, location: "https://other.example/y"},
+		{name: "another_origin_json", run: cmdtest.RunJSON, location: "https://other.example/y"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var triggers atomic.Int32
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == trigger {
+					triggers.Add(1)
+					return
+				}
+				w.Header().Set("Location", tt.location+"?token=VALUE")
+				w.WriteHeader(http.StatusFound)
+			}))
+			defer ts.Close()
+
+			_, stderr, code := tt.run(func(*utils.IOStreams) *cobra.Command { return NewAPICmd(cmdtest.ClientFactory(ts)) }, "/x")
+
+			assert.Equal(t, 1, code)
+			assert.Contains(t, stderr, "redirect to "+tt.location+" not followed")
+			assert.NotContains(t, stderr, "VALUE")
+			assert.Zero(t, triggers.Load())
 		})
 	}
 }

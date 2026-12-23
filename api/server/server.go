@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"time"
 
@@ -40,8 +41,16 @@ type groupSummary struct {
 	Name string `json:"name"`
 }
 
-func GetServerList(ac *client.AlpaconClient) ([]ServerAttributes, error) {
-	servers, err := api.FetchAllPages[ServerDetails](ac, serverURL, nil)
+func GetServerList(ac *client.AlpaconClient, tags ...string) ([]ServerAttributes, error) {
+	type listItem struct {
+		ServerDetails
+		Tags ServerTags `json:"tags"`
+	}
+	params := map[string]string{}
+	if len(tags) > 0 {
+		params["tag"] = strings.Join(tags, ",")
+	}
+	servers, err := api.FetchAllPages[listItem](ac, serverURL, params)
 	if err != nil {
 		return nil, err
 	}
@@ -55,6 +64,7 @@ func GetServerList(ac *client.AlpaconClient) ([]ServerAttributes, error) {
 			OS:        fmt.Sprintf("%s %s", server.OSName, server.OSVersion),
 			Platform:  server.Platform,
 			Connected: server.IsConnected,
+			Tags:      server.Tags,
 		})
 	}
 
@@ -187,6 +197,9 @@ func UpdateServer(ac *client.AlpaconClient, serverName string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := omitUnchangedTags(responseBody, data); err != nil {
+		return nil, err
+	}
 
 	responseBody, err = ac.SendPatchRequest(api.IDURL(serverURL, pathID, "", nil), data)
 	if err != nil {
@@ -194,6 +207,22 @@ func UpdateServer(ac *client.AlpaconClient, serverName string) ([]byte, error) {
 	}
 
 	return responseBody, nil
+}
+
+// omitUnchangedTags preserves concurrent tag edits when only other fields change.
+func omitUnchangedTags(original []byte, edited any) error {
+	fields, ok := edited.(map[string]any)
+	if !ok {
+		return nil
+	}
+	var before map[string]any
+	if err := json.Unmarshal(original, &before); err != nil {
+		return err
+	}
+	if tags, present := before["tags"]; present && reflect.DeepEqual(tags, fields["tags"]) {
+		delete(fields, "tags")
+	}
+	return nil
 }
 
 func CreateRegistrationToken(ac *client.AlpaconClient, req RegistrationTokenRequest) (RegistrationTokenCreatedResponse, error) {
@@ -305,12 +334,12 @@ func GetRegistrationTokenAttributes(ac *client.AlpaconClient) ([]RegistrationTok
 	return out, nil
 }
 
-func GetRegistrationGuideJSON(ac *client.AlpaconClient, platform, serverName, tokenID string) (RegistrationMethodGuideJsonResponse, error) {
-	return fetchRegistrationGuide[RegistrationMethodGuideJsonResponse](ac, tokenInstallGuideURL, platform, serverName, tokenID)
+func GetRegistrationGuideJSON(ac *client.AlpaconClient, platform, serverName, tokenID string) (RegistrationMethodGuideJSONResponse, error) {
+	return fetchRegistrationGuide[RegistrationMethodGuideJSONResponse](ac, tokenInstallGuideURL, platform, serverName, tokenID)
 }
 
-func GetAnsibleRegistrationGuideJSON(ac *client.AlpaconClient, platform, serverName, tokenID string) (AnsibleGuideJsonResponse, error) {
-	return fetchRegistrationGuide[AnsibleGuideJsonResponse](ac, ansibleGuideURL, platform, serverName, tokenID)
+func GetAnsibleRegistrationGuideJSON(ac *client.AlpaconClient, platform, serverName, tokenID string) (AnsibleGuideJSONResponse, error) {
+	return fetchRegistrationGuide[AnsibleGuideJSONResponse](ac, ansibleGuideURL, platform, serverName, tokenID)
 }
 
 func fetchRegistrationGuide[T any](ac *client.AlpaconClient, guideURL, platform, serverName, tokenID string) (T, error) {

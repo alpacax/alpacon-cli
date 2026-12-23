@@ -468,6 +468,7 @@ func TestWantsPermissionAdvice(t *testing.T) {
 		{name: "an access denied from the agent", err: errors.New("access denied"), want: true},
 		{name: "a refusal from a server that sends no hint", err: fileRefusal(t, `{"code": "user_no_permission"}`), want: true},
 		{name: "an unrelated failure", err: errors.New("connection reset by peer")},
+		{name: "a write whose outcome is unknown", err: utils.MarkOutcomeUnknown(errors.New("permission denied"))},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -477,9 +478,29 @@ func TestWantsPermissionAdvice(t *testing.T) {
 	}
 }
 
+func TestDownloadObject_RewordedFailureStillNamesTheDownload(t *testing.T) {
+	t.Parallel()
+	ac, _ := downloadClientAnswering(t, "/api/webftp/downloads/t-1/status/", http.StatusOK, `{"success": false, "message": "permission denied"}`)
+	dest := t.TempDir()
+
+	var err error
+	synctest.Test(t, func(t *testing.T) {
+		_, _, err = downloadObject(ac, []string{"my-server:/tmp/a.txt"}, dest, "", "", false, "")
+	})
+
+	var exitErr *utils.ExitError
+	require.ErrorAs(t, err, &exitErr)
+	ios, _, _ := utils.TestIOStreams()
+	require.NoError(t, ios.SetOutputFormat(utils.OutputFormatJSON))
+	var output bytes.Buffer
+	ios.FprintExitError(&output, exitErr)
+	assert.Contains(t, output.String(), "Permission denied downloading '/tmp/a.txt' from server 'my-server'")
+	assert.Contains(t, output.String(), `"created":[{"step":"download","id":"t-1"}]`)
+}
+
 // downloadClient serves a single-file download from my-server whose command
 // detail is detail and whose final fetch is answered with blobStatus and blobBody.
-func downloadClient(detail string, blobStatus int, blobBody string) *client.AlpaconClient {
+func downloadClient(detail string, success bool, blobStatus int, blobBody string) *client.AlpaconClient {
 	return &client.AlpaconClient{
 		BaseURL:       testutil.StubBaseURL,
 		WorkspaceName: "my-workspace",
@@ -492,7 +513,7 @@ func downloadClient(detail string, blobStatus int, blobBody string) *client.Alpa
 			case r.URL.Path == "/api/events/commands/cmd-1/":
 				return http.StatusOK, detail
 			case r.URL.Path == "/api/webftp/downloads/t-1/status/":
-				return http.StatusOK, `{"success": true, "message": "done"}`
+				return http.StatusOK, fmt.Sprintf(`{"success": %t}`, success)
 			case r.URL.Path == "/blob":
 				return blobStatus, blobBody
 			default:
@@ -503,7 +524,7 @@ func downloadClient(detail string, blobStatus int, blobBody string) *client.Alpa
 }
 
 func refusedDownloadClient(status int, body string) *client.AlpaconClient {
-	return downloadClient(`{"id": "cmd-1", "status": "completed", "success": true}`, status, body)
+	return downloadClient(`{"id": "cmd-1", "status": "completed", "success": true}`, true, status, body)
 }
 
 // A hinted fetch refusal keeps its hint instead of using the download checklist,
@@ -539,7 +560,7 @@ func TestDownloadObject_FetchRefusalWithAHintSkipsTheChecklist(t *testing.T) {
 			var err error
 			// The fake clock spends the retry backoff at once.
 			synctest.Test(t, func(t *testing.T) {
-				serverName, err = downloadObject(ac, []string{"my-server:/home/alice/a.txt"}, dest, "", "", false, "")
+				serverName, _, err = downloadObject(ac, []string{"my-server:/home/alice/a.txt"}, dest, "", "", false, "")
 			})
 			require.Error(t, err)
 			assert.Equal(t, "my-server", serverName)
@@ -591,7 +612,7 @@ func TestDownloadObject_SingleFileArrivesInDest(t *testing.T) {
 	var serverName string
 	var err error
 	synctest.Test(t, func(t *testing.T) {
-		serverName, err = downloadObject(ac, []string{"my-server:/tmp/a.txt"}, dest, "alice", "staff", false, "")
+		serverName, _, err = downloadObject(ac, []string{"my-server:/tmp/a.txt"}, dest, "alice", "staff", false, "")
 	})
 
 	require.NoError(t, err)
@@ -650,7 +671,7 @@ func TestDownloadObject_FetchNotFoundNamesTheRemotePathInsteadOfTheGenericCheckl
 			var serverName string
 			var err error
 			synctest.Test(t, func(t *testing.T) { // the fake clock spends the command poll's wait at once
-				serverName, err = downloadObject(ac, []string{"my-server:" + tt.remotePath}, dest, tt.username, tt.groupname, tt.recursive, "")
+				serverName, _, err = downloadObject(ac, []string{"my-server:" + tt.remotePath}, dest, tt.username, tt.groupname, tt.recursive, "")
 			})
 
 			assert.Equal(t, "my-server", serverName)
@@ -677,7 +698,7 @@ func TestDownloadObject_FetchNotFoundKeepsItsStatusInTheJSONEnvelope(t *testing.
 
 	var err error
 	synctest.Test(t, func(t *testing.T) {
-		_, err = downloadObject(ac, []string{"my-server:/tmp/no-such-file.txt"}, dest, "", "", false, "")
+		_, _, err = downloadObject(ac, []string{"my-server:/tmp/no-such-file.txt"}, dest, "", "", false, "")
 	})
 
 	var exitErr *utils.ExitError
@@ -691,6 +712,9 @@ func TestDownloadObject_FetchNotFoundKeepsItsStatusInTheJSONEnvelope(t *testing.
 	assert.Equal(t, "http_404", envelope["error_code"])
 	assert.InDelta(t, http.StatusNotFound, envelope["http_status"], 0)
 	assert.Contains(t, envelope["message"], "'/tmp/no-such-file.txt' was not found on server 'my-server'")
+	context, ok := envelope["context"].(map[string]any)
+	require.True(t, ok, "output: %s", output.String())
+	assert.Equal(t, []any{map[string]any{"step": "download", "id": "t-1"}}, context["created"], "the reworded failure still names the download the server made")
 }
 
 func TestDownloadObject_NotFoundFromAnotherRequestIsNotReportedAsAMissingFile(t *testing.T) {
@@ -701,7 +725,7 @@ func TestDownloadObject_NotFoundFromAnotherRequestIsNotReportedAsAMissingFile(t 
 		{name: "the download create", path: "/api/webftp/downloads/", body: `{"code": "not_found"}`},
 		{name: "the download create saying the download failed", path: "/api/webftp/downloads/", body: `{"detail": "download failed"}`},
 		{name: "the command poll", path: "/api/events/commands/cmd-1/", body: `{"code": "not_found"}`},
-		{name: "the transfer status after the file arrived", path: "/api/webftp/downloads/t-1/status/", body: `{"detail": "download failed"}`},
+		{name: "the transfer status before download", path: "/api/webftp/downloads/t-1/status/", body: `{"detail": "download failed"}`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -711,9 +735,14 @@ func TestDownloadObject_NotFoundFromAnotherRequestIsNotReportedAsAMissingFile(t 
 
 			var err error
 			synctest.Test(t, func(t *testing.T) {
-				_, err = downloadObject(ac, []string{"my-server:/tmp/a.txt"}, dest, "", "", false, "")
+				_, _, err = downloadObject(ac, []string{"my-server:/tmp/a.txt"}, dest, "", "", false, "")
 			})
 
+			if tt.path == "/api/events/commands/cmd-1/" {
+				require.NoError(t, err)
+				assert.FileExists(t, filepath.Join(dest, "a.txt"))
+				return
+			}
 			require.Error(t, err)
 			assert.Equal(t, http.StatusNotFound, utils.HTTPStatusCode(err), "the 404 must come from %s: %v", tt.path, err)
 			assert.NotContains(t, err.Error(), "was not found on server")
@@ -752,7 +781,7 @@ func TestDownloadObject_OtherStorageRefusalsKeepTheGenericChecklist(t *testing.T
 
 			var err error
 			synctest.Test(t, func(t *testing.T) {
-				_, err = downloadObject(ac, tt.sources, dest, "", "", false, "")
+				_, _, err = downloadObject(ac, tt.sources, dest, "", "", false, "")
 			})
 
 			var exitErr *utils.ExitError
@@ -775,11 +804,11 @@ func TestDownloadObject_DeniedCommandSkipsTheChecklists(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			detail := fmt.Sprintf(`{"id": "cmd-1", "status": "denied", "denial_code": "future_reason", "result": %q}`, tc.result)
-			ac := downloadClient(detail, http.StatusOK, `{}`)
+			ac := downloadClient(detail, false, http.StatusOK, `{}`)
 
 			var err error
 			synctest.Test(t, func(t *testing.T) {
-				_, err = downloadObject(ac, []string{"my-server:/home/alice/a.txt"}, t.TempDir(), "", "", false, "")
+				_, _, err = downloadObject(ac, []string{"my-server:/home/alice/a.txt"}, t.TempDir(), "", "", false, "")
 			})
 
 			var rejected *event.CommandRejectedError
@@ -813,7 +842,7 @@ func TestCp_FailedTransferCommandReportsItsResultInsteadOfTheFetch(t *testing.T)
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ac := downloadClient(`{"id": "cmd-1", "status": "completed", "success": false, "result": "`+tt.result+`"}`, http.StatusNotFound, `{}`)
+			ac := downloadClient(`{"id": "cmd-1", "status": "completed", "success": false, "result": "`+tt.result+`"}`, false, http.StatusNotFound, `{}`)
 			newClient := func() (*client.AlpaconClient, error) { return ac, nil }
 
 			var stderr string
@@ -859,7 +888,10 @@ func TestUploadObject_ReturnsTheMissingSourceAdvice(t *testing.T) {
 	}
 	source := t.TempDir() + "/missing.txt"
 
-	server, err := uploadObject(ac, []string{source}, "my-server:/tmp/", "", "", false, true, "")
+	files, err := prepareUploadFiles([]string{source})
+	require.NoError(t, err)
+	defer files.Close()
+	server, _, err := uploadObject(ac, []string{source}, "my-server:/tmp/", "", "", files, false, true, "")
 
 	var exitErr *utils.ExitError
 	require.ErrorAs(t, err, &exitErr)
@@ -869,4 +901,185 @@ func TestUploadObject_ReturnsTheMissingSourceAdvice(t *testing.T) {
 	utils.FprintExitError(&output, exitErr)
 	assert.Contains(t, output.String(), "Source file(s) not found: "+source)
 	assert.NotContains(t, output.String(), "Failed to upload to")
+}
+
+func TestCopyKeepsADriveRefusalWhoseTextReadsLikeAnotherFailure(t *testing.T) {
+	t.Parallel()
+	ac := &client.AlpaconClient{
+		BaseURL: testutil.StubBaseURL,
+		HTTPClient: testutil.StubClient(func(r *http.Request) (int, string) {
+			return http.StatusOK, `{"count":1,"results":[{"id":"server","name":"win-server","platform":"windows"}]}`
+		}),
+	}
+	local := filepath.Join(t.TempDir(), "report.txt")
+	require.NoError(t, os.WriteFile(local, []byte("a"), 0600))
+	tests := []struct {
+		name string
+		copy func() (string, error)
+	}{
+		{name: "upload", copy: func() (string, error) {
+			files, err := prepareUploadFiles([]string{local})
+			require.NoError(t, err)
+			defer files.Close()
+			name, _, err := uploadObject(ac, []string{local}, "win-server:C:permission denied", "", "", files, false, false, "")
+			return name, err
+		}},
+		{name: "download", copy: func() (string, error) {
+			name, _, err := downloadObject(ac, []string{"win-server:C:no such file or directory"}, t.TempDir(), "", "", false, "")
+			return name, err
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := tt.copy()
+
+			require.ErrorContains(t, err, "drive's root")
+			assert.True(t, utils.IsUsageError(err), "error must exit 2: %v", err)
+		})
+	}
+}
+
+func TestCopyAdviceRepeatsTheOptionsOfTheFailedCopy(t *testing.T) {
+	t.Parallel()
+	const session = "550e8400-e29b-41d4-a716-446655440000"
+	tests := []struct {
+		name string
+		opts copyOptions
+		want string
+	}{
+		{name: "none", want: "Retry: alpacon cp a.sh 'my-server:/tmp/'"},
+		{name: "recursive", opts: copyOptions{recursive: true}, want: "Retry: alpacon cp -r a.sh 'my-server:/tmp/'"},
+		{name: "no overwrite", opts: copyOptions{noOverwrite: true}, want: "Retry: alpacon cp --no-overwrite a.sh 'my-server:/tmp/'"},
+		{
+			name: "account group and session",
+			opts: copyOptions{user: "alice", group: "ops", session: session, recursive: true, noOverwrite: true},
+			want: "Retry: alpacon cp -u alice -g ops -r --no-overwrite --work-session " + session + " a.sh 'my-server:/tmp/'",
+		},
+		{
+			name: "another account drops the group and keeps the session",
+			opts: copyOptions{user: "alice", group: "ops", session: session}.as("root"),
+			want: "Retry (with an agent WorkSession, root must be the account it approves): alpacon cp -u root --work-session " + session + " a.sh 'my-server:/tmp/'",
+		},
+		{
+			name: "the same account keeps the group and the session",
+			opts: copyOptions{user: "root", group: "ops", session: session}.as("root"),
+			want: "Retry: alpacon cp -u root -g ops --work-session " + session + " a.sh 'my-server:/tmp/'",
+		},
+		{
+			name: "another account with no session",
+			opts: copyOptions{user: "alice"}.as("root"),
+			want: "Retry: alpacon cp -u root a.sh 'my-server:/tmp/'",
+		},
+		{
+			name: "another account whose command cannot be shown",
+			opts: copyOptions{user: "alice", session: session}.as(`a\b`),
+			want: "Retry with the same options (with an agent WorkSession, a\\b must be the account it approves)",
+		},
+		{name: "account no shell reads alike", opts: copyOptions{user: `a\b`}, want: "Retry with the same options"},
+		{name: "group no shell reads alike", opts: copyOptions{group: `a\b`}, want: "Retry with the same options"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, copyAdvice("Retry", "Retry with the same options", tt.opts, true, []string{"a.sh"}, "my-server:/tmp/"))
+		})
+	}
+}
+
+func TestCopyAdviceKeepsAOneLetterServerFromReadingAsADrive(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		opts    copyOptions
+		sources []string
+		dest    string
+		upload  bool
+		want    string
+	}{
+		{
+			name: "download as root", opts: copyOptions{user: "alice"}.as("root"), sources: []string{"h:/var/log/app.log"}, dest: ".",
+			want: "Retry: alpacon cp -u root 'root@h:/var/log/app.log' .",
+		},
+		{
+			name: "upload to a one letter server", opts: copyOptions{user: "alice"}, sources: []string{"a.sh"}, dest: "h:/tmp/", upload: true,
+			want: "Retry: alpacon cp -u alice a.sh 'alice@h:/tmp/'",
+		},
+		{
+			name: "account with an at sign", opts: copyOptions{user: "alice@example.com"}, sources: []string{"a.sh"}, dest: "h:/tmp/", upload: true,
+			want: "Retry with the same options",
+		},
+		{
+			name: "account with a colon", opts: copyOptions{user: "a:b"}, sources: []string{"a.sh"}, dest: "h:/tmp/", upload: true,
+			want: "Retry with the same options",
+		},
+		{
+			name: "windows local account", opts: copyOptions{user: `.\alice`}, sources: []string{"a.sh"}, dest: "h:/tmp/", upload: true,
+			want: "Retry with the same options",
+		},
+		{name: "no account to keep it remote", sources: []string{"h:/var/log/app.log"}, dest: ".", want: "Retry with the same options"},
+		{name: "longer server name", sources: []string{"my-server:/var/log/app.log"}, dest: ".", want: "Retry: alpacon cp 'my-server:/var/log/app.log' ."},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, copyAdvice("Retry", "Retry with the same options", tt.opts, tt.upload, tt.sources, tt.dest))
+		})
+	}
+}
+
+func TestInAccountHomeTellsAPathTheServerResolvesInTheAccountsHome(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		remote string
+		want   bool
+	}{
+		{name: "home", remote: "my-server:~", want: true},
+		{name: "under home", remote: "my-server:~/dir", want: true},
+		{name: "windows home", remote: `my-server:~\Documents\`, want: true},
+		{name: "absolute", remote: "my-server:/tmp"},
+		{name: "tilde in a name", remote: "my-server:~backup"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, inAccountHome(tt.remote))
+		})
+	}
+}
+
+type mfaRefusal struct{}
+
+func (mfaRefusal) Error() string       { return "MFA required" }
+func (mfaRefusal) ErrorCode() string   { return utils.AuthMFARequired }
+func (mfaRefusal) ErrorSource() string { return "" }
+
+// A batch hides its items' codes, so an agent's MFA refusal beside a missing file is told apart
+// by its recovery hint, which cp's missing-file wording would drop. Serial: it swaps utils.Stdio.
+func TestNamesItsOwnFixKeepsAnMFARefusalInABatch(t *testing.T) {
+	original := utils.Stdio
+	t.Cleanup(func() { utils.Stdio = original })
+	utils.Stdio, _, _ = utils.TestIOStreams()
+	utils.Stdio.SetOutputDefaults("", true)
+	refusal := utils.HandleCommonErrors(utils.MarkSubmission(mfaRefusal{}), "", utils.ErrorHandlerCallbacks{
+		MFALink: func(string) (string, error) { return "", errors.New("link lookup failed") },
+	})
+	missing := errors.New("open /tmp/app.conf: no such file or directory")
+
+	tests := []struct {
+		name     string
+		failures []error
+		want     bool
+	}{
+		{name: "MFA refusal beside a missing file", failures: []error{refusal, missing}, want: true},
+		{name: "missing file alone", failures: []error{missing}, want: false},
+		{name: "write whose outcome is unknown", failures: []error{utils.MarkOutcomeUnknown(missing)}, want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			batch := &utils.BatchError{Header: "uploads failed", Failures: tt.failures}
+
+			assert.Equal(t, tt.want, namesItsOwnFix(batch))
+		})
+	}
 }

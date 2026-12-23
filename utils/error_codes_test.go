@@ -162,6 +162,38 @@ func TestHasFieldErrorCode(t *testing.T) {
 	}
 }
 
+func TestHasFieldErrorCodeUnder(t *testing.T) {
+	t.Parallel()
+	fields := map[string]any{
+		"field_errors": map[string]any{
+			"scopes":        []any{map[string]any{"code": "work_session_invalid_scope"}},
+			"scopes.1":      []any{"not a map", map[string]any{"message": "no code"}, map[string]any{"code": "invalid_choice"}},
+			"scopes_filter": []any{map[string]any{"code": "blank"}},
+		},
+	}
+	tests := []struct {
+		name  string
+		err   error
+		field string
+		codes []string
+		want  bool
+	}{
+		{name: "nil error", err: nil, field: "scopes", codes: []string{"invalid_choice"}},
+		{name: "code on the field", err: &fakeAPIError{fields: fields}, field: "scopes", codes: []string{"work_session_invalid_scope"}, want: true},
+		{name: "code on a path under the field", err: &fakeAPIError{fields: fields}, field: "scopes", codes: []string{"invalid_choice"}, want: true},
+		{name: "one of several codes", err: &fakeAPIError{fields: fields}, field: "scopes", codes: []string{"required", "invalid_choice"}, want: true},
+		{name: "a field that only shares the prefix", err: &fakeAPIError{fields: fields}, field: "scopes", codes: []string{"blank"}},
+		{name: "code on another field", err: &fakeAPIError{fields: fields}, field: "clusters", codes: []string{"invalid_choice"}},
+		{name: "no codes", err: &fakeAPIError{fields: fields}, field: "scopes"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, HasFieldErrorCodeUnder(tt.err, tt.field, tt.codes...))
+		})
+	}
+}
+
 func TestMarkUsageErrorKeepsItsCauseAndMessage(t *testing.T) {
 	t.Parallel()
 	cause := errors.New("bad flag")

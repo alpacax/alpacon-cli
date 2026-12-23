@@ -10,8 +10,11 @@ var CommandName string
 
 // cliErrorCtx is the error envelope's context; operation mirrors the key of the mutation success outputs.
 type cliErrorCtx struct {
-	Operation     string `json:"operation"`
-	WorkSessionID string `json:"work_session_id,omitempty"` // a session the failed operation left behind
+	Operation     string        `json:"operation"`
+	CommandID     string        `json:"command_id,omitempty"`
+	CommandStatus string        `json:"command_status,omitempty"`
+	WorkSessionID string        `json:"work_session_id,omitempty"` // a session the failed operation left behind
+	Created       []CreatedStep `json:"created,omitempty"`         // what the server had already created before the failure
 }
 
 // newFailureEnvelope classifies an empty errorCode from err, then from exitCode; an empty
@@ -25,17 +28,20 @@ func newFailureEnvelope(exitCode int, errorCode, operation string, err error, me
 	if operation == "" {
 		operation = CommandName
 	}
-	return JSONErrorEnvelope[cliErrorCtx]{
-		OK:          false,
-		ExitCode:    exitCode,
-		ErrorCode:   errorCode,
-		Message:     message,
-		Context:     cliErrorCtx{Operation: operation},
-		HTTPStatus:  HTTPStatusCode(err),
-		RetryAfter:  retryAfterSeconds(RetryAfter(err)),
-		Server:      serverErrorFields(err),
-		NextActions: RefusalNextActions(err),
+	env := JSONErrorEnvelope[cliErrorCtx]{
+		OK:             false,
+		ExitCode:       exitCode,
+		ErrorCode:      errorCode,
+		OutcomeUnknown: IsOutcomeUnknown(err),
+		Message:        message,
+		Context:        cliErrorCtx{Operation: operation, Created: CreatedSteps(err)},
+		HTTPStatus:     HTTPStatusCode(err),
+		RetryAfter:     retryAfterSeconds(RetryAfter(err)),
+		Server:         serverErrorFields(err),
+		NextActions:    RefusalNextActions(err),
 	}
+	env.setSudoGrant(sudoGrantOf(err))
+	return env
 }
 
 // exitCodeFallback names the code an exit code implies when err says nothing more.

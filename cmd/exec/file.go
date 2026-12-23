@@ -168,30 +168,31 @@ func newFileExecution(spec FileExecArgs, content string) event.FileExecution {
 	}
 }
 
-// uploadFile writes file.Content to its --file path on the server as the run-as account and group,
-// so what lands there is what the reviewer sees. It returns the failure's exit, since a script that
-// was not written must not be submitted.
-func uploadFile(ios *utils.IOStreams, stderr io.Writer, ac *client.AlpaconClient, parsed RemoteExecArgs, file event.FileExecution, selection *worksession.Selection, authMethod string) error {
-	upload := func() error {
-		return uploadContentAs(ac, parsed.Server, file.Path, []byte(file.Content),
+// uploadFile writes file.Content to its --file path as the run-as account and group, so what lands is
+// what the reviewer sees; a failure returns its exit, since an unwritten script must not be submitted.
+func uploadFile(ios *utils.IOStreams, stderr io.Writer, ac *client.AlpaconClient, parsed RemoteExecArgs, file event.FileExecution, selection *worksession.Selection, authMethod string) (utils.CreatedStep, error) {
+	var created utils.CreatedStep
+	upload := func() (err error) {
+		created, err = uploadContentAs(ac, parsed.Server, file.Path, []byte(file.Content),
 			parsed.Username, parsed.Groupname, selection.ID(), parsed.File.Overwrite)
+		return err
 	}
 	err := upload()
 	if err != nil {
 		err = utils.HandleCommonErrors(err, parsed.Server, selection.Offer(mfa.ErrorCallbacks(ac, upload)))
 	}
 	if err == nil {
-		return nil
+		return created, nil
 	}
 	if exitErr, ok := errors.AsType[*utils.ExitError](err); ok {
-		return exitErr
+		return utils.CreatedStep{}, exitErr.KeepCreatedSteps(err)
 	}
 	signalArgs := parsed
 	signalArgs.WorkSessionID = selection.ID()
 	err = utils.WithSignalFields(err, commandSignalFields(err, signalArgs), ac)
 	utils.SignalRefusal(err)
 	if wsErr := utils.WorkSessionExitError(err, utils.OperationWebFTP, parsed.Server, authMethod, selection.ID()); wsErr != nil {
-		return wsErr
+		return utils.CreatedStep{}, wsErr
 	}
 	var hint string
 	// The agent answers "PATH already exists." for an existing file.
@@ -201,7 +202,7 @@ func uploadFile(ios *utils.IOStreams, stderr io.Writer, ac *client.AlpaconClient
 	// codedRefusal writes raw and appends its own period; drop the one the
 	// agent's message ends with.
 	msg := strings.TrimSuffix(utils.SanitizeTerminalText(fmt.Sprintf("failed to upload the script to '%s:%s': %s", parsed.Server, file.Path, err)), ".")
-	return codedRefusal(ios, stderr, utils.OperationWebFTP, err, msg, hint)
+	return utils.CreatedStep{}, codedRefusal(ios, stderr, utils.OperationWebFTP, err, msg, hint)
 }
 
 // downloadFile reads the script from its --file path on the server as the run-as account and
@@ -212,7 +213,7 @@ func downloadFile(ios *utils.IOStreams, stderr io.Writer, ac *client.AlpaconClie
 	content, msg, err := fetchServerScript(ac, parsed, label, selection)
 	if err != nil {
 		if exitErr, ok := errors.AsType[*utils.ExitError](err); ok {
-			return event.FileExecution{}, exitErr
+			return event.FileExecution{}, exitErr.KeepCreatedSteps(err)
 		}
 		signalArgs := parsed
 		signalArgs.WorkSessionID = selection.ID()
@@ -368,6 +369,9 @@ const fileExecInlineCredentialMessage = "server rejected this script—it carrie
 // script unreviewed, so it names neither.
 const fileExecInlineCredentialHint = "take the secret out of the script and have the script read it from a file or the environment on the host at run time, so it is not stored with the reviewed script.\n"
 
+// fileExecUploadedCopyNotice ends the message when --upload wrote the script, so server guidance never replaces it.
+const fileExecUploadedCopyNotice = ". The uploaded copy with the secret is still on the server: replace it with --upload --overwrite or delete it"
+
 func fileExecInlineCredentialRefusal(ios *utils.IOStreams, err error) (message, hint string, ok bool) {
 	if !isCommandInlineCredentialError(err) {
 		return "", "", false
@@ -391,12 +395,16 @@ func fileExecFailure(ios *utils.IOStreams, stderr io.Writer, err error, serverNa
 // file lane's hint and returns exit 1, or nil when err is something else.
 // Call it only on the file lane: the shell lane shares the code and answers it
 // in commandResultFailure with --env.
-func fileExecInlineCredentialFailure(ios *utils.IOStreams, stderr io.Writer, err error) error {
+func fileExecInlineCredentialFailure(ios *utils.IOStreams, stderr io.Writer, err error, uploaded bool) error {
 	message, hint, ok := fileExecInlineCredentialRefusal(ios, err)
 	if !ok {
 		return nil
 	}
-	return codedRefusal(ios, stderr, "command", err, message, hint)
+	remedy := utils.NextAction{Description: strings.TrimSuffix(fileExecInlineCredentialHint, "\n")}
+	if uploaded {
+		message += fileExecUploadedCopyNotice
+	}
+	return codedRefusalWithExit(ios, stderr, utils.ExitCodeGeneralError, "command", err, message, hint, inlineCredentialActions(err, remedy))
 }
 
 // useFileExecutionRefusal renders a use_file_execution rejection as a message and the file-lane
@@ -474,14 +482,15 @@ func useFileExecutionFailure(ios *utils.IOStreams, stderr io.Writer, err error, 
 	if !errors.As(err, &rejected) || !rejected.WantsFileExecution() {
 		return nil
 	}
-	return reportUseFileExecution(ios, stderr, rejected, parsed.Server, runAsFlags(parsed), len(parsed.Env) > 0, "", true)
+	return reportUseFileExecution(ios, stderr, err, rejected, parsed.Server, runAsFlags(parsed), len(parsed.Env) > 0, "", true)
 }
 
 // reportUseFileExecution prints the use_file_execution refusal and returns exit 6, the
 // code every settled-without-a-grant command exits with: running the same line
 // again is refused the same way. Under --output json the envelope carries the
 // code as error_code and the replacement commands as next_actions.
-func reportUseFileExecution(ios *utils.IOStreams, stderr io.Writer, rejected *event.CommandRejectedError, server string, accountFlags []string, withEnv bool, accountNote string, runnable bool) error {
+// err is what the pause signal reads, so a caller can mark a pause it already announced.
+func reportUseFileExecution(ios *utils.IOStreams, stderr io.Writer, err error, rejected *event.CommandRejectedError, server string, accountFlags []string, withEnv bool, accountNote string, runnable bool) error {
 	message, actions := useFileExecutionRefusal(rejected.CommandID, server, accountFlags, withEnv, accountNote)
 	if !runnable { // an agent runs Command as written, and the flags hold a value it cannot run
 		for i, action := range actions {
@@ -502,5 +511,5 @@ func reportUseFileExecution(ios *utils.IOStreams, stderr io.Writer, rejected *ev
 		}
 		hint.WriteString(line)
 	}
-	return codedRefusalWithExit(ios, stderr, utils.ExitCodeNotApproved, "command", rejected, message, hint.String(), actions)
+	return codedRefusalWithExit(ios, stderr, utils.ExitCodeNotApproved, "command", err, message, hint.String(), actions)
 }

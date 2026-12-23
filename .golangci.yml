@@ -18,6 +18,15 @@ linters:
     - thelper
     - unused
   settings:
+    staticcheck:
+      # golangci-lint v2's default set, with ST1003 turned back on.
+      checks:
+        - all
+        - -ST1000
+        - -ST1016
+        - -ST1020
+        - -ST1021
+        - -ST1022
     errcheck:
       exclude-functions:
         - fmt.Fprintf

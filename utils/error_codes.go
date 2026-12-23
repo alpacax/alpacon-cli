@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strings"
 )
 
 const (
@@ -31,6 +32,7 @@ const (
 	ErrorCodeNotApproved          = "not_approved"
 	ErrorCodeMFARequired          = "mfa_required"
 	ErrorCodeCLI                  = "cli_error"
+	ErrorCodeCommandStillRunning  = "command_still_running"
 	ErrorCodeRemoteCommandFailed  = "remote_command_failed" // a remote command ended in failure
 	ErrorCodeLocalCommandFailed   = "local_command_failed"  // tunnel's local command exited non-zero
 	ErrorCodePurposeRefused       = "purpose_refused"
@@ -149,10 +151,28 @@ type fieldsCarrier interface {
 // HasFieldErrorCode reports whether the server's field_errors list an entry for field with code.
 func HasFieldErrorCode(err error, field, code string) bool {
 	fieldErrors, _ := serverErrorFields(err)["field_errors"].(map[string]any)
-	entries, _ := fieldErrors[field].([]any)
-	for _, entry := range entries {
-		if item, ok := entry.(map[string]any); ok && item["code"] == code {
+	return entriesHaveCode(fieldErrors[field], code)
+}
+
+// HasFieldErrorCodeUnder reports whether the server's field_errors list one of
+// codes for field or for a path under it, such as "scopes.0" under "scopes".
+func HasFieldErrorCodeUnder(err error, field string, codes ...string) bool {
+	fieldErrors, _ := serverErrorFields(err)["field_errors"].(map[string]any)
+	for path, entries := range fieldErrors {
+		if (path == field || strings.HasPrefix(path, field+".")) && entriesHaveCode(entries, codes...) {
 			return true
+		}
+	}
+	return false
+}
+
+func entriesHaveCode(value any, codes ...string) bool {
+	entries, _ := value.([]any)
+	for _, entry := range entries {
+		if item, ok := entry.(map[string]any); ok {
+			if code, ok := item["code"].(string); ok && slices.Contains(codes, code) {
+				return true
+			}
 		}
 	}
 	return false

@@ -40,7 +40,7 @@ func newServerUpdateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Co
 			}
 
 			ios.Success("Server updated: %s", serverName)
-			return ios.PrintJson(serverDetail)
+			return ios.PrintJSON(serverDetail)
 		}),
 	}
 }

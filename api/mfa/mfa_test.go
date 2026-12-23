@@ -1,9 +1,12 @@
 package mfa
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -174,6 +177,7 @@ func TestErrorCallbacks_WiresEveryField(t *testing.T) {
 	cb := ErrorCallbacks(ac, func() error { retried = true; return nil })
 
 	assert.NotNil(t, cb.OnMFARequired)
+	assert.NotNil(t, cb.MFALink)
 	assert.NotNil(t, cb.OnUsernameRequired)
 
 	require.NotNil(t, cb.RetryOperation)
@@ -592,4 +596,108 @@ func TestAwaitMFACompletion_CancelsACheckInFlightAtTheDeadline(t *testing.T) {
 		require.ErrorIs(t, err, ErrMFAWaitTimedOut)
 		assert.Equal(t, 5*tick+tick/2, time.Since(start), "the wait must end at its timeout, not when the check answers")
 	})
+}
+
+func TestLinkForAgent(t *testing.T) {
+	t.Parallel()
+	const link = "https://auth.example.com/mfa?ticket=t1"
+	tests := []struct {
+		name          string
+		linkBody      string
+		linkStatus    int
+		completed     string
+		wantLink      string
+		wantNoLink    bool
+		wantErr       bool
+		wantCompleted int
+	}{
+		{name: "returned link", linkStatus: http.StatusOK, linkBody: `{"mfa_url":"` + link + `"}`, wantLink: link},
+		{name: "no link and MFA confirmed fresh", linkStatus: http.StatusOK, linkBody: `{}`, completed: `{"completed":true}`, wantCompleted: 1},
+		{name: "no link but MFA not fresh", linkStatus: http.StatusOK, linkBody: `{}`, completed: `{"completed":false}`, wantErr: true, wantNoLink: true, wantCompleted: 1},
+		{name: "no link and a failed completion probe", linkStatus: http.StatusOK, linkBody: `{}`, completed: "unavailable", wantErr: true, wantNoLink: true, wantCompleted: 1},
+		{name: "failed link fetch", linkStatus: http.StatusServiceUnavailable, linkBody: `{}`, wantErr: true},
+		{name: "non-https link", linkStatus: http.StatusOK, linkBody: `{"mfa_url":"javascript:alert(1)"}`, wantErr: true},
+		{name: "plain http link", linkStatus: http.StatusOK, linkBody: `{"mfa_url":"http://auth.example.com/mfa"}`, wantErr: true},
+		{name: "port with no host", linkStatus: http.StatusOK, linkBody: `{"mfa_url":"https://:443/mfa"}`, wantErr: true},
+		{name: "blank link", linkStatus: http.StatusOK, linkBody: `{"mfa_url":"   "}`, wantErr: true},
+		{name: "oversized link", linkStatus: http.StatusOK, linkBody: `{"mfa_url":"https://auth.example.com/` + strings.Repeat("a", maxAgentLinkBytes) + `"}`, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var completionHits atomic.Int32
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.URL.Path == mfaCompletionURL {
+					completionHits.Add(1)
+					_, _ = w.Write([]byte(tt.completed))
+					return
+				}
+				w.WriteHeader(tt.linkStatus)
+				_, _ = w.Write([]byte(tt.linkBody))
+			}))
+			defer ts.Close()
+			ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL, WorkspaceName: "my-workspace"}
+
+			got, err := LinkForAgent(ac, func(ctx context.Context) (string, error) { return mfaLink(ctx, ac, "srv-id") })
+
+			if tt.wantErr {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+			if tt.wantNoLink {
+				require.ErrorIs(t, err, ErrNoMFALink)
+			}
+			assert.Equal(t, tt.wantLink, got)
+			assert.Equal(t, int32(tt.wantCompleted), completionHits.Load())
+		})
+	}
+}
+
+// A lookup or completion probe the server never answers is cancelled at agentLinkTimeout, so
+// the refusal is reported then and no request is left running.
+func TestLinkForAgent_StalledRequestIsCancelledAtTheDeadline(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name  string
+		stall string
+	}{
+		{name: "link lookup", stall: mfaURL + "/"},
+		{name: "completion probe", stall: mfaCompletionURL},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				cancelled := make(chan struct{})
+				ac := &client.AlpaconClient{
+					BaseURL:       testutil.StubBaseURL,
+					WorkspaceName: "my-workspace",
+					HTTPClient: testutil.HandlerClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						if r.URL.Path == tt.stall {
+							<-r.Context().Done()
+							close(cancelled)
+							return
+						}
+						w.Header().Set("Content-Type", "application/json")
+						_, _ = w.Write([]byte(`{}`))
+					})),
+				}
+				started := time.Now()
+
+				link, err := LinkForAgent(ac, func(ctx context.Context) (string, error) { return mfaLink(ctx, ac, "srv-id") })
+
+				require.ErrorIs(t, err, errAgentLinkTimeout)
+				assert.Empty(t, link)
+				assert.Equal(t, agentLinkTimeout, time.Since(started))
+				synctest.Wait()
+				select {
+				case <-cancelled:
+				default:
+					t.Error("the stalled request was left running past the deadline")
+				}
+			})
+		})
+	}
 }

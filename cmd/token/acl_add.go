@@ -7,7 +7,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func newAclAddCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
+func newACLAddCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:        "add [TOKEN]",
 		Short:      "Add a command ACL rule to a token",
@@ -15,7 +15,7 @@ func newAclAddCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command 
 		Hidden:     true,
 		Args:       cobra.RangeArgs(0, 1),
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
-			return runLegacyAclAdd(ios, cmd, args, newClient)
+			return runLegacyACLAdd(ios, cmd, args, newClient)
 		}),
 	}
 	cmd.Flags().StringP("token", "t", "", "Token name or ID")
@@ -25,7 +25,7 @@ func newAclAddCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command 
 	return cmd
 }
 
-func runLegacyAclAdd(ios *utils.IOStreams, cmd *cobra.Command, args []string, newClient clientFactory) error {
+func runLegacyACLAdd(ios *utils.IOStreams, cmd *cobra.Command, args []string, newClient clientFactory) error {
 	tokenFlag, _ := cmd.Flags().GetString("token")
 	var tokenArg string
 	switch {
@@ -54,7 +54,7 @@ func runLegacyAclAdd(ios *utils.IOStreams, cmd *cobra.Command, args []string, ne
 		return utils.NewExitError("Failed to resolve token: %v.", err)
 	}
 
-	if err = security.AddCommandAcl(alpaconClient, security.CommandAclRequest{
+	if err = security.AddCommandACL(alpaconClient, security.CommandACLRequest{
 		Token:     tokenID,
 		Command:   command,
 		Username:  username,

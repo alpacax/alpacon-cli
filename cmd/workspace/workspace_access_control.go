@@ -26,7 +26,7 @@ func newWorkspaceAccessControlCmd(newClient clientFactory, ios *utils.IOStreams)
 				return utils.NewExitError("Failed to retrieve access control settings: %s.", err)
 			}
 
-			return ios.PrintJson(accessControlDetail)
+			return ios.PrintJSON(accessControlDetail)
 		}),
 	}
 	cmd.AddCommand(newWorkspaceAccessControlUpdateCmd(newClient, ios))

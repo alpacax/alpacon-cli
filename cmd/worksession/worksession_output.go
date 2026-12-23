@@ -90,14 +90,18 @@ func formatMutationExpiresAt(expiresAt time.Time) string {
 // The success lines below echo values the API stores unchecked, the description
 // most of all, and CliSuccess writes them straight to the terminal.
 func createSuccessMessage(session *wsapi.WorkSession) string {
+	status := utils.SanitizeTerminalText(session.Status)
+	if text := admissionText(session.AdmissionState); text != "" {
+		status += ", " + text
+	}
 	if session.ApprovalRequestID != "" {
 		return fmt.Sprintf("Work session created: %s (status: %s, approval request: %s)",
 			utils.SanitizeTerminalText(session.ID),
-			utils.SanitizeTerminalText(session.Status),
+			status,
 			utils.SanitizeTerminalText(session.ApprovalRequestID))
 	}
 	return fmt.Sprintf("Work session created: %s (status: %s)",
-		utils.SanitizeTerminalText(session.ID), utils.SanitizeTerminalText(session.Status))
+		utils.SanitizeTerminalText(session.ID), status)
 }
 
 func updateSuccessMessage(session *wsapi.WorkSession) string {
@@ -213,9 +217,13 @@ func formatRecommendations(recs []wsapi.Recommendation) string {
 	return strings.Join(lines, "\n")
 }
 
-// PrintSessionAdvisories shows what the approver changed or recommended, such as a scope dropped from
-// the request. Text mode only—JSON callers return before reaching this.
+// PrintSessionAdvisories shows the session's risk rating once admission is decided, and what the
+// approver changed or recommended, such as a scope dropped from the request. Text mode only—JSON
+// callers return before reaching this.
 func PrintSessionAdvisories(ios *utils.IOStreams, session *wsapi.WorkSession) {
+	if rating := session.RiskRating(); rating != "" {
+		ios.Info("Risk rating: %s", utils.SanitizeTerminalText(rating))
+	}
 	if block := formatAdjustments(session.Adjustments); block != "" {
 		ios.Warning("Approver adjusted your request:\n%s", block)
 	}

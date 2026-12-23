@@ -807,3 +807,12 @@ func TestKubeconfigHoldTakeFailsOnAForeignLock(t *testing.T) {
 	hold.close()
 	assert.FileExists(t, path+".lock")
 }
+
+func TestKubeSessionErrorHintLeavesAnUnknownOutcomeToItsWarning(t *testing.T) {
+	t.Parallel()
+	marked := utils.MarkOutcomeUnknown(hintedKubeError{code: utils.KubeSessionChannelOpenFailed})
+
+	hint := kubeSessionErrorHint(marked, "prod-east")
+
+	assert.Empty(t, hint)
+}

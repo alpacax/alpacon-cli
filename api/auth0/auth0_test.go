@@ -774,6 +774,62 @@ func gaps(times []time.Time) []time.Duration {
 	return result
 }
 
+func TestPollForToken_DenialMessages(t *testing.T) {
+	const (
+		original   = "Sign in with your original sign-in method."
+		verify     = "Please verify your email address."
+		notSent    = "Please verify your email address. We could not send the verification email just now, so please try again shortly."
+		unverified = "your email address isn't verified yet. Verify it, then run 'alpacon login' again"
+		generic    = "authentication was denied. You may have cancelled the browser prompt"
+	)
+	tests := []struct {
+		name string
+		body string
+		want string
+	}{
+		{name: "original sign-in method", body: oauthErrorBody("access_denied", original),
+			want: "this email is already used by another Alpacon account. Run 'alpacon login' again and sign in the way you first signed up, such as with Google or a password"},
+		{name: "original method must match exactly", body: oauthErrorBody("access_denied", original+" Extra detail"), want: generic},
+		{name: "unverified email", body: oauthErrorBody("access_denied", verify), want: unverified},
+		{name: "verification email sent", body: oauthErrorBody("access_denied", verify+" We have sent you a verification email."), want: unverified},
+		{name: "verification email not sent", body: oauthErrorBody("access_denied", notSent),
+			want: "we couldn't send the verification email. Run 'alpacon login' again shortly"},
+		{name: "delivery failure must match exactly", body: oauthErrorBody("access_denied", notSent+" "), want: unverified},
+		{name: "unverified email with details", body: oauthErrorBody("access_denied", verify+" Sent to alice@example.com"), want: unverified},
+		{name: "signed out", body: `{"error":"access_denied","error_description":"signed_out"}`,
+			want: "you've been signed out. Sign in again in your browser, then run 'alpacon login' again"},
+		{name: "signed out other devices", body: `{"error":"access_denied","error_description":"You signed out other devices. Sign in again to approve this one."}`,
+			want: "you signed out other devices. Sign in again in your browser, then run 'alpacon login' again"},
+		{name: "other devices with trailing space", body: oauthErrorBody("access_denied", "You signed out other devices. Sign in again to approve this one. "), want: generic},
+		{name: "other devices without final period", body: oauthErrorBody("access_denied", "You signed out other devices. Sign in again to approve this one"), want: generic},
+		{name: "sign-out check unavailable", body: oauthErrorBody("access_denied", "signed_out_check_unavailable"), want: generic},
+		{name: "unknown description", body: oauthErrorBody("access_denied", "Refused for alice@example.com"), want: generic},
+		{name: "no description", body: `{"error":"access_denied"}`, want: generic},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := newRefreshServer(t, func(tokenRequest) (int, string) {
+				return http.StatusForbidden, tt.body
+			})
+			orig := deviceTokenClient
+			t.Cleanup(func() { deviceTokenClient = orig })
+			deviceTokenClient = server.Client()
+			env := &AuthEnvResponse{Auth0: Auth0Config{Domain: strings.TrimPrefix(server.URL, "https://")}}
+
+			_, err := PollForToken(&DeviceCodeResponse{DeviceCode: "dc", ExpiresIn: 60}, env)
+
+			require.ErrorIs(t, err, ErrDeviceCodeDenied)
+			assert.EqualError(t, err, tt.want)
+		})
+	}
+}
+
+func TestMapAuth0Error_OtherCodesOmitTheDescription(t *testing.T) {
+	t.Parallel()
+	err := mapAuth0Error(&oauthError{Code: "invalid_grant", Desc: "Please verify your email address. Sent to alice@example.com"})
+	assert.EqualError(t, err, "error response from authentication server: invalid_grant")
+}
+
 func TestPollForToken_CarriesWidenedIntervalIntoNextPoll(t *testing.T) {
 	t.Run("slow_down and authorization_pending thread the widened interval", func(t *testing.T) {
 		times, tokenRes, err := pollForTokenWithScript(t,
@@ -921,6 +977,35 @@ func TestRevokeToken_RefusesAnAuth0DomainThatDoesNotParse(t *testing.T) {
 	err := RevokeToken(http.DefaultClient, env, "refresh")
 
 	assert.ErrorContains(t, err, "invalid Auth0 domain")
+}
+
+func TestRevokeToken_CarriesAtMostTheCapOfTheErrorBody(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name     string
+		body     string
+		wantBody string
+	}{
+		{name: "normal body", body: `{"error":"invalid_request"}`, wantBody: `{"error":"invalid_request"}`},
+		{name: "oversized body", body: strings.Repeat("a", maxRevokeErrorBody+1024), wantBody: strings.Repeat("a", maxRevokeErrorBody)},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(tt.body))
+			}))
+			defer ts.Close()
+			env := &AuthEnvResponse{Auth0: Auth0Config{Method: "auth0", Domain: strings.TrimPrefix(ts.URL, "https://")}}
+
+			err := RevokeToken(ts.Client(), env, "refresh")
+
+			require.Error(t, err)
+			assert.Equal(t, "failed to revoke token. Status: 400 Bad Request, Body: "+tt.wantBody, err.Error())
+		})
+	}
 }
 
 // Serial: the refresh config is selected through HOME.

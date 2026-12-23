@@ -55,12 +55,14 @@ func (s *lapseStub) client() *client.AlpaconClient {
 				return http.StatusOK, `{"count": 1, "results": [{"id": "srv-id", "name": "my-server"}]}`
 			case r.Method == http.MethodPost && (r.URL.Path == uploadAPIURL || r.URL.Path == downloadAPIURL):
 				s.creates.Add(1)
-				return http.StatusCreated, `{"id": "t-1", "command": "cmd-1", "download_url": "http://stub.invalid/blob"}`
+				return http.StatusCreated, `{"id": "t-1", "upload_url":"http://stub.invalid/put", "command": "cmd-1", "download_url": "http://stub.invalid/blob"}`
 			case r.URL.Path == "/api/events/commands/cmd-1/":
 				return http.StatusOK, `{"id": "cmd-1", "status": "completed", "success": true}`
 			case r.URL.Path == "/blob":
 				s.other.Add(1)
 				return http.StatusOK, s.blob
+			case s.path == commandPollPath && r.URL.Path == "/api/webftp/downloads/t-1/status/":
+				return http.StatusForbidden, `{"code":"api_token_scope_missing","gate":"token_scope","missing":"downloaded_file:status"}`
 			case r.URL.Path == "/api/webftp/uploads/t-1/status/", r.URL.Path == "/api/webftp/downloads/t-1/status/":
 				return http.StatusOK, `{"success": true, "message": "done"}`
 			default:
@@ -166,7 +168,7 @@ func TestPollTransfer_RefusedAfterEveryWaitEnds(t *testing.T) {
 
 	var err error
 	synctest.Test(t, func(t *testing.T) {
-		_, _, err = pollTransfer(ac, "srv-id", uploadTransfer, testPathID(t, "t-1"), 30*time.Second, time.Time{})
+		_, err = pollTransfer(ac, "srv-id", uploadTransfer, testPathID(t, "t-1"), 30*time.Second, time.Time{}, nil)
 	})
 
 	require.Error(t, err)

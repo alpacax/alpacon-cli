@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 )
@@ -159,6 +160,61 @@ func TestClientErrorBand(t *testing.T) {
 			assert.Equal(t, tt.wantRetryLater, IsRetryLaterStatus(tt.status))
 		})
 	}
+}
+
+func TestRetryAfterFromHeader(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, time.October, 21, 7, 28, 0, 0, time.UTC)
+	tests := []struct {
+		name       string
+		retryAfter string
+		elapsed    time.Duration // added to now
+		want       time.Duration
+	}{
+		{name: "delta-seconds", retryAfter: "29", want: 29 * time.Second},
+		{name: "padded delta-seconds", retryAfter: " 29 ", want: 29 * time.Second},
+		{name: "no header", retryAfter: "", want: 0},
+		{name: "zero is no hint", retryAfter: "0", want: 0},
+		{name: "negative is no hint", retryAfter: "-5", want: 0},
+		{name: "delta-seconds too large for a Duration", retryAfter: "99999999999", want: 0},
+		{name: "future HTTP-date", retryAfter: "Wed, 21 Oct 2026 07:29:30 GMT", want: 90 * time.Second},
+		{name: "future HTTP-date read mid-second", retryAfter: "Wed, 21 Oct 2026 07:29:30 GMT", elapsed: 700 * time.Millisecond, want: 90 * time.Second},
+		{name: "future HTTP-date in RFC 850 form", retryAfter: "Wednesday, 21-Oct-26 07:29:30 GMT", want: 90 * time.Second},
+		{name: "HTTP-date equal to now", retryAfter: "Wed, 21 Oct 2026 07:28:00 GMT", want: 0},
+		{name: "past HTTP-date", retryAfter: "Wed, 21 Oct 2015 07:28:00 GMT", want: 0},
+		{name: "HTTP-date too far for a Duration", retryAfter: "Fri, 31 Dec 9999 23:59:59 GMT", want: 0},
+		{name: "invalid value", retryAfter: "soon", want: 0},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			header := http.Header{}
+			if tt.retryAfter != "" {
+				header.Set("Retry-After", tt.retryAfter)
+			}
+
+			assert.Equal(t, tt.want, retryAfterAt(header, now.Add(tt.elapsed)))
+		})
+	}
+
+	// A date past the wait loops' cap comes back whole, and they cap it as they cap delta-seconds.
+	t.Run("HTTP-date beyond the poll cap", func(t *testing.T) {
+		t.Parallel()
+		got := retryAfterAt(http.Header{"Retry-After": {"Wed, 21 Oct 2026 08:28:00 GMT"}}, now)
+
+		assert.Equal(t, time.Hour, got)
+		assert.Equal(t, time.Duration(PollMaxBackoffTick)*time.Second, NextPollBackoff(time.Second, 0, got))
+	})
+}
+
+func TestRetryAfterFromHeader_ReadsAnHTTPDateAgainstTheClock(t *testing.T) {
+	t.Parallel()
+	header := http.Header{"Retry-After": {time.Now().Add(time.Hour).UTC().Format(http.TimeFormat)}}
+
+	got := RetryAfterFromHeader(header)
+
+	assert.True(t, got > 59*time.Minute && got <= time.Hour, "got %s", got)
 }
 
 func TestServerBusyExitCode(t *testing.T) {

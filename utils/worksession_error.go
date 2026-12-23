@@ -23,7 +23,7 @@ const (
 )
 
 // agentForbiddenScopes are the scopes an agent session cannot hold: an
-// interactive terminal, and exec into a pod.
+// interactive terminal, and exec into a pod. kube_write is allowed.
 var agentForbiddenScopes = []string{OperationWebsh, "kube_exec"}
 
 // IsAgentForbiddenScope reports whether an agent session cannot hold scope.
@@ -56,7 +56,8 @@ type workSessionErrorCtx struct {
 	CurrentWorksession *string  `json:"current_worksession"`
 	// TargetClusters is set only for kube, whose target is a cluster; kube
 	// keeps TargetServers an empty array so the field's type stays stable.
-	TargetClusters []string `json:"target_clusters,omitempty"`
+	TargetClusters []string      `json:"target_clusters,omitempty"`
+	Created        []CreatedStep `json:"created,omitempty"` // what the refused operation already created
 }
 
 var workSessionReasonMap = map[string]string{
@@ -88,20 +89,46 @@ type deniedCommand interface {
 	SubmittedCommandDenied() bool
 }
 
-// WorkSessionExitError returns the exit-3 gate diagnostic, or nil when err is not a WorkSession gate
-// refusal. target is what the operation names: a cluster for OperationKube, a server otherwise.
-func WorkSessionExitError(err error, operation, target, authMethod, activeWS string) error {
-	if err == nil {
-		return nil
+// IsWorkSessionRefusal reports whether err is a WorkSession gate refusal, the error WorkSessionExitError turns into exit 3.
+func IsWorkSessionRefusal(err error) bool {
+	if err == nil || IsOutcomeUnknown(err) { // a refused redirect hop says nothing of the write before it
+		return false
 	}
 	var denied deniedCommand
 	if errors.As(err, &denied) && denied.SubmittedCommandDenied() {
+		return false
+	}
+	code, _ := ParseErrorResponse(err)
+	return isWorkSessionCode(code)
+}
+
+// WorkSessionExitError returns the exit-3 gate diagnostic, or nil when err is not a WorkSession gate
+// refusal. target is what the operation names: a cluster for OperationKube, a server otherwise.
+func WorkSessionExitError(err error, operation, target, authMethod, activeWS string) error {
+	return WorkSessionExitErrorThen(err, operation, target, authMethod, activeWS, NextAction{})
+}
+
+// WorkSessionExitErrorThen is WorkSessionExitError with then as the last next action, the step
+// that resumes the refused work once a session is in place.
+func WorkSessionExitErrorThen(err error, operation, target, authMethod, activeWS string, then NextAction) error {
+	return workSessionExitError(err, operation, target, authMethod, activeWS, false, then, func(code, hint string) []NextAction {
+		return workSessionGuidance(code, operation, target, activeWS, hint)
+	})
+}
+
+// WorkSessionReadExitError returns the exit-3 diagnostic for a refused read that sends no session.
+// It lists then as the command the caller can run once read access is restored.
+func WorkSessionReadExitError(err error, operation, authMethod string, then NextAction) error {
+	return workSessionExitError(err, operation, "", authMethod, "", true, then, func(_, hint string) []NextAction {
+		return readWorkSessionGuidance(hint)
+	})
+}
+
+func workSessionExitError(err error, operation, target, authMethod, activeWS string, read bool, then NextAction, guidance func(code, hint string) []NextAction) error {
+	if !IsWorkSessionRefusal(err) {
 		return nil
 	}
 	code, _ := ParseErrorResponse(err)
-	if !isWorkSessionCode(code) {
-		return nil
-	}
 	fields := SignalFields(err)
 	if fields.Server == "" && operation != OperationKube {
 		fields.Server = target
@@ -111,42 +138,53 @@ func WorkSessionExitError(err error, operation, target, authMethod, activeWS str
 	}
 	SignalPaused(WithSignalFields(err, fields))
 	hint := RefusalHint(err)
-	return &ExitError{
-		Code: ExitCodeWorkSessionDenied,
-		msg:  "%s: %s",
-		args: []any{workSessionMessage(operation), err},
-		print: func(w io.Writer, s *IOStreams) {
-			if s.IsJSON() {
-				envelope := buildWorkSessionErrorEnvelope(code, operation, target, authMethod, activeWS, hint)
-				if HasRefusalOutcome(err) {
-					envelope.Server = serverErrorFields(err)
-					envelope.HTTPStatus = HTTPStatusCode(err)
-					envelope.RetryAfter = retryAfterSeconds(RetryAfter(err))
-					if outcome := refusalOutcome(err); outcome.executable() {
-						envelope.NextActions = []NextAction{outcome.action(s.outputFlag)}
-					}
-				}
-				PrintJSONError(w, envelope)
-				return
-			}
-			_, _ = fmt.Fprintln(w, s.workSessionDiagnostic(code, operation, target, authMethod, activeWS, hint, err))
-		},
+	e := &ExitError{
+		Code:      ExitCodeWorkSessionDenied,
+		msg:       "%s: %s",
+		args:      []any{workSessionText(operation, code, read).message, err},
+		followUps: true,
 	}
+	e.print = func(w io.Writer, s *IOStreams, printed *ExitError) {
+		if s.IsJSON() {
+			envelope := buildWorkSessionErrorEnvelope(code, operation, target, authMethod, activeWS, hint, read)
+			envelope.NextActions = guidance(code, hint)
+			if envelope.Context.Created = CreatedSteps(err); len(envelope.Context.Created) == 0 {
+				envelope.Context.Created = printed.created
+			}
+			if HasRefusalOutcome(err) {
+				envelope.Server = serverErrorFields(err)
+				envelope.HTTPStatus = HTTPStatusCode(err)
+				envelope.RetryAfter = retryAfterSeconds(RetryAfter(err))
+				if outcome := refusalOutcome(err); outcome.executable() {
+					envelope.NextActions = []NextAction{outcome.action(s.outputFlag)}
+				}
+			}
+			if !then.isZero() {
+				envelope.NextActions = append(envelope.NextActions, then)
+			}
+			envelope.NextActions = append(envelope.NextActions, printed.next...)
+			PrintJSONError(w, envelope)
+			return
+		}
+		_, _ = fmt.Fprintln(w, s.workSessionDiagnostic(code, operation, target, authMethod, activeWS, read, err, guidance(code, hint), then, printed.next))
+	}
+	return e
 }
 
 func buildWorkSessionDiagnostic(code, operation, target, authMethod, activeWS, hint string) string {
-	return Stdio.workSessionDiagnostic(code, operation, target, authMethod, activeWS, hint, nil)
+	return Stdio.workSessionDiagnostic(code, operation, target, authMethod, activeWS, false, nil, workSessionGuidance(code, operation, target, activeWS, hint), NextAction{}, nil)
 }
 
-func (s *IOStreams) workSessionDiagnostic(code, operation, target, authMethod, activeWS, hint string, err error) string {
-	reason := workSessionReasonMap[code]
+func (s *IOStreams) workSessionDiagnostic(code, operation, target, authMethod, activeWS string, read bool, err error, next []NextAction, then NextAction, also []NextAction) string {
+	text := workSessionText(operation, code, read)
+	reason := text.reason
 	authDisplay := authMethod
 	if authMethod == "Browser login" {
 		authDisplay = "Browser login (interactive)"
 	}
 
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "%s: %s\n", s.Red("Error"), workSessionMessage(operation))
+	fmt.Fprintf(&sb, "%s: %s\n", s.Red("Error"), text.message)
 	fmt.Fprintln(&sb)
 	fmt.Fprintf(&sb, "  %-14s: %s\n", "auth", authDisplay)
 	fmt.Fprintf(&sb, "  %-14s: %s\n", "reason", reason)
@@ -167,9 +205,21 @@ func (s *IOStreams) workSessionDiagnostic(code, operation, target, authMethod, a
 	} else {
 		s.refusalOutcomeLines(&sb, outcome, "\n")
 		fmt.Fprintln(&sb, "Next:")
-		for _, action := range workSessionGuidance(code, operation, target, activeWS, hint) {
+		for _, action := range next {
 			fmt.Fprintf(&sb, "  %s\n", action.PlainText())
 		}
+	}
+	if !then.isZero() {
+		fmt.Fprintf(&sb, "Then:\n  %s\n", then.PlainText())
+	}
+	if len(also) > 0 {
+		fmt.Fprintln(&sb, "Also:")
+		for _, action := range also {
+			fmt.Fprintf(&sb, "  %s\n", action.PlainText())
+		}
+	}
+	if read { // the session notes describe a request that carries one, which this read does not
+		return strings.TrimSuffix(sb.String(), "\n")
 	}
 	fmt.Fprintln(&sb)
 	if code == WorkSessionAgentSessionRequired {
@@ -177,6 +227,17 @@ func (s *IOStreams) workSessionDiagnostic(code, operation, target, authMethod, a
 	}
 	fmt.Fprint(&sb, workSessionTokenNote(operation))
 	return sb.String()
+}
+
+// workSessionText is the headline and reason of a refusal; a read of earlier work sends no session to fix.
+func workSessionText(operation, code string, read bool) struct{ message, reason string } {
+	if read {
+		return struct{ message, reason string }{
+			"the server refused to read this command under its WorkSession gate.",
+			"this read sends no WorkSession, so the gate answered for this credential",
+		}
+	}
+	return struct{ message, reason string }{workSessionMessage(operation), workSessionReasonMap[code]}
 }
 
 func workSessionMessage(operation string) string {
@@ -207,7 +268,7 @@ func workSessionTokenNote(operation string) string {
 	return "Note: Browser login and personal API tokens require an active, approved WorkSession. Service tokens use endpoint-specific authorization."
 }
 
-func buildWorkSessionErrorEnvelope(code, operation, target, authMethod, activeWS, hint string) workSessionErrorJSON {
+func buildWorkSessionErrorEnvelope(code, operation, target, authMethod, activeWS, hint string, read bool) workSessionErrorJSON {
 	var ws *string
 	if activeWS != "" {
 		ws = &activeWS
@@ -216,8 +277,8 @@ func buildWorkSessionErrorEnvelope(code, operation, target, authMethod, activeWS
 		OK:        false,
 		ExitCode:  ExitCodeWorkSessionDenied,
 		ErrorCode: code,
-		Message:   workSessionMessage(operation),
-		Reason:    workSessionReasonMap[code],
+		Message:   workSessionText(operation, code, read).message,
+		Reason:    workSessionText(operation, code, read).reason,
 		Context: workSessionErrorCtx{
 			AuthMethod: authMethod,
 			// Kept even when empty so the JSON shape stays stable.
@@ -248,6 +309,16 @@ func workSessionGuidance(code, operation, target, activeWS, hint string) []NextA
 		}
 	}
 	return append([]NextAction{{Description: hint}}, actions...)
+}
+
+// readWorkSessionGuidance answers a refused read of earlier work. The read sends no session, so creating or
+// selecting one cannot change its answer; only another credential or the web console can.
+func readWorkSessionGuidance(hint string) []NextAction {
+	actions := []NextAction{{Description: "This read sends no work session, so creating or selecting one does not change its answer; read the command with a credential the server lets read it, or check it in the Alpacon web console."}}
+	if hint != "" {
+		return append([]NextAction{{Description: hint}}, actions...)
+	}
+	return actions
 }
 
 func targetServerList(operation, target string) []string {
@@ -374,7 +445,7 @@ func kubeWorkSessionNextActions(code, clusterName, activeWS string) []NextAction
 	}
 	agentCreate := NextAction{
 		Command:     fmt.Sprintf(`alpacon work-session create --scope kube --cluster %s --expires-in 1h --purpose "<intent>" --requester-type agent`, cluster),
-		Description: fmt.Sprintf("AI agent: create an agent session, then run `alpacon kube login %s --work-session <ID>`", cluster),
+		Description: fmt.Sprintf("AI agent: create an agent session (use --scope kube,kube_write when the work changes resources), then run `alpacon kube login %s --work-session <ID>`", cluster),
 	}
 	reuse := NextAction{
 		Command:     "alpacon work-session ls --status active",

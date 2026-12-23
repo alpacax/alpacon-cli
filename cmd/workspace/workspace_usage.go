@@ -98,7 +98,7 @@ func newWorkspaceUsageCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.
 			if err != nil {
 				return utils.NewExitError("Failed to format usage data: %s.", err)
 			}
-			return ios.PrintJson(data)
+			return ios.PrintJSON(data)
 		}),
 	}
 }

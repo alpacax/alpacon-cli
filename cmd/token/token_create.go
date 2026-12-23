@@ -14,10 +14,11 @@ func newTokenCreateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Com
 	Generates a new API token for accessing the server.
 	This command allows you to create a token by specifying options such as token name, expiration, and scopes.
 	Personal API tokens cannot run commands or transfer files. Use service tokens for automation that runs commands or transfers files.
+	Service tokens for CI and other automation are issued for an application in the web console: https://docs.alpacax.com/use/iam/applications/service-tokens/
 	`,
 		Example: `
 	alpacon token create
-	alpacon token create --name ci-token --scopes "server:read"
+	alpacon token create --name inventory-read --scopes "server:read"
 	alpacon token create --name audit-token --scopes "server:read,role_audit_log:read"
 	`,
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {

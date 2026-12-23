@@ -443,7 +443,7 @@ func printGuideCommand(ios *utils.IOStreams, w io.Writer, s string) {
 	_, _ = fmt.Fprintln(w, clean)
 }
 
-func displayGuideFromJSON(ios *utils.IOStreams, guide server.RegistrationMethodGuideJsonResponse, note string) {
+func displayGuideFromJSON(ios *utils.IOStreams, guide server.RegistrationMethodGuideJSONResponse, note string) {
 	printGuideHeader(ios, guide.PlatformLabel, guide.ServerName, guide.AlpaconURL)
 
 	_, _ = fmt.Fprintln(ios.ErrOut, ios.Bold("Step 1 — Install Alpamon"))
@@ -462,7 +462,7 @@ func displayGuideFromJSON(ios *utils.IOStreams, guide server.RegistrationMethodG
 	printGuideVerifyFooter(ios, 3)
 }
 
-func displayAnsibleGuideFromJSON(ios *utils.IOStreams, guide server.AnsibleGuideJsonResponse, note string) {
+func displayAnsibleGuideFromJSON(ios *utils.IOStreams, guide server.AnsibleGuideJSONResponse, note string) {
 	printGuideHeader(ios, guide.PlatformLabel, guide.ServerName, guide.AlpaconURL)
 
 	_, _ = fmt.Fprintln(ios.ErrOut, ios.Bold("Step 1 — Install Ansible collection"))

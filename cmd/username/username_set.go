@@ -43,7 +43,7 @@ func setUsernameErrorText(err error) string {
 	code, _ := utils.ParseErrorResponse(err)
 	// A server hint is the guidance when the refusal carries one, and the error
 	// output prints it under this line.
-	if msg, ok := iam.UsernameErrorMessage(code); ok && utils.RefusalHint(err) == "" {
+	if msg, ok := iam.UsernameErrorMessage(code); ok && !utils.KeepsOwnWording(err) {
 		return msg
 	}
 	return fmt.Sprintf("Failed to set username: %s", err)

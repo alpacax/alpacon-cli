@@ -11,7 +11,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func newAclServerCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
+func newACLServerCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "server",
 		Short: "Manage server ACL rules for a token",
@@ -23,9 +23,9 @@ Deny-by-default: if no server ACL exists for a token, access to all servers is d
 		},
 	}
 	cmd.AddCommand(
-		newAclServerAddCmd(newClient, ios),
-		newAclServerListCmd(newClient, ios),
-		newAclServerDeleteCmd(newClient, ios),
+		newACLServerAddCmd(newClient, ios),
+		newACLServerListCmd(newClient, ios),
+		newACLServerDeleteCmd(newClient, ios),
 	)
 	return cmd
 }

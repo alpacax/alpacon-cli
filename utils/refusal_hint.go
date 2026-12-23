@@ -3,6 +3,7 @@ package utils
 import (
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"regexp"
 	"slices"
@@ -21,6 +22,9 @@ const MaxServerHintBytes = 256
 type hintCarrier interface {
 	ErrorHint() string
 }
+
+// nextActionCarrier is an error that names its own next step, such as an MFA link.
+type nextActionCarrier interface{ ErrorNextAction() NextAction }
 
 // SanitizeServerHint makes a server hint safe to print on one terminal line:
 // escape sequences, format characters and control characters (newlines
@@ -81,6 +85,10 @@ func RefusalHint(err error) string {
 	return ""
 }
 
+// KeepsOwnWording reports whether a caller must print err as it is and not reword it by its code:
+// it carries the server's hint, or it warns that a write may have landed.
+func KeepsOwnWording(err error) bool { return IsOutcomeUnknown(err) || RefusalHint(err) != "" }
+
 // refusalHints returns every distinct sanitized hint in err's chain, in chain
 // order. An error that joins several refusals, such as a batch in which more
 // than one item was refused, can carry more than one; the same hint on several
@@ -88,7 +96,8 @@ func RefusalHint(err error) string {
 func refusalHints(err error) []string {
 	var hints []string
 	seen := map[string]bool{}
-	for e := range errorChain(err) {
+	leaf := func(e error) bool { return isOutcomeMark(e) || isHintReplaced(e) }
+	for e := range walkErrors(err, leaf) {
 		carrier, ok := e.(hintCarrier)
 		if !ok {
 			continue
@@ -146,7 +155,7 @@ func ParseRefusalNext(body []byte, statusCode int) string {
 // used an API token, or "" when there is none or it is not a path safe to hand
 // to `alpacon api` as one shell word.
 func refusalNext(err error) (next string, underAPIToken bool) {
-	for e := range errorChain(err) {
+	for e := range answerChain(err) {
 		carrier, ok := e.(nextCarrier)
 		if !ok {
 			continue
@@ -186,18 +195,33 @@ func legacyRefusalNextActions(err error) []NextAction {
 		actions = append(actions, NextAction{Command: "alpacon api " + next, Description: refusalNextDescription})
 	}
 	gate, _ := ParseErrorGateAndMissing(err)
-	if wait := RetryAfter(err); wait > 0 && gate != "" && gate != GatePlan {
+	if wait := RetryAfter(err); wait > 0 && gate != "" && gate != GatePlan && !IsOutcomeUnknown(err) {
 		actions = append(actions, NextAction{Description: fmt.Sprintf("Retry after %ds", retryAfterSeconds(wait))})
 	}
 	actions = append(actions, heldNextActions(err)...)
 	for cause := range errorChain(err) {
-		if carrier, ok := cause.(interface{ ErrorNextAction() NextAction }); ok {
-			if action := carrier.ErrorNextAction(); !slices.ContainsFunc(actions, action.equal) {
+		if carrier, ok := cause.(nextActionCarrier); ok {
+			action := carrier.ErrorNextAction()
+			if fresh, ok := carrier.(mfaFresh); ok {
+				action = MFAFreshAction(err, RetryAfter(fresh.error)) // err may name the rerun step outside it
+			}
+			if !slices.ContainsFunc(actions, action.equal) {
 				actions = append(actions, action)
 			}
 		}
 	}
 	return actions
+}
+
+// CarriesNextAction reports whether any error in err's chain, a joined one's included, names its
+// own next step, which a caller rewording the failure would drop.
+func CarriesNextAction(err error) bool {
+	for cause := range errorChain(err) {
+		if _, ok := cause.(nextActionCarrier); ok {
+			return true
+		}
+	}
+	return false
 }
 
 // Reword returns an error that reads as message and keeps err in its chain,
@@ -215,6 +239,27 @@ type rewordedError struct {
 
 func (e *rewordedError) Error() string { return e.message }
 func (e *rewordedError) Unwrap() error { return e.err }
+
+// ReplaceHint returns an error that reads as message in place of err's server
+// hint, which neither output format shows. The rest of err still reads through
+// the chain. Use it only where the hint the server sends for a code names a
+// step this route refuses; Reword keeps the hint.
+func ReplaceHint(err error, message string) error {
+	return &hintReplacedError{rewordedError{message: message, err: err}}
+}
+
+type hintReplacedError struct{ rewordedError }
+
+func (e *hintReplacedError) ErrorFields() map[string]any {
+	fields := maps.Clone(serverErrorFields(e.err))
+	delete(fields, "hint")
+	return fields
+}
+
+func isHintReplaced(err error) bool {
+	_, ok := err.(*hintReplacedError)
+	return ok
+}
 
 // PrintRefusalHints writes err's refusal guidance to w, one "Hint:" line per
 // RefusalNextActions entry, for output written outside the Cli* helpers.

@@ -9,7 +9,7 @@ func newTokenCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "token",
 		Short: "Manage server registration tokens",
-		Long:  "Create, list, and delete registration tokens used by servers to self-register via Alpamon.",
+		Long:  "Create, list, tag, and delete registration tokens used by servers to self-register via Alpamon.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return utils.RequireSubcommand(cmd)
 		},
@@ -18,6 +18,7 @@ func newTokenCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
 		newTokenCreateCmd(newClient, ios),
 		newTokenListCmd(newClient, ios),
 		newTokenDeleteCmd(newClient, ios),
+		newTagCmd(newClient, ios, true),
 	)
 	return cmd
 }

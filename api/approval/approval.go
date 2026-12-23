@@ -1,6 +1,7 @@
 package approval
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -103,6 +104,11 @@ func CancelRequest(ac *client.AlpaconClient, id string) error {
 // FindCommandApprovalRequestID reads the requester's pending command approvals:
 // the command detail does not carry the approval request's id.
 func FindCommandApprovalRequestID(ac *client.AlpaconClient, commandID string) (string, error) {
+	return FindCommandApprovalRequestIDWithContext(context.Background(), ac, commandID)
+}
+
+// FindCommandApprovalRequestIDWithContext is FindCommandApprovalRequestID within the caller's context.
+func FindCommandApprovalRequestIDWithContext(ctx context.Context, ac *client.AlpaconClient, commandID string) (string, error) {
 	if _, err := api.RequireID(commandID, "command"); err != nil {
 		return "", err
 	}
@@ -115,7 +121,7 @@ func FindCommandApprovalRequestID(ac *client.AlpaconClient, commandID string) (s
 		if err != nil {
 			return "", err
 		}
-		body, err := ac.SendGetRequest(pageURL)
+		body, err := ac.SendGetRequestWithContext(ctx, pageURL)
 		if err != nil {
 			// This optional lookup may be unavailable to the viewer or on an older server.
 			if status := utils.HTTPStatusCode(err); status == http.StatusForbidden || status == http.StatusNotFound {

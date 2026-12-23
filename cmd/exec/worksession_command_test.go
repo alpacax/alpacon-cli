@@ -69,6 +69,40 @@ func TestExecCommandWorkSessionGateExits3WithJSONDiagnostic(t *testing.T) {
 	assert.Equal(t, []string{"prod"}, envelope.Context.TargetServers)
 }
 
+// The refusal answers the redirect hop, not the submission, so the diagnostic keeps the uncertainty and the listing to check.
+func TestExecCommandRedirectedToAWorkSessionRefusalReportsTheOutcomeAsUnknown(t *testing.T) {
+	var posts atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/servers/servers/":
+			_, _ = w.Write([]byte(`{"count":1,"results":[{"id":"srv-1","name":"prod"}]}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/events/commands/":
+			posts.Add(1)
+			http.Redirect(w, r, "/api/events/commands/result/", http.StatusSeeOther)
+		case r.URL.Path == "/api/events/commands/result/":
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"code":"work_session_required","source":"command","detail":"WorkSession required"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	stdout, stderr, exitCode := runExecHelper(t, ts.URL, "--output", "json", "prod", "id")
+
+	assert.Equal(t, utils.ExitCodeGeneralError, exitCode)
+	assert.Empty(t, stdout)
+	assert.Equal(t, int32(1), posts.Load())
+	var envelope struct {
+		OutcomeUnknown bool               `json:"outcome_unknown"`
+		NextActions    []utils.NextAction `json:"next_actions"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(stderr), &envelope), "stderr: %s", stderr)
+	assert.True(t, envelope.OutcomeUnknown)
+	assert.Equal(t, []utils.NextAction{{Command: "alpacon exec ls --server prod", Description: "Check whether the command was submitted before running it again"}}, envelope.NextActions)
+}
+
 // runInProcess runs runInProcessAround against workspaceURL on the real clock.
 func runInProcess(t *testing.T, workspaceURL, sub, outputFormat string, args []string) (stdout, stderr string, exitCode int) {
 	t.Helper()
@@ -76,6 +110,12 @@ func runInProcess(t *testing.T, workspaceURL, sub, outputFormat string, args []s
 }
 
 func runExecInBubble(t *testing.T, h http.Handler, args ...string) (stdout, stderr string, exitCode int) {
+	t.Helper()
+	stdout, stderr, exitCode, _ = runExecCommandInBubble(t, h, "", "", args...)
+	return stdout, stderr, exitCode
+}
+
+func runExecCommandInBubble(t *testing.T, h http.Handler, sub, outputFormat string, args ...string) (stdout, stderr string, exitCode int, elapsed time.Duration) {
 	t.Helper()
 	var ps *testutil.PipeServer
 	newClient := func() (*client.AlpaconClient, error) {
@@ -89,10 +129,13 @@ func runExecInBubble(t *testing.T, h http.Handler, args ...string) (stdout, stde
 	around := func(run func()) {
 		synctest.Test(t, func(t *testing.T) {
 			ps = testutil.NewPipeServer(t, h)
+			start := time.Now()
 			run()
+			elapsed = time.Since(start)
 		})
 	}
-	return runInProcessAround(t, testutil.PipeServerURL, newClient, around, "", "", args)
+	stdout, stderr, exitCode = runInProcessAround(t, testutil.PipeServerURL, newClient, around, sub, outputFormat, args)
+	return stdout, stderr, exitCode, elapsed
 }
 
 // runInProcessAround runs the exec command tree inside around as cmd.Execute would, returning its output and exit code.

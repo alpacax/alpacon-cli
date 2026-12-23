@@ -332,7 +332,7 @@ func printWhoami(ios *utils.IOStreams, output whoamiOutput) error {
 		if err != nil {
 			return utils.NewExitError("Failed to marshal whoami: %s", err)
 		}
-		return ios.PrintJson(body)
+		return ios.PrintJSON(body)
 	}
 
 	output = output.normalized()

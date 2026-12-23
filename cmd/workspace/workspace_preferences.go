@@ -26,7 +26,7 @@ func newWorkspacePreferencesCmd(newClient clientFactory, ios *utils.IOStreams) *
 				return utils.NewExitError("Failed to retrieve workspace preferences: %s.", err)
 			}
 
-			return ios.PrintJson(preferencesDetail)
+			return ios.PrintJSON(preferencesDetail)
 		}),
 	}
 	cmd.AddCommand(newWorkspacePreferencesUpdateCmd(newClient, ios))

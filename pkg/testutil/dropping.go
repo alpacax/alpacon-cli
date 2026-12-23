@@ -1,6 +1,7 @@
 package testutil
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -22,4 +23,15 @@ func NewDroppingServer(t *testing.T) *httptest.Server {
 	}))
 	t.Cleanup(ts.Close)
 	return ts
+}
+
+// DropAfterReading reads the whole request, then closes the connection without answering.
+func DropAfterReading(w http.ResponseWriter, r *http.Request) {
+	_, _ = io.ReadAll(r.Body)
+	conn, _, err := http.NewResponseController(w).Hijack()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	_ = conn.Close()
 }

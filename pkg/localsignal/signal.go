@@ -22,6 +22,7 @@ import (
 const (
 	Denied          Kind = "denied"
 	ApprovalPending Kind = "approval_pending"
+	RatingPending   Kind = "risk_band_pending"
 	Paused          Kind = "paused"
 	notifyTimeout        = 2 * time.Second
 )
@@ -54,6 +55,9 @@ type Fields struct {
 	// Assignee marks a held command whose confirmation is the session's assignee's
 	// own, not an approver's. It changes the wording only, never the kind.
 	Assignee bool
+	// Held marks a pause a held command raised, not a denial; Unconfirmed, a session whose
+	// current state is unknown. Both change the wording only.
+	Held, Unconfirmed bool
 }
 
 type Notifier interface {
@@ -111,7 +115,7 @@ func (e *Emitter) Emit(kind Kind, fields Fields) {
 	if title == "" {
 		return
 	}
-	link := consoleLink(fields.ConsoleURL, e.WorkspaceURL, e.BaseDomain)
+	link := ConsoleLink(fields.ConsoleURL, e.WorkspaceURL, e.BaseDomain)
 	bannerBody, _ := withLink(body, "", "\n", link)
 	banner := fmt.Sprintf("==== %s ====\n%s\n================================\n", strings.ToUpper(title), bannerBody)
 	if e.red != nil {
@@ -291,12 +295,25 @@ func Format(kind Kind, f Fields, folded int) (title, body string) {
 			}
 			body += " Open the approval or wait for an approver."
 		}
+	case RatingPending:
+		title, body = "Alpacon: risk rating pending", "Work Session"
+		if session != "" {
+			body += " " + session
+		}
+		body += " is waiting for its AI risk rating. No approver has been asked yet."
 	case Paused:
 		title, body = "Alpacon: session paused", "Work Session"
 		if session != "" {
 			body += " " + session
 		}
-		body += " is paused after a critical denial. Open the web console for the available recovery actions."
+		switch {
+		case f.Held && f.Unconfirmed:
+			body += " may be paused by a held command. If it is, an authorized person must use Resume on it in the Alpacon web console before the command can run."
+		case f.Held:
+			body += " is paused by a held command. An authorized person must use Resume on it in the Alpacon web console before the command can run."
+		default:
+			body += " is paused after a critical denial. Open the web console for the available recovery actions."
+		}
 	default:
 		return "", ""
 	}

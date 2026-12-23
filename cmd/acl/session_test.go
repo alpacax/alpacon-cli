@@ -10,9 +10,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alpacax/alpacon-cli/api/acl"
 	"github.com/alpacax/alpacon-cli/api/auth0"
 	"github.com/alpacax/alpacon-cli/client"
 	"github.com/alpacax/alpacon-cli/config"
+	"github.com/alpacax/alpacon-cli/pkg/testutil"
 	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -224,6 +226,12 @@ func TestErrorMessage(t *testing.T) {
 			want:   "Failed to list pre-approved commands: You do not have permission to perform this action. Only a Command ACL admin of this workspace may manage pre-approved commands.",
 		},
 		{
+			name:   "an admin without recent MFA",
+			status: http.StatusForbidden,
+			body:   `{"detail": "A human administrator with fresh workspace MFA is required.", "code": "ledger_presence_required"}`,
+			want:   "Failed to list pre-approved commands: A human administrator with fresh workspace MFA is required.",
+		},
+		{
 			name:   "validation",
 			status: http.StatusBadRequest,
 			body:   `{"subject": ["This is the last admin of the workspace."], "code": "last_admin"}`,
@@ -253,6 +261,79 @@ func TestErrorMessage_UnreachableSignerNamesTheOverride(t *testing.T) {
 
 	assert.Contains(t, message, "could not reach the command signer at https://signer.example.com")
 	assert.Contains(t, message, client.SignerURLEnvVar)
+}
+
+// Serial: it sets HOME and the signer URL.
+func TestFailKeepsTheWarningOfAWriteThatMayHaveLanded(t *testing.T) {
+	tests := []struct {
+		name       string
+		handler    http.HandlerFunc
+		dropsToken bool
+	}{
+		{name: "response_lost", handler: testutil.DropAfterReading},
+		{name: "redirected_to_a_401", dropsToken: true, handler: func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost {
+				http.Redirect(w, r, "/result/", http.StatusSeeOther)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, `{"detail": "expired"}`)
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("USERPROFILE", home) // os.UserHomeDir reads it on Windows
+			ts := httptest.NewServer(tt.handler)
+			defer ts.Close()
+			t.Setenv(client.SignerURLEnvVar, ts.URL)
+			require.NoError(t, config.CreateConfig(testWorkspaceURL, "ws1", "", "", "access", "refresh", "alpacon.io", 3600, false))
+			cfg, err := config.LoadConfig()
+			require.NoError(t, err)
+			require.NoError(t, config.SaveSignerToken(cfg, testTarget(), "token", 86400))
+			_, writeErr := acl.GrantAdmin(client.NewSignerClient("token"), testWorkspaceID, "auth0|alice", "")
+
+			err = (&ledgerSession{token: "token"}).fail("grant the Command ACL admin role", writeErr)
+
+			assert.True(t, utils.IsOutcomeUnknown(err), "error: %v", err)
+			require.ErrorContains(t, err, "Failed to grant the Command ACL admin role: ")
+			require.ErrorContains(t, err, "the server may already have acted on it")
+			assert.NotContains(t, err.Error(), "could not reach")
+			assert.NotContains(t, err.Error(), "Run the command again")
+			after, err := config.LoadConfig()
+			require.NoError(t, err)
+			assert.Equal(t, tt.dropsToken, after.Signer == nil)
+		})
+	}
+}
+
+func TestAuthorizationFailureMessage_KeepsAccountDenial(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct{ name, reason, want string }{
+		{"original sign-in method",
+			"this email is already used by another Alpacon account. Run 'alpacon login' again and sign in the way you first signed up, such as with Google or a password",
+			"this email is already used by another Alpacon account. Run the original command again and sign in the way you first signed up, such as with Google or a password"},
+		{"unverified email",
+			"your email address isn't verified yet. Verify it, then run 'alpacon login' again",
+			"your email address isn't verified yet. Verify it, then run the original command again"},
+		{"verification email not sent",
+			"we couldn't send the verification email. Run 'alpacon login' again shortly",
+			"we couldn't send the verification email. Run the original command again shortly"},
+		{"signed out",
+			"you've been signed out. Sign in again in your browser, then run 'alpacon login' again",
+			"you've been signed out. Sign in again in your browser, then run the original command again"},
+		{"signed out other devices",
+			"you signed out other devices. Sign in again in your browser, then run 'alpacon login' again",
+			"you signed out other devices. Sign in again in your browser, then run the original command again"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			err := utils.Reword(auth0.ErrDeviceCodeDenied, tt.reason)
+			assert.Equal(t, tt.want, authorizationFailureMessage(err))
+		})
+	}
 }
 
 func TestAuthorizationFailureMessage(t *testing.T) {
@@ -408,6 +489,16 @@ func TestNewLedgerSession_AFreshTokenRefusedPointsAtTheAudience(t *testing.T) {
 
 	require.ErrorContains(t, err, client.SignerAudienceEnvVar)
 	assert.NotContains(t, err.Error(), "Run the command again")
+}
+
+// A new sign-in can still lack recent MFA. Signing in again fixes that, so the
+// audience is not to blame.
+func TestErrorMessage_AFreshTokenWithoutRecentMFAAsksToRunAgain(t *testing.T) {
+	refused := statusErr(t, http.StatusUnauthorized, `{"detail": "Authorize the command signer again and complete MFA.", "code": "ledger_presence_required"}`)
+
+	message := (&ledgerSession{fresh: true}).errorMessage("add the entry", refused)
+
+	assert.Equal(t, "Failed to add the entry: the command signer no longer accepts your authorization. Run the command again to authorize once more.", message)
 }
 
 func TestErrorMessage_HasNoSideEffect(t *testing.T) {

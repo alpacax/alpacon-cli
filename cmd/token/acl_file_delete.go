@@ -6,7 +6,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func newAclFileDeleteCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
+func newACLFileDeleteCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "delete ACL_ID",
 		Aliases: []string{"rm"},
@@ -15,14 +15,14 @@ func newAclFileDeleteCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.C
   alpacon token acl file rm 550e8400-e29b-41d4-a716-446655440000`,
 		Args: cobra.ExactArgs(1),
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
-			return runFileAclDelete(ios, cmd, args, newClient)
+			return runFileACLDelete(ios, cmd, args, newClient)
 		}),
 	}
 	cmd.Flags().BoolP("yes", "y", false, "Skip confirmation prompt")
 	return cmd
 }
 
-func runFileAclDelete(ios *utils.IOStreams, cmd *cobra.Command, args []string, newClient clientFactory) error {
+func runFileACLDelete(ios *utils.IOStreams, cmd *cobra.Command, args []string, newClient clientFactory) error {
 	aclID := args[0]
 	yes, _ := cmd.Flags().GetBool("yes")
 
@@ -37,7 +37,7 @@ func runFileAclDelete(ios *utils.IOStreams, cmd *cobra.Command, args []string, n
 		return utils.NewExitError("Connection to Alpacon API failed: %v. Consider re-logging.", err)
 	}
 
-	if err = security.DeleteFileAcl(alpaconClient, aclID); err != nil {
+	if err = security.DeleteFileACL(alpaconClient, aclID); err != nil {
 		return utils.NewExitError("Failed to delete file ACL: %v.", err)
 	}
 

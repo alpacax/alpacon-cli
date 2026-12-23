@@ -6,43 +6,43 @@ import (
 )
 
 const (
-	commandAclURL       = "/api/security/command-acl/"
-	serverAclURL        = "/api/security/server-acl/"
-	serverAclBulkURL    = "/api/security/server-acl/bulk/"
-	serverAclBulkDelURL = "/api/security/server-acl/bulk/delete/"
-	fileAclURL          = "/api/security/file-acl/"
+	commandACLURL       = "/api/security/command-acl/"
+	serverACLURL        = "/api/security/server-acl/"
+	serverACLBulkURL    = "/api/security/server-acl/bulk/"
+	serverACLBulkDelURL = "/api/security/server-acl/bulk/delete/"
+	fileACLURL          = "/api/security/file-acl/"
 )
 
-func GetCommandAclList(ac *client.AlpaconClient, tokenID string) ([]CommandAclResponse, error) {
+func GetCommandACLList(ac *client.AlpaconClient, tokenID string) ([]CommandACLResponse, error) {
 	params := map[string]string{
 		"token": tokenID,
 	}
-	return api.FetchAllPages[CommandAclResponse](ac, commandAclURL, params)
+	return api.FetchAllPages[CommandACLResponse](ac, commandACLURL, params)
 }
 
-func AddCommandAcl(ac *client.AlpaconClient, request CommandAclRequest) error {
-	_, err := ac.SendPostRequest(commandAclURL, request)
+func AddCommandACL(ac *client.AlpaconClient, request CommandACLRequest) error {
+	_, err := ac.SendPostRequest(commandACLURL, request)
 	return err
 }
 
-func DeleteCommandAcl(ac *client.AlpaconClient, commandAclId string) error {
-	pathID, err := api.RequireID(commandAclId, "command ACL")
+func DeleteCommandACL(ac *client.AlpaconClient, commandACLID string) error {
+	pathID, err := api.RequireID(commandACLID, "command ACL")
 	if err != nil {
 		return err
 	}
-	_, err = ac.SendDeleteRequest(api.IDURL(commandAclURL, pathID, "", nil))
+	_, err = ac.SendDeleteRequest(api.IDURL(commandACLURL, pathID, "", nil))
 	return err
 }
 
-func GetServerAclList(ac *client.AlpaconClient, tokenID string) ([]ServerAclAttributes, error) {
+func GetServerACLList(ac *client.AlpaconClient, tokenID string) ([]ServerACLAttributes, error) {
 	params := map[string]string{"token": tokenID}
-	raw, err := api.FetchAllPages[serverAclResponse](ac, serverAclURL, params)
+	raw, err := api.FetchAllPages[serverACLResponse](ac, serverACLURL, params)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]ServerAclAttributes, len(raw))
+	out := make([]ServerACLAttributes, len(raw))
 	for i, r := range raw {
-		out[i] = ServerAclAttributes{
+		out[i] = ServerACLAttributes{
 			ID:         r.ID,
 			TokenName:  r.TokenName,
 			ServerName: r.Server.Name,
@@ -51,45 +51,45 @@ func GetServerAclList(ac *client.AlpaconClient, tokenID string) ([]ServerAclAttr
 	return out, nil
 }
 
-func AddServerAcl(ac *client.AlpaconClient, request ServerAclRequest) error {
-	_, err := ac.SendPostRequest(serverAclURL, request)
+func AddServerACL(ac *client.AlpaconClient, request ServerACLRequest) error {
+	_, err := ac.SendPostRequest(serverACLURL, request)
 	return err
 }
 
-func BulkAddServerAcl(ac *client.AlpaconClient, request ServerAclBulkRequest) error {
-	_, err := ac.SendPostRequest(serverAclBulkURL, request)
+func BulkAddServerACL(ac *client.AlpaconClient, request ServerACLBulkRequest) error {
+	_, err := ac.SendPostRequest(serverACLBulkURL, request)
 	return err
 }
 
-func BulkDeleteServerAcl(ac *client.AlpaconClient, request ServerAclBulkRequest) error {
-	_, err := ac.SendPostRequest(serverAclBulkDelURL, request)
+func BulkDeleteServerACL(ac *client.AlpaconClient, request ServerACLBulkRequest) error {
+	_, err := ac.SendPostRequest(serverACLBulkDelURL, request)
 	return err
 }
 
-func DeleteServerAcl(ac *client.AlpaconClient, serverAclID string) error {
-	pathID, err := api.RequireID(serverAclID, "server ACL")
+func DeleteServerACL(ac *client.AlpaconClient, serverACLID string) error {
+	pathID, err := api.RequireID(serverACLID, "server ACL")
 	if err != nil {
 		return err
 	}
-	_, err = ac.SendDeleteRequest(api.IDURL(serverAclURL, pathID, "", nil))
+	_, err = ac.SendDeleteRequest(api.IDURL(serverACLURL, pathID, "", nil))
 	return err
 }
 
-func GetFileAclList(ac *client.AlpaconClient, tokenID string) ([]FileAclResponse, error) {
+func GetFileACLList(ac *client.AlpaconClient, tokenID string) ([]FileACLResponse, error) {
 	params := map[string]string{"token": tokenID}
-	return api.FetchAllPages[FileAclResponse](ac, fileAclURL, params)
+	return api.FetchAllPages[FileACLResponse](ac, fileACLURL, params)
 }
 
-func AddFileAcl(ac *client.AlpaconClient, request FileAclRequest) error {
-	_, err := ac.SendPostRequest(fileAclURL, request)
+func AddFileACL(ac *client.AlpaconClient, request FileACLRequest) error {
+	_, err := ac.SendPostRequest(fileACLURL, request)
 	return err
 }
 
-func DeleteFileAcl(ac *client.AlpaconClient, fileAclID string) error {
-	pathID, err := api.RequireID(fileAclID, "file ACL")
+func DeleteFileACL(ac *client.AlpaconClient, fileACLID string) error {
+	pathID, err := api.RequireID(fileACLID, "file ACL")
 	if err != nil {
 		return err
 	}
-	_, err = ac.SendDeleteRequest(api.IDURL(fileAclURL, pathID, "", nil))
+	_, err = ac.SendDeleteRequest(api.IDURL(fileACLURL, pathID, "", nil))
 	return err
 }

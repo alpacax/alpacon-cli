@@ -1156,3 +1156,49 @@ func TestLoginVerifiesTheLoginThroughTheFactory(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadLoginPromptDefaultsWarnsOnlyWhenTheSavedLoginIsUnreadable(t *testing.T) {
+	tests := []struct {
+		name          string
+		writeConfig   func(t *testing.T, home string)
+		wantWorkspace string
+		wantWarning   bool
+	}{
+		{
+			name:        "no saved login",
+			writeConfig: func(*testing.T, string) {},
+		},
+		{
+			name:          "saved login",
+			writeConfig:   writeLoginCommandTestConfig,
+			wantWorkspace: "saved",
+		},
+		{
+			name: "corrupt saved login",
+			writeConfig: func(t *testing.T, home string) {
+				t.Helper()
+				cfgDir := filepath.Join(home, ".alpacon")
+				require.NoError(t, os.MkdirAll(cfgDir, 0700))
+				require.NoError(t, os.WriteFile(filepath.Join(cfgDir, "config.json"), []byte("{not json"), 0600))
+			},
+			wantWarning: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv(homeEnvVar(), home)
+			tt.writeConfig(t, home)
+			ios, _, errOut := utils.TestIOStreams()
+
+			cfg := loadLoginPromptDefaults(ios)
+
+			assert.Equal(t, tt.wantWorkspace, cfg.WorkspaceName)
+			if tt.wantWarning {
+				assert.Contains(t, errOut.String(), "Could not read the saved login")
+			} else {
+				assert.Empty(t, errOut.String())
+			}
+		})
+	}
+}

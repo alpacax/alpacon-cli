@@ -63,6 +63,7 @@ func TestFormat(t *testing.T) {
 		{"paused", Paused, f, "Alpacon: session paused", "Work Session ses-1 is paused after a critical denial. Open the web console for the available recovery actions."},
 		{"unknown fields", Denied, Fields{}, "Alpacon: command denied", "Command was refused and did not run."},
 		{"unknown session", Paused, Fields{}, "Alpacon: session paused", "Work Session is paused after a critical denial. Open the web console for the available recovery actions."},
+		{"paused by a hold", Paused, Fields{Session: "ses-1", Held: true}, "Alpacon: session paused", "Work Session ses-1 is paused by a held command. An authorized person must use Resume on it in the Alpacon web console before the command can run."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -487,7 +488,7 @@ func TestConsoleURLValidation(t *testing.T) {
 			if tc.keep {
 				want = tc.link
 			}
-			assert.Equal(t, want, consoleLink(tc.link, tc.workspace, tc.base))
+			assert.Equal(t, want, ConsoleLink(tc.link, tc.workspace, tc.base))
 			// The body text yields to the link; the link is dropped only when no
 			// body text could remain beside it.
 			if 1+utf8.RuneCountInString(want) >= 256 {
@@ -574,9 +575,9 @@ func TestCleanUnicodeCategories(t *testing.T) {
 func TestConsoleLinkDisplayText(t *testing.T) {
 	t.Parallel()
 	for _, suffix := range []string{"/a b https://evil.example/x", "/a\u00a0b", "/a\u2028b", "/x#fragment", "/x#", "/café"} {
-		assert.Empty(t, consoleLink("https://console.example"+suffix, "https://console.example", ""))
+		assert.Empty(t, ConsoleLink("https://console.example"+suffix, "https://console.example", ""))
 	}
-	assert.Equal(t, "https://console.example/a%20b", consoleLink("https://console.example/a%20b", "https://console.example", ""))
+	assert.Equal(t, "https://console.example/a%20b", ConsoleLink("https://console.example/a%20b", "https://console.example", ""))
 }
 
 func TestBannerWithFreshState(t *testing.T) {

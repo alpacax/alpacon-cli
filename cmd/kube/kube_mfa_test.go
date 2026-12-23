@@ -317,7 +317,7 @@ Next:
 			assert.Equal(t, `Kubernetes writes and deletes in workspace "my-workspace" need a recent MFA, and it is not verified yet.`, env.Message)
 			assert.Equal(t, opKubeMFA, env.Context["operation"])
 			assert.Equal(t, []utils.NextAction{
-				{Description: "Open this link in a browser and finish MFA: " + testMFALink},
+				{URL: testMFALink, Description: "Open this link in a browser and finish MFA: " + testMFALink},
 				{Command: "alpacon kube mfa", Description: "run it again once MFA is done to confirm, then retry the Kubernetes request"},
 			}, env.NextActions)
 		})
@@ -355,7 +355,7 @@ func TestKubeMFA_TimeoutExitsNine(t *testing.T) {
 			assert.Equal(t, utils.ErrorCodeMFARequired, env.ErrorCode)
 			assert.Equal(t, "MFA was not verified within 1.005s.", env.Message)
 			assert.Equal(t, []utils.NextAction{
-				{Description: "Open this link in a browser and finish MFA: " + testMFALink},
+				{URL: testMFALink, Description: "Open this link in a browser and finish MFA: " + testMFALink},
 				{Command: "alpacon kube mfa", Description: "run it again once MFA is done to confirm, then retry the Kubernetes request"},
 			}, env.NextActions)
 		})
@@ -380,7 +380,7 @@ func TestKubeMFA_TimeoutAfterAThrottleLeadsWithItsHint(t *testing.T) {
 	assert.Equal(t, utils.ErrorCodeMFARequired, env.ErrorCode, "a timeout after a throttle stays a timeout")
 	assert.Equal(t, []utils.NextAction{
 		{Description: hint},
-		{Description: "Open this link in a browser and finish MFA: " + testMFALink},
+		{URL: testMFALink, Description: "Open this link in a browser and finish MFA: " + testMFALink},
 		{Command: "alpacon kube mfa", Description: "run it again once MFA is done to confirm, then retry the Kubernetes request"},
 	}, env.NextActions)
 }

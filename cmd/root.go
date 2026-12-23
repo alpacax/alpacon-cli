@@ -24,6 +24,7 @@ import (
 	"github.com/alpacax/alpacon-cli/cmd/iam"
 	"github.com/alpacax/alpacon-cli/cmd/kube"
 	"github.com/alpacax/alpacon-cli/cmd/log"
+	"github.com/alpacax/alpacon-cli/cmd/metric"
 	"github.com/alpacax/alpacon-cli/cmd/note"
 	"github.com/alpacax/alpacon-cli/cmd/revoke"
 	"github.com/alpacax/alpacon-cli/cmd/server"
@@ -83,8 +84,8 @@ Use --output table or ALPACON_OUTPUT=table to restore the human interface.
 See 'alpacon help output' for the full precedence and output contract.
 
 For a Kubernetes cluster, 'alpacon kube login <CLUSTER>' finds or creates a
-session that targets the cluster (scopes kube, kube_exec) and writes the
-kubeconfig context kubectl uses.
+session that targets the cluster (scopes kube, kube_write, kube_exec) and
+writes the kubeconfig context kubectl uses.
 
 Every command, flag and exit code as one JSON document: 'alpacon commands'.
 See 'alpacon work-session --help' for session lifecycle and error codes.`,
@@ -129,12 +130,13 @@ See 'alpacon work-session --help' for session lifecycle and error codes.`,
 		iam.NewGroupCmd(newClient, ios),
 		server.NewServerCmd(newClient, ios),
 		agent.NewAgentCmd(newClient, ios),
-		apicmd.NewApiCmd(newClient),
+		apicmd.NewAPICmd(newClient),
 		websh.NewWebshCmd(newClient, ios),
 		exec.NewExecCmd(newClient, ios),
 		ftp.NewCpCmd(newClient, ios),
 		edit.NewEditCmd(newClient, ios),
 		log.NewLogCmd(newClient, ios),
+		metric.NewMetricCmd(newClient, ios),
 		event.NewEventCmd(newClient, ios),
 		note.NewNoteCmd(newClient, ios),
 		authority.NewAuthorityCmd(newClient, ios),
@@ -151,7 +153,7 @@ See 'alpacon work-session --help' for session lifecycle and error codes.`,
 		worksession.NewWorkSessionCmd(newClient, ios),
 		approval.NewApprovalCmd(newClient, ios),
 		kube.NewKubeCmd(newClient, ios),
-		acl.NewAclCmd(ios),
+		acl.NewACLCmd(ios),
 		newWhoamiCmd(newClient, ios),
 	)
 	return root

@@ -272,6 +272,7 @@ func TestURLOffenders_FlagsASinkSentAnUncheckedURL(t *testing.T) {
 		{name: "request_url_replaced", body: "r, _ := http.NewRequest(http.MethodGet, noteURL, nil)\nr.URL, _ = url.Parse(noteURL + id)", want: "changes a request's URL"},
 		{name: "request_built_as_a_literal", body: "u, _ := url.Parse(noteURL + id)\n_ = &http.Request{Method: http.MethodGet, URL: u}", want: "builds a net/http.Request literal"},
 		{name: "build_url_with_a_non_constant_path", body: `_, _ = utils.BuildURL(noteURL, id, nil)`, want: "passes BuildURL a non-constant path"},
+		{name: "repeated_query_with_a_non_constant_path", body: `_, _ = utils.BuildURL(noteURL, id, nil, nil)`, want: "passes BuildURL a non-constant path"},
 		{name: "path_id_concatenated", body: `_ = noteURL + pathID.String()`, want: "concatenates a PathID into a string"},
 		{name: "path_id_appended", body: "s := noteURL\ns += pathID.String()\n_ = s", want: "concatenates a PathID into a string"},
 		{name: "mutually_recursive_helpers", body: `_, _ = ac.SendGetRequest(first(id))`, extra: "func first(id string) string { return second(id) }\nfunc second(id string) string { return first(id) }", want: "hands SendGetRequest a URL"},
@@ -517,7 +518,7 @@ func (p checkedPackage) urlOffenders(decoded map[string]bool) (offenders []strin
 				}
 				if fn := p.funcOf(calleeIdent(n)); fn != nil {
 					switch {
-					case isFunc(fn, utilsPkgPath, buildURLName) && len(n.Args) == 3 && p.info.Types[n.Args[1]].Value == nil:
+					case isFunc(fn, utilsPkgPath, buildURLName) && len(n.Args) >= 3 && p.info.Types[n.Args[1]].Value == nil:
 						report(n.Pos(), "passes %s a non-constant path", buildURLName)
 					case isFunc(fn, apiPkgPath, idURLName) && len(n.Args) == 4 && p.info.Types[n.Args[2]].Value == nil:
 						report(n.Pos(), "passes %s a non-constant action", idURLName)
@@ -1006,7 +1007,7 @@ func (f *urlFlowIndex) resultAllowed(call *ast.CallExpr, index int, mode urlMode
 	if fn := f.p.funcOf(ident); fn != nil && index == 0 {
 		switch {
 		case isFunc(fn, utilsPkgPath, buildURLName):
-			return len(call.Args) == 3 && f.isConstant(call.Args[1]) && f.allowed(call.Args[0], asBase)
+			return len(call.Args) >= 3 && f.isConstant(call.Args[1]) && f.allowed(call.Args[0], asBase)
 		case isFunc(fn, apiPkgPath, idURLName):
 			return len(call.Args) == 4 && f.allowed(call.Args[0], asBase)
 		case isFunc(fn, utilsPkgPath, setQueryName):

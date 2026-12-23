@@ -28,17 +28,17 @@ func newUserDetailCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Comm
 				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
 			}
 
-			userId, err := iam.GetUserIDByName(alpaconClient, userName)
+			userID, err := iam.GetUserIDByName(alpaconClient, userName)
 			if err != nil {
 				return utils.NewExitError("Failed to retrieve the user details: %s. Please check if the username is correct and try again.", err)
 			}
 
-			userDetail, err := iam.GetUserDetail(alpaconClient, userId)
+			userDetail, err := iam.GetUserDetail(alpaconClient, userID)
 			if err != nil {
 				return utils.NewExitError("Failed to retrieve the user details: %s.", err)
 			}
 
-			return ios.PrintJson(userDetail)
+			return ios.PrintJSON(userDetail)
 		}),
 	}
 }

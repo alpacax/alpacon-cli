@@ -1,7 +1,7 @@
 package csr
 
 import (
-	certApi "github.com/alpacax/alpacon-cli/api/cert"
+	certapi "github.com/alpacax/alpacon-cli/api/cert"
 	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/spf13/cobra"
 )
@@ -18,7 +18,7 @@ func newCsrDownloadCrtCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.
 	alpacon csr download-crt 550e8400-e29b-41d4-a716-446655440000 --out=/path/to/certificate.crt`,
 		Args: cobra.ExactArgs(1),
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
-			csrId := args[0]
+			csrID := args[0]
 			filePath, _ := cmd.Flags().GetString("out")
 			if filePath == "" {
 				if err := ios.AgentInputError("--out"); err != nil {
@@ -35,7 +35,7 @@ func newCsrDownloadCrtCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.
 				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
 			}
 
-			err = certApi.DownloadCertificateByCSR(alpaconClient, csrId, filePath)
+			err = certapi.DownloadCertificateByCSR(alpaconClient, csrID, filePath)
 			if err != nil {
 				return utils.NewExitError("Failed to download the certificate: %s.", err)
 			}

@@ -47,6 +47,10 @@ type RawResponse struct {
 	Proto      string
 	Header     http.Header
 	Body       []byte
+
+	// OutcomeUnknown is set when this response does not answer a sent write: a redirect left unfollowed,
+	// or a non-2xx answer from the address the write was redirected to.
+	OutcomeUnknown bool
 }
 
 type CurrentUserResponse struct {

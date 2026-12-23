@@ -22,7 +22,12 @@ your account may not have.
 is_staff and is_superuser are read-only projections of the user's RBAC roles.
 Editing them here does nothing, so this command refuses to send them and tells you
 the 'alpacon user role' command that makes the change instead. An edit that touched
-one of them never exits 0, whether or not the rest of the edit was applied.`,
+one of them never exits 0, whether or not the rest of the edit was applied.
+
+The server refuses setting is_active to true with an API token and, where the
+workspace signs in through Auth0 as Alpacon Cloud does, from any CLI login. The
+command then exits 1 and applies nothing; reactivate the user in the web console
+instead.`,
 		Example: `  alpacon user update john`,
 		Args:    cobra.ExactArgs(1),
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
@@ -57,10 +62,15 @@ one of them never exits 0, whether or not the rest of the edit was applied.`,
 
 			userDetail, err := iam.PatchUser(alpaconClient, userID, edit.Changes)
 			if err != nil {
+				if active, _ := edit.Changes["is_active"].(bool); active {
+					if refused := consoleOnlyRefusal(err); refused != nil {
+						return refused
+					}
+				}
 				return utils.NewExitError("Failed to update the user info: %s.", err)
 			}
 
-			if err := ios.PrintJson(userDetail); err != nil {
+			if err := ios.PrintJSON(userDetail); err != nil {
 				return err
 			}
 

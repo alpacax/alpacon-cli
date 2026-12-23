@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/alpacax/alpacon-cli/api/event"
+	"github.com/alpacax/alpacon-cli/client"
+	"github.com/alpacax/alpacon-cli/pkg/testutil"
 	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -138,6 +140,7 @@ func TestFileSuggestionAction(t *testing.T) {
 // download create, the download command poll, the object fetch, the transfer
 // status, and the command submission. It records what each request carried.
 type fileDownloadServer struct {
+	status          string
 	mu              sync.Mutex
 	steps           []string
 	downloadRequest map[string]any
@@ -185,7 +188,11 @@ func newFileDownloadServer(s *fileDownloadServer, content []byte, failure string
 			w.Header().Set("Content-Type", "application/octet-stream")
 			_, _ = w.Write(content)
 		case r.Method == http.MethodGet && r.URL.Path == "/api/webftp/downloads/dl-1/status/":
-			_, _ = w.Write([]byte(`{"success":true}`))
+			if s.status != "" {
+				_, _ = io.WriteString(w, s.status)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]bool{"success": failure == "" && s.denialCode == ""})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/events/commands/":
 			body, _ := io.ReadAll(r.Body)
 			s.mu.Lock()
@@ -329,7 +336,7 @@ func TestExecHeldScriptPrintsTheFromServerSuggestion(t *testing.T) {
 	t.Run("table", func(t *testing.T) {
 		_, stderr, exitCode := runExecHelper(t, ts.URL, "root@prod", "--", "bash", "/opt/deploy.sh", "--fast")
 		assert.Equal(t, utils.ExitCodePendingApproval, exitCode)
-		assert.Contains(t, stderr, "alpacon exec logs 8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f")
+		assert.Contains(t, stderr, "alpacon exec logs --wait 8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f")
 		assert.Contains(t, stderr, "  "+heldScriptSuggestionLine+"  # ")
 	})
 	t.Run("json", func(t *testing.T) {
@@ -338,7 +345,7 @@ func TestExecHeldScriptPrintsTheFromServerSuggestion(t *testing.T) {
 		var got pendingApprovalSignal
 		require.NoError(t, json.Unmarshal([]byte(strings.TrimSuffix(stdout, "PASS\n")), &got), "stdout: %s", stdout)
 		require.NotEmpty(t, got.NextActions)
-		assert.Equal(t, "alpacon exec logs 8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f", got.NextActions[0].Command)
+		assert.Equal(t, "alpacon exec logs --wait 8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f", got.NextActions[0].Command)
 		assert.Equal(t, heldScriptSuggestionLine, got.NextActions[len(got.NextActions)-1].Command)
 	})
 }
@@ -364,6 +371,45 @@ func TestExecHeldCommandWithoutSuggestionKeepsTodaysHint(t *testing.T) {
 
 	_, stderr, exitCode := runExecHelper(t, ts.URL, "root@prod", "--", "bash", "/opt/deploy.sh", "--fast")
 	assert.Equal(t, utils.ExitCodePendingApproval, exitCode)
-	assert.Contains(t, stderr, "alpacon exec logs 8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f")
+	assert.Contains(t, stderr, "alpacon exec logs --wait 8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f")
 	assert.NotContains(t, stderr, "--from-server")
+}
+
+func TestExecFileFromServerDownloadIntegrity(t *testing.T) {
+	s := fileDownloadServer{status: `{"success":true,"integrity":"verified","size":3,"sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}`}
+	ts := newFileDownloadServer(&s, []byte("abd"), "")
+	defer ts.Close()
+	_, stderr, code := runExecHelper(t, ts.URL, "--detach", "--file", "/opt/deploy.sh", "--from-server", "prod")
+	assert.Equal(t, 1, code)
+	assert.Contains(t, stderr, "dl-1")
+	assert.Contains(t, stderr, "alpacon cp")
+	assert.NotContains(t, stderr, "network error")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	assert.Equal(t, []string{"download-create", "download-fetch"}, s.steps)
+}
+
+func TestServerScriptRejectsAnExactLimitRead(t *testing.T) {
+	t.Parallel()
+	// The stub returns the last bytes and EOF on separate reads.
+	ac := &client.AlpaconClient{BaseURL: testutil.StubBaseURL, HTTPClient: testutil.StubClient(func(r *http.Request) (int, string) {
+		switch r.URL.Path {
+		case "/api/servers/servers/":
+			return 200, `{"count":1,"results":[{"id":"srv-1","name":"my-server"}]}`
+		case "/api/webftp/downloads/":
+			return 201, `{"id":"dl-1","download_url":"https://files.example/script"}`
+		case "/api/webftp/downloads/dl-1/status/":
+			return 200, `{"success":true,"integrity":"verified","size":65537,"sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}`
+		case "/script":
+			return 200, strings.Repeat("#", FileContentMaxBytes+1)
+		default:
+			t.Error("unexpected request")
+			return 400, ""
+		}
+	})}
+	parsed := RemoteExecArgs{Server: "my-server", File: &FileExecArgs{Path: "/deploy.sh", FromServer: true}}
+	content, msg, err := fetchServerScript(ac, parsed, "my-server:/deploy.sh", nil)
+	require.NoError(t, err)
+	assert.Empty(t, content)
+	assert.Contains(t, msg, "exceeds 65536 bytes")
 }

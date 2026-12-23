@@ -277,7 +277,7 @@ func TestKubeLogoutCommandFirstInterruptDuringTheClose(t *testing.T) {
 	var result kubeLogoutResult
 	require.NoError(t, json.Unmarshal([]byte(stdout), &result), stdout)
 	assert.Equal(t, []loggedOutSession{{ID: scene.record.KubeSessionID, Workspace: ts.URL, CloseError: "interrupted"}}, result.Sessions)
-	assert.Contains(t, stderr, "Interrupted before closing the kube session")
+	assert.Contains(t, stderr, "Could not confirm that the kube session "+scene.record.KubeSessionID+" closed: interrupted.")
 	assertGone(t, scene.kubeconfig, "alpacon-prod-east")
 	assert.NoFileExists(t, scene.store.recordPath(scene.record.key()))
 }
@@ -340,6 +340,44 @@ func TestCloseSavedSessionRefusesAMovedLogin(t *testing.T) {
 
 	require.ErrorContains(t, err, "moved to another workspace")
 	assert.Zero(t, calls.Load())
+}
+
+func TestClosePreviousSessionSaysWhetherTheCloseIsKnownToHaveFailed(t *testing.T) {
+	t.Parallel()
+	const id = "550e8400-e29b-41d4-a716-446655440000"
+	const unconfirmed = "Could not confirm that the previous kube session " + id + " closed: "
+	tests := []struct {
+		name    string
+		handler func(w http.ResponseWriter, r *http.Request, block <-chan struct{})
+		want    string
+		wantFor time.Duration
+	}{
+		{name: "no_answer_in_time", wantFor: closeTimeout, handler: func(_ http.ResponseWriter, _ *http.Request, block <-chan struct{}) { <-block }, want: unconfirmed + "no answer within 5s. " + checkClosedAdvice},
+		{name: "answer_lost", handler: func(w http.ResponseWriter, r *http.Request, _ <-chan struct{}) { testutil.DropAfterReading(w, r) }, want: checkClosedAdvice},
+		{name: "gateway_timeout", handler: func(w http.ResponseWriter, _ *http.Request, _ <-chan struct{}) {
+			w.WriteHeader(http.StatusGatewayTimeout)
+		}, want: unconfirmed},
+		{name: "refused", handler: func(w http.ResponseWriter, _ *http.Request, _ <-chan struct{}) { w.WriteHeader(http.StatusForbidden) }, want: "Failed to close the previous kube session " + id},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				block := make(chan struct{})
+				ts := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { tt.handler(w, r, block) }))
+				defer close(block)
+				ios, stdout, stderr := utils.TestIOStreams()
+				previous := kubeSessionRecord{KubeSessionID: id}
+				start := time.Now()
+
+				closePreviousSession(ios, &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}, &previous, "3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47")
+
+				assert.Empty(t, stdout.String())
+				assert.Contains(t, stderr.String(), tt.want)
+				assert.Equal(t, tt.wantFor, time.Since(start))
+			})
+		})
+	}
 }
 
 func TestWithin(t *testing.T) {

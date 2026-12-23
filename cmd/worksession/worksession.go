@@ -51,8 +51,9 @@ Gated operations:
   webftp—'alpacon cp' (file transfer)
   tunnel—'alpacon tunnel' (port forwarding)
   sudo—'Privilege elevation' on Alpacon web (binding op: pending/approved/active allowed)
-  kube—'alpacon kube login' and 'kube config' (Kubernetes API; needs a session that
-    targets the cluster with --cluster); kube_exec adds exec, attach and port-forward
+  kube—'alpacon kube login' and 'kube config' (Kubernetes API reads: get, list, watch,
+    logs; needs a session that targets the cluster with --cluster); kube_write adds
+    create, update, patch and delete; kube_exec adds exec, attach and port-forward
 
 'exec', 'cp', 'edit', and 'websh SERVER COMMAND' require an active, approved WorkSession
 for browser login and personal API tokens. Service tokens use endpoint-specific authorization.
@@ -129,7 +130,7 @@ func (e *pendingEndError) ErrorNextAction() utils.NextAction {
 // A pending session can be cancelled instead. A failure to clear the selection only warns.
 func endSession(ios *utils.IOStreams, ac *client.AlpaconClient, id string, end func(*client.AlpaconClient, string) error) (bool, error) {
 	if err := end(ac, id); err != nil {
-		if utils.StructuredErrorCode(err) == utils.WorkSessionNotActive {
+		if utils.StructuredErrorCode(err) == utils.WorkSessionNotActive && !utils.IsOutcomeUnknown(err) {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
 			if session, lookupErr := wsapi.GetWorkSessionWithContext(ctx, ac, id); lookupErr == nil && session.Status == wsapi.StatusPending {

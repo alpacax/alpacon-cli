@@ -33,7 +33,7 @@ func newNoteDetailCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Comm
 				return utils.NewExitError("Failed to retrieve the note details: %s.", err)
 			}
 
-			return ios.PrintJson(noteDetail)
+			return ios.PrintJSON(noteDetail)
 		}),
 	}
 }

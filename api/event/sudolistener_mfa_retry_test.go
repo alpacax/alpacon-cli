@@ -1,7 +1,9 @@
 package event
 
 import (
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -260,4 +262,86 @@ func TestSudoListener_HandleSudoMFA_StopsRetryingVerifyAtTheTimeout(t *testing.T
 	// 100ms at a 5ms interval, plus the fast-path verify.
 	assert.LessOrEqual(t, stub.verifies.Load(), int32(1+20), "the timeout must bound the retries")
 	assert.Zero(t, stub.probes.Load(), "the wait must not ask a completion endpoint")
+}
+
+func TestSudoVerifyWhoseOutcomeIsUnknownIsNotSentAgain(t *testing.T) {
+	const verify = "/api/sudo/grants/grant-1/verify/"
+	const result = "/api/sudo/grants/grant-1/verify/result/"
+	drop := func(w http.ResponseWriter, _ *http.Request) {
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		_ = conn.Close()
+	}
+	redirect := func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, result, http.StatusSeeOther) }
+	throttle := func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = io.WriteString(w, `{"code":"api_rate_limited"}`)
+	}
+	refuse := func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, sudoMFARefusal)
+	}
+	tests := []struct {
+		name         string
+		verifies     []http.HandlerFunc
+		resultStatus int
+		resultBody   string
+		wantVerifies int32
+		wantLinks    int32
+	}{
+		{name: "first_response_dropped", verifies: []http.HandlerFunc{drop}, wantVerifies: 1},
+		{name: "first_redirected_to_a_throttle", verifies: []http.HandlerFunc{redirect}, resultStatus: http.StatusTooManyRequests, wantVerifies: 1},
+		{name: "redirected_to_an_mfa_refusal_after_a_throttle", verifies: []http.HandlerFunc{throttle, redirect}, resultStatus: http.StatusForbidden, wantVerifies: 2},
+		{name: "redirected_to_an_mfa_refusal_during_the_wait", verifies: []http.HandlerFunc{refuse, redirect}, resultStatus: http.StatusForbidden, wantVerifies: 2, wantLinks: 1},
+		{name: "redirected_to_a_credential_refusal_during_the_wait", verifies: []http.HandlerFunc{refuse, redirect}, resultStatus: http.StatusForbidden,
+			resultBody: `{"code":"sudo_verify_credential_cannot_prove_mfa"}`, wantVerifies: 2, wantLinks: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("ALPACON_NO_BROWSER", "1")
+			var verifies, links atomic.Int32
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case verify:
+					n := int(verifies.Add(1))
+					if n > len(tt.verifies) {
+						_, _ = io.WriteString(w, `{}`)
+						return
+					}
+					tt.verifies[n-1](w, r)
+				case result:
+					body := tt.resultBody
+					if body == "" {
+						body = sudoMFARefusal
+					}
+					w.Header().Set("Retry-After", "7")
+					w.WriteHeader(tt.resultStatus)
+					_, _ = io.WriteString(w, body)
+				case "/api/auth0/mfa/":
+					links.Add(1)
+					_, _ = io.WriteString(w, `{"mfa_url": "https://example.com/mfa"}`)
+				case "/api/servers/servers/":
+					_, _ = io.WriteString(w, `{"count": 1, "results": [{"id": "server-id"}]}`)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer ts.Close()
+			sl := NewSudoListener(&client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL, WorkspaceName: "my-workspace"}, "my-server", "session-1")
+			sl.pollInterval = 5 * time.Millisecond
+			sl.pollTimeout = time.Second
+
+			_, stderr := testutil.CaptureOutput(t, func() { sl.handleSudoMFA(grantEvent()) })
+
+			assert.Contains(t, stderr, "the server may already have acted on it")
+			assert.NotContains(t, stderr, "Retry after")
+			assert.Equal(t, tt.wantVerifies, verifies.Load())
+			assert.Equal(t, tt.wantLinks, links.Load())
+		})
+	}
 }

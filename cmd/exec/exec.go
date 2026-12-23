@@ -47,8 +47,16 @@ run again after a sudo approval or an MFA step-up gets its own line. Pass the ID
 'alpacon exec logs', or find it in the ID column of 'alpacon exec ls'. --detach
 prints the ID on stdout instead: "Job submitted: <id>", or an object whose job_id
 field holds it under --output json. Under --output json and without --detach, a
-command held for approval or for its purpose prints its status object on stdout in
+command held for approval or purpose prints its status object on stdout in
 place of output.
+
+ALPACON_EXEC_TIMEOUT sets how long the CLI waits for the command to be delivered
+and, once it is, for its result (default 30m). A command that keeps running does
+not renew the wait, so set a longer duration for a longer command. It never stops
+the remote command. Use a positive duration such as 45m or 1h. Zero or a negative
+duration exits 2 before submission.
+If the CLI cannot parse the duration, it warns and uses 30m. --detach skips
+the wait, except for the download that --from-server makes first.
 
 Use -- to separate alpacon flags from the remote command, ensuring that flags
 intended for the remote command (e.g., -U, -d) are not interpreted as alpacon flags.
@@ -191,12 +199,13 @@ A command admitted by a standing file-execution grant is marked in the result.
 
 Exit code 3 indicates a WorkSession gate denial; run with --output json to
 parse a machine-readable diagnostic on stderr.
-Exit code 4 indicates pending human approval. A held command runs after approval
-and any required WorkSession resume, and never runs in a WorkSession that has
-ended. Check it with 'alpacon exec logs JOB_ID'; running it again would submit
-it a second time. A sudo command denied pending approval must be run again once
-approved. Pass --wait on the first run to wait for approval. A
-timeout while the approved command runs exits 1. With --output json, pending
+Exit code 4 indicates pending human approval, or an approved command that has
+not started yet. A held command runs after approval and any required
+WorkSession resume. Wait for it with 'alpacon exec logs --wait JOB_ID'; running
+it again would submit it a second time. It never runs in a WorkSession that has
+ended: --wait then stops at once, and 'alpacon exec logs JOB_ID' reads its
+state. A sudo command denied pending approval must be run again once approved.
+Pass --wait on the first run to wait for approval. With --output json, pending
 approval emits {"status":"pending_approval", ...} on stdout.
 Exit code 7 indicates the verification gate held the command and is asking what
 it is for. Nobody has been notified and no approval request exists: answer with
@@ -204,6 +213,12 @@ it is for. Nobody has been notified and no approval request exists: answer with
 front and skip the demand. --wait does not apply—the answer is yours to give,
 not somebody else's to grant. --output json emits {"status":"purpose_required",
 ...} on stdout, carrying the command id and what makes a purpose useful.
+Exit code 10 means the CLI stopped waiting while the command was still running.
+Do not run it again. Follow it with 'alpacon exec logs --wait JOB_ID'.
+With --output json, check error_code on the last line of stderr. A wait that
+ends first reports command_still_running with context.command_id and a
+follow-up command in next_actions. Stdout keeps the remote output received
+so far. A remote command that exits 10 itself reports remote_command_failed.
 The server rejects a command whose command line carries a credential—a
 -p/--password flag, a KEY=VALUE secret such as PGPASSWORD=..., or a
 user:pass@host connection string—before it runs, with exit code 1. Pass the
@@ -299,6 +314,20 @@ This is client guidance; personal-token enforcement depends on the server versio
 // RemoteExec is the shared post-parse execution path for exec and websh command mode, returning
 // the failure as a utils.ExitError. Requires Server, Command or File, and the parsed --output applied.
 func RemoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io.Writer, parsed RemoteExecArgs) error {
+	var uploaded []utils.CreatedStep
+	err := remoteExec(ios, newClient, stdout, stderr, parsed, &uploaded)
+	return keepUploadedScript(err, uploaded)
+}
+
+// remoteExec is RemoteExec, adding the upload --upload made to uploaded.
+func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io.Writer, parsed RemoteExecArgs, uploaded *[]utils.CreatedStep) error {
+	transfersFile := parsed.File != nil && (parsed.File.Upload || parsed.File.FromServer)
+	// A detached submission only waits when it downloads a script first.
+	if !parsed.Detach || (parsed.File != nil && parsed.File.FromServer) {
+		if err := event.ValidateExecTimeout(); err != nil {
+			return utils.NewUsageExitError("%s", err)
+		}
+	}
 	// A local script is read before any network call, so a missing or oversized file fails here;
 	// a --from-server script is read once the client exists.
 	var file *event.FileExecution
@@ -318,7 +347,7 @@ func RemoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 	}
 
 	operation := worksession.Command
-	if parsed.File != nil && (parsed.File.Upload || parsed.File.FromServer) {
+	if transfersFile {
 		operation = worksession.FileCommand
 	}
 	selection, err := selectWorkSession(ios, alpaconClient, parsed.WorkSessionID, worksession.Need{
@@ -332,10 +361,12 @@ func RemoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 	}
 
 	if file != nil && parsed.File.Upload {
-		if err := uploadFile(ios, stderr, alpaconClient, parsed, *file, selection, authMethod); err != nil {
+		created, err := uploadFile(ios, stderr, alpaconClient, parsed, *file, selection, authMethod)
+		if err != nil {
 			return err
 		}
-		selection.ResumeWith("re-run this command without --upload and --overwrite, since the script is already on the server")
+		*uploaded = append(*uploaded, created)
+		selection.ResumeWith(uploadedRerun)
 	}
 	if parsed.File != nil && parsed.File.FromServer {
 		loaded, err := downloadFile(ios, stderr, alpaconClient, parsed, selection, authMethod)
@@ -362,6 +393,7 @@ func RemoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 			})))
 		}
 		if err != nil {
+			err = uploadedBefore(err, *uploaded)
 			if exitErr, ok := errors.AsType[*utils.ExitError](err); ok {
 				return exitErr
 			}
@@ -369,6 +401,9 @@ func RemoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 			signalArgs.WorkSessionID = selection.ID()
 			err = utils.WithSignalFields(err, commandSignalFields(err, signalArgs), alpaconClient)
 			utils.SignalRefusal(err)
+			if utils.IsOutcomeUnknown(err) { // ahead of every refusal remedy: a redirect hop's refusal says nothing of the command
+				return utils.NewExitError("failed to submit command on '%s': %s", parsed.Server, err)
+			}
 			if file == nil && isLineTooLong(err) {
 				return lineTooLongFailure(ios, stderr, err, parsed)
 			}
@@ -378,6 +413,9 @@ func RemoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 			if failure := submitFailure(ios, stderr, err, parsed, file != nil); failure != nil {
 				return failure
 			}
+			if isCommandInlineCredentialError(err) {
+				return commandResultFailure(ios, stderr, err, parsed.InvokedAs)
+			}
 			return utils.NewExitError("failed to submit command on '%s': %s", parsed.Server, err)
 		}
 		if ios.IsJSON() {
@@ -385,7 +423,7 @@ func RemoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 			if err != nil {
 				return utils.NewExitError("failed to marshal JSON: %s", err)
 			}
-			return ios.PrintJson(data)
+			return ios.PrintJSON(data)
 		}
 		line1, line2 := detachResultLines(resp.ID)
 		_, _ = fmt.Fprintln(stdout, line1)
@@ -393,7 +431,7 @@ func RemoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 		return nil
 	}
 
-	// Buffer JSON output so a pending-approval status can take its place on stdout.
+	// Buffer remote output so a pending approval or purpose demand can take its place under --output json.
 	sink := stdout
 	var buf *bytes.Buffer
 	if ios.IsJSON() {
@@ -407,15 +445,31 @@ func RemoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 	} else {
 		err = RunExecWithApprovalWait(ios, alpaconClient, parsed.Server, parsed.Command, parsed.Username, parsed.Groupname, env, selection, parsed.Purpose, parsed.WaitTimeout(), out)
 	}
+	err = uploadedBefore(err, *uploaded)
 	if parsed.File != nil && parsed.File.Upload && errors.Is(err, errLateSudoApproval) {
 		return utils.NewEnvelopeExitErrorWithCode(utils.ExitCodeGeneralError, "command", errLateSudoApproval,
 			"%s Re-run the command without --upload and --overwrite to use the script already on the server.", lateSudoApprovalMessage)
 	}
 	if exitErr, ok := errors.AsType[*utils.ExitError](err); ok {
+		if buf != nil && errors.Is(err, errSudoGrantUsed) { // the run's output stands, as for a rejected grant
+			_, _ = stdout.Write(buf.Bytes())
+		}
 		return exitErr
+	}
+	if utils.IsOutcomeUnknown(err) { // ahead of every refusal remedy, as in the detach lane
+		if buf != nil {
+			_, _ = stdout.Write(buf.Bytes())
+		}
+		return utils.NewExitError("%s", err)
 	}
 	if file == nil && isLineTooLong(err) {
 		return lineTooLongFailure(ios, stderr, err, parsed)
+	}
+	if pollFailure, ok := errors.AsType[*event.CommandPollError](err); ok { // submitted: a resubmission would run it twice
+		then := utils.ExecLogsAction(pollFailure.CommandID, "Read the submitted command again with a credential the server lets read it; it was not cancelled")
+		if failure := utils.WorkSessionReadExitError(err, utils.OperationCommand, authMethod, then); failure != nil {
+			return failure
+		}
 	}
 	if failure := utils.WorkSessionExitError(err, utils.OperationCommand, parsed.Server, authMethod, selection.ID()); failure != nil {
 		return failure
@@ -437,6 +491,15 @@ func RemoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 	if buf != nil {
 		_, _ = stdout.Write(buf.Bytes())
 	}
+	if timeout, ok := errors.AsType[*event.ClientTimeoutError](err); ok && timeout.CommandID != "" {
+		if timeout.CommandStatus == "" {
+			return clientTimeoutFailure(timeout, utils.ExecLogsAction(timeout.CommandID, "Check whether the command has started; it was not cancelled"))
+		}
+		return utils.NewCommandRunningExitError(timeout.CommandID, timeout.CommandStatus, timeout)
+	}
+	if err == nil && buf != nil {
+		utils.FprintSudoGrantNotice(stderr, out.settledGrant())
+	}
 	// A file-lane refusal names the server in its guidance, which
 	// commandResultFailure does not know; it answers only its own codes.
 	if failure := submitFailure(ios, stderr, err, parsed, file != nil); failure != nil {
@@ -445,13 +508,57 @@ func RemoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 	return commandResultFailure(ios, stderr, err, parsed.InvokedAs)
 }
 
-type commandIDWriter struct {
-	io.Writer
-	stderr io.Writer
+const uploadedRerun = "re-run this command without --upload and --overwrite, since the script is already on the server"
+
+// uploadedBefore records the uploaded script on a submission or run failure before any report prints it,
+// and words a fresh-MFA rerun so it does not upload the script again.
+func uploadedBefore(err error, uploaded []utils.CreatedStep) error {
+	if err == nil || len(uploaded) == 0 {
+		return err
+	}
+	return utils.WithRerun(utils.WithCreatedSteps(err, uploaded...), uploadedRerun)
 }
 
+// keepUploadedScript names the script --upload wrote in a later failure's envelope, so a re-run
+// knows the script is already on the server.
+func keepUploadedScript(err error, uploaded []utils.CreatedStep) error {
+	if err == nil || len(uploaded) == 0 {
+		return err
+	}
+	marked := utils.WithCreatedSteps(err, uploaded...)
+	if exitErr, ok := errors.AsType[*utils.ExitError](err); ok {
+		return exitErr.KeepCreatedSteps(marked)
+	}
+	return marked
+}
+
+type commandIDWriter struct {
+	io.Writer
+	stderr  io.Writer
+	settled *event.EventDetails // the detail the last run finished on
+}
+
+var (
+	_ event.SubmissionObserver = (*commandIDWriter)(nil)
+	_ event.SettlementObserver = (*commandIDWriter)(nil)
+)
+
 func (w *commandIDWriter) CommandSubmitted(commandID string) {
+	w.settled = nil
 	_, _ = fmt.Fprintf(w.stderr, "Command ID: %s\n", utils.SanitizeTerminalText(commandID))
+}
+
+func (w *commandIDWriter) CommandSettled(details event.EventDetails) {
+	w.settled = &details
+}
+
+// settledGrant reads only the server's result, which is in run order: a streamed chunk recovered
+// late lands out of order, so an empty result names no category.
+func (w *commandIDWriter) settledGrant() *utils.SudoGrant {
+	if w.settled == nil {
+		return nil
+	}
+	return sudoGrantReport(w.settled.SudoGrant, w.settled.Result)
 }
 
 // submitFailure reports the refusals of a submission whose guidance needs the parsed command line,
@@ -464,7 +571,7 @@ func submitFailure(ios *utils.IOStreams, stderr io.Writer, err error, parsed Rem
 		return failure
 	}
 	if fileLane {
-		return fileExecInlineCredentialFailure(ios, stderr, err)
+		return fileExecInlineCredentialFailure(ios, stderr, err, parsed.File != nil && parsed.File.Upload)
 	}
 	return nil
 }

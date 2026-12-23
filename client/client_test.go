@@ -173,8 +173,7 @@ func TestSendRequest_429ExposesRetryAfter(t *testing.T) {
 		{name: "padded delta-seconds", retryAfter: " 29 ", want: 29 * time.Second},
 		{name: "no header", retryAfter: "", want: 0},
 		{name: "zero is no hint", retryAfter: "0", want: 0},
-		// The poll loop's own backoff covers this; guessing a date would stall it.
-		{name: "HTTP-date is not parsed", retryAfter: "Wed, 21 Oct 2015 07:28:00 GMT", want: 0},
+		{name: "past HTTP-date is no hint", retryAfter: "Wed, 21 Oct 2015 07:28:00 GMT", want: 0},
 		// Parses fine, but seconds*time.Second would wrap past a Duration's range.
 		{name: "too large for a Duration", retryAfter: "99999999999", want: 0},
 	}
@@ -1306,6 +1305,30 @@ func TestSendGetRequest_RenewsAStaleTokenAndRetries(t *testing.T) {
 	assert.Equal(t, []string{"Bearer stale", "Bearer fresh"}, sent, "the retry must carry the renewed token")
 }
 
+func TestSendGetRequestWithContext_NotifiesTheRenewalBeforeTheRetry(t *testing.T) {
+	stubTokenRenewal(t, "fresh")
+	var sent []string
+	var noticedAt int
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sent = append(sent, r.Header.Get("Authorization"))
+		if len(sent) == 1 {
+			staleTokenHandler(w)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer ts.Close()
+	ac := newBearerTestClient(ts.URL, "stale")
+	ctx := WithRenewalNotice(context.Background(), func() { noticedAt = len(sent) })
+
+	_, err := ac.SendGetRequestWithContext(ctx, "/api/test/")
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, noticedAt, "the notice comes after the rejected send and before the retry")
+	assert.Len(t, sent, 2)
+}
+
 func TestSendGetRequestWithContext_StopsWaitingOnARenewalPastTheDeadline(t *testing.T) {
 	release, finished := make(chan struct{}), make(chan struct{})
 	swapTokenRenewal(t, func(*AlpaconClient) error {
@@ -1525,6 +1548,152 @@ func TestSendGetRequest_StillCodedAfterRenewalDoesNotLoop(t *testing.T) {
 	assert.Equal(t, "authentication failed: please run 'alpacon login' again", err.Error())
 	assert.Equal(t, 1, *renewals, "one replay only, even though the replay is coded stale too")
 	assert.Equal(t, 2, requests)
+}
+
+type recordedHop struct{ method, path, token, body string }
+
+// staleAfterRedirectServer answers each path's first request 401 auth_token_missing, except that /api/trigger/
+// redirects to /api/status/ with status redirect when it is nonzero; the returned func lists every hop received.
+func staleAfterRedirectServer(t *testing.T, redirect int) (*httptest.Server, func() []recordedHop) {
+	t.Helper()
+	var mu sync.Mutex
+	var hops []recordedHop
+	hits := map[string]int{}
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		hops = append(hops, recordedHop{r.Method, r.URL.Path, r.Header.Get("Authorization"), string(body)})
+		hits[r.URL.Path]++
+		first := hits[r.URL.Path] == 1
+		mu.Unlock()
+		switch {
+		case r.URL.Path == "/api/trigger/" && redirect != 0:
+			http.Redirect(w, r, "/api/status/", redirect)
+			return
+		case first:
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"code": "auth_token_missing"}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status": "done"}`))
+	}))
+	t.Cleanup(ts.Close)
+	return ts, func() []recordedHop {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]recordedHop(nil), hops...)
+	}
+}
+
+// The server may have acted on a trigger it answered with a redirect, so a 401 on the target replays only
+// that hop; a 401 on the trigger itself replays the trigger.
+func TestSendRequest_RenewalReplaysOnlyTheHopTheServerRejected(t *testing.T) {
+	tests := []struct {
+		name     string
+		redirect int
+		want     []recordedHop
+	}{
+		{
+			name:     "see other then a stale status",
+			redirect: http.StatusSeeOther,
+			want: []recordedHop{
+				{http.MethodPost, "/api/trigger/", "Bearer stale", `{"a":1}`},
+				{http.MethodGet, "/api/status/", "Bearer stale", ""},
+				{http.MethodGet, "/api/status/", "Bearer fresh", ""},
+			},
+		},
+		{
+			name:     "temporary redirect then a stale target",
+			redirect: http.StatusTemporaryRedirect,
+			want: []recordedHop{
+				{http.MethodPost, "/api/trigger/", "Bearer stale", `{"a":1}`},
+				{http.MethodPost, "/api/status/", "Bearer stale", `{"a":1}`},
+				{http.MethodPost, "/api/status/", "Bearer fresh", `{"a":1}`},
+			},
+		},
+		{
+			name: "stale trigger",
+			want: []recordedHop{
+				{http.MethodPost, "/api/trigger/", "Bearer stale", `{"a":1}`},
+				{http.MethodPost, "/api/trigger/", "Bearer fresh", `{"a":1}`},
+			},
+		},
+	}
+	sends := map[string]func(*AlpaconClient) (int, []byte, error){
+		"json": func(ac *AlpaconClient) (int, []byte, error) {
+			body, status, err := ac.SendPostRequestWithStatus("/api/trigger/", map[string]int{"a": 1})
+			return status, body, err
+		},
+		"raw": func(ac *AlpaconClient) (int, []byte, error) {
+			resp, err := ac.SendRawRequest(http.MethodPost, "/api/trigger/", strings.NewReader(`{"a":1}`), nil)
+			if err != nil {
+				return 0, nil, err
+			}
+			return resp.StatusCode, resp.Body, nil
+		},
+	}
+	for _, tt := range tests {
+		for kind, send := range sends {
+			t.Run(tt.name+" "+kind, func(t *testing.T) {
+				renewals := stubTokenRenewal(t, "fresh")
+				ts, hops := staleAfterRedirectServer(t, tt.redirect)
+				ac := newBearerTestClient(ts.URL, "stale")
+
+				status, body, err := send(ac)
+
+				require.NoError(t, err)
+				assert.Equal(t, http.StatusOK, status)
+				assert.JSONEq(t, `{"status": "done"}`, string(body))
+				assert.Equal(t, 1, *renewals)
+				assert.Equal(t, tt.want, hops())
+			})
+		}
+	}
+}
+
+// A transport need not fill Response.Request, so the replayed hop must not depend on it.
+func TestSendRequest_RenewalReplaysTheRedirectHopWhenTheTransportRecordsNone(t *testing.T) {
+	sends := map[string]func(*AlpaconClient) error{
+		"json": func(ac *AlpaconClient) error {
+			_, err := ac.SendPostRequest("/api/trigger/", map[string]int{"a": 1})
+			return err
+		},
+		"raw": func(ac *AlpaconClient) error {
+			_, err := ac.SendRawRequest(http.MethodPost, "/api/trigger/", strings.NewReader(`{"a":1}`), nil)
+			return err
+		},
+	}
+	for kind, send := range sends {
+		t.Run(kind, func(t *testing.T) {
+			renewals := stubTokenRenewal(t, "fresh")
+			var hops []recordedHop
+			ac := newBearerTestClient("https://workspace.example", "stale")
+			ac.HTTPClient.Transport = rawRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+				hops = append(hops, recordedHop{method: r.Method, path: r.URL.Path, token: r.Header.Get("Authorization")})
+				switch {
+				case r.URL.Path == "/api/trigger/":
+					resp := rawTestResponse(http.StatusSeeOther, "application/json", `{}`)
+					resp.Header.Set("Location", "/api/status/")
+					return resp, nil
+				case r.Header.Get("Authorization") == "Bearer stale":
+					return rawTestResponse(http.StatusUnauthorized, "application/json", `{"code": "auth_token_missing"}`), nil
+				}
+				return rawTestResponse(http.StatusOK, "application/json", `{"status": "done"}`), nil
+			})
+
+			err := send(ac)
+
+			require.NoError(t, err)
+			assert.Equal(t, 1, *renewals)
+			assert.Equal(t, []recordedHop{
+				{method: http.MethodPost, path: "/api/trigger/", token: "Bearer stale"},
+				{method: http.MethodGet, path: "/api/status/", token: "Bearer stale"},
+				{method: http.MethodGet, path: "/api/status/", token: "Bearer fresh"},
+			}, hops)
+		})
+	}
 }
 
 // A service token or a legacy API key has no refresh token behind it, so a
@@ -3133,6 +3302,13 @@ func TestParseAPIError_GenericFieldErrorTakesTheCodesSentence(t *testing.T) {
 			body:     `{"code":"webftp_invalid_path","field_errors":{"path":[{"code":"webftp_invalid_path","message":"Invalid input."}],"name":[{"code":"required","message":"This field is required."}]}}`,
 			wantCode: "webftp_invalid_path",
 			want:     otherFolders + "; name: This field is required.",
+		},
+		{
+			name: "command rules and accounts",
+			body: `{"field_errors":{
+				"entries.0.command_pattern":[{"code":"invalid","message":"Invalid input.","syntax_hint":"Use one command."}],
+				"entries.1.username":[{"code":"server_username_groupname_invalid","message":"Invalid input."}]}}`,
+			want: badAccount + "; entries.0.command_pattern: Use one command.",
 		},
 		{
 			name:     "same field keeps the entry with its own message",

@@ -4,7 +4,7 @@
 //
 // Go's default redirect policy re-attaches Authorization whenever the
 // destination hostname matches, whatever the scheme or port, and replays a
-// request body on a 307 or 308 to any host. This client follows a redirect
+// request body on a 307 or 308 to any host. The workspace client follows a redirect
 // only while it stays on the origin of the request that started the chain.
 //
 // It lives outside package client because api/auth0 needs it and package
@@ -12,8 +12,10 @@
 package httpclient
 
 import (
+	"context"
 	"crypto/tls"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -53,12 +55,142 @@ func New(insecure bool) *http.Client {
 	}
 }
 
+// ForTransfer keeps the workspace transport and its TLS settings, but a
+// storage URL is its own credential. A redirect must not disclose it in
+// Referer or acquire credentials from a cookie jar or URL userinfo.
+// If supplied, check applies to the initial URL and every redirect.
+func ForTransfer(c *http.Client, raw string, check func(*url.URL) error) (*http.Client, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || u.User != nil || (u.Scheme != schemeHTTP && u.Scheme != schemeHTTPS) {
+		return nil, fmt.Errorf("invalid file transfer URL")
+	}
+	if check != nil {
+		if err := check(u); err != nil {
+			return nil, err
+		}
+	}
+	transfer := *c
+	transfer.Jar = nil
+	if transfer.Transport == nil {
+		transfer.Transport = http.DefaultTransport
+	}
+	transfer.Transport = transferTransport{transfer.Transport}
+	transfer.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if req.URL.User != nil || req.Method != via[0].Method {
+			return fmt.Errorf("invalid file transfer redirect")
+		}
+		if err := sameOriginRedirect(req, via); err != nil {
+			return err
+		}
+		if check != nil {
+			if err := check(req.URL); err != nil {
+				return err
+			}
+		}
+		req.Header.Del("Referer")
+		req.Header.Del("Authorization")
+		req.Header.Del("Cookie")
+		return nil
+	}
+	return &transfer, nil
+}
+
+type transferTransport struct{ http.RoundTripper }
+
+type transferBody struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (b transferBody) Close() error {
+	defer b.cancel()
+	return b.ReadCloser.Close()
+}
+
+func (tr transferTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	ctx, cancel := context.WithCancel(req.Context())
+	resp, err := tr.RoundTripper.RoundTrip(req.WithContext(ctx))
+	if err != nil || resp.Body == nil {
+		cancel()
+		return resp, err
+	}
+	resp.Body = transferBody{resp.Body, cancel}
+	return resp, nil
+}
+
+// DrainTransferError discards up to limit bytes from a cancellable transfer
+// body for connection reuse. A byte limit alone cannot bound a stalled read.
+func DrainTransferError(body io.ReadCloser, limit int64) {
+	b, ok := body.(transferBody)
+	if !ok {
+		return
+	}
+	timer := time.AfterFunc(time.Second, b.cancel)
+	defer timer.Stop()
+	_, _ = io.Copy(io.Discard, io.LimitReader(b, limit))
+}
+
 // StopAtCrossOrigin returns a copy of c that hands back a redirect leaving the
 // origin as the 3xx response instead of failing, so the caller can show it.
 func StopAtCrossOrigin(c *http.Client) *http.Client {
 	stopped := *c
 	stopped.CheckRedirect = stopAtCrossOrigin
 	return &stopped
+}
+
+// StopBefore returns a copy of c that hands back the 3xx instead of following a redirect to a
+// request stop reports, and otherwise follows redirects as c does.
+func StopBefore(c *http.Client, stop func(*http.Request) bool) *http.Client {
+	stopping := *c
+	policy := c.CheckRedirect
+	if policy == nil {
+		policy = capRedirects
+	}
+	stopping.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if stop(req) {
+			return http.ErrUseLastResponse
+		}
+		return policy(req, via)
+	}
+	return &stopping
+}
+
+// RecordingLastHop returns a copy of c that also stores in *hop each redirect it follows, so the caller knows
+// the request the final response answers without trusting the transport to fill Response.Request. A stored hop
+// carries the context of the request that started the chain and keeps its Response, so IsWorkspaceOrigin still
+// walks it back.
+func RecordingLastHop(c *http.Client, hop **http.Request) *http.Client {
+	recording := *c
+	policy := c.CheckRedirect
+	if policy == nil {
+		policy = capRedirects
+	}
+	recording.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		err := policy(req, via)
+		if err == nil {
+			*hop = req
+		}
+		return err
+	}
+	return &recording
+}
+
+// SendOnce returns a copy of c that sends each request and redirect hop on a new connection, where net/http
+// never resends one that dropped. A client whose transport is not an *http.Transport is returned unchanged.
+func SendOnce(c *http.Client) *http.Client {
+	base := c.Transport
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	transport, ok := base.(*http.Transport)
+	if !ok {
+		return c
+	}
+	fresh := transport.Clone()
+	fresh.MaxIdleConnsPerHost = -1 // keeps no connection to reuse, yet asks no server to close one as DisableKeepAlives does
+	once := *c
+	once.Transport = fresh
+	return &once
 }
 
 // IsWorkspaceOrigin reports whether a response came from a request started
@@ -88,6 +220,14 @@ func sameOriginRedirect(req *http.Request, via []*http.Request) error {
 	from, to := via[0].URL, req.URL
 	if !redirectAllowed(from, to) {
 		return fmt.Errorf("refusing redirect from %s to %s", displayURL(from), displayURL(to))
+	}
+	return nil
+}
+
+// capRedirects is the policy Go applies to a client with no CheckRedirect.
+func capRedirects(_ *http.Request, via []*http.Request) error {
+	if len(via) >= maxRedirects {
+		return fmt.Errorf("stopped after %d redirects", maxRedirects)
 	}
 	return nil
 }
@@ -136,9 +276,8 @@ func effectivePort(u *url.URL) string {
 	return ""
 }
 
-// displayURL drops userinfo, query and fragment, the parts of a URL that can
-// carry a credential such as a presigned signature.
+// displayURL omits credentials in userinfo, paths, queries and fragments.
 func displayURL(u *url.URL) string {
-	shown := url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path, RawPath: u.RawPath}
+	shown := url.URL{Scheme: u.Scheme, Host: u.Host}
 	return shown.String()
 }
