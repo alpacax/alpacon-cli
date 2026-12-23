@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -1289,7 +1290,72 @@ func parseAPIError(body []byte, statusCode int) error {
 			err.message = refusalMessage(statusCode, code, gate, missing)
 		}
 	}
+	// Appended last, so the comparison above still sees the message as parsed.
+	if isEnvRefusal(code) {
+		if parsed, ok := utils.DecodeErrorObject(body); ok {
+			err.message = nameRefusedKeys(err.message, refusedKeys(parsed, statusCode))
+		}
+	}
 	return err
+}
+
+func isEnvRefusal(code string) bool {
+	return code == "command_dangerous_env" || code == "command_invalid_env"
+}
+
+const (
+	maxRefusedKeys      = 64
+	maxRefusedKeyLength = 128
+	// envRemedyUsage is the example in the CLI's and the server's remedy sentences.
+	envRemedyUsage = "env NAME=value cmd"
+)
+
+var (
+	variableName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	nonNameRunes = regexp.MustCompile(`[^A-Za-z0-9_]+`)
+)
+
+// refusedKeys returns the variable names an environment refusal lists in "refused_keys",
+// or nil unless the whole list is names, so that a value is never shown.
+func refusedKeys(parsed map[string]any, statusCode int) []string {
+	entries, _ := parsed["refused_keys"].([]any)
+	if statusCode != http.StatusBadRequest || len(entries) == 0 || len(entries) > maxRefusedKeys {
+		return nil
+	}
+	keys := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		key, ok := entry.(string)
+		if !ok || len(key) > maxRefusedKeyLength || !variableName.MatchString(key) {
+			return nil
+		}
+		keys = append(keys, key)
+	}
+	return keys
+}
+
+// nameRefusedKeys adds to message the refused variables it does not already name.
+func nameRefusedKeys(message string, keys []string) string {
+	// The words of the remedy's example are not names the message reports.
+	named := make(map[string]bool)
+	for _, word := range nonNameRunes.Split(strings.ReplaceAll(message, envRemedyUsage, ""), -1) {
+		named[word] = true
+	}
+	label := "Refused variables"
+	var missing []string
+	for _, key := range keys {
+		if named[key] {
+			label = "Also refused"
+		} else if !slices.Contains(missing, key) {
+			missing = append(missing, key)
+		}
+	}
+	if len(missing) == 0 {
+		return message
+	}
+	if !strings.HasSuffix(message, ".") {
+		message += "."
+	}
+	return fmt.Sprintf("%s %s: %s.", message, label, strings.Join(missing, ", "))
 }
 
 func (e *apiError) ErrorFields() map[string]any {
@@ -1298,7 +1364,7 @@ func (e *apiError) ErrorFields() map[string]any {
 		return nil
 	}
 	// Keep environment values out of the JSON error's server fields as well.
-	if code := stringField(parsed, "code"); code == "command_dangerous_env" || code == "command_invalid_env" {
+	if code := stringField(parsed, "code"); isEnvRefusal(code) {
 		fields, _ := parsed["field_errors"].(map[string]any)
 		clean := make(map[string]any)
 		if message := strings.TrimSpace(stringField(parsed, "message")); message != "" && message != genericFieldMessage {
@@ -1315,6 +1381,9 @@ func (e *apiError) ErrorFields() map[string]any {
 			if len(entries) > 0 {
 				clean["field_errors"] = map[string]any{"non_field_errors": entries}
 			}
+		}
+		if keys := refusedKeys(parsed, e.statusCode); keys != nil {
+			clean["refused_keys"] = keys
 		}
 		parsed = clean
 	}
@@ -1361,7 +1430,7 @@ func parseAPIErrorPayload(body []byte, statusCode int) (message string, code str
 
 	// Environment refusals name keys and reasons in these messages. Do not render
 	// other validation fields, which may contain environment values.
-	if code == "command_dangerous_env" || code == "command_invalid_env" {
+	if isEnvRefusal(code) {
 		if message := strings.TrimSpace(stringField(parsed, "message")); message != "" && message != genericFieldMessage {
 			return message, code, source, gate, axis, missing, true
 		}

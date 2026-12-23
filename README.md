@@ -459,6 +459,8 @@ If delivery is still pending, or pending again after the server took it back, wh
 
 Never put a secret on the command line: the server refuses the recognizable forms before the command runs. Pass it with `--env="KEY"` as shown above. The same applies to `alpacon websh` when it runs a command. See [When a command is denied](#when-a-command-is-denied) for the exact forms the server rejects and the machine-readable refusal.
 
+The server also refuses some environment variables, such as ones that can change which program runs (`command_dangerous_env`), and environments it cannot accept (`command_invalid_env`). When the server lists the refused variables, the CLI names them, and under `--output json` the error envelope's `server.refused_keys` holds the names. Values are never included.
+
 #### Verified file execution
 ```bash
 # Run /opt/deploy.sh on the server as a verified file. The content is read from
