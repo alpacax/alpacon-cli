@@ -472,8 +472,8 @@ func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 		err = RunExecWithApprovalWait(ios, alpaconClient, parsed.Server, parsed.Command, parsed.Username, parsed.Groupname, env, selection, parsed.Purpose, parsed.WaitTimeout(), out)
 	}
 	err = upload.mark(err)
-	if err != nil && transfersFile && parsed.installs() {
-		err = &installTransferError{err}
+	if err != nil && parsed.File != nil && (parsed.File.Upload || parsed.File.FromServer) {
+		err = &rerunTransfersError{err}
 	}
 	if upload.again != "" && errors.Is(err, errLateSudoApproval) {
 		return utils.NewEnvelopeExitErrorWithCode(utils.ExitCodeGeneralError, "command", errLateSudoApproval,

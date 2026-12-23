@@ -199,6 +199,32 @@ func TestExecRerunAfterPipedInputReadsTheServersCopy(t *testing.T) {
 	}
 }
 
+// The re-run after piped input reads the server's copy over WebFTP, also for a script.
+func TestExecScopeHintAfterPipedScriptKeepsWebFTP(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no /dev/fd")
+	}
+	read, write, err := os.Pipe()
+	require.NoError(t, err)
+	defer func() { _ = read.Close() }()
+	_, err = write.WriteString(installScript)
+	require.NoError(t, err)
+	require.NoError(t, write.Close())
+	originalStream := newCommandStream
+	t.Cleanup(func() { newCommandStream = originalStream })
+	newCommandStream = func(*client.AlpaconClient) commandStream {
+		return &refusedFileStream{err: &event.RemoteCommandError{CommandID: "cmd-1", Output: "Alpacon denied this sudo command (WORK_SESSION_SCOPE_NOT_ALLOWED)."}}
+	}
+	var s fileUploadServer
+
+	stdout, stderr, exitCode, _ := runExecCommandInBubble(t, fileUploadHandler(&s, `{"success":true}`), "", utils.OutputFormatTable,
+		"--upload", "--file", "/home/alice/backup.sh", "--file-from", fmt.Sprintf("/dev/fd/%d", read.Fd()), "prod")
+
+	assert.NotZero(t, exitCode)
+	assert.Contains(t, stdout+stderr, "--scope command,webftp,sudo")
+	assert.Contains(t, stdout+stderr, "with --from-server")
+}
+
 func TestCanReadAgain(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

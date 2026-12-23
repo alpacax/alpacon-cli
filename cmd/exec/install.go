@@ -201,15 +201,15 @@ func workSessionFailure(err error, operation string, parsed RemoteExecArgs, auth
 	return utils.WorkSessionExitErrorThen(err, operation, parsed.Server, authMethod, activeWS, then)
 }
 
-// installTransferError marks the failure of an install that moved its file over WebFTP. A re-run
-// does so again, so the session keeps needing webftp.
-type installTransferError struct{ error }
+// rerunTransfersError marks the failure of a command whose re-run moves its file over WebFTP, so the
+// session keeps needing webftp.
+type rerunTransfersError struct{ error }
 
-func (e *installTransferError) Unwrap() error { return e.error }
+func (e *rerunTransfersError) Unwrap() error { return e.error }
 
-// withInstallScopes adds webftp to the scope list of the sudo guidance when err's re-run needs it.
-func withInstallScopes(err error, guidance string) string {
-	if _, ok := errors.AsType[*installTransferError](err); !ok {
+// withTransferScope adds webftp to the scope list of the sudo guidance when err's re-run needs it.
+func withTransferScope(err error, guidance string) string {
+	if _, ok := errors.AsType[*rerunTransfersError](err); !ok {
 		return guidance
 	}
 	return strings.Replace(guidance, "--scope command,sudo", "--scope command,webftp,sudo", 1)
