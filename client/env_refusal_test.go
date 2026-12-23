@@ -73,6 +73,8 @@ func TestEnvironmentRefusalNamesRefusedKeys(t *testing.T) {
 		{"empty list", "", `[]`, fallback},
 		{"names added to the CLI sentence", "", `["PATH","LD_PRELOAD"]`, fallback + " Refused variables: PATH, LD_PRELOAD."},
 		{"name matching a word of the example is still added", "", `["NAME","cmd"]`, fallback + " Refused variables: NAME, cmd."},
+		{"name matching a word of the CLI sentence is still added", "", `["variables","which"]`, fallback + " Refused variables: variables, which."},
+		{"name matching a word of the server message is still added", "Refused these values.", `["values"]`, "Refused these values. Refused variables: values."},
 		{"server message names them all", "Refused `PATH`, `LD_PRELOAD`.", `["PATH","LD_PRELOAD"]`, "Refused `PATH`, `LD_PRELOAD`."},
 		{"server message names one", "Refused `PATH`.", `["PATH","LD_PRELOAD"]`, "Refused `PATH`. Also refused: LD_PRELOAD."},
 		{"part of a longer name does not count", "Refused `LD_PATH`.", `["PATH"]`, "Refused `LD_PATH`. Refused variables: PATH."},

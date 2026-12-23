@@ -1306,14 +1306,9 @@ func isEnvRefusal(code string) bool {
 const (
 	maxRefusedKeys      = 64
 	maxRefusedKeyLength = 128
-	// envRemedyUsage is the example in the CLI's and the server's remedy sentences.
-	envRemedyUsage = "env NAME=value cmd"
 )
 
-var (
-	variableName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-	nonNameRunes = regexp.MustCompile(`[^A-Za-z0-9_]+`)
-)
+var variableName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // refusedKeys returns the variable names an environment refusal lists in "refused_keys",
 // or nil unless the whole list is names, so that a value is never shown.
@@ -1334,16 +1329,12 @@ func refusedKeys(parsed map[string]any, statusCode int) []string {
 }
 
 // nameRefusedKeys adds to message the refused variables it does not already name.
+// The server names one in backticks; the same letters elsewhere are an ordinary word.
 func nameRefusedKeys(message string, keys []string) string {
-	// The words of the remedy's example are not names the message reports.
-	named := make(map[string]bool)
-	for _, word := range nonNameRunes.Split(strings.ReplaceAll(message, envRemedyUsage, ""), -1) {
-		named[word] = true
-	}
 	label := "Refused variables"
 	var missing []string
 	for _, key := range keys {
-		if named[key] {
+		if strings.Contains(message, "`"+key+"`") {
 			label = "Also refused"
 		} else if !slices.Contains(missing, key) {
 			missing = append(missing, key)
