@@ -655,6 +655,8 @@ $ alpacon group member rm --group <group> -u <user>
 
 On supported servers and agents, `alpacon user delete <username>` keeps the home directory in place by default. Use `--archive-home` to request moving it to `/home/deleted_users/`, for example when someone else may reuse the username. Apps or services that rely on files in the home directory may stop working after the move. Use `-y` to skip confirmation.
 
+Make two changes in the web console: deleting a user, and setting `is_active` to `true` in `alpacon user update`. The server refuses both with an API token and, where the workspace signs in through Auth0 as Alpacon Cloud does, from any CLI login. The command then exits 1 with `error_code` `auth_session_principal_required`, changes nothing and points to the console. On a self-hosted workspace without Auth0, both also work after you sign in to the CLI with a username and password. Setting `is_active` to `false` still works from the CLI.
+
 ### Workspace roles
 RBAC roles are the single source of truth for what an account is and may do. Granting `admin` is what makes someone a workspace administrator, and granting `superuser` is what makes someone a platform operator—the `is_staff` and `is_superuser` fields on a user are read-only projections of those roles, so editing them in `alpacon user update` does nothing and the command says so.
 
