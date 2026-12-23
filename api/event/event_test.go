@@ -3163,6 +3163,9 @@ type streamingServerConfig struct {
 	finSubscribeStatus int
 	// chunkStatus, when set, answers every chunk request with it.
 	chunkStatus int
+	// chunkRefusal answers the chunk requests refusesChunks picks with 403 and this body.
+	chunkRefusal  string
+	refusesChunks func(url.Values) bool
 	// runningFor, when set, answers the detail endpoint "running" until that long
 	// after the first subscription and terminal from then on, and sends the
 	// wsFinFor frame at that moment instead of right after the chunks.
@@ -3175,6 +3178,8 @@ type streamingServerConfig struct {
 	completedBeforeSubscription bool
 	// firstDetailRetryAfter, when set, answers the first detail request 429 with it.
 	firstDetailRetryAfter string
+	// answersDetail, when set, may answer the nth detail request itself, counted from 1, and reports whether it did.
+	answersDetail func(n int, w http.ResponseWriter, r *http.Request) bool
 }
 
 // newStreamingServers starts a WS + API server pair and returns a client for
@@ -3307,6 +3312,11 @@ func newStreamingServers(t *testing.T, cfg streamingServerConfig) *client.Alpaco
 				_, _ = w.Write([]byte(`{"detail":"unavailable"}`))
 				return
 			}
+			if cfg.refusesChunks != nil && cfg.refusesChunks(r.URL.Query()) {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(cfg.chunkRefusal))
+				return
+			}
 			fromSeq, _ := strconv.Atoi(r.URL.Query().Get("seq__gte"))
 			var results []Chunk
 			if cfg.chunksFor != nil {
@@ -3319,8 +3329,12 @@ func newStreamingServers(t *testing.T, cfg streamingServerConfig) *client.Alpaco
 			}
 			mu.Lock()
 			detailN++
-			first := detailN == 1
+			nth := detailN
+			first := nth == 1
 			mu.Unlock()
+			if cfg.answersDetail != nil && cfg.answersDetail(nth, w, r) {
+				return
+			}
 			if first && cfg.firstDetailDelay > 0 {
 				time.Sleep(cfg.firstDetailDelay)
 			}

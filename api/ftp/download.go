@@ -170,7 +170,11 @@ func downloadReadyFile(ac *client.AlpaconClient, serverID string, id api.PathID,
 		// A command can explain an uncoded failure. A failed diagnostic must
 		// never hide the transfer's own result or authorize a fetch.
 		if command != "" {
-			if detail, err := event.GetCommandByID(ac, cmdID.String()); err == nil {
+			detail, err := event.GetCommandByID(ac, cmdID.String())
+			if utils.IsAgentBlocked(err) {
+				return 0, fmt.Errorf("%s; %w", status.Message, err)
+			}
+			if err == nil {
 				if detail.IsRejected() {
 					return 0, detail.Rejection()
 				}

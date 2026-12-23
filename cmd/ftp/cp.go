@@ -456,6 +456,9 @@ func uploadObject(client *client.AlpaconClient, src []string, dest, username, gr
 // lookup falls back to Linux rules, since the hint is only advice.
 func remoteDirHint(ac *client.AlpaconClient, serverName, remotePath string) string {
 	srv, err := server.GetServerByName(ac, serverName)
+	if utils.IsAgentBlocked(err) {
+		utils.CliWarning("Could not look up server %s: %s", serverName, err)
+	}
 	return utils.RemotePathDir(remotePath, err == nil && srv.Windows())
 }
 

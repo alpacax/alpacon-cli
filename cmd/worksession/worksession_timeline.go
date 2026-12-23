@@ -54,18 +54,23 @@ section out.`,
 				items       []wsapi.TimelineItem
 				session     *wsapi.WorkSession
 				timelineErr error
+				sessionErr  error
 				wg          sync.WaitGroup
 			)
 			wg.Go(func() {
 				items, timelineErr = wsapi.GetWorkSessionTimeline(ac, id)
 			})
 			wg.Go(func() {
-				session, _ = wsapi.GetWorkSession(ac, id) // best-effort: server names degrade to IDs on failure
+				session, sessionErr = wsapi.GetWorkSession(ac, id) // best-effort: server names degrade to IDs on failure
 			})
 			wg.Wait()
 
 			if timelineErr != nil {
 				return utils.NewEnvelopeExitError(opTimeline, timelineErr, "Failed to retrieve work session timeline: %s.", timelineErr)
+			}
+
+			if utils.IsAgentBlocked(sessionErr) {
+				ios.Warning("Could not resolve server names; showing IDs instead: %s", sessionErr)
 			}
 
 			serverMap := map[string]string{}

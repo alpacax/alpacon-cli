@@ -533,11 +533,13 @@ func TestAgentUploadTriggerThatMayHaveArrivedGetsTheMFALinkWithoutAResend(t *tes
 		name      string
 		mfaFresh  bool
 		linkFails bool
+		blocked   bool
 		wantLink  bool
 	}{
 		{name: "MFA lapsed", wantLink: true},
 		{name: "MFA already fresh", mfaFresh: true},
 		{name: "link lookup fails", linkFails: true},
+		{name: "agent blocked at the link lookup", blocked: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -549,6 +551,9 @@ func TestAgentUploadTriggerThatMayHaveArrivedGetsTheMFALinkWithoutAResend(t *tes
 					links.Add(1)
 					if tt.linkFails {
 						return &http.Response{StatusCode: http.StatusInternalServerError, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{}`)), Request: req}, nil
+					}
+					if tt.blocked {
+						return &http.Response{StatusCode: http.StatusForbidden, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(testutil.AgentBlockedBody)), Request: req}, nil
 					}
 				}
 				return next.RoundTrip(req)
@@ -565,6 +570,7 @@ func TestAgentUploadTriggerThatMayHaveArrivedGetsTheMFALinkWithoutAResend(t *tes
 			assert.True(t, unconfirmed, err.Error())
 			assert.Equal(t, int32(1), trigger.hits.Load())
 			assert.Equal(t, int32(1), links.Load())
+			assert.Equal(t, tt.blocked, utils.IsAgentBlocked(err), "%v", err)
 			linkAction := utils.NextAction{URL: "https://example.com/mfa", Description: utils.MFALinkDescription}
 			if tt.wantLink {
 				assert.Contains(t, utils.RefusalNextActions(err), linkAction)

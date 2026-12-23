@@ -143,6 +143,8 @@ func agentMFARecovery(err error, serverName string, callbacks ErrorHandlerCallba
 	switch {
 	case link != "":
 		return WithMFALink(err, link)
+	case IsAgentBlocked(fetchErr):
+		return fetchErr
 	case fetchErr != nil:
 		return withoutMFALink(err, callbacks.MFARecoveryRun)
 	case HTTPStatusCode(err) == http.StatusTooManyRequests || callbacks.RetryOperation == nil:
@@ -191,7 +193,9 @@ func handleSubmissionError(err error, serverName string, callbacks ErrorHandlerC
 			return err
 		}
 
-		if err := callbacks.OnMFARequired(serverName); err != nil {
+		if err := callbacks.OnMFARequired(serverName); IsAgentBlocked(err) {
+			return err
+		} else if err != nil {
 			return NewExitError("MFA authentication failed: %s", err)
 		}
 

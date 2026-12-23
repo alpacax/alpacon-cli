@@ -511,7 +511,28 @@ func TestKubeCredentialsCommandChecksTheSessionThroughTheFactory(t *testing.T) {
 		wantCode int
 		wantOut  string
 		wantErr  string
+		blocked  bool // the refusal and its hint are all the command prints
 	}{
+		{
+			name:     "agent blocked",
+			reply:    cmdtest.Reply{Status: http.StatusForbidden, Body: testutil.AgentBlockedBody},
+			wantCode: utils.ExitCodeGeneralError,
+			wantErr:  testutil.AgentBlockedHint,
+			blocked:  true,
+		},
+		{
+			name:     "every agent in the workspace blocked",
+			reply:    cmdtest.Reply{Status: http.StatusForbidden, Body: testutil.WorkspaceAgentsBlockedBody},
+			wantCode: utils.ExitCodeGeneralError,
+			wantErr:  testutil.WorkspaceAgentsBlockedHint,
+			blocked:  true,
+		},
+		{
+			name:     "another refused check",
+			reply:    cmdtest.Reply{Status: http.StatusForbidden, Body: testutil.OtherForbiddenBodies["role gate"]},
+			wantCode: utils.ExitCodeWorkSessionDenied,
+			wantErr:  "The server refused to check the kube session for prod-east, so the saved token is not used",
+		},
 		{
 			name:    "open session",
 			reply:   cmdtest.Reply{Status: http.StatusOK, Body: `{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","token_expired_at":"2099-01-01T00:00:00Z","closed_at":null}`},
@@ -548,6 +569,12 @@ func TestKubeCredentialsCommandChecksTheSessionThroughTheFactory(t *testing.T) {
 				assert.JSONEq(t, tt.wantOut, stdout)
 			}
 			assert.Contains(t, stderr, tt.wantErr)
+			if tt.blocked {
+				assert.Empty(t, stdout)
+				assert.Equal(t, 1, strings.Count(stderr, tt.wantErr), stderr)
+				assert.NotContains(t, stderr, "kube login")
+				assert.NotContains(t, stderr, "saved token")
+			}
 			assert.Equal(t, int32(1), builds.Load())
 			assert.Equal(t, 1, ts.Hits(sessionRoute))
 		})

@@ -190,9 +190,12 @@ func (s *IOStreams) Progress(msg string, args ...any) {
 func CliWarning(msg string, args ...any) { Stdio.Warning(msg, args...) }
 
 // Warning writes a warning to s.ErrOut, with the server's hint for a refusal among args.
-func (s *IOStreams) Warning(msg string, args ...any) {
-	_, _ = fmt.Fprintf(s.ErrOut, "%s%s: %s\n", spinnerLineBreak(), s.Yellow("Warning"), cliMessage(msg, args...))
-	s.printRefusalNextActions(s.ErrOut, refusalErrorIn(args))
+func (s *IOStreams) Warning(msg string, args ...any) { s.FprintWarning(s.ErrOut, msg, args...) }
+
+// FprintWarning is Warning to w.
+func (s *IOStreams) FprintWarning(w io.Writer, msg string, args ...any) {
+	_, _ = fmt.Fprintf(w, "%s%s: %s\n", spinnerLineBreak(), s.Yellow("Warning"), cliMessage(msg, args...))
+	s.printRefusalNextActions(w, refusalErrorIn(args))
 }
 
 // spinnerLineBreak returns the newline that moves a message off a line a spinner is animating, or

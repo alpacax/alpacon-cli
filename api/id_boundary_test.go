@@ -101,7 +101,7 @@ func TestSinkURLParam_FindsTheURLOfEveryRequestSink(t *testing.T) {
 	require.NoError(t, err)
 	clientSinks := map[string]int{
 		"SendRawRequest": 1, "SendGetRequest": 0, "SendGetRequestWithContext": 1, "SendGetRequestToURL": 0,
-		"SendPostRequest": 0, "SendPostRequestWithContext": 1, "SendPostRequestWithStatus": 0, "SendPatchRequest": 0, "SendPatchRequestWithStatus": 0,
+		"SendPostRequest": 0, "SendPostRequestWithContext": 1, "SendPostRequestWithStatus": 0, "SendPatchRequest": 0, "SendPatchRequestWithContext": 1, "SendPatchRequestWithStatus": 0,
 		"SendDeleteRequest": 0, "SendDeleteRequestWithContext": 1, "SendDeleteRequestWithBody": 0,
 	}
 	var sends []string

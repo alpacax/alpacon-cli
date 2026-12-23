@@ -374,6 +374,11 @@ func TestKubeDeleteReadsADeleteNotFoundAgain(t *testing.T) {
 			wantNoFooter: true,
 		},
 		{
+			name:        "agent blocked meanwhile",
+			second:      cmdtest.Reply{Status: http.StatusForbidden, Body: testutil.AgentBlockedBody},
+			wantMessage: testutil.AgentBlockedHint,
+		},
+		{
 			name:        "cluster still listed",
 			second:      cmdtest.Reply{Status: http.StatusOK, Body: deleteClusterList},
 			wantMessage: "Failed to delete the cluster",

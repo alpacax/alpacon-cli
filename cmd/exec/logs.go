@@ -322,6 +322,9 @@ same keys.`,
 					requestID, lookupErr = approval.FindCommandApprovalRequestIDWithContext(lookupCtx, alpaconClient, jobID)
 					cancelLookup()
 				}
+				if utils.IsAgentBlocked(lookupErr) {
+					return utils.NewExitError("failed to read approval request: %s", lookupErr)
+				}
 				if lookupErr != nil {
 					ios.Warning("failed to read approval request: %s", lookupErr)
 				}
@@ -355,10 +358,10 @@ same keys.`,
 			}
 
 			// Fetch output only for statuses whose outcome prints it. A status-only failure prints a
-			// line of its own, so a hanging chunk store would only cost the wait; a running status
-			// prints no output, so the fetch would be wasted.
+			// line of its own, so a hanging chunk store would only cost the wait, unless a block ended
+			// the command midway; a running status prints no output, so the fetch would be wasted.
 			var readErr error
-			if !event.IsRunningStatus(details.Status) && !event.IsStatusOnlyFailure(details.Status) {
+			if !event.IsRunningStatus(details.Status) && (!event.IsStatusOnlyFailure(details.Status) || endedByBlock(details)) {
 				output, oerr := event.ResolveCommandOutput(alpaconClient, jobID, details.Result)
 				if oerr != nil {
 					readErr = oerr
@@ -389,12 +392,13 @@ same keys.`,
 			// The command's own failure carries the remote exit code this command
 			// propagates, so it outranks an unreadable output—the order
 			// runCommandFallbackFromID keeps on the polling path.
-			if exitCode == 0 && readErr != nil {
+			if exitCode == 0 && readErr != nil && !utils.IsAgentBlocked(readErr) {
 				return utils.NewExitError("failed to read command output: %s", readErr)
 			}
 			if stdoutLine != "" {
 				_, _ = fmt.Fprintln(stdout, stdoutLine)
 			}
+			warnOfLaterBlock(ios, stderr, alpaconClient, details.StatusError())
 			if exitCode == 0 {
 				_, _ = fmt.Fprint(stderr, stderrLine)
 				if ios.IsJSON() {
@@ -411,6 +415,11 @@ same keys.`,
 	cmd.Flags().BoolVar(&wait, "wait", false, "Block while the command waits to be dispatched, verified or approved, and while it runs, then report its result")
 	cmd.Flags().DurationVar(&timeout, "timeout", utils.DefaultApprovalWaitTimeout, "How long --wait waits on dispatch, verification and an approval hold before exiting 4")
 	return cmd
+}
+
+// endedByBlock reports whether the command ended because its AI agent was blocked. It keeps the output it had by then.
+func endedByBlock(details event.EventDetails) bool {
+	return details.ErrorPhase != nil && event.BlockTermination(*details.ErrorPhase, details.DenialCode.Value) != ""
 }
 
 func logsWaitMessage(details event.EventDetails, resumeShown, pausedEarlier bool) string {
@@ -464,9 +473,9 @@ func logsFailureOutcome(details event.EventDetails) utils.Failure {
 	}
 	switch {
 	case event.IsStatusOnlyFailure(details.Status):
-		return remoteFailure(details.ExitCode, phase, details.Result, details.Status)
+		return remoteFailure(details.ExitCode, phase, details.DenialCode.Value, details.Result, details.Status)
 	case details.Success != nil || details.Failed():
-		return remoteFailure(details.ExitCode, phase, details.Result, "" /* status */)
+		return remoteFailure(details.ExitCode, phase, details.DenialCode.Value, details.Result, "" /* status */)
 	}
 	return utils.Failure{
 		ErrorCode:      utils.ErrorCodeCLI,
@@ -580,7 +589,14 @@ func logsCommandOutcome(ios *utils.IOStreams, details event.EventDetails) (stdou
 	// These lines are written raw, outside the Cli* helpers. A Status that reached a branch equals
 	// the literal it was compared against and needs no strip; an unknown phase and the
 	// unrecognized-status fallback carry the server's own text and do.
+	blocked := ""
+	if details.ErrorPhase != nil {
+		blocked = blockTerminationLine(ios, *details.ErrorPhase, details.DenialCode.Value)
+	}
 	if event.IsStatusOnlyFailure(details.Status) {
+		if blocked != "" {
+			return details.Result, blocked, 1
+		}
 		if details.ErrorPhase != nil && *details.ErrorPhase != "" {
 			phase, desc := sanitizedPhaseParts(*details.ErrorPhase)
 			stderrLine = fmt.Sprintf("%s: [%s] %s (status=%s)\n",
@@ -598,7 +614,9 @@ func logsCommandOutcome(ios *utils.IOStreams, details event.EventDetails) (stdou
 		if details.ExitCode != nil {
 			exitCode = utils.ProcessExitCode(*details.ExitCode)
 		}
-		if details.ErrorPhase != nil && *details.ErrorPhase != "" {
+		if blocked != "" {
+			stderrLine = blocked
+		} else if details.ErrorPhase != nil && *details.ErrorPhase != "" {
 			phase, desc := sanitizedPhaseParts(*details.ErrorPhase)
 			stderrLine = fmt.Sprintf("%s: [%s] %s\n", ios.Red("Error"), phase, desc) +
 				phaseHintLine(*details.ErrorPhase)

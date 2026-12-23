@@ -653,6 +653,7 @@ func TestLoginAndSaveCredentialsPasswordKeepsCodeOfRefusedLogin(t *testing.T) {
 		{"non-JSON body leaves no code", http.StatusBadGateway, `<html>bad gateway</html>`, ""},
 		{"empty body leaves no code", http.StatusServiceUnavailable, ``, ""},
 		{"missing login endpoint keeps its status", http.StatusNotFound, `{"detail":"Not found."}`, ""},
+		{"blocked agent keeps its code and hint", http.StatusForbidden, testutil.AgentBlockedBody, utils.AgentBlocked},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -672,6 +673,7 @@ func TestLoginAndSaveCredentialsPasswordKeepsCodeOfRefusedLogin(t *testing.T) {
 			require.Error(t, err)
 			code, _ := utils.ParseErrorResponse(err)
 			assert.Equal(t, tt.wantCode, code)
+			assert.Equal(t, tt.wantCode == utils.AgentBlocked, utils.RefusalHint(err) == testutil.AgentBlockedHint)
 			assert.Equal(t, tt.status, utils.HTTPStatusCode(err))
 			assert.Equal(t, fmt.Sprintf("response status: %d %s", tt.status, http.StatusText(tt.status)), err.Error())
 		})
