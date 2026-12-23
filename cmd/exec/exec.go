@@ -510,7 +510,8 @@ func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 	}
 	if timeout, ok := errors.AsType[*event.ClientTimeoutError](err); ok && timeout.CommandID != "" {
 		if timeout.CommandStatus == "" {
-			return clientTimeoutFailure(timeout, utils.ExecLogsAction(timeout.CommandID, "Check whether the command has started; it was not cancelled"))
+			then := utils.ExecLogsAction(timeout.CommandID, "Check whether the command has started; it was not cancelled")
+			return clientTimeoutFailure(timeout, append([]utils.NextAction{then}, uploadAdvice(err)...)...)
 		}
 		return utils.NewCommandRunningExitError(timeout.CommandID, timeout.CommandStatus, timeout)
 	}
@@ -533,7 +534,7 @@ func uploadedBefore(err error, uploaded []utils.CreatedStep) error {
 	if err == nil || len(uploaded) == 0 {
 		return err
 	}
-	return utils.WithRerun(utils.WithCreatedSteps(err, uploaded...), uploadedRerun)
+	return &afterUploadError{utils.WithRerun(utils.WithCreatedSteps(err, uploaded...), uploadedRerun)}
 }
 
 // keepUploadedScript names the script --upload wrote in a later failure's envelope, so a re-run
@@ -542,9 +543,11 @@ func keepUploadedScript(err error, uploaded []utils.CreatedStep) error {
 	if err == nil || len(uploaded) == 0 {
 		return err
 	}
-	marked := utils.WithCreatedSteps(err, uploaded...)
+	marked := uploadedBefore(err, uploaded)
 	if exitErr, ok := errors.AsType[*utils.ExitError](err); ok {
-		return exitErr.KeepCreatedSteps(marked)
+		exitErr = exitErr.KeepCreatedSteps(marked)
+		exitErr.AppendFollowUps(uploadAdvice(marked)) // a failure already printed, or with its own layout, carries it itself
+		return exitErr
 	}
 	return marked
 }

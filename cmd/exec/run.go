@@ -433,6 +433,10 @@ func sudoDenialGuidance(output string) string {
 	return ""
 }
 
+func isSudoDenial(output string) bool {
+	return len(denialCodes(output)) > 0 || strings.Contains(output, sudoDenialCodelessLine)
+}
+
 // hasSudoPresenceDenial reports whether output carries the non-interactive sudo
 // presence denial (SUDO_PRESENCE_REQUIRED), the only denial the CLI can resolve
 // in-flow via an MFA step-up.
@@ -980,7 +984,7 @@ func purposeDemandFailure(ios *utils.IOStreams, err error) error {
 		return nil
 	}
 	ios.PrintPurposeDemand(
-		utils.PurposeDemandLead, purposeErr.CommandID, purposeErr.ExpiresAt,
+		utils.PurposeDemandLead, purposeErr.CommandID, purposeErr.ExpiresAt, uploadAdvice(err)...,
 	)
 	return utils.NewSilentExitError(utils.ExitCodePurposeRequired)
 }
@@ -997,7 +1001,7 @@ func pendingApprovalFailure(ios *utils.IOStreams, stderr io.Writer, err error, p
 	var pendingErr *event.PendingApprovalError
 	if errors.As(err, &pendingErr) {
 		if status := pendingErr.CommandStatus; pendingErr.Approved || (status != "" && !event.IsAwaitingApprovalStatus(status)) {
-			return undeliveredFailure(ios, pendingErr)
+			return undeliveredFailure(ios, pendingErr, uploadAdvice(err)...)
 		}
 		utils.SignalApprovalPending(err, commandSignalFields(err, parsed))
 		var extra []utils.NextAction
@@ -1012,6 +1016,7 @@ func pendingApprovalFailure(ios *utils.IOStreams, stderr io.Writer, err error, p
 				}
 			}
 		}
+		extra = append(extra, uploadAdvice(err)...)
 		message := "Approval required—this command is held for human approval in the Alpacon web console. " +
 			"It runs automatically once approved."
 		if pendingErr.AssigneeConfirms() {
@@ -1069,7 +1074,7 @@ func heldJobAction(commandID, sessionStatus string) utils.NextAction {
 	return utils.ExecLogsWaitAction(commandID, "Wait for the held command to be decided; running the command again would submit it a second time")
 }
 
-func undeliveredFailure(ios *utils.IOStreams, pending *event.PendingApprovalError) error {
+func undeliveredFailure(ios *utils.IOStreams, pending *event.PendingApprovalError, extra ...utils.NextAction) error {
 	// Without earlier reads, logs treats an error without a phase as a command failure unless the detail says approved.
 	followable := (event.IsUndispatchedStatus(pending.CommandStatus) || pending.VerificationStatus == "approved") && !apiworksession.IsEndedStatus(pending.WorkSessionStatus)
 	state := "has not started yet"
@@ -1079,7 +1084,7 @@ func undeliveredFailure(ios *utils.IOStreams, pending *event.PendingApprovalErro
 	case pending.CommandStatus == "verifying":
 		state = "is still being verified"
 	}
-	return notStarted(ios, pending.CommandID, pending, followable, state)
+	return notStarted(ios, pending.CommandID, pending, followable, state, extra...)
 }
 
 // approvedNotStarted reports a command read between its approval and its run.
@@ -1087,7 +1092,7 @@ func approvedNotStarted(ios *utils.IOStreams, commandID string, pending *event.P
 	return notStarted(ios, commandID, pending, confirmed, "was approved and has not started yet")
 }
 
-func notStarted(ios *utils.IOStreams, commandID string, pending *event.PendingApprovalError, confirmed bool, state string) error {
+func notStarted(ios *utils.IOStreams, commandID string, pending *event.PendingApprovalError, confirmed bool, state string, extra ...utils.NextAction) error {
 	sessionStatus := pending.WorkSessionStatus
 	read := utils.ExecLogsAction(commandID, "Read the command again shortly")
 	if confirmed {
@@ -1104,7 +1109,7 @@ func notStarted(ios *utils.IOStreams, commandID string, pending *event.PendingAp
 	}
 	ios.PrintPendingOutcomeWithError(
 		fmt.Sprintf("Command %s %s; its run is still unresolved.", utils.SanitizeTerminalText(commandID), state),
-		pending, actions...,
+		pending, append(actions, extra...)...,
 	)
 	return utils.NewSilentExitError(utils.ExitCodePendingApproval)
 }
@@ -1218,14 +1223,16 @@ func commandResultFailure(ios *utils.IOStreams, stderr io.Writer, err error, inv
 				}
 				result.NextActions = append(result.NextActions, link.nextAction(err))
 			}
+			result.FollowUps = uploadAdvice(err)
 			return result
 		}
 		return utils.NewFailureExitErrorFunc(remoteErr.ExitCode(), failure, func(w io.Writer, s *utils.IOStreams) {
 			_, _ = fmt.Fprint(w, remoteFailureReport(s, remoteErr))
+			printUploadAdvice(w, err)
 		})
 	}
 	if clientTimeout, ok := errors.AsType[*event.ClientTimeoutError](err); ok {
-		return clientTimeoutFailure(clientTimeout)
+		return clientTimeoutFailure(clientTimeout, uploadAdvice(err)...)
 	}
 	if statusErr, ok := errors.AsType[*event.CommandStatusError](err); ok {
 		failure := func() utils.Failure {
@@ -1257,7 +1264,7 @@ func commandPollFailure(ios *utils.IOStreams, stderr io.Writer, err error, failu
 	logs := utils.ExecLogsAction(failure.CommandID, "check the command before running it again")
 	utils.SignalPaused(err)
 	if ios.IsJSON() {
-		ios.FprintFailureJSON(stderr, utils.Failure{ExitCode: 1, Operation: "command", Err: err, Message: message + ".", NextActions: []utils.NextAction{logs}})
+		ios.FprintFailureJSON(stderr, utils.Failure{ExitCode: 1, Operation: "command", Err: err, Message: message + ".", NextActions: []utils.NextAction{logs}, FollowUps: uploadAdvice(err)})
 		return utils.NewSilentExitError(utils.ExitCodeGeneralError)
 	}
 	_, _ = fmt.Fprintf(stderr, "%s: %s.\n", ios.Red("Error"), message)
@@ -1265,6 +1272,7 @@ func commandPollFailure(ios *utils.IOStreams, stderr io.Writer, err error, failu
 		_, _ = fmt.Fprint(stderr, denialHintLine(ios, logs.PlainText()+"\n"))
 	}
 	ios.PrintRefusalHints(stderr, err)
+	printUploadAdvice(stderr, err)
 	return utils.NewSilentExitError(utils.ExitCodeGeneralError)
 }
 
@@ -1329,7 +1337,7 @@ func codedRefusalWithExit(ios *utils.IOStreams, stderr io.Writer, code int, oper
 	}
 	utils.SignalPaused(err)
 	if ios.IsJSON() {
-		ios.FprintFailureJSON(stderr, utils.Failure{ExitCode: code, Operation: operation, Err: err, Message: message + ".", NextActions: actions})
+		ios.FprintFailureJSON(stderr, utils.Failure{ExitCode: code, Operation: operation, Err: err, Message: message + ".", NextActions: actions, FollowUps: uploadAdvice(err)})
 		return utils.NewSilentExitError(code)
 	}
 	_, _ = fmt.Fprintf(stderr, "%s: %s.\n", ios.Red("Error"), message)
@@ -1341,6 +1349,7 @@ func codedRefusalWithExit(ios *utils.IOStreams, stderr io.Writer, code int, oper
 	} else if guidance := codedRefusalHint(ios, err, hint); guidance != "" {
 		_, _ = fmt.Fprint(stderr, guidance)
 	}
+	printUploadAdvice(stderr, err)
 	return utils.NewSilentExitError(code)
 }
 
@@ -1352,11 +1361,12 @@ func envelopeFailure(ios *utils.IOStreams, stderr io.Writer, code int, operation
 	}
 	utils.SignalPaused(err)
 	if ios.IsJSON() {
-		ios.FprintFailureJSON(stderr, utils.Failure{ExitCode: code, Operation: operation, Err: err, Message: message})
+		ios.FprintFailureJSON(stderr, utils.Failure{ExitCode: code, Operation: operation, Err: err, Message: message, FollowUps: uploadAdvice(err)})
 		return utils.NewSilentExitError(code)
 	}
 	_, _ = fmt.Fprintf(stderr, "%s: %s\n", ios.Red("Error"), utils.SanitizeTerminalBlockKeepingTabs(message))
 	ios.PrintRefusalHints(stderr, err)
+	printUploadAdvice(stderr, err)
 	return utils.NewSilentExitError(code)
 }
 

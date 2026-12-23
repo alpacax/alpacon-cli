@@ -1,0 +1,75 @@
+package exec
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+
+	"github.com/alpacax/alpacon-cli/api/event"
+	"github.com/alpacax/alpacon-cli/utils"
+)
+
+const (
+	uploadedSameFile    = "if you run this command again, leave out --upload and --overwrite: the file is already on the server"
+	uploadedNewContent  = "the uploaded copy is still on the server: replace it with --upload --overwrite if you change the file, or delete it if nothing uses it"
+	uploadedAnotherPath = "the uploaded copy is still on the server: leave out --upload and --overwrite if --file stays the same, or delete that copy if you choose another path"
+)
+
+// uploadedAdvice holds the advice for a refusal that the same file at the same path does not
+// clear. An empty one means the refusal's own message gives it.
+var uploadedAdvice = map[string]string{
+	utils.CommandInlineCredential:    "", // fileExecUploadedCopyNotice
+	"install_file_content_too_large": uploadedNewContent,
+	"install_file_content_not_text":  uploadedNewContent,
+	"file_exec_content_too_large":    uploadedNewContent,
+	"file_exec_empty_content":        uploadedNewContent,
+	"install_file_request_invalid":   uploadedAnotherPath,
+	"file_exec_invalid_path":         uploadedAnotherPath,
+}
+
+// afterUploadError marks a failure that came after --upload wrote the file.
+type afterUploadError struct{ error }
+
+func (e *afterUploadError) Unwrap() error { return e.error }
+
+func isAfterUpload(err error) bool {
+	_, ok := errors.AsType[*afterUploadError](err)
+	return ok
+}
+
+// uploadAdvice says what a re-run does about the file --upload already wrote, for every report of
+// a failure after the upload. It returns nil when nothing was uploaded, or when the failure
+// already says it or gives no reason to submit the same file again.
+func uploadAdvice(err error) []utils.NextAction {
+	if !isAfterUpload(err) || errors.Is(err, errLateSudoApproval) {
+		return nil
+	}
+	if link, ok := errors.AsType[*sudoPresenceLink](err); ok && link.url == "" {
+		return nil
+	}
+	if remoteErr, ok := errors.AsType[*event.RemoteCommandError](err); ok && !isSudoDenial(remoteErr.Output) {
+		return nil // the file ran and failed
+	}
+	if slices.ContainsFunc(utils.RefusalNextActions(err), func(a utils.NextAction) bool {
+		return strings.Contains(a.Description, uploadedRerun)
+	}) {
+		return nil
+	}
+	code, _ := utils.ParseErrorResponse(err)
+	advice, ok := uploadedAdvice[code]
+	switch {
+	case !ok:
+		advice = uploadedSameFile
+	case advice == "":
+		return nil
+	}
+	return []utils.NextAction{{Description: advice}}
+}
+
+func printUploadAdvice(w io.Writer, err error) {
+	for _, action := range uploadAdvice(err) {
+		_, _ = fmt.Fprintf(w, "Next: %s\n", action.PlainText())
+	}
+}

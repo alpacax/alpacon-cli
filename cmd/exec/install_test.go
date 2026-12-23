@@ -331,7 +331,7 @@ func TestExecInstallOfferAsksForSudo(t *testing.T) {
 			if tt.scopes == nil {
 				assert.Equal(t, utils.ExitCodeWorkSessionDenied, exitCode)
 				assert.Empty(t, submitIDs)
-				assert.Contains(t, stderr, "re-run this command in a session with the command, webftp and sudo scopes, which --install-to needs")
+				assert.Contains(t, stderr, "use a session with the command, webftp and sudo scopes, which --install-to needs")
 				return
 			}
 			assert.Equal(t, 0, exitCode, "stderr: %s", stderr)

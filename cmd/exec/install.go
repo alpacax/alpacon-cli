@@ -179,16 +179,16 @@ func isNotText(r rune) bool {
 	return unicode.IsControl(r) && r != '\t' && r != '\n' && r != '\r'
 }
 
-// workSessionFailure is utils.WorkSessionExitError, naming every scope an --install-to run needs:
-// the refusal names only the one its own request lacked.
+// workSessionFailure is utils.WorkSessionExitError, naming every scope the next --install-to run
+// needs: the refusal names only the one its own request lacked.
 func workSessionFailure(err error, operation string, parsed RemoteExecArgs, authMethod, activeWS string) error {
 	var then utils.NextAction
 	if parsed.File != nil && parsed.File.Install != nil {
 		scopes := "command and sudo"
-		if parsed.File.Upload || parsed.File.FromServer {
+		if parsed.File.FromServer || parsed.File.Upload && !isAfterUpload(err) {
 			scopes = "command, webftp and sudo"
 		}
-		then.Description = "re-run this command in a session with the " + scopes + " scopes, which --install-to needs"
+		then.Description = "use a session with the " + scopes + " scopes, which --install-to needs"
 	}
 	return utils.WorkSessionExitErrorThen(err, operation, parsed.Server, authMethod, activeWS, then)
 }
