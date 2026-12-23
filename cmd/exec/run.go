@@ -782,20 +782,12 @@ func commandFinished(err error) bool {
 	return ended
 }
 
-// warnOfBlockAfter returns outcome, the exit of a command that finished with result, with a warning
-// after it when a later request was refused because the AI agent is blocked.
-func warnOfBlockAfter(ios *utils.IOStreams, stderr io.Writer, ac *client.AlpaconClient, result, outcome error) error {
-	const message = "The command finished, but a later request was refused, so its output may be incomplete: %s."
-	blocked := ac.AgentBlock()
-	if blocked == nil || reportsAgentBlock(result) {
-		return outcome
+// warnOfLaterBlock warns when a request sent after a command finished with result was refused because
+// the AI agent is blocked. It goes ahead of the command's own report, whose JSON object ends stderr.
+func warnOfLaterBlock(ios *utils.IOStreams, stderr io.Writer, ac *client.AlpaconClient, result error) {
+	if blocked := ac.AgentBlock(); blocked != nil && !reportsAgentBlock(result) {
+		ios.FprintWarning(stderr, "The command finished, but a later request was refused, so its output may be incomplete: %s.", blocked)
 	}
-	if exitErr, ok := errors.AsType[*utils.ExitError](outcome); ok {
-		exitErr.WarnAfter(message, blocked)
-	} else {
-		ios.FprintWarning(stderr, message, blocked)
-	}
-	return outcome
 }
 
 // reportsAgentBlock reports whether err already says the AI agent is blocked.

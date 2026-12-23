@@ -2,6 +2,7 @@ package mfa
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -608,6 +609,7 @@ func TestLinkForAgent(t *testing.T) {
 		completed     string
 		wantLink      string
 		wantNoLink    bool
+		wantBlocked   bool
 		wantErr       bool
 		wantCompleted int
 	}{
@@ -615,6 +617,7 @@ func TestLinkForAgent(t *testing.T) {
 		{name: "no link and MFA confirmed fresh", linkStatus: http.StatusOK, linkBody: `{}`, completed: `{"completed":true}`, wantCompleted: 1},
 		{name: "no link but MFA not fresh", linkStatus: http.StatusOK, linkBody: `{}`, completed: `{"completed":false}`, wantErr: true, wantNoLink: true, wantCompleted: 1},
 		{name: "no link and a failed completion probe", linkStatus: http.StatusOK, linkBody: `{}`, completed: "unavailable", wantErr: true, wantNoLink: true, wantCompleted: 1},
+		{name: "no link and the agent blocked at the probe", linkStatus: http.StatusOK, linkBody: `{}`, completed: testutil.AgentBlockedBody, wantErr: true, wantBlocked: true, wantCompleted: 1},
 		{name: "failed link fetch", linkStatus: http.StatusServiceUnavailable, linkBody: `{}`, wantErr: true},
 		{name: "non-https link", linkStatus: http.StatusOK, linkBody: `{"mfa_url":"javascript:alert(1)"}`, wantErr: true},
 		{name: "plain http link", linkStatus: http.StatusOK, linkBody: `{"mfa_url":"http://auth.example.com/mfa"}`, wantErr: true},
@@ -630,6 +633,9 @@ func TestLinkForAgent(t *testing.T) {
 				w.Header().Set("Content-Type", "application/json")
 				if r.URL.Path == mfaCompletionURL {
 					completionHits.Add(1)
+					if tt.wantBlocked {
+						w.WriteHeader(http.StatusForbidden)
+					}
 					_, _ = w.Write([]byte(tt.completed))
 					return
 				}
@@ -646,9 +652,8 @@ func TestLinkForAgent(t *testing.T) {
 			} else {
 				require.NoError(t, err)
 			}
-			if tt.wantNoLink {
-				require.ErrorIs(t, err, ErrNoMFALink)
-			}
+			assert.Equal(t, tt.wantNoLink, errors.Is(err, ErrNoMFALink), "%v", err)
+			assert.Equal(t, tt.wantBlocked, utils.IsAgentBlocked(err), "%v", err)
 			assert.Equal(t, tt.wantLink, got)
 			assert.Equal(t, int32(tt.wantCompleted), completionHits.Load())
 		})

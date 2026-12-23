@@ -3,6 +3,7 @@ package utils
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -39,5 +40,23 @@ func TestIsAgentBlocked(t *testing.T) {
 			t.Parallel()
 			assert.Equal(t, tt.want, IsAgentBlocked(tt.err))
 		})
+	}
+}
+
+func TestABlockMetWhileStartingMFAIsNotAnMFAFailure(t *testing.T) {
+	t.Parallel()
+	for name, tt := range map[string]struct {
+		cause   error
+		blocked bool
+	}{
+		"blocked": {cause: blockStub{403, AgentBlocked}, blocked: true},
+		"another": {cause: blockStub{403, "rbac_permission_required"}},
+	} {
+		err := HandleCommonErrors(MarkSubmission(blockStub{403, AuthMFARequired}), "web", ErrorHandlerCallbacks{
+			OnMFARequired: func(string) error { return tt.cause },
+		})
+
+		assert.Equal(t, tt.blocked, IsAgentBlocked(err), name)
+		assert.Equal(t, !tt.blocked, strings.Contains(err.Error(), "MFA authentication failed"), "%s: %s", name, err)
 	}
 }

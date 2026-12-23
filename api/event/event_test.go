@@ -3163,6 +3163,9 @@ type streamingServerConfig struct {
 	finSubscribeStatus int
 	// chunkStatus, when set, answers every chunk request with it.
 	chunkStatus int
+	// chunkRefusal answers the chunk requests refusesChunks picks with 403 and this body.
+	chunkRefusal  string
+	refusesChunks func(url.Values) bool
 	// runningFor, when set, answers the detail endpoint "running" until that long
 	// after the first subscription and terminal from then on, and sends the
 	// wsFinFor frame at that moment instead of right after the chunks.
@@ -3305,6 +3308,11 @@ func newStreamingServers(t *testing.T, cfg streamingServerConfig) *client.Alpaco
 			if cfg.chunkStatus != 0 {
 				w.WriteHeader(cfg.chunkStatus)
 				_, _ = w.Write([]byte(`{"detail":"unavailable"}`))
+				return
+			}
+			if cfg.refusesChunks != nil && cfg.refusesChunks(r.URL.Query()) {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(cfg.chunkRefusal))
 				return
 			}
 			fromSeq, _ := strconv.Atoi(r.URL.Query().Get("seq__gte"))

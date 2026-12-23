@@ -7,12 +7,15 @@ import (
 	"time"
 
 	"github.com/alpacax/alpacon-cli/api/types"
+	"github.com/alpacax/alpacon-cli/client"
 	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/gorilla/websocket"
 )
 
 type WebsocketClient struct {
 	header http.Header
+	// ac sends the session's requests, the sudo listener's included. nil on a client that sends none.
+	ac *client.AlpaconClient
 	// conn is the connection currently serving the session, replaced by each
 	// reconnect. Only the goroutine running the session touches it.
 	conn       *connection
@@ -39,7 +42,8 @@ type replayState struct {
 // records its own ending and the session decides what that ending means.
 type connection struct {
 	ws           *websocket.Conn
-	ended        chan struct{} // closed once the first ending is recorded
+	blocked      <-chan struct{} // closed once the AI agent is blocked, after which no input is sent
+	ended        chan struct{}   // closed once the first ending is recorded
 	err          error
 	endOnce      sync.Once
 	pumps        sync.WaitGroup

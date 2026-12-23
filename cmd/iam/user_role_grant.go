@@ -126,7 +126,7 @@ func resolveRoleForBinding(ac *client.AlpaconClient, verb, userArg, roleArg stri
 		}
 	}
 
-	return nil, utils.NewExitError("Failed to resolve the role: %s.", describeRBACError(ac, gateRoleRead, err))
+	return nil, utils.NewExitError("Failed to resolve the role: %s.", describeRBACError(ac, gateRoleRead, ac.AgentBlockOr(err)))
 }
 
 // mayNameAUser is false only when the lookup answered that no user has this name, so the

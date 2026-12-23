@@ -6,6 +6,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -178,7 +179,7 @@ func TestSudoListener_ABlockedAgentEndsTheReconnectLoop(t *testing.T) {
 	})
 
 	assert.Equal(t, int32(1), later.Load())
-	assert.Equal(t, 1, strings.Count(stderr, testutil.AgentBlockedHint), "stderr: %q", stderr)
+	assert.Empty(t, stderr, "the terminal the listener serves reports the refusal")
 }
 
 // Serial: the notice goes to the process's stderr.
@@ -232,9 +233,7 @@ func TestSudoListener_ABlockedVerificationStopsTheListener(t *testing.T) {
 			default:
 				assert.False(t, tt.stopped, "the listener kept running")
 			}
-			if tt.stopped {
-				assert.Equal(t, 1, strings.Count(stderr, testutil.AgentBlockedHint), "stderr: %q", stderr)
-			}
+			assert.Equal(t, tt.stopped, stderr == "", "stderr: %q", stderr)
 		})
 	}
 }
@@ -325,4 +324,47 @@ func TestBlockTermination(t *testing.T) {
 	assert.Empty(t, BlockTermination("terminated", ""))
 	assert.Empty(t, BlockTermination("terminated", "work_session_revoked"))
 	assert.Empty(t, BlockTermination("agent_timeout", "agent_blocked"))
+}
+
+// A gap fill and the first read of stored chunks both run while the command does. The poll's next
+// status read is a tick away, so only the refused chunk read can end the run at once.
+func TestStreamSubscribed_ABlockOnAChunkReadEndsTheRunAtOnce(t *testing.T) {
+	t.Parallel()
+	bodies := map[string]string{"blocked": testutil.AgentBlockedBody, "workspace blocked": testutil.WorkspaceAgentsBlockedBody}
+	maps.Copy(bodies, testutil.OtherForbiddenBodies)
+	for name, body := range bodies {
+		for read, refuses := range map[string]func(url.Values) bool{
+			"gap fill":      func(q url.Values) bool { return q.Has("seq__lte") },
+			"stored chunks": func(q url.Values) bool { return !q.Has("seq__lte") },
+		} {
+			t.Run(name+"/"+read, func(t *testing.T) {
+				t.Parallel()
+				synctest.Test(t, func(t *testing.T) {
+					ac := newStreamingServers(t, streamingServerConfig{
+						cmdID:         "cmd-uuid",
+						serverID:      "srv-uuid",
+						wsChunks:      []ChunkEvent{{Seq: 0, Content: "s0\n"}, {Seq: 3, Content: "s3\n"}},
+						chunkRefusal:  body,
+						refusesChunks: refuses,
+						runningFor:    time.Minute,
+						terminal:      EventDetails{Status: "completed", Success: new(true)},
+					})
+
+					start := time.Now()
+					err := awaitStream(t, startStream(t, ac, "cmd-uuid", "srv-uuid", io.Discard, false))
+
+					if !strings.Contains(name, "blocked") {
+						require.NoError(t, err)
+						assert.GreaterOrEqual(t, time.Since(start), time.Minute, "another refusal leaves the run to its end")
+						return
+					}
+					assert.True(t, utils.IsAgentBlocked(err), "%v", err)
+					var failure *CommandPollError
+					require.ErrorAs(t, err, &failure)
+					assert.Equal(t, "cmd-uuid", failure.CommandID)
+					assert.Less(t, time.Since(start), streamPollTick)
+				})
+			})
+		}
+	}
 }

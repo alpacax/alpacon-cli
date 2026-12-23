@@ -2,6 +2,7 @@ package exec
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -99,14 +100,17 @@ func TestApprovalWait_ReportsABlockAStepOnlyWarnedAbout(t *testing.T) {
 func TestATerminatedCommandNamesTheBlock(t *testing.T) {
 	t.Parallel()
 	const id = "550e8400-e29b-41d4-a716-446655440000"
+	const kept, inChunks = `"result":"kept output",`, ""
 	for _, tt := range []struct {
-		name, status, fields, want string
-		notWant                    string
+		name, status, result, fields, want string
+		notWant, wantOut                   string
 	}{
-		{name: "blocked", status: "completed", fields: `"error_phase":"terminated","denial_code":"agent_blocked"`, want: blockedTermination, notWant: "[terminated]"},
-		{name: "blocked, status only", status: "cancelled", fields: `"error_phase":"terminated","denial_code":"agent_blocked"`, want: blockedTermination, notWant: "[terminated]"},
-		{name: "another phase", status: "completed", fields: `"error_phase":"terminated"`, want: "[terminated] terminated", notWant: blockedTermination},
-		{name: "another code", status: "completed", fields: `"error_phase":"terminated","denial_code":"work_session_revoked"`, want: "[terminated] terminated", notWant: blockedTermination},
+		{name: "blocked", status: "completed", result: kept, fields: `"error_phase":"terminated","denial_code":"agent_blocked"`, want: blockedTermination, notWant: "[terminated]", wantOut: "kept output\n"},
+		{name: "blocked, cancelled", status: "cancelled", result: kept, fields: `"error_phase":"terminated","denial_code":"agent_blocked"`, want: blockedTermination, notWant: "[terminated]", wantOut: "kept output\n"},
+		{name: "blocked, cancelled, output in chunks", status: "cancelled", result: inChunks, fields: `"error_phase":"terminated","denial_code":"agent_blocked"`, want: blockedTermination, notWant: "[terminated]", wantOut: "stored output\n"},
+		{name: "another phase", status: "completed", result: kept, fields: `"error_phase":"terminated"`, want: "[terminated] terminated", notWant: blockedTermination, wantOut: "kept output\n"},
+		{name: "another code", status: "completed", result: kept, fields: `"error_phase":"terminated","denial_code":"work_session_revoked"`, want: "[terminated] terminated", notWant: blockedTermination, wantOut: "kept output\n"},
+		{name: "another code, cancelled", status: "cancelled", result: kept, fields: `"error_phase":"terminated","denial_code":"work_session_revoked"`, want: "[terminated] terminated", notWant: blockedTermination},
 	} {
 		for _, format := range []string{utils.OutputFormatTable, utils.OutputFormatJSON} {
 			t.Run(tt.name+"/"+format, func(t *testing.T) {
@@ -114,20 +118,21 @@ func TestATerminatedCommandNamesTheBlock(t *testing.T) {
 				ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					w.Header().Set("Content-Type", "application/json")
 					if !strings.HasSuffix(r.URL.Path, id+"/") {
-						_, _ = w.Write([]byte(`{"count":0,"results":[]}`))
+						_, _ = w.Write([]byte(`{"count":1,"results":[{"seq":0,"content":"stored output"}]}`))
 						return
 					}
-					_, _ = fmt.Fprintf(w, `{"id":"%s","status":"%s","success":false,"result":"kept output",%s}`, id, tt.status, tt.fields)
+					_, _ = fmt.Fprintf(w, `{"id":"%s","status":"%s","success":false,%s%s}`, id, tt.status, tt.result, tt.fields)
 				}))
 				defer ts.Close()
 
 				// exec logs reads the job; a run reports the same detail through its error.
-				_, stderr, code := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command {
+				stdout, stderr, code := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command {
 					_ = ios.SetOutputFormat(format)
 					return NewExecCmd(cmdtest.ClientFactory(ts), ios)
 				}, "logs", id)
 
 				assert.Equal(t, utils.ExitCodeGeneralError, code)
+				assert.Equal(t, tt.wantOut, stdout)
 				assert.Contains(t, stderr, tt.want)
 				assert.NotContains(t, stderr, tt.notWant)
 				assert.NotContains(t, stderr, "next_actions")
@@ -243,10 +248,16 @@ func TestABlockAfterTheCommandFinishedKeepsItsOutcome(t *testing.T) {
 					if !tt.warned || code == 0 {
 						return
 					}
-					report, _, _ := strings.Cut(stderr, warning) // the command's own failure comes first
+					lines := strings.Split(strings.TrimSpace(stderr), "\n") // the command's own failure comes last
+					report := lines[len(lines)-1]
+					assert.NotContains(t, report, testutil.AgentBlockedHint)
 					assert.NotContains(t, report, utils.AgentBlocked)
 					if format == utils.OutputFormatJSON {
-						assert.Contains(t, report, `"remote_exit_code":3`)
+						var envelope struct {
+							RemoteExitCode int `json:"remote_exit_code"`
+						}
+						require.NoError(t, json.Unmarshal([]byte(report), &envelope), "last line: %s", report)
+						assert.Equal(t, 3, envelope.RemoteExitCode, report)
 					}
 				})
 			}
@@ -298,5 +309,46 @@ func TestExec_ABlockAfterTheOutputArrivedLeavesStdoutAlone(t *testing.T) {
 				assert.Equal(t, 1, strings.Count(stderr, testutil.AgentBlockedHint), "stderr: %s", stderr)
 			}
 		}
+	}
+}
+
+// Serial: the MFA recovery reads the process's output state.
+func TestExecDetach_ABlockMetDuringTheMFARecoveryIsReported(t *testing.T) {
+	for name, probe := range map[string]cmdtest.Reply{
+		"blocked":   {Status: http.StatusForbidden, Body: testutil.AgentBlockedBody},
+		"another":   {Status: http.StatusForbidden, Body: testutil.OtherForbiddenBodies["role gate"]},
+		"not fresh": {Status: http.StatusOK, Body: `{"completed":false}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			utils.Stdio.SetOutputDefaults("", true)
+			t.Cleanup(func() { utils.Stdio.SetOutputDefaults("", false) })
+			fake := cmdtest.Server(t, map[string]cmdtest.Reply{
+				"GET /api/servers/servers/":      {Status: http.StatusOK, Body: `{"count":1,"results":[{"id":"srv-1","name":"prod"}]}`},
+				"POST /api/events/commands/":     {Status: http.StatusForbidden, Body: `{"code":"auth_mfa_required","source":"command"}`},
+				"GET /api/auth0/mfa/":            {Status: http.StatusOK, Body: `{}`},
+				"GET /api/auth0/mfa/completion/": probe,
+			})
+
+			stdout, stderr, code := runInProcess(t, fake.URL, "", utils.OutputFormatJSON, []string{"--detach", "--output", "json", "prod", "id"})
+
+			assert.Empty(t, stdout)
+			assert.Equal(t, utils.ExitCodeGeneralError, code, stderr)
+			assert.Equal(t, 1, fake.Hits("POST /api/events/commands/"))
+			var envelope struct {
+				ErrorCode string `json:"error_code"`
+				Server    struct {
+					Hint string `json:"hint"`
+				} `json:"server"`
+			}
+			lines := strings.Split(strings.TrimSpace(stderr), "\n")
+			require.NoError(t, json.Unmarshal([]byte(lines[len(lines)-1]), &envelope), stderr)
+			if name != "blocked" {
+				assert.Equal(t, utils.AuthMFARequired, envelope.ErrorCode)
+				return
+			}
+			assert.Equal(t, utils.AgentBlocked, envelope.ErrorCode)
+			assert.Equal(t, testutil.AgentBlockedHint, envelope.Server.Hint)
+			assert.NotContains(t, stderr, "complete MFA")
+		})
 	}
 }

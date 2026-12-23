@@ -320,6 +320,9 @@ let 'alpacon kube login CLUSTER' create the session itself.`,
 				// Re-fetch so the serialized JSON matches the --wait --use path.
 				activeSession, err := RunUseSession(ac, session.ID)
 				if err != nil {
+					if utils.IsAgentBlocked(err) {
+						return utils.NewSessionEnvelopeExitError(opCreate, session.ID, nil, err, "Work session created (%s) but failed to set as active: %s.", session.ID, err)
+					}
 					// Partial success (created, use failed)—nil omits the server error_code.
 					return utils.NewSessionEnvelopeExitError(opCreate, session.ID, []utils.NextAction{statusReadAction(session.ID)}, nil, "Work session created (%s) but failed to set as active: %s. %s to retry.", session.ID, err, useHint(session.ID))
 				}
@@ -390,6 +393,9 @@ let 'alpacon kube login CLUSTER' create the session itself.`,
 			// WaitForApproval with untilActive has already seen the session active.
 			desc, err := RunUse(ac, session.ID)
 			if err != nil {
+				if utils.IsAgentBlocked(err) {
+					return utils.NewSessionEnvelopeExitError(opCreate, session.ID, nil, err, "Work session %s %s but failed to set as active: %s.", session.ID, admittedOutcome(finalSession), err)
+				}
 				// Partial success (approved, use failed)—nil omits the server error_code.
 				return utils.NewSessionEnvelopeExitError(opCreate, session.ID, []utils.NextAction{statusReadAction(session.ID)}, nil, "Work session %s %s but failed to set as active: %s. %s to retry.", session.ID, admittedOutcome(finalSession), err, useHint(session.ID))
 			}

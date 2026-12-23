@@ -136,6 +136,7 @@ func endSession(ios *utils.IOStreams, ac *client.AlpaconClient, id string, end f
 			if session, lookupErr := wsapi.GetWorkSessionWithContext(ctx, ac, id); lookupErr == nil && session.Status == wsapi.StatusPending {
 				return false, &pendingEndError{error: err, id: id}
 			}
+			err = ac.AgentBlockOr(err)
 		}
 		return false, err
 	}

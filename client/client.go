@@ -654,7 +654,9 @@ func (ac *AlpaconClient) roundTripWithStatus(req *http.Request, workspace bool) 
 	refused := func(err error) error {
 		err = ac.withRefusalNextFor(err, workspaceRefusal)
 		if workspaceRefusal && utils.IsAgentBlocked(err) {
-			ac.agentBlock.CompareAndSwap(nil, &err)
+			if ac.agentBlock.CompareAndSwap(nil, &err) {
+				close(ac.agentBlockedChan())
+			}
 		}
 		return trace.markUnanswered(err, resp)
 	}
@@ -683,6 +685,29 @@ func (ac *AlpaconClient) AgentBlock() error {
 		return *err
 	}
 	return nil
+}
+
+// AgentBlocked is closed once a refusal told this client its AI agent is blocked. A loop that outlives
+// one request selects on it, so a block met by any other request of the client ends the loop too.
+func (ac *AlpaconClient) AgentBlocked() <-chan struct{} {
+	if ac == nil {
+		return nil
+	}
+	return ac.agentBlockedChan()
+}
+
+func (ac *AlpaconClient) agentBlockedChan() chan struct{} {
+	ac.agentBlockedOnce.Do(func() { ac.agentBlocked = make(chan struct{}) })
+	return ac.agentBlocked
+}
+
+// AgentBlockOr returns the refusal that told this client its AI agent is blocked, or err. A failure
+// that sends a further request for its own wording passes through it.
+func (ac *AlpaconClient) AgentBlockOr(err error) error {
+	if blocked := ac.AgentBlock(); blocked != nil {
+		return blocked
+	}
+	return err
 }
 
 func hasIssuedRefusalBody(body []byte, status int) bool {

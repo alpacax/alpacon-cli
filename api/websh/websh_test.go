@@ -1274,6 +1274,7 @@ func newTestReconnectClient(baseURL string) *WebsocketClient {
 	ac := &client.AlpaconClient{HTTPClient: &http.Client{Transport: &http.Transport{}}, BaseURL: baseURL}
 
 	wsClient := newWebsocketClient(nil)
+	wsClient.ac = ac
 	wsClient.reconnect = newReconnector(ac, "sess-1")
 	wsClient.reconnect.baseDelay = time.Millisecond
 	wsClient.reconnect.notice = io.Discard

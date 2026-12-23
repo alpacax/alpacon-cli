@@ -54,6 +54,8 @@ commands, especially for AI agents and operators managing multiple workspaces.`,
 			if config.IsServiceToken(cfg.Token) {
 				who, whoErr := auth.GetWhoami(ac)
 				switch {
+				case utils.IsAgentBlocked(whoErr):
+					return utils.NewExitError("Could not fetch application identity: %s.", whoErr)
 				case whoErr != nil:
 					ios.Warning("Could not fetch application identity: %s", whoErr)
 				case who.PrincipalType == auth.PrincipalTypeApplication:
@@ -66,6 +68,9 @@ commands, especially for AI agents and operators managing multiple workspaces.`,
 			}
 
 			user, err := iam.GetCurrentUser(ac)
+			if utils.IsAgentBlocked(err) {
+				return utils.NewExitError("Could not fetch user info: %s.", err)
+			}
 			if err != nil {
 				ios.Warning("Could not fetch user info: %s", err)
 				warnIfExpiringSoon(ios, cfg)
@@ -81,6 +86,9 @@ commands, especially for AI agents and operators managing multiple workspaces.`,
 			output.Role = getRole(user.IsStaff, user.IsSuperuser)
 
 			groups, err := iam.GetUserMemberships(ac, user.ID)
+			if utils.IsAgentBlocked(err) {
+				return utils.NewExitError("Could not fetch group memberships: %s.", err)
+			}
 			if err != nil {
 				ios.Warning("Could not fetch group memberships: %s", err)
 			} else {
@@ -89,6 +97,9 @@ commands, especially for AI agents and operators managing multiple workspaces.`,
 
 			if output.WorksessionRequired {
 				_, ws, wsErr := wscmd.RunCurrent(ac)
+				if utils.IsAgentBlocked(wsErr) {
+					return utils.NewExitError("Could not fetch active work-session: %s.", wsErr)
+				}
 				if wsErr != nil {
 					ios.Warning("Could not fetch active work-session: %s", wsErr)
 				} else if ws != nil {

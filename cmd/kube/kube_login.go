@@ -419,6 +419,8 @@ func chooseWorkSession(ios *utils.IOStreams, ac *client.AlpaconClient, in kubeLo
 	if in.envSession != "" {
 		ws, err := wsapi.GetWorkSession(ac, in.envSession)
 		switch {
+		case utils.IsAgentBlocked(err):
+			return workSessionChoice{}, workSessionLookupError(err)
 		case err == nil && want.Usable(ws, now):
 			ios.Progress("Using WorkSession %s from %s.", utils.SanitizeTerminalText(ws.ID), worksession.WorkSessionEnvVar)
 			return chosen(ws, false), nil
@@ -433,13 +435,21 @@ func chooseWorkSession(ios *utils.IOStreams, ac *client.AlpaconClient, in kubeLo
 	// means it is not reused. The active WorkSession is not a candidate: it
 	// can only hold a server session.
 	if previous != nil && previous.WorkSessionID != "" {
-		if ws, err := wsapi.GetWorkSession(ac, previous.WorkSessionID); err == nil && want.Usable(ws, now) {
+		ws, err := wsapi.GetWorkSession(ac, previous.WorkSessionID)
+		if utils.IsAgentBlocked(err) {
+			return workSessionChoice{}, workSessionLookupError(err)
+		}
+		if err == nil && want.Usable(ws, now) {
 			ios.Progress("Using WorkSession %s.", utils.SanitizeTerminalText(ws.ID))
 			return chosen(ws, false), nil
 		}
 	}
 
-	if ws, wait := findClusterSession(ios, ac, want, now); ws != nil {
+	ws, wait, err := findClusterSession(ios, ac, want, now)
+	if err != nil {
+		return workSessionChoice{}, workSessionLookupError(err)
+	}
+	if ws != nil {
 		if !wait {
 			ios.Progress("Using WorkSession %s.", utils.SanitizeTerminalText(ws.ID))
 			return chosen(ws, false), nil
@@ -510,12 +520,18 @@ func scopeMismatchError(in kubeLoginInput, ws *wsapi.WorkSession, want worksessi
 // findClusterSession looks through the caller's own sessions for the cluster,
 // so a login cut short while its WorkSession waited on approval resumes that
 // session instead of filing a second request. A failed lookup is not fatal;
-// the command goes on to create a session.
-func findClusterSession(ios *utils.IOStreams, ac *client.AlpaconClient, want worksession.Want, now time.Time) (*wsapi.WorkSession, bool) {
+// the command goes on to create a session. Only a blocked AI agent's is.
+func findClusterSession(ios *utils.IOStreams, ac *client.AlpaconClient, want worksession.Want, now time.Time) (*wsapi.WorkSession, bool, error) {
+	failed := func(err error) (*wsapi.WorkSession, bool, error) {
+		if utils.IsAgentBlocked(err) {
+			return nil, false, err
+		}
+		ios.Warning("Could not look up your WorkSessions for the cluster: %s", err)
+		return nil, false, nil
+	}
 	me, err := iam.GetCurrentUser(ac)
 	if err != nil {
-		ios.Warning("Could not look up your WorkSessions for the cluster: %s", err)
-		return nil, false
+		return failed(err)
 	}
 	// Only a session still able to run is wanted, so the ended ones a cluster
 	// gathers with every login are left on the server.
@@ -526,10 +542,14 @@ func findClusterSession(ios *utils.IOStreams, ac *client.AlpaconClient, want wor
 		AssignedUser:  me.ID,
 	})
 	if err != nil {
-		ios.Warning("Could not look up your WorkSessions for the cluster: %s", err)
-		return nil, false
+		return failed(err)
 	}
-	return worksession.Pick(sessions, want, now)
+	ws, wait := worksession.Pick(sessions, want, now)
+	return ws, wait, nil
+}
+
+func workSessionLookupError(err error) error {
+	return utils.NewEnvelopeExitError(opKubeLogin, err, "Failed to look up your WorkSessions for the cluster: %s.", err)
 }
 
 // createClusterWorkSession files a WorkSession that targets the cluster alone

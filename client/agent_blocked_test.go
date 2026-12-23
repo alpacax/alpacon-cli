@@ -33,6 +33,7 @@ func TestABlockedAgentsClientSendsNothingAfterTheRefusal(t *testing.T) {
 	} {
 		ac, requests := forbiddenServer(t, body)
 		require.NoError(t, ac.AgentBlock())
+		assert.False(t, isClosed(ac.AgentBlocked()))
 
 		_, first := ac.SendGetRequest("/api/servers/servers/")
 		_, get := ac.SendGetRequest("/api/iam/users/")
@@ -45,6 +46,16 @@ func TestABlockedAgentsClientSendsNothingAfterTheRefusal(t *testing.T) {
 			assert.Equal(t, hint, utils.RefusalHint(err))
 		}
 		assert.Equal(t, int32(1), requests.Load())
+		assert.True(t, isClosed(ac.AgentBlocked()))
+	}
+}
+
+func isClosed(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -62,6 +73,7 @@ func TestAnotherRefusalDoesNotStopTheClient(t *testing.T) {
 			}
 
 			require.NoError(t, ac.AgentBlock())
+			assert.False(t, isClosed(ac.AgentBlocked()))
 			assert.Equal(t, int32(2), requests.Load())
 		})
 	}
@@ -85,5 +97,6 @@ func TestAnotherHostsRefusalDoesNotStopTheClient(t *testing.T) {
 func TestANilClientIsNotBlocked(t *testing.T) {
 	t.Parallel()
 	var ac *AlpaconClient
-	assert.NoError(t, ac.AgentBlock())
+	require.NoError(t, ac.AgentBlock())
+	assert.False(t, isClosed(ac.AgentBlocked()))
 }

@@ -358,10 +358,10 @@ same keys.`,
 			}
 
 			// Fetch output only for statuses whose outcome prints it. A status-only failure prints a
-			// line of its own, so a hanging chunk store would only cost the wait; a running status
-			// prints no output, so the fetch would be wasted.
+			// line of its own, so a hanging chunk store would only cost the wait, unless a block ended
+			// the command midway; a running status prints no output, so the fetch would be wasted.
 			var readErr error
-			if !event.IsRunningStatus(details.Status) && !event.IsStatusOnlyFailure(details.Status) {
+			if !event.IsRunningStatus(details.Status) && (!event.IsStatusOnlyFailure(details.Status) || endedByBlock(details)) {
 				output, oerr := event.ResolveCommandOutput(alpaconClient, jobID, details.Result)
 				if oerr != nil {
 					readErr = oerr
@@ -398,23 +398,28 @@ same keys.`,
 			if stdoutLine != "" {
 				_, _ = fmt.Fprintln(stdout, stdoutLine)
 			}
+			warnOfLaterBlock(ios, stderr, alpaconClient, details.StatusError())
 			if exitCode == 0 {
 				_, _ = fmt.Fprint(stderr, stderrLine)
 				if ios.IsJSON() {
 					utils.FprintSudoGrantNotice(stderr, sudoGrantReport(details.SudoGrant, details.Result))
 				}
-				return warnOfBlockAfter(ios, stderr, alpaconClient, nil, nil)
+				return nil
 			}
 			failure := func() utils.Failure { return logsFailure(details) }
-			outcome := utils.NewFailureExitErrorFunc(exitCode, failure, func(w io.Writer, _ *utils.IOStreams) {
+			return utils.NewFailureExitErrorFunc(exitCode, failure, func(w io.Writer, _ *utils.IOStreams) {
 				_, _ = fmt.Fprint(w, stderrLine)
 			})
-			return warnOfBlockAfter(ios, stderr, alpaconClient, details.StatusError(), outcome)
 		}),
 	}
 	cmd.Flags().BoolVar(&wait, "wait", false, "Block while the command waits to be dispatched, verified or approved, and while it runs, then report its result")
 	cmd.Flags().DurationVar(&timeout, "timeout", utils.DefaultApprovalWaitTimeout, "How long --wait waits on dispatch, verification and an approval hold before exiting 4")
 	return cmd
+}
+
+// endedByBlock reports whether the command ended because its AI agent was blocked. It keeps the output it had by then.
+func endedByBlock(details event.EventDetails) bool {
+	return details.ErrorPhase != nil && event.BlockTermination(*details.ErrorPhase, details.DenialCode.Value) != ""
 }
 
 func logsWaitMessage(details event.EventDetails, resumeShown, pausedEarlier bool) string {
@@ -590,8 +595,9 @@ func logsCommandOutcome(ios *utils.IOStreams, details event.EventDetails) (stdou
 	}
 	if event.IsStatusOnlyFailure(details.Status) {
 		if blocked != "" {
-			stderrLine = blocked
-		} else if details.ErrorPhase != nil && *details.ErrorPhase != "" {
+			return details.Result, blocked, 1
+		}
+		if details.ErrorPhase != nil && *details.ErrorPhase != "" {
 			phase, desc := sanitizedPhaseParts(*details.ErrorPhase)
 			stderrLine = fmt.Sprintf("%s: [%s] %s (status=%s)\n",
 				ios.Red("Error"), phase, desc, details.Status) +

@@ -188,6 +188,9 @@ func linkForAgent(ctx context.Context, ac *client.AlpaconClient, fetch func(cont
 		return "", err
 	}
 	completed, checkErr := checkMFACompletion(ctx, ac)
+	if utils.IsAgentBlocked(checkErr) {
+		return "", checkErr
+	}
 	if checkErr != nil || !completed {
 		return "", err
 	}

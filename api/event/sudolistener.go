@@ -138,18 +138,17 @@ func (sl *SudoListener) announceOutage(cause error) {
 // fail decides what a failed connect attempt means. Before the first subscribe a fatal
 // 4xx is a bad session or an expired login: the listener stops silently, carrying the
 // reason for websh to report. After it, the failure is an outage announced once, in CRLF
-// for the raw-mode terminal, and left to the reconnect loop, unless the AI agent is blocked:
-// the listener then stops and prints the refusal instead. Every cause is recorded, so
-// Err() after a timeout gives the transport's own words.
+// for the raw-mode terminal, and left to the reconnect loop. A blocked AI agent stops the
+// listener silently at any point: the terminal it serves ends too, and reports it. Every
+// cause is recorded, so Err() after a timeout gives the transport's own words.
 func (sl *SudoListener) fail(cause error) error {
 	if sl.stopping() {
 		return cause
 	}
 	sl.stateMu.Lock()
 	sl.err = cause
-	blocked := utils.IsAgentBlocked(cause)
-	fatal := blocked || (!sl.subscribed && isFatalRequestError(cause))
-	announce := sl.subscribed && (blocked || !sl.warned)
+	fatal := utils.IsAgentBlocked(cause) || (!sl.subscribed && isFatalRequestError(cause))
+	announce := !fatal && sl.subscribed && !sl.warned
 	if announce {
 		sl.warned = true
 	}
@@ -157,9 +156,6 @@ func (sl *SudoListener) fail(cause error) error {
 
 	if fatal {
 		sl.Stop()
-		if blocked && announce {
-			_, _ = fmt.Fprintf(os.Stderr, "\r\n%s\r\n%s", utils.Yellow(utils.SanitizeTerminalOneLine(cause.Error())), utils.RawTerminalHintLines(cause))
-		}
 		return cause
 	}
 
@@ -237,11 +233,10 @@ func (sl *SudoListener) handleSudoMFA(event sudoMFAEvent) {
 		}
 		err = sl.verifySudoGrant(grantID)
 	}
-	if err == nil {
+	if err == nil || sl.stopIfBlocked(err) {
 		return
 	} else if utils.IsOutcomeUnknown(err) || utils.HTTPStatusCode(err) == http.StatusTooManyRequests || utils.HasIssuedRefusalStep(err) {
 		printSudoVerificationFailure(err)
-		sl.stopIfBlocked(err)
 		return
 	} else if sl.reportCredentialCannotProveMFA(err) {
 		return
@@ -251,11 +246,10 @@ func (sl *SudoListener) handleSudoMFA(event sudoMFAEvent) {
 	// the retried verification is checked against.
 	mfaURL, err := mfa.GetMFALinkByServerName(sl.ac, sl.serverName)
 	if err != nil {
-		if sl.reportCredentialCannotProveMFA(err) {
+		if sl.stopIfBlocked(err) || sl.reportCredentialCannotProveMFA(err) {
 			return
 		}
 		fmt.Fprintf(os.Stderr, "\r\n\033[31mFailed to get MFA link: %s\033[0m\r\n%s", err, utils.RawTerminalHintLines(err))
-		sl.stopIfBlocked(err)
 		return
 	}
 
@@ -263,7 +257,7 @@ func (sl *SudoListener) handleSudoMFA(event sudoMFAEvent) {
 	fmt.Fprintf(os.Stderr, "%s\r\n", mfaURL)
 	utils.OpenBrowser(mfaURL)
 
-	if err := sl.retryVerifyUntilMFA(grantID); err != nil {
+	if err := sl.retryVerifyUntilMFA(grantID); err != nil && !sl.stopIfBlocked(err) {
 		if errors.Is(err, errMFAWaitEnded) {
 			fmt.Fprintf(os.Stderr, "\r\n\033[31mMFA verification timed out. Please re-run the sudo command.\033[0m\r\n")
 			return
@@ -272,16 +266,17 @@ func (sl *SudoListener) handleSudoMFA(event sudoMFAEvent) {
 			return
 		}
 		printSudoVerificationFailure(err)
-		sl.stopIfBlocked(err)
 		return
 	}
 }
 
-// stopIfBlocked ends the listener once a refusal, already printed, says the AI agent is blocked.
-func (sl *SudoListener) stopIfBlocked(err error) {
-	if utils.IsAgentBlocked(err) {
-		sl.Stop()
+// stopIfBlocked ends the listener, silently as in fail, when err says the AI agent is blocked.
+func (sl *SudoListener) stopIfBlocked(err error) bool {
+	if !utils.IsAgentBlocked(err) {
+		return false
 	}
+	sl.Stop()
+	return true
 }
 
 func printSudoVerificationFailure(err error) {

@@ -1,13 +1,17 @@
 package websh
 
 import (
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/alpacax/alpacon-cli/pkg/testutil"
 	"github.com/alpacax/alpacon-cli/utils"
+	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -43,4 +47,132 @@ func TestRedial_KeepsTheRefusalOfABlockedAgent(t *testing.T) {
 	for name, body := range testutil.OtherForbiddenBodies {
 		require.ErrorIs(t, redialAgainst(t, body), ErrSessionGone, name)
 	}
+}
+
+// startRefusedSession serves a session whose terminal size requests are refused with body, and runs it with a
+// connected terminal. received gets what the terminal sends, resized each size request, input feeds its
+// keyboard and ended closes once the session is over.
+func startRefusedSession(t *testing.T, body string) (wsClient *WebsocketClient, input chan<- string, received <-chan string, resized <-chan struct{}, drop chan<- struct{}, ended <-chan struct{}) {
+	t.Helper()
+	got, sizes, dropped := make(chan string, receivedBufferSize), make(chan struct{}, 1), make(chan struct{}, 1)
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/ws/", func(w http.ResponseWriter, r *http.Request) {
+		ws, err := upgrader.Upgrade(w, r, nil)
+		if !assert.NoError(t, err) {
+			return
+		}
+		defer func() { _ = ws.Close() }()
+		gone := make(chan struct{})
+		defer close(gone)
+		go func() {
+			select {
+			case <-dropped:
+				_ = ws.Close()
+			case <-gone:
+			}
+		}()
+		for {
+			_, message, err := ws.ReadMessage()
+			if err != nil {
+				return
+			}
+			got <- string(message)
+		}
+	})
+	mux.HandleFunc(userChannelsBaseURL, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"channel-2","websocket_url":"ws://` + r.Host + `/ws/"}`))
+	})
+	mux.HandleFunc(sessionsBaseURL+"sess-1/", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(body))
+		sizes <- struct{}{}
+	})
+	ts := testutil.NewWebSocketServer(t, mux)
+
+	wsClient = newTestReconnectClient(ts.URL)
+	require.NoError(t, wsClient.dial("ws"+strings.TrimPrefix(ts.URL, "http")+"/ws/"))
+	keys, served := make(chan string), make(chan struct{})
+	go func() {
+		defer close(served)
+		wsClient.serveConnections(keys)
+	}()
+	t.Cleanup(func() {
+		wsClient.finish(nil)
+		<-served
+		wsClient.closeConn()
+	})
+	return wsClient, keys, got, sizes, dropped, served
+}
+
+// Serial: the terminal size lookup is package state.
+func TestServeConnections_ABlockEndsTheTerminal(t *testing.T) {
+	pinTerminalSize(t, 40, 120)
+	bodies := map[string]string{"blocked": testutil.AgentBlockedBody, "workspace blocked": testutil.WorkspaceAgentsBlockedBody}
+	maps.Copy(bodies, testutil.OtherForbiddenBodies)
+	for name, body := range bodies {
+		for request, refused := range map[string]func(wsClient *WebsocketClient, drop chan<- struct{}){
+			"resize after a reconnect": func(_ *WebsocketClient, drop chan<- struct{}) { drop <- struct{}{} },
+			"another request":          func(wsClient *WebsocketClient, _ chan<- struct{}) { _ = SendTerminalSize(wsClient.ac, "sess-1") },
+		} {
+			t.Run(name+"/"+request, func(t *testing.T) {
+				wsClient, input, received, resized, drop, ended := startRefusedSession(t, body)
+				await := func(want string) {
+					t.Helper()
+					select {
+					case got := <-received:
+						assert.Equal(t, want, got)
+					case <-time.After(teardownWait):
+						require.Fail(t, "the input never arrived", want)
+					}
+				}
+				input <- "a"
+				await("a")
+
+				refused(wsClient, drop)
+				select {
+				case <-resized:
+				case <-time.After(teardownWait):
+					require.Fail(t, "the size was never sent")
+				}
+
+				if !strings.Contains(name, "blocked") {
+					input <- "b"
+					await("b")
+					return
+				}
+				select {
+				case input <- "b": // the writer may take it, and must not send it
+				case <-ended:
+				}
+				select {
+				case <-ended:
+				case <-time.After(teardownWait):
+					require.Fail(t, "the terminal outlived the block")
+				}
+				assertReported(t, wsClient)
+				assert.True(t, utils.IsAgentBlocked(wsClient.err), "%v", wsClient.err)
+				wsClient.closeConn()
+				assert.Empty(t, received)
+			})
+		}
+	}
+}
+
+func TestWriteToServer_SendsNothingOnceTheAgentIsBlocked(t *testing.T) {
+	t.Parallel()
+	ws, received := dialTestServer(t)
+	conn := newConnection(ws)
+	blocked := make(chan struct{})
+	close(blocked)
+	conn.blocked = blocked
+	input := make(chan string, 1)
+	input <- "rm -rf build\n"
+
+	awaitReturn(t, "writeToServer kept waiting for input", func() { conn.writeToServer(input) })
+
+	conn.close()
+	assert.Empty(t, received)
 }

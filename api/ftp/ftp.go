@@ -1629,6 +1629,9 @@ func runTransferStep(ac *client.AlpaconClient, serverID string, refusedAt time.T
 				return err // a request that may have arrived is never sent again
 			}
 			link, linkErr := mfa.ServerIDLinkForAgent(ac, serverID)("")
+			if utils.IsAgentBlocked(linkErr) {
+				return &unconfirmedError{linkErr}
+			}
 			if link == "" || linkErr != nil {
 				return err // no link to hand: checking the transfer's status, never running cp again, comes next
 			}

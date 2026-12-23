@@ -1135,6 +1135,14 @@ func streamSubscribed(ac *client.AlpaconClient, listener *CommandOutputListener,
 		case err := <-pollErr:
 			defer listener.Stop()
 			return streamPollError(cmdID, polledDetails, err, approval, finish)
+		case <-ac.AgentBlocked(): // met by any read of the stream
+			select {
+			case details := <-pollResult: // already over, so its result stands
+				return finish(details)
+			default:
+			}
+			listener.Stop()
+			return commandPollError(cmdID, ac.AgentBlock())
 		}
 	}
 }

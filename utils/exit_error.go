@@ -26,12 +26,6 @@ type ExitError struct {
 	args      []any
 	print     func(w io.Writer, s *IOStreams, printed *ExitError) // its own layout; printed is the instance printed, a KeepCreatedSteps copy included
 	followUps bool                                                // print renders next too
-	warning   *exitWarning
-}
-
-type exitWarning struct {
-	msg  string
-	args []any
 }
 
 func (e *ExitError) Error() string {
@@ -63,11 +57,6 @@ func (e *ExitError) AppendFollowUps(next []NextAction) bool {
 	}
 	e.next = append(e.next, next...)
 	return true
-}
-
-// WarnAfter adds a warning printed after e in both output formats, leaving e's own report as it is.
-func (e *ExitError) WarnAfter(msg string, args ...any) {
-	e.warning = &exitWarning{msg: msg, args: args}
 }
 
 // KeepCreatedSteps returns e naming the created steps err records, for a caller that
@@ -206,15 +195,9 @@ func (s *IOStreams) PrintExitError(e *ExitError) { s.FprintExitError(s.ErrOut, e
 
 // FprintExitError writes e to w in s's format.
 func (s *IOStreams) FprintExitError(w io.Writer, e *ExitError) {
-	if !e.silent {
-		s.fprintExitReport(w, e)
+	if e.silent {
+		return
 	}
-	if e.warning != nil {
-		s.FprintWarning(w, e.warning.msg, e.warning.args...)
-	}
-}
-
-func (s *IOStreams) fprintExitReport(w io.Writer, e *ExitError) {
 	if e.print != nil {
 		e.print(w, s, e)
 		return

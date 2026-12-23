@@ -43,6 +43,9 @@ type AlpaconClient struct {
 
 	// agentBlock is the first refusal of a blocked AI agent; every later request returns it unsent.
 	agentBlock atomic.Pointer[error]
+	// agentBlocked is closed once agentBlock is set. Reach it through AgentBlocked, which makes it.
+	agentBlocked     chan struct{}
+	agentBlockedOnce sync.Once
 }
 
 type RawResponse struct {

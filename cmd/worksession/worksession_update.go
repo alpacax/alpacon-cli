@@ -168,6 +168,9 @@ ALPACON_WORK_SESSION environment variable, then the workspace's active session
 				hint := TargetErrorHint(err)
 				if refusedKubeWrite(err, req.Scopes) {
 					hint = updateKubeWriteHint(ac, sessionID, req.Scopes, err, hint)
+					if blocked := ac.AgentBlock(); blocked != nil {
+						err, hint = blocked, ""
+					}
 				}
 				if hint != "" {
 					return utils.NewEnvelopeExitError(opUpdate, err, "Failed to update work session: %s.", hint)

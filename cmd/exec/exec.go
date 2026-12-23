@@ -497,6 +497,9 @@ func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 		}
 		return utils.NewCommandRunningExitError(timeout.CommandID, timeout.CommandStatus, timeout)
 	}
+	if commandFinished(err) {
+		warnOfLaterBlock(ios, stderr, alpaconClient, err)
+	}
 	if err == nil && buf != nil {
 		utils.FprintSudoGrantNotice(stderr, out.settledGrant())
 	}
@@ -505,11 +508,7 @@ func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 	if failure := submitFailure(ios, stderr, err, parsed, file != nil); failure != nil {
 		return failure
 	}
-	outcome := commandResultFailure(ios, stderr, err, parsed.InvokedAs)
-	if !commandFinished(err) {
-		return outcome
-	}
-	return warnOfBlockAfter(ios, stderr, alpaconClient, err, outcome)
+	return commandResultFailure(ios, stderr, err, parsed.InvokedAs)
 }
 
 const uploadedRerun = "re-run this command without --upload and --overwrite, since the script is already on the server"

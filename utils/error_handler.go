@@ -193,7 +193,9 @@ func handleSubmissionError(err error, serverName string, callbacks ErrorHandlerC
 			return err
 		}
 
-		if err := callbacks.OnMFARequired(serverName); err != nil {
+		if err := callbacks.OnMFARequired(serverName); IsAgentBlocked(err) {
+			return err
+		} else if err != nil {
 			return NewExitError("MFA authentication failed: %s", err)
 		}
 

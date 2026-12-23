@@ -2,6 +2,7 @@ package ftp
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -587,4 +588,23 @@ func TestNotReadyStatusResetsFailures(t *testing.T) {
 		assert.True(t, status.succeeded())
 		assert.Equal(t, utils.MaxConsecutivePollFailures+1, reads)
 	})
+}
+
+// The transfer's own failure stays in the message beside the refusal its diagnosis met.
+func TestFailedDownloadReportsABlockItsDiagnosisMet(t *testing.T) {
+	t.Parallel()
+	for _, body := range []string{testutil.AgentBlockedBody, testutil.OtherForbiddenBodies["detail only"]} {
+		ac := &client.AlpaconClient{BaseURL: testutil.StubBaseURL, HTTPClient: testutil.StubClient(func(r *http.Request) (int, string) {
+			if r.URL.Path == "/api/events/commands/cmd/" {
+				return http.StatusForbidden, body
+			}
+			return http.StatusOK, `{"success":false,"message":"disk full"}`
+		})}
+		link := downloadAPIURL + "id/download-link/"
+
+		_, err := downloadReadyFile(ac, "srv", testPathID(t, "id"), "cmd", &link, "", func(downloadSource) (int64, error) { return 0, errors.New("fetched") })
+
+		require.ErrorContains(t, err, "disk full")
+		assert.Equal(t, body == testutil.AgentBlockedBody, utils.IsAgentBlocked(err), "%v", err)
+	}
 }

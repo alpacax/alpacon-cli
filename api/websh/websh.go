@@ -336,6 +336,7 @@ func (wsClient *WebsocketClient) dial(websocketURL string) error {
 		return utils.WebsocketDialError("websocket connection failed", err, resp)
 	}
 	wsClient.conn = newConnection(conn)
+	wsClient.conn.blocked = wsClient.ac.AgentBlocked()
 	wsClient.conn.replay = &wsClient.replay
 	wsClient.conn.idleWarnings = wsClient.idleWarnings
 	if wsClient.reconnect != nil {
@@ -536,6 +537,7 @@ func openInteractiveTerminal(ac *client.AlpaconClient, sessionResponse SessionRe
 	}
 
 	wsClient := newWebsocketClient(header)
+	wsClient.ac = ac
 	wsClient.reconnect = reconnect
 
 	if err := wsClient.dial(sessionResponse.WebsocketURL); err != nil {
@@ -543,7 +545,8 @@ func openInteractiveTerminal(ac *client.AlpaconClient, sessionResponse SessionRe
 	}
 	defer wsClient.closeConn()
 
-	return wsClient.runWsClient()
+	// A block can land just as the session ends for another reason, and it has to be reported.
+	return ac.AgentBlockOr(wsClient.runWsClient())
 }
 
 func newReconnector(ac *client.AlpaconClient, sessionID string) *reconnector {
@@ -597,6 +600,9 @@ func (wsClient *WebsocketClient) serveConnections(inputChan <-chan string) {
 
 		select {
 		case <-wsClient.done:
+			return
+		case <-wsClient.ac.AgentBlocked():
+			wsClient.finish(wsClient.ac.AgentBlock())
 			return
 		case <-conn.ended:
 		}
@@ -653,9 +659,13 @@ func (wsClient *WebsocketClient) redial() bool {
 			continue
 		}
 		// Before the pumps, so the redraw the resize provokes lands on a socket already
-		// being read. A refused size is not worth ending a working session over.
+		// being read. A refused size is not worth ending a working session over, unless the
+		// refusal says the AI agent is blocked.
 		if r.resendSize != nil {
-			_ = r.resendSize()
+			if err := r.resendSize(); utils.IsAgentBlocked(err) {
+				wsClient.finish(err)
+				return false
+			}
 		}
 		return true
 	}
@@ -672,6 +682,8 @@ func (wsClient *WebsocketClient) wait(delay time.Duration) bool {
 	select {
 	case <-wsClient.done:
 		return false
+	case <-wsClient.ac.AgentBlocked():
+		return true // the next request returns the refusal
 	case <-timer.C:
 		return true
 	}
@@ -835,6 +847,11 @@ func (c *connection) writeToServer(inputChan <-chan string) {
 		case input := <-inputChan:
 			inputBuffer = append(inputBuffer, []rune(input)...)
 		case <-ticker.C:
+			select {
+			case <-c.blocked:
+				return
+			default:
+			}
 			if len(inputBuffer) > 0 {
 				err := c.ws.WriteMessage(websocket.BinaryMessage, []byte(string(inputBuffer)))
 				if err != nil {
