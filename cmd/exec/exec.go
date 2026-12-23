@@ -168,12 +168,13 @@ Flags:
                                 duration is proposed; the approver may still
                                 grant reuse up to the ceiling.
   --install-to PATH             Write the --file file to PATH on the server with sudo
-                                instead of running it. The approver reads its content,
-                                and the server writes it only if its SHA-256 still
-                                matches. Text only, 64 KB at most. Needs --mode, a
-                                work session with the sudo scope, and Alpamon with
-                                install-file support. Combine it with --upload to
-                                send a local file in one step.
+                                instead of running it. The approver reads its content
+                                (only its SHA-256 on an older Alpacon server), and it
+                                is written only if that SHA-256 still matches. Text
+                                only, 64 KB at most, and PATH must differ from --file.
+                                Needs --mode, a work session with the command and sudo
+                                scopes, and Alpamon with install-file support. Combine
+                                it with --upload to send a local file in one step.
   --mode MODE                   Mode of the --install-to file, such as 644.
   --owner NAME, --group NAME    Owner and group of the --install-to file (default
                                 root). -u and -g still choose the account that runs
@@ -370,6 +371,7 @@ func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 		Server:    parsed.Server,
 		Account:   parsed.Username,
 		Command:   strings.TrimPrefix(string(parsed.InvokedAs), "alpacon "), // empty for exec itself
+		Sudo:      parsed.File != nil && parsed.File.Install != nil,
 	})
 	if err != nil {
 		return utils.NewExitError("%s", err)
@@ -422,7 +424,7 @@ func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 			if file == nil && isLineTooLong(err) {
 				return lineTooLongFailure(ios, stderr, err, parsed)
 			}
-			if failure := utils.WorkSessionExitError(err, utils.OperationCommand, parsed.Server, authMethod, selection.ID()); failure != nil {
+			if failure := workSessionFailure(err, utils.OperationCommand, parsed, authMethod, selection.ID()); failure != nil {
 				return failure
 			}
 			if failure := submitFailure(ios, stderr, err, parsed, file != nil); failure != nil {
@@ -486,7 +488,7 @@ func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 			return failure
 		}
 	}
-	if failure := utils.WorkSessionExitError(err, utils.OperationCommand, parsed.Server, authMethod, selection.ID()); failure != nil {
+	if failure := workSessionFailure(err, utils.OperationCommand, parsed, authMethod, selection.ID()); failure != nil {
 		return failure
 	}
 	// A purpose demand has no approval request yet, so it is reported before the pending-approval

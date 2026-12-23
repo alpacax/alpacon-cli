@@ -111,6 +111,9 @@ func newInstallArgs(given map[string]string, file FileExecArgs) (*InstallArgs, s
 			return nil, fmt.Sprintf("with --install-to, %s must be an absolute path of letters, digits and . _ / @ + -, without '.', '..' or empty parts, and not under /dev, /proc or /sys: %s", p.flag, p.path)
 		}
 	}
+	if install.Target == file.Path {
+		return nil, "--install-to and --file must be different paths; the command copies one to the other"
+	}
 	if len(install.line(file.Path, "")) > commandLineMaxLength {
 		return nil, fmt.Sprintf("--file and --install-to are too long together; the command is limited to %d characters", commandLineMaxLength)
 	}
@@ -174,6 +177,20 @@ func readInstallContent(r io.Reader, label string, spec FileExecArgs) (string, s
 
 func isNotText(r rune) bool {
 	return unicode.IsControl(r) && r != '\t' && r != '\n' && r != '\r'
+}
+
+// workSessionFailure is utils.WorkSessionExitError, naming every scope an --install-to run needs:
+// the refusal names only the one its own request lacked.
+func workSessionFailure(err error, operation string, parsed RemoteExecArgs, authMethod, activeWS string) error {
+	var then utils.NextAction
+	if parsed.File != nil && parsed.File.Install != nil {
+		scopes := "command and sudo"
+		if parsed.File.Upload || parsed.File.FromServer {
+			scopes = "command, webftp and sudo"
+		}
+		then.Description = "re-run this command in a session with the " + scopes + " scopes, which --install-to needs"
+	}
+	return utils.WorkSessionExitErrorThen(err, operation, parsed.Server, authMethod, activeWS, then)
 }
 
 // installFailure reports a refusal of an --install-to submission and returns exit 1, or nil when

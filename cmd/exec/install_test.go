@@ -64,6 +64,8 @@ func TestParseRemoteExecArgs_InstallErrors(t *testing.T) {
 		{name: "dot-dot target", args: installFlagsFor("/srv/../etc/a", "--mode", "644"), want: "with --install-to, --install-to" + pathRule + "/srv/../etc/a"},
 		{name: "device target", args: installFlagsFor("/dev/a", "--mode", "644"), want: "with --install-to, --install-to" + pathRule + "/dev/a"},
 		{name: "metacharacter in source", args: []string{"--file", "/home/a$b", "--install-to", "/etc/a", "--mode", "644", "prod"}, want: "with --install-to, --file" + pathRule + "/home/a$b"},
+		{name: "target is the source", args: installFlagsFor("/home/alice/backup.sh", "--mode", "644"), want: "--install-to and --file must be different paths; the command copies one to the other"},
+		{name: "target is the uploaded source", args: installFlagsFor("/home/alice/backup.sh", "--mode", "644", "--upload"), want: "--install-to and --file must be different paths; the command copies one to the other"},
 		{name: "interpreter", args: installFlagsFor("/etc/a", "--mode", "644", "--interpreter", "/bin/sh"), want: "--install-to cannot be combined with --interpreter, --reuse-days or arguments after --; it writes the file instead of running it"},
 		{name: "script arguments", args: append(installFlagsFor("/etc/a", "--mode", "644"), "--", "--fast"), want: "--install-to cannot be combined with --interpreter, --reuse-days or arguments after --; it writes the file instead of running it"},
 		{name: "line over the limit", args: installFlagsFor("/etc/"+strings.Repeat("a", 1900), "--mode", "644"), want: "--file and --install-to are too long together; the command is limited to 2048 characters"},
@@ -274,6 +276,69 @@ func TestExecInstallRerunAfterApprovalUploadsOnce(t *testing.T) {
 		assert.Equal(t, stream.files[0], stream.files[1])
 		assert.Contains(t, stream.files[1].InstallLine, installSHA256)
 	})
+}
+
+func TestExecInstallOfferAsksForSudo(t *testing.T) {
+	const accept = "y\npurpose\n1h\n"
+	install := []string{"--install-to", "/etc/backup.sh", "--mode", "755"}
+	tests := []struct {
+		name      string
+		answer    string
+		args      []string
+		operation worksession.Operation
+		uploadIDs []string
+		scopes    []string
+	}{
+		{name: "upload and install", answer: accept, args: append([]string{"--upload"}, install...), operation: worksession.FileCommand, uploadIDs: []string{"old-session", "new-session"}, scopes: []string{"command", "webftp", "sudo"}},
+		{name: "install of the file already there", answer: accept, args: install, operation: worksession.Command, scopes: []string{"command", "sudo"}},
+		{name: "upload to run", answer: accept, args: []string{"--upload"}, operation: worksession.FileCommand, uploadIDs: []string{"old-session", "new-session"}, scopes: []string{"command", "webftp"}},
+		{name: "declined", answer: "n\n", args: append([]string{"--upload"}, install...), operation: worksession.FileCommand, uploadIDs: []string{"old-session"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var scopes []string
+			server := execOfferServer(t, &scopes)
+			defer server.Close()
+			answerExecOffer(t, tt.answer)
+			installExecOfferSelection(t, tt.operation)
+			originalUpload, originalSubmit := uploadContentAs, submitFileCommand
+			t.Cleanup(func() { uploadContentAs, submitFileCommand = originalUpload, originalSubmit })
+			refused := utils.MarkSubmission(execUserCodedErr{code: utils.WorkSessionRequired})
+			var uploadIDs, submitIDs []string
+			uploadContentAs = func(_ *client.AlpaconClient, _, _ string, _ []byte, _, _, id string, _ bool) (utils.CreatedStep, error) {
+				uploadIDs = append(uploadIDs, id)
+				if id == "old-session" {
+					return utils.CreatedStep{}, refused
+				}
+				return utils.CreatedStep{}, nil
+			}
+			submitFileCommand = func(_ *client.AlpaconClient, _ string, _ event.FileExecution, _, _, id, _ string) (event.CommandResponse, error) {
+				submitIDs = append(submitIDs, id)
+				if id == "old-session" {
+					return event.CommandResponse{}, refused
+				}
+				return event.CommandResponse{ID: "cmd-1"}, nil
+			}
+			local := filepath.Join(t.TempDir(), "backup.sh")
+			require.NoError(t, os.WriteFile(local, []byte(installScript), 0o600))
+
+			args := append([]string{"--detach", "--file", "/home/alice/backup.sh", "--file-from", local}, tt.args...)
+			_, stderr, exitCode := runInProcess(t, server.URL, "", "", append(args, "prod"))
+
+			// The first upload is the one the server refused, so a declined offer uploads nothing.
+			assert.Equal(t, tt.uploadIDs, uploadIDs)
+			assert.ElementsMatch(t, tt.scopes, scopes)
+			if tt.scopes == nil {
+				assert.Equal(t, utils.ExitCodeWorkSessionDenied, exitCode)
+				assert.Empty(t, submitIDs)
+				assert.Contains(t, stderr, "re-run this command in a session with the command, webftp and sudo scopes, which --install-to needs")
+				return
+			}
+			assert.Equal(t, 0, exitCode, "stderr: %s", stderr)
+			require.NotEmpty(t, submitIDs)
+			assert.Equal(t, "new-session", submitIDs[len(submitIDs)-1])
+		})
+	}
 }
 
 func TestReRunHint_Install(t *testing.T) {

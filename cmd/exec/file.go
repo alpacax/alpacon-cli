@@ -192,7 +192,7 @@ func uploadFile(ios *utils.IOStreams, stderr io.Writer, ac *client.AlpaconClient
 	signalArgs.WorkSessionID = selection.ID()
 	err = utils.WithSignalFields(err, commandSignalFields(err, signalArgs), ac)
 	utils.SignalRefusal(err)
-	if wsErr := utils.WorkSessionExitError(err, utils.OperationWebFTP, parsed.Server, authMethod, selection.ID()); wsErr != nil {
+	if wsErr := workSessionFailure(err, utils.OperationWebFTP, parsed, authMethod, selection.ID()); wsErr != nil {
 		return utils.CreatedStep{}, wsErr
 	}
 	var hint string
@@ -220,7 +220,7 @@ func downloadFile(ios *utils.IOStreams, stderr io.Writer, ac *client.AlpaconClie
 		signalArgs.WorkSessionID = selection.ID()
 		err = utils.WithSignalFields(err, commandSignalFields(err, signalArgs), ac)
 		utils.SignalRefusal(err)
-		if wsErr := utils.WorkSessionExitError(err, utils.OperationWebFTP, parsed.Server, authMethod, selection.ID()); wsErr != nil {
+		if wsErr := workSessionFailure(err, utils.OperationWebFTP, parsed, authMethod, selection.ID()); wsErr != nil {
 			return event.FileExecution{}, wsErr
 		}
 		var rejected *event.CommandRejectedError

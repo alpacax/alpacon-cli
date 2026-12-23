@@ -35,6 +35,7 @@ type Need struct {
 	Server    string
 	Account   string
 	Command   string // the alpacon command the user ran, when Operation names another
+	Sudo      bool   // the command always runs sudo, so the session needs that scope too
 }
 
 // command names the alpacon command the user ran for the operation, which the resend repeats.
@@ -55,6 +56,14 @@ func (n Need) command() string {
 }
 
 func (n Need) scopes() []string {
+	scopes := n.operationScopes()
+	if n.Sudo {
+		scopes = append(scopes, "sudo")
+	}
+	return scopes
+}
+
+func (n Need) operationScopes() []string {
 	switch n.Operation {
 	case FileCommand:
 		return []string{utils.OperationCommand, utils.OperationWebFTP}

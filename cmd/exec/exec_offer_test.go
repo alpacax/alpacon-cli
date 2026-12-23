@@ -79,9 +79,14 @@ func execOfferServerWithStatus(t *testing.T, createdScopes *[]string, status str
 
 func enableExecOffer(t *testing.T) {
 	t.Helper()
+	answerExecOffer(t, "y\npurpose\n1h\n")
+}
+
+func answerExecOffer(t *testing.T, input string) {
+	t.Helper()
 	read, write, err := os.Pipe()
 	require.NoError(t, err)
-	_, err = write.WriteString("y\npurpose\n1h\n")
+	_, err = write.WriteString(input)
 	require.NoError(t, err)
 	require.NoError(t, write.Close())
 	original := os.Stdin

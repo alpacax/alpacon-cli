@@ -504,17 +504,19 @@ An approval binds exactly those bytes, on that server, as that account, with tho
 #### Install a protected file
 
 ```bash
-# Write a local script to /usr/local/bin with sudo, after an approver read it.
+# Write a local script to /usr/local/bin with sudo.
 $ alpacon exec --upload --file /home/alice/backup.sh --file-from ./backup.sh \
     --install-to /usr/local/bin/backup.sh --mode 755 alice@<server>
 ```
 
-`--install-to` writes the `--file` file to a path that needs root instead of running it. The CLI sends the file's content with the command, so the approver reads the content before deciding. The command names the content by its SHA-256, and Alpamon writes the target only if the file at the `--file` path still matches it. The command it sends is an ordinary one, so `--wait`, `--detach`, held commands and approvals work as they do for any `sudo` command, and one approval covers it unless a workspace rule asks for more.
+`--install-to` writes the `--file` file to a path that needs root instead of running it. The CLI sends the file's content with the command, so an approver can read it before deciding. The command names the content by its SHA-256, and Alpamon writes the target only if the file at the `--file` path still matches it. The command it sends is an ordinary one, so `--wait`, `--detach`, held commands and approvals work as they do for any `sudo` command.
+
+One approval covers the command and its `sudo`, unless a workspace rule asks for more. When the session's assignee, not an approver, confirms an agent's command, that confirmation does not cover the `sudo`: it can wait for an approver separately, and the command is then run again without `--upload`.
 
 - `--mode` is required. `--owner` and `--group` default to `root`.
 - `--file-from`, `--upload`, `--overwrite` and `--from-server` choose where the content comes from, as they do for a script. Without `--upload` the file must already be at the `--file` path. An uploaded file stays there afterwards.
-- The content is text of at most 64 KB; an empty file is allowed. Both paths are absolute and use letters, digits and `. _ / @ + -`. The CLI refuses anything else before it sends or uploads it.
-- The work session needs the `sudo` scope, and `webftp` as well with `--upload` or `--from-server`.
+- The content is text of at most 64 KB; an empty file is allowed. Both paths are absolute and use letters, digits and `. _ / @ + -`, and they must differ. The CLI refuses anything else before it sends or uploads it.
+- The work session needs the `command` and `sudo` scopes, and `webftp` as well with `--upload` or `--from-server`.
 - The server's agent has to support `install-file`; otherwise the server refuses the command with `install_file_unsupported_agent`. An Alpacon server older than this feature ignores the content, so its approver sees only the command with the SHA-256.
 
 #### Command line length limit

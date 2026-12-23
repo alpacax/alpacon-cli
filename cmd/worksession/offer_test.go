@@ -720,6 +720,25 @@ func activeServerSession(id string, now time.Time) wsapi.WorkSession {
 	}
 }
 
+func TestASessionWithoutSudoIsNotReusedForACommandThatRunsSudo(t *testing.T) {
+	t.Parallel()
+	now := time.Now().UTC()
+	want := func(sudo bool) Want {
+		need := Need{Operation: FileCommand, Sudo: sudo}
+		return Want{ServerID: "server-1", AssignedUser: "user-1", RequesterType: "user", Scopes: need.scopes()}
+	}
+	without, with := activeServerSession("without-sudo", now), activeServerSession("with-sudo", now)
+	with.Scopes = append(with.Scopes, "sudo")
+
+	picked, _ := pick([]wsapi.WorkSession{without}, want(false), now, 0)
+	require.NotNil(t, picked)
+	picked, _ = pick([]wsapi.WorkSession{without}, want(true), now, 0)
+	assert.Nil(t, picked)
+	picked, _ = pick([]wsapi.WorkSession{without, with}, want(true), now, 0)
+	require.NotNil(t, picked)
+	assert.Equal(t, "with-sudo", picked.ID)
+}
+
 func TestOfferDeclineDoesNotCreate(t *testing.T) {
 	setupTmpConfig(t)
 	read := replaceStdin(t, "n\nn\nshould not be read\n1h\n")
