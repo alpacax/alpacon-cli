@@ -12,77 +12,90 @@ import (
 )
 
 const (
-	uploadedSameFile    = "if you run this command again, leave out --upload and --overwrite: the file is already on the server"
-	uploadedNewContent  = "the uploaded copy is still on the server: replace it with --upload --overwrite if you change the file, or delete it if nothing uses it"
-	uploadedAnotherPath = "the uploaded copy is still on the server: leave out --upload and --overwrite if --file stays the same, or delete that copy if you choose another path"
-	uploadedSameInstall = uploadedSameFile + ". If the command refused SOURCE, upload it again with --upload --overwrite instead"
-	uploadUnclear       = "the file may already be on the server: check there before you run this command again, and if it holds a secret, replace it with --upload --overwrite or delete it"
+	uploadedRerun = "re-run this command without --upload and --overwrite, since the file is already on the server"
+	uploadedFile  = "if you run this command again, leave out --upload and --overwrite: the file is already on the server"
+	uploadUnclear = "the file may be at %s on the server; if it holds a secret, check whether that copy is yours before you replace or delete it"
+	existingFile  = "the file already at %s was left as it is. If it holds other content, check whose file it is before you pass --overwrite, or choose another --file path"
 )
 
-// uploadedAdvice holds the advice for a refusal that the same file at the same path does not
-// clear. An empty one means the refusal's own message gives it.
-var uploadedAdvice = map[string]string{
-	utils.CommandInlineCredential:    "", // fileExecUploadedCopyNotice
-	"install_file_content_too_large": uploadedNewContent,
-	"install_file_content_not_text":  uploadedNewContent,
-	"file_exec_content_too_large":    uploadedNewContent,
-	"file_exec_empty_content":        uploadedNewContent,
-	"install_file_request_invalid":   uploadedAnotherPath,
-	"file_exec_invalid_path":         uploadedAnotherPath,
+// fileUpload is what --upload did before the submission.
+type fileUpload struct {
+	created  []utils.CreatedStep
+	installs bool   // the same command works again, with --upload
+	existing string // the --file path when an install left the file already there as it was
 }
 
-// afterUploadError marks a failure that came after --upload wrote the file, to run or to install.
-type afterUploadError struct {
+// uploadError marks a failure since the transfer began with what a re-run has to know about the
+// file. applies, when set, says for which failures.
+type uploadError struct {
 	error
-	install bool
+	advice  string
+	applies func(error) bool
 }
 
-func (e *afterUploadError) Unwrap() error { return e.error }
+func (e *uploadError) Unwrap() error { return e.error }
 
-// unclearUploadError marks an upload that failed without saying whether the file reached the server.
-type unclearUploadError struct{ error }
-
-func (e *unclearUploadError) Unwrap() error { return e.error }
-
-func isAfterUpload(err error) bool {
-	_, ok := errors.AsType[*afterUploadError](err)
-	return ok
-}
-
-// uploadAdvice says what a re-run does about the file --upload wrote or may have written, for every
-// report of a failure since the transfer began. It returns nil when nothing was uploaded, or when
-// the failure already says it or gives no reason to submit the same file again.
-func uploadAdvice(err error) []utils.NextAction {
-	if _, ok := errors.AsType[*unclearUploadError](err); ok {
-		return []utils.NextAction{{Description: uploadUnclear}}
-	}
-	after, ok := errors.AsType[*afterUploadError](err)
-	if !ok || errors.Is(err, errLateSudoApproval) {
+// mark records the upload on a submission or run failure before any report prints it, and words a
+// fresh-MFA rerun so it does not upload a script again.
+func (u *fileUpload) mark(err error) error {
+	switch {
+	case err == nil:
 		return nil
+	case u.existing != "":
+		return &uploadError{err, fmt.Sprintf(existingFile, u.existing), contentMayDiffer}
+	case len(u.created) == 0:
+		return err
+	}
+	err = utils.WithCreatedSteps(err, u.created...)
+	if u.installs {
+		return err
+	}
+	return &uploadError{utils.WithRerun(err, uploadedRerun), uploadedFile, scriptDidNotRun}
+}
+
+// keep is mark for a failure that may already be an ExitError, whose envelope then names the upload.
+func (u *fileUpload) keep(err error) error {
+	if len(u.created) == 0 && u.existing == "" {
+		return err
+	}
+	marked := u.mark(err)
+	if exitErr, ok := errors.AsType[*utils.ExitError](err); ok {
+		exitErr = exitErr.KeepCreatedSteps(marked)
+		exitErr.AppendFollowUps(uploadAdvice(marked)) // a failure already printed, or with its own layout, carries it itself
+		return exitErr
+	}
+	return marked
+}
+
+func isCommandFailure(err error) bool {
+	remoteErr, ok := errors.AsType[*event.RemoteCommandError](err)
+	return ok && !isSudoDenial(remoteErr.Output)
+}
+
+func contentMayDiffer(err error) bool {
+	return isCommandFailure(err) || isCommandInlineCredentialError(err)
+}
+
+// scriptDidNotRun leaves out the failures whose own message says what a re-run does.
+func scriptDidNotRun(err error) bool {
+	if isCommandFailure(err) || isCommandInlineCredentialError(err) || errors.Is(err, errLateSudoApproval) {
+		return false
 	}
 	if link, ok := errors.AsType[*sudoPresenceLink](err); ok && link.url == "" {
-		return nil
+		return false
 	}
-	if remoteErr, ok := errors.AsType[*event.RemoteCommandError](err); ok && !isSudoDenial(remoteErr.Output) {
-		if after.install {
-			return []utils.NextAction{{Description: uploadedSameInstall}}
-		}
-		return nil // the script ran and failed
-	}
-	if slices.ContainsFunc(utils.RefusalNextActions(err), func(a utils.NextAction) bool {
+	return !slices.ContainsFunc(utils.RefusalNextActions(err), func(a utils.NextAction) bool {
 		return strings.Contains(a.Description, uploadedRerun)
-	}) {
+	})
+}
+
+// uploadAdvice is what err's uploadError says, for the report of the failure, or nil.
+func uploadAdvice(err error) []utils.NextAction {
+	upload, ok := errors.AsType[*uploadError](err)
+	if !ok || upload.applies != nil && !upload.applies(err) {
 		return nil
 	}
-	code, _ := utils.ParseErrorResponse(err)
-	advice, ok := uploadedAdvice[code]
-	switch {
-	case !ok:
-		advice = uploadedSameFile
-	case advice == "":
-		return nil
-	}
-	return []utils.NextAction{{Description: advice}}
+	return []utils.NextAction{{Description: upload.advice}}
 }
 
 func printUploadAdvice(w io.Writer, err error) {

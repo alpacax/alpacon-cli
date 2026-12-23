@@ -1271,12 +1271,12 @@ func TestAgentSudoPresenceDenialReportsOneEnvelope(t *testing.T) {
 			assert.Empty(t, stdout.String())
 			assert.Empty(t, stderr.String())
 
-			var uploaded []utils.CreatedStep
+			var upload fileUpload
 			if tc.uploaded {
-				uploaded = []utils.CreatedStep{{Step: "upload", ID: "upload-1"}}
+				upload.created = []utils.CreatedStep{{Step: "upload", ID: "upload-1"}}
 			}
-			failure := commandResultFailure(ios, stderr, uploadedBefore(err, uploaded, false), ExecInvocation)
-			exitErr := ios.CommandExitError(nil, nil, keepUploadedScript(failure, uploaded, false))
+			failure := commandResultFailure(ios, stderr, upload.mark(err), ExecInvocation)
+			exitErr := ios.CommandExitError(nil, nil, upload.keep(failure))
 			ios.PrintExitError(exitErr)
 			assert.Equal(t, utils.ExitCodeGeneralError, exitErr.Code)
 			assert.Contains(t, stderr.String(), `"next_actions":[`)

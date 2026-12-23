@@ -938,7 +938,11 @@ func TestInlineCredentialRefusalAfterAnUploadSaysTheCopyIsStillOnTheServer(t *te
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			parsed := RemoteExecArgs{Server: "my-server", File: &FileExecArgs{Upload: tt.upload}}
-			refusal := hintedRefusal{code: utils.CommandInlineCredential, hint: tt.hint}
+			var upload fileUpload
+			if tt.upload {
+				upload.created = []utils.CreatedStep{{Step: "upload", ID: "upload-1"}}
+			}
+			refusal := upload.mark(hintedRefusal{code: utils.CommandInlineCredential, hint: tt.hint})
 			for _, format := range []string{utils.OutputFormatTable, utils.OutputFormatJSON} {
 				ios, _, errOut := utils.TestIOStreams()
 				require.NoError(t, ios.SetOutputFormat(format))

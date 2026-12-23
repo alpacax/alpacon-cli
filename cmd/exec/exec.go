@@ -174,7 +174,10 @@ Flags:
                                 only, 64 KB at most, and PATH must differ from --file.
                                 Needs --mode, a work session with the command and sudo
                                 scopes, and Alpamon with install-file support. Combine
-                                it with --upload to send a local file in one step.
+                                it with --upload to send a local file in one step. A
+                                file already at the --file path is then left as it is
+                                unless --overwrite is given, and the install goes
+                                ahead only if it matches.
   --mode MODE                   Mode of the --install-to file, such as 644.
   --owner NAME, --group NAME    Owner and group of the --install-to file (default
                                 root). -u and -g still choose the account that runs
@@ -330,13 +333,12 @@ This is client guidance; personal-token enforcement depends on the server versio
 // RemoteExec is the shared post-parse execution path for exec and websh command mode, returning
 // the failure as a utils.ExitError. Requires Server, Command or File, and the parsed --output applied.
 func RemoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io.Writer, parsed RemoteExecArgs) error {
-	var uploaded []utils.CreatedStep
-	err := remoteExec(ios, newClient, stdout, stderr, parsed, &uploaded)
-	return keepUploadedScript(err, uploaded, parsed.installs())
+	upload := fileUpload{installs: parsed.installs()}
+	return upload.keep(remoteExec(ios, newClient, stdout, stderr, parsed, &upload))
 }
 
-// remoteExec is RemoteExec, adding the upload --upload made to uploaded.
-func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io.Writer, parsed RemoteExecArgs, uploaded *[]utils.CreatedStep) error {
+// remoteExec is RemoteExec, recording what --upload did in upload.
+func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io.Writer, parsed RemoteExecArgs, upload *fileUpload) error {
 	transfersFile := parsed.File != nil && (parsed.File.Upload || parsed.File.FromServer)
 	// A detached submission only waits when it downloads a script first.
 	if !parsed.Detach || (parsed.File != nil && parsed.File.FromServer) {
@@ -379,11 +381,18 @@ func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 
 	if file != nil && parsed.File.Upload {
 		created, err := uploadFile(ios, stderr, alpaconClient, parsed, *file, selection, authMethod)
-		if err != nil {
+		switch {
+		case errors.Is(err, errExistingSource):
+			upload.existing = file.Path
+			ios.Info("A file is already at %s on the server. It is left as it is, and the install goes ahead only if it matches.", file.Path)
+		case err != nil:
 			return err
+		default:
+			upload.created = append(upload.created, created)
 		}
-		*uploaded = append(*uploaded, created)
-		selection.ResumeWith(uploadedRerun)
+		if !upload.installs {
+			selection.ResumeWith(uploadedRerun)
+		}
 	}
 	if parsed.File != nil && parsed.File.FromServer {
 		loaded, err := downloadFile(ios, stderr, alpaconClient, parsed, selection, authMethod)
@@ -410,7 +419,7 @@ func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 			})))
 		}
 		if err != nil {
-			err = uploadedBefore(err, *uploaded, parsed.installs())
+			err = upload.mark(err)
 			if exitErr, ok := errors.AsType[*utils.ExitError](err); ok {
 				return exitErr
 			}
@@ -462,8 +471,8 @@ func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 	} else {
 		err = RunExecWithApprovalWait(ios, alpaconClient, parsed.Server, parsed.Command, parsed.Username, parsed.Groupname, env, selection, parsed.Purpose, parsed.WaitTimeout(), out)
 	}
-	err = uploadedBefore(err, *uploaded, parsed.installs())
-	if parsed.File != nil && parsed.File.Upload && errors.Is(err, errLateSudoApproval) {
+	err = upload.mark(err)
+	if parsed.File != nil && parsed.File.Upload && !upload.installs && errors.Is(err, errLateSudoApproval) {
 		return utils.NewEnvelopeExitErrorWithCode(utils.ExitCodeGeneralError, "command", errLateSudoApproval,
 			"%s Re-run the command without --upload and --overwrite to use the file already on the server.", lateSudoApprovalMessage)
 	}
@@ -526,32 +535,6 @@ func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 	return commandResultFailure(ios, stderr, err, parsed.InvokedAs)
 }
 
-const uploadedRerun = "re-run this command without --upload and --overwrite, since the file is already on the server"
-
-// uploadedBefore records the uploaded script on a submission or run failure before any report prints it,
-// and words a fresh-MFA rerun so it does not upload the script again.
-func uploadedBefore(err error, uploaded []utils.CreatedStep, install bool) error {
-	if err == nil || len(uploaded) == 0 {
-		return err
-	}
-	return &afterUploadError{utils.WithRerun(utils.WithCreatedSteps(err, uploaded...), uploadedRerun), install}
-}
-
-// keepUploadedScript names the script --upload wrote in a later failure's envelope, so a re-run
-// knows the script is already on the server.
-func keepUploadedScript(err error, uploaded []utils.CreatedStep, install bool) error {
-	if err == nil || len(uploaded) == 0 {
-		return err
-	}
-	marked := uploadedBefore(err, uploaded, install)
-	if exitErr, ok := errors.AsType[*utils.ExitError](err); ok {
-		exitErr = exitErr.KeepCreatedSteps(marked)
-		exitErr.AppendFollowUps(uploadAdvice(marked)) // a failure already printed, or with its own layout, carries it itself
-		return exitErr
-	}
-	return marked
-}
-
 type commandIDWriter struct {
 	io.Writer
 	stderr  io.Writer
@@ -594,7 +577,7 @@ func submitFailure(ios *utils.IOStreams, stderr io.Writer, err error, parsed Rem
 		return failure
 	}
 	if fileLane {
-		return fileExecInlineCredentialFailure(ios, stderr, err, parsed.File != nil && parsed.File.Upload)
+		return fileExecInlineCredentialFailure(ios, stderr, err, len(utils.CreatedSteps(err)) > 0)
 	}
 	return nil
 }
@@ -607,9 +590,9 @@ func submitFailure(ios *utils.IOStreams, stderr io.Writer, err error, parsed Rem
 // Description, since a consumer replaying Command would otherwise submit without them.
 // It names exec even when invoked as websh, which has no --wait.
 // On the file lane it repeats only the --file flags the user gave, each quoted with argvQuote since
-// they were argv, never a shell line. It drops --upload and --overwrite, because the first run
-// already wrote the file and the re-run verifies it in place, and keeps --from-server, since there
-// may be no local copy to read.
+// they were argv, never a shell line. For a script it drops --upload and --overwrite, because the
+// first run already wrote the file and the re-run verifies it in place, and keeps --from-server,
+// since there may be no local copy to read.
 func reRunHint(parsed RemoteExecArgs) utils.NextAction {
 	parts := append([]string{string(ExecInvocation)}, runAsFlags(parsed)...)
 	// Env keys only, never values: the rerun re-reads each value from the shell, keeping secrets
@@ -637,6 +620,12 @@ func reRunHint(parsed RemoteExecArgs) utils.NextAction {
 			parts = append(parts, "--reuse-days "+strconv.Itoa(parsed.File.ReuseDays))
 		}
 		if parsed.File.Install != nil {
+			if parsed.File.Upload {
+				parts = append(parts, "--upload")
+			}
+			if parsed.File.Overwrite {
+				parts = append(parts, "--overwrite")
+			}
 			parts = append(parts, parsed.File.Install.flags()...)
 		}
 		parts = append(parts, argvQuote(parsed.Server))

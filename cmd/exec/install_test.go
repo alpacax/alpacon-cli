@@ -347,9 +347,9 @@ func TestReRunHint_Install(t *testing.T) {
 		Username: "alice",
 		Server:   "prod",
 		File: &FileExecArgs{
-			Path: "/home/alice/app.conf", From: "./app.conf", Upload: true,
+			Path: "/home/alice/app.conf", From: "./app.conf", Upload: true, Overwrite: true,
 			Install: &InstallArgs{Target: "/etc/app.conf", Mode: "640", Owner: "root", Group: "app"},
 		},
 	})
-	assert.Equal(t, "alpacon exec -u alice --file /home/alice/app.conf --file-from ./app.conf --install-to /etc/app.conf --mode 640 --group app prod", hint.Command)
+	assert.Equal(t, "alpacon exec -u alice --file /home/alice/app.conf --file-from ./app.conf --upload --overwrite --install-to /etc/app.conf --mode 640 --group app prod", hint.Command)
 }

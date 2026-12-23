@@ -169,6 +169,10 @@ func newFileExecution(spec FileExecArgs, content string) event.FileExecution {
 	}
 }
 
+// errExistingSource says that an install met a file at the --file path. It may be the same file,
+// from an earlier run, and if not, the SHA-256 in the command stops the install.
+var errExistingSource = errors.New("a file is already at the --file path")
+
 // uploadFile writes file.Content to its --file path as the run-as account and group, so what lands is
 // what the reviewer sees; a failure returns its exit, since an unwritten script must not be submitted.
 func uploadFile(ios *utils.IOStreams, stderr io.Writer, ac *client.AlpaconClient, parsed RemoteExecArgs, file event.FileExecution, selection *worksession.Selection, authMethod string) (utils.CreatedStep, error) {
@@ -185,8 +189,13 @@ func uploadFile(ios *utils.IOStreams, stderr io.Writer, ac *client.AlpaconClient
 	if err == nil {
 		return created, nil
 	}
-	if ftpapi.MayHaveLanded(err) {
-		err = &unclearUploadError{err}
+	// The agent answers "PATH already exists." for an existing file.
+	exists := !parsed.File.Overwrite && strings.Contains(err.Error(), "already exists")
+	switch {
+	case ftpapi.MayHaveLanded(err):
+		err = &uploadError{error: err, advice: fmt.Sprintf(uploadUnclear, file.Path)}
+	case exists && parsed.installs():
+		return utils.CreatedStep{}, errExistingSource
 	}
 	if exitErr, ok := errors.AsType[*utils.ExitError](err); ok {
 		exitErr = exitErr.KeepCreatedSteps(err)
@@ -204,8 +213,7 @@ func uploadFile(ios *utils.IOStreams, stderr io.Writer, ac *client.AlpaconClient
 		return utils.CreatedStep{}, wsErr
 	}
 	var hint string
-	// The agent answers "PATH already exists." for an existing file.
-	if !parsed.File.Overwrite && strings.Contains(err.Error(), "already exists") {
+	if exists {
 		hint = denialHintLine(ios, "pass --overwrite to replace the file on the server, or use --from-server instead of --upload (and drop --file-from) to submit the copy already there.\n")
 	}
 	// codedRefusal writes raw and appends its own period; drop the one the

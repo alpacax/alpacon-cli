@@ -187,7 +187,7 @@ func workSessionFailure(err error, operation string, parsed RemoteExecArgs, auth
 	var then utils.NextAction
 	if parsed.installs() {
 		scopes := "command and sudo"
-		if parsed.File.FromServer || parsed.File.Upload && !isAfterUpload(err) {
+		if parsed.File.FromServer || parsed.File.Upload {
 			scopes = "command, webftp and sudo"
 		}
 		then.Description = "use a session with the " + scopes + " scopes, which --install-to needs"
