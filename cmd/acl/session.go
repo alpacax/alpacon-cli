@@ -27,6 +27,9 @@ type ledgerSession struct {
 	workspace    *client.AlpaconClient
 }
 
+// presenceRequiredCode refuses a change whose sign-in lacks recent MFA.
+const presenceRequiredCode = "ledger_presence_required"
+
 // Seams for the parts of opening a session that reach outside this process.
 var (
 	loadConfig         = config.LoadConfig
@@ -210,7 +213,8 @@ func (s *ledgerSession) dropRefusedToken(err error) {
 }
 
 // errorMessage words a failed signer call. The signer's own refusal text is
-// kept, with the one thing it cannot say added to a 401 and a 403.
+// kept, with the one thing it cannot say added to a 401 and to a 403 that is
+// not about MFA.
 func (s *ledgerSession) errorMessage(action string, err error) string {
 	status := utils.HTTPStatusCode(err)
 	switch status {
@@ -220,7 +224,7 @@ func (s *ledgerSession) errorMessage(action string, err error) string {
 		return fmt.Sprintf("Failed to %s: could not reach the command signer at %s: %s. Set %s if this workspace uses another signer.",
 			action, utils.RedactURL(client.SignerURL()), utils.RedactURLError(err), client.SignerURLEnvVar)
 	case http.StatusUnauthorized:
-		if s.fresh {
+		if s.fresh && utils.StructuredErrorCode(err) != presenceRequiredCode {
 			// Authorizing again would be refused the same way, so the remedy
 			// is the configuration, not another run.
 			return fmt.Sprintf("Failed to %s: the command signer at %s refused the authorization this command just obtained. Check that %s names the audience that signer accepts.",
@@ -230,7 +234,7 @@ func (s *ledgerSession) errorMessage(action string, err error) string {
 	}
 
 	message := fmt.Sprintf("Failed to %s: %s", action, sentence(err.Error()))
-	if status == http.StatusForbidden {
+	if status == http.StatusForbidden && utils.StructuredErrorCode(err) != presenceRequiredCode {
 		message += " Only a Command ACL admin of this workspace may manage pre-approved commands."
 	}
 	return message

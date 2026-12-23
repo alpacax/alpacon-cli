@@ -226,6 +226,12 @@ func TestErrorMessage(t *testing.T) {
 			want:   "Failed to list pre-approved commands: You do not have permission to perform this action. Only a Command ACL admin of this workspace may manage pre-approved commands.",
 		},
 		{
+			name:   "an admin without recent MFA",
+			status: http.StatusForbidden,
+			body:   `{"detail": "A human administrator with fresh workspace MFA is required.", "code": "ledger_presence_required"}`,
+			want:   "Failed to list pre-approved commands: A human administrator with fresh workspace MFA is required.",
+		},
+		{
 			name:   "validation",
 			status: http.StatusBadRequest,
 			body:   `{"subject": ["This is the last admin of the workspace."], "code": "last_admin"}`,
@@ -483,6 +489,16 @@ func TestNewLedgerSession_AFreshTokenRefusedPointsAtTheAudience(t *testing.T) {
 
 	require.ErrorContains(t, err, client.SignerAudienceEnvVar)
 	assert.NotContains(t, err.Error(), "Run the command again")
+}
+
+// A new sign-in can still lack recent MFA. Signing in again fixes that, so the
+// audience is not to blame.
+func TestErrorMessage_AFreshTokenWithoutRecentMFAAsksToRunAgain(t *testing.T) {
+	refused := statusErr(t, http.StatusUnauthorized, `{"detail": "Authorize the command signer again and complete MFA.", "code": "ledger_presence_required"}`)
+
+	message := (&ledgerSession{fresh: true}).errorMessage("add the entry", refused)
+
+	assert.Equal(t, "Failed to add the entry: the command signer no longer accepts your authorization. Run the command again to authorize once more.", message)
 }
 
 func TestErrorMessage_HasNoSideEffect(t *testing.T) {
