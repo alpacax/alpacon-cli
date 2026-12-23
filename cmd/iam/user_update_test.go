@@ -40,7 +40,7 @@ func TestUserUpdateSessionPrincipalRefusal(t *testing.T) {
 		assertConsoleOnlyText(t, stderr, code)
 
 		_, stderr, code = cmdtest.RunJSON(reactivate, "alice")
-		assertConsoleOnlyJSON(t, stderr, code)
+		assertConsoleOnlyJSON(t, sessionPrincipalRefusal, stderr, code)
 	})
 
 	t.Run("another field keeps the server hint", func(t *testing.T) {
