@@ -336,6 +336,9 @@ type CommandRequest struct {
 	// existing request changes shape. When set, MarshalJSON leaves shell,
 	// line, env and data out of the body entirely—see fileLaneRequest.
 	File *FileExecution `json:"file,omitempty"`
+	// FileContent is the file an install line writes, for the approver to read. A pointer, since an
+	// empty file is sent as "". An older server ignores the key.
+	FileContent *string `json:"file_content,omitempty"`
 }
 
 // FileExecution is what a file-lane submission runs: the file at Path on the
@@ -352,6 +355,9 @@ type FileExecution struct {
 	// ReuseDays proposes how long an opted-in grant lasts, in days; 0 leaves
 	// the key out, the shape a server older than the field accepts.
 	ReuseDays int `json:"reuse_days,omitempty"`
+	// InstallLine, when set, is the command that installs the file instead of running it. The
+	// submission is then this line on the generic lane with Content beside it, and no file object.
+	InstallLine string `json:"-"`
 }
 
 // fileLaneRequest is the wire shape of a file-lane submission: CommandRequest

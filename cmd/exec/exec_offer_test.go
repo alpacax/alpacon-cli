@@ -188,7 +188,7 @@ func TestExecOfferAfterUploadSaysNotToUploadAgain(t *testing.T) {
 	_, stderr, exitCode := runInProcess(t, server.URL, "", "", []string{"--detach", "--upload", "--file", "/tmp/deploy.sh", "--file-from", local, "-u", "root", "prod"})
 
 	assert.Equal(t, utils.ExitCodeNotApproved, exitCode)
-	assert.Contains(t, stderr, "then re-run this command without --upload and --overwrite, since the script is already on the server (run exec with -u root, the account the session was created for).\n")
+	assert.Contains(t, stderr, "then re-run this command without --upload and --overwrite, since the file is already on the server (run exec with -u root, the account the session was created for).\n")
 }
 
 func TestExecFromServerOfferResendsWithCreatedFileCommandSession(t *testing.T) {

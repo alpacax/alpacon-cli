@@ -167,6 +167,17 @@ Flags:
                                 than N refuses the request. Without the flag no
                                 duration is proposed; the approver may still
                                 grant reuse up to the ceiling.
+  --install-to PATH             Write the --file file to PATH on the server with sudo
+                                instead of running it. The approver reads its content,
+                                and the server writes it only if its SHA-256 still
+                                matches. Text only, 64 KB at most. Needs --mode, a
+                                work session with the sudo scope, and Alpamon with
+                                install-file support. Combine it with --upload to
+                                send a local file in one step.
+  --mode MODE                   Mode of the --install-to file, such as 644.
+  --owner NAME, --group NAME    Owner and group of the --install-to file (default
+                                root). -u and -g still choose the account that runs
+                                the command.
   --work-session [UUID]         Attach this command to a work-session.
                                 Overrides the workspace's active session set via
                                 'alpacon work-session use'.
@@ -278,6 +289,10 @@ This is client guidance; personal-token enforcement depends on the server versio
 
   # Write a local script to the server and run it as a verified file, in one step.
   alpacon exec --upload --file /opt/deploy.sh --file-from ./deploy.sh root@prod-web -- --fast
+
+  # Replace a protected file; the approver reads the new content first
+  alpacon exec --upload --file /home/alice/backup.sh --file-from ./backup.sh \
+    --install-to /usr/local/bin/backup.sh --mode 755 alice@prod-web
 
   # Propose that the approval stay reusable for 30 days; the approver decides
   alpacon exec --file /opt/deploy.sh --reuse-days 30 root@prod-web -- --fast`,
@@ -448,7 +463,7 @@ func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 	err = uploadedBefore(err, *uploaded)
 	if parsed.File != nil && parsed.File.Upload && errors.Is(err, errLateSudoApproval) {
 		return utils.NewEnvelopeExitErrorWithCode(utils.ExitCodeGeneralError, "command", errLateSudoApproval,
-			"%s Re-run the command without --upload and --overwrite to use the script already on the server.", lateSudoApprovalMessage)
+			"%s Re-run the command without --upload and --overwrite to use the file already on the server.", lateSudoApprovalMessage)
 	}
 	if exitErr, ok := errors.AsType[*utils.ExitError](err); ok {
 		if buf != nil && errors.Is(err, errSudoGrantUsed) { // the run's output stands, as for a rejected grant
@@ -508,7 +523,7 @@ func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 	return commandResultFailure(ios, stderr, err, parsed.InvokedAs)
 }
 
-const uploadedRerun = "re-run this command without --upload and --overwrite, since the script is already on the server"
+const uploadedRerun = "re-run this command without --upload and --overwrite, since the file is already on the server"
 
 // uploadedBefore records the uploaded script on a submission or run failure before any report prints it,
 // and words a fresh-MFA rerun so it does not upload the script again.
@@ -567,6 +582,9 @@ func submitFailure(ios *utils.IOStreams, stderr io.Writer, err error, parsed Rem
 	if failure := fileExecFailure(ios, stderr, err, parsed.Server); failure != nil {
 		return failure
 	}
+	if failure := installFailure(ios, stderr, err); failure != nil {
+		return failure
+	}
 	if failure := execUserFailure(ios, stderr, err, parsed); failure != nil {
 		return failure
 	}
@@ -612,6 +630,9 @@ func reRunHint(parsed RemoteExecArgs) utils.NextAction {
 		}
 		if parsed.File.ReuseDays > 0 {
 			parts = append(parts, "--reuse-days "+strconv.Itoa(parsed.File.ReuseDays))
+		}
+		if parsed.File.Install != nil {
+			parts = append(parts, parsed.File.Install.flags()...)
 		}
 		parts = append(parts, argvQuote(parsed.Server))
 		if len(parsed.File.Args) > 0 {

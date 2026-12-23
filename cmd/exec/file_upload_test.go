@@ -290,7 +290,7 @@ func TestExecFileUploadRefusedExistingFileNeverSubmits(t *testing.T) {
 		"--upload", "--file", "/opt/deploy.sh", "--file-from", script, "prod")
 	assert.Equal(t, 1, exitCode)
 	assert.Empty(t, strings.TrimSuffix(stdout, "PASS\n"))
-	assert.Contains(t, stderr, "failed to upload the script to 'prod:/opt/deploy.sh': /opt/deploy.sh already exists.")
+	assert.Contains(t, stderr, "failed to upload the file to 'prod:/opt/deploy.sh': /opt/deploy.sh already exists.")
 	assert.Contains(t, stderr, "--overwrite")
 
 	s.mu.Lock()
@@ -311,6 +311,6 @@ func TestExecFileUploadFailureSanitizesTheAgentMessage(t *testing.T) {
 	_, stderr, exitCode := runExecHelper(t, ts.URL,
 		"--upload", "--file", "/opt/deploy.sh", "--file-from", script, "prod")
 	assert.Equal(t, 1, exitCode)
-	assert.Contains(t, stderr, "failed to upload the script to 'prod:/opt/deploy.sh': disk full")
+	assert.Contains(t, stderr, "failed to upload the file to 'prod:/opt/deploy.sh': disk full")
 	assert.NotContains(t, stderr, "\x1b[2J")
 }

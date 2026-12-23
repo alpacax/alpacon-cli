@@ -403,7 +403,7 @@ func TestLoadFileExecution(t *testing.T) {
 	t.Run("a directory is refused with the path once", func(t *testing.T) {
 		t.Parallel()
 		_, msg := loadFileExecution(FileExecArgs{Path: dir})
-		assert.Equal(t, fmt.Sprintf("cannot read the script from '%s': is a directory", dir), msg)
+		assert.Equal(t, fmt.Sprintf("cannot read the file from '%s': is a directory", dir), msg)
 	})
 	t.Run("refuses content that is not UTF-8", func(t *testing.T) {
 		t.Parallel()
@@ -415,7 +415,7 @@ func TestLoadFileExecution(t *testing.T) {
 		t.Parallel()
 		missing := filepath.Join(dir, "missing.sh")
 		_, msg := loadFileExecution(FileExecArgs{Path: missing})
-		assert.Contains(t, msg, "cannot read the script from '"+missing+"'")
+		assert.Contains(t, msg, "cannot read the file from '"+missing+"'")
 		assert.Contains(t, msg, "--file-from")
 		assert.NotContains(t, msg, "open "+missing, "the path is named once, not again inside the OS error")
 	})
@@ -424,7 +424,7 @@ func TestLoadFileExecution(t *testing.T) {
 		t.Parallel()
 		missing := filepath.Join(dir, "missing.sh")
 		_, msg := loadFileExecution(FileExecArgs{Path: "/opt/deploy.sh", From: missing})
-		assert.Contains(t, msg, "cannot read the script from '"+missing+"'")
+		assert.Contains(t, msg, "cannot read the file from '"+missing+"'")
 		assert.NotContains(t, msg, "--file-from")
 	})
 }
@@ -795,7 +795,7 @@ func TestFileExecInlineCredentialRefusal(t *testing.T) {
 			}
 			assert.Equal(t, fileExecInlineCredentialMessage, message)
 			assert.Contains(t, hint, "Hint:")
-			assert.Contains(t, hint, "out of the script")
+			assert.Contains(t, hint, "out of the file")
 			assert.NotContains(t, hint, "--env")
 			assert.NotContains(t, hint, "alpacon exec")
 			assert.True(t, strings.HasSuffix(hint, "\n"), "hint must end with a newline: %q", hint)
@@ -825,7 +825,7 @@ func TestExecFileInlineCredentialPrintsFileLaneHint(t *testing.T) {
 		assert.Equal(t, 1, exitCode)
 		assert.Empty(t, stdout)
 		assert.Contains(t, stderr, fileExecInlineCredentialMessage)
-		assert.Contains(t, stderr, "out of the script")
+		assert.Contains(t, stderr, "out of the file")
 		assert.NotContains(t, stderr, "--env")
 		assert.NotContains(t, stderr, "-pSecret", "the rejected script must never be echoed back")
 	})
@@ -840,7 +840,7 @@ func TestExecFileInlineCredentialPrintsFileLaneHint(t *testing.T) {
 		assert.Equal(t, 1, exitCode)
 		assert.Empty(t, stdout)
 		assert.Contains(t, stderr, fileExecInlineCredentialMessage)
-		assert.Contains(t, stderr, "out of the script")
+		assert.Contains(t, stderr, "out of the file")
 		assert.NotContains(t, stderr, "failed to submit")
 	})
 

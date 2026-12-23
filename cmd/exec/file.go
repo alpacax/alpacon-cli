@@ -108,7 +108,7 @@ var (
 )
 
 // FileExecArgs is the file lane as given on the command line: --file, --file-from, --interpreter,
-// --reuse-days, --upload, --overwrite, --from-server and the arguments after --. From and
+// --reuse-days, --upload, --overwrite, --from-server, --install-to and the arguments after --. From and
 // Interpreter stay empty when their flag was not given, so a re-run hint repeats only what the
 // user typed.
 type FileExecArgs struct {
@@ -132,6 +132,8 @@ type FileExecArgs struct {
 	// FromServer reads the content from Path on the server instead of a local
 	// file, for a script that exists only there.
 	FromServer bool
+	// Install, when set, writes the file at Path to a target instead of running it.
+	Install *InstallArgs
 }
 
 // loadFileExecution reads the script's bytes and builds the submission, or
@@ -141,11 +143,7 @@ type FileExecArgs struct {
 // as JSON text, so it has to be valid UTF-8: encoding/json would replace an
 // invalid sequence with U+FFFD and the digest would never match.
 func loadFileExecution(spec FileExecArgs) (event.FileExecution, string) {
-	from := spec.From
-	if from == "" {
-		from = spec.Path
-	}
-	content, msg := readFileContent(from, spec.From == "")
+	content, msg := readFileContent(spec)
 	if msg != "" {
 		return event.FileExecution{}, msg
 	}
@@ -153,6 +151,9 @@ func loadFileExecution(spec FileExecArgs) (event.FileExecution, string) {
 }
 
 func newFileExecution(spec FileExecArgs, content string) event.FileExecution {
+	if spec.Install != nil {
+		return event.FileExecution{Path: spec.Path, Content: content, InstallLine: spec.Install.line(spec.Path, content)}
+	}
 	interpreter := spec.Interpreter
 	if interpreter == "" {
 		interpreter = DefaultInterpreter
@@ -201,7 +202,7 @@ func uploadFile(ios *utils.IOStreams, stderr io.Writer, ac *client.AlpaconClient
 	}
 	// codedRefusal writes raw and appends its own period; drop the one the
 	// agent's message ends with.
-	msg := strings.TrimSuffix(utils.SanitizeTerminalText(fmt.Sprintf("failed to upload the script to '%s:%s': %s", parsed.Server, file.Path, err)), ".")
+	msg := strings.TrimSuffix(utils.SanitizeTerminalText(fmt.Sprintf("failed to upload the file to '%s:%s': %s", parsed.Server, file.Path, err)), ".")
 	return utils.CreatedStep{}, codedRefusal(ios, stderr, utils.OperationWebFTP, err, msg, hint)
 }
 
@@ -228,7 +229,7 @@ func downloadFile(ios *utils.IOStreams, stderr io.Writer, ac *client.AlpaconClie
 		}
 		// codedRefusal writes raw and appends its own period; drop one the
 		// agent's message ends with.
-		msg = strings.TrimSuffix(utils.SanitizeTerminalText(fmt.Sprintf("cannot read the script from '%s' on the server: %s", label, err)), ".")
+		msg = strings.TrimSuffix(utils.SanitizeTerminalText(fmt.Sprintf("cannot read the file from '%s' on the server: %s", label, err)), ".")
 		return event.FileExecution{}, codedRefusal(ios, stderr, utils.OperationWebFTP, err, msg, "")
 	}
 	if msg != "" {
@@ -254,25 +255,35 @@ func fetchServerScript(ac *client.AlpaconClient, parsed RemoteExecArgs, label st
 	if err != nil {
 		return "", "", err
 	}
-	content, msg = readScriptContent(bytes.NewReader(data), label)
+	content, msg = parsed.File.readContent(bytes.NewReader(data), label)
 	return content, msg, nil
 }
 
-// readFileContent reads at most FileContentMaxBytes+1 bytes of the file at
-// path, so a file far over the ceiling is refused without being read whole.
-// defaultedPath says the local path was taken from --file, which is what makes
-// --file-from the fix worth naming when the read fails.
-func readFileContent(path string, defaultedPath bool) (string, string) {
+// readFileContent reads at most FileContentMaxBytes+1 bytes of the local file,
+// so one far over the ceiling is refused without being read whole. A local path
+// taken from --file makes --file-from the fix worth naming when the read fails.
+func readFileContent(spec FileExecArgs) (string, string) {
+	path := spec.From
+	if path == "" {
+		path = spec.Path
+	}
 	f, err := os.Open(path)
 	if err != nil {
-		msg := fmt.Sprintf("cannot read the script from '%s': %s", path, describeOpenError(err))
-		if defaultedPath {
+		msg := fmt.Sprintf("cannot read the file from '%s': %s", path, describeOpenError(err))
+		if spec.From == "" {
 			msg += "; the content is read from the same path locally, pass --file-from LOCAL_PATH to read it from elsewhere"
 		}
 		return "", msg
 	}
 	defer func() { _ = f.Close() }()
-	return readScriptContent(f, path)
+	return spec.readContent(f, path)
+}
+
+func (a FileExecArgs) readContent(r io.Reader, label string) (string, string) {
+	if a.Install != nil {
+		return readInstallContent(r, label, a)
+	}
+	return readScriptContent(r, label)
 }
 
 // readScriptContent reads at most FileContentMaxBytes+1 bytes from r and checks
@@ -281,7 +292,7 @@ func readFileContent(path string, defaultedPath bool) (string, string) {
 func readScriptContent(r io.Reader, label string) (string, string) {
 	data, err := io.ReadAll(io.LimitReader(r, FileContentMaxBytes+1))
 	if err != nil {
-		return "", fmt.Sprintf("cannot read the script from '%s': %s", label, describeOpenError(err))
+		return "", fmt.Sprintf("cannot read the file from '%s': %s", label, describeOpenError(err))
 	}
 	switch {
 	case len(data) == 0:
@@ -362,12 +373,12 @@ func fileExecRefusal(ios *utils.IOStreams, err error, serverName string) (messag
 	return "", "", false
 }
 
-const fileExecInlineCredentialMessage = "server rejected this script—it carries a credential"
+const fileExecInlineCredentialMessage = "server rejected this file—it carries a credential"
 
 // fileExecInlineCredentialHint replaces credentialInlineHint on the file lane.
 // --env is refused alongside --file, and an ordinary command line would run the
 // script unreviewed, so it names neither.
-const fileExecInlineCredentialHint = "take the secret out of the script and have the script read it from a file or the environment on the host at run time, so it is not stored with the reviewed script.\n"
+const fileExecInlineCredentialHint = "take the secret out of the file, so it is not stored with the content the reviewer reads. A script can read it from another file or the environment on the host at run time.\n"
 
 // fileExecUploadedCopyNotice ends the message when --upload wrote the script, so server guidance never replaces it.
 const fileExecUploadedCopyNotice = ". The uploaded copy with the secret is still on the server: replace it with --upload --overwrite or delete it"

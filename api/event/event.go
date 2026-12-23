@@ -407,16 +407,23 @@ func SubmitCommand(ac *client.AlpaconClient, serverName, command string, usernam
 // SubmitCommand, selected onto the file lane by the file object. The body
 // carries no line, data or env—the server derives the first two and refuses
 // all three by key presence. A nil Args is sent as an empty list, which is the
-// server's default and the shape the contract names.
+// server's default and the shape the contract names. A file with an InstallLine
+// goes on the generic lane instead, as that line and the content.
 func SubmitFileCommand(ac *client.AlpaconClient, serverName string, file FileExecution, username, groupname, workSessionID, purpose string) (CommandResponse, error) {
 	serverID, err := server.GetServerIDByName(ac, serverName)
 	if err != nil {
 		return CommandResponse{}, utils.MarkSubmission(err)
 	}
+	commandRequest := newCommandRequest(serverID, username, groupname, workSessionID, purpose)
+	if file.InstallLine != "" {
+		commandRequest.Shell = "system"
+		commandRequest.Line = file.InstallLine
+		commandRequest.FileContent = &file.Content
+		return postCommand(ac, serverName, commandRequest)
+	}
 	if file.Args == nil {
 		file.Args = []string{}
 	}
-	commandRequest := newCommandRequest(serverID, username, groupname, workSessionID, purpose)
 	commandRequest.File = &file
 	return postCommand(ac, serverName, commandRequest)
 }
