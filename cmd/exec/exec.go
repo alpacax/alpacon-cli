@@ -332,7 +332,7 @@ This is client guidance; personal-token enforcement depends on the server versio
 func RemoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io.Writer, parsed RemoteExecArgs) error {
 	var uploaded []utils.CreatedStep
 	err := remoteExec(ios, newClient, stdout, stderr, parsed, &uploaded)
-	return keepUploadedScript(err, uploaded)
+	return keepUploadedScript(err, uploaded, parsed.installs())
 }
 
 // remoteExec is RemoteExec, adding the upload --upload made to uploaded.
@@ -410,7 +410,7 @@ func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 			})))
 		}
 		if err != nil {
-			err = uploadedBefore(err, *uploaded)
+			err = uploadedBefore(err, *uploaded, parsed.installs())
 			if exitErr, ok := errors.AsType[*utils.ExitError](err); ok {
 				return exitErr
 			}
@@ -462,7 +462,7 @@ func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 	} else {
 		err = RunExecWithApprovalWait(ios, alpaconClient, parsed.Server, parsed.Command, parsed.Username, parsed.Groupname, env, selection, parsed.Purpose, parsed.WaitTimeout(), out)
 	}
-	err = uploadedBefore(err, *uploaded)
+	err = uploadedBefore(err, *uploaded, parsed.installs())
 	if parsed.File != nil && parsed.File.Upload && errors.Is(err, errLateSudoApproval) {
 		return utils.NewEnvelopeExitErrorWithCode(utils.ExitCodeGeneralError, "command", errLateSudoApproval,
 			"%s Re-run the command without --upload and --overwrite to use the file already on the server.", lateSudoApprovalMessage)
@@ -530,20 +530,20 @@ const uploadedRerun = "re-run this command without --upload and --overwrite, sin
 
 // uploadedBefore records the uploaded script on a submission or run failure before any report prints it,
 // and words a fresh-MFA rerun so it does not upload the script again.
-func uploadedBefore(err error, uploaded []utils.CreatedStep) error {
+func uploadedBefore(err error, uploaded []utils.CreatedStep, install bool) error {
 	if err == nil || len(uploaded) == 0 {
 		return err
 	}
-	return &afterUploadError{utils.WithRerun(utils.WithCreatedSteps(err, uploaded...), uploadedRerun)}
+	return &afterUploadError{utils.WithRerun(utils.WithCreatedSteps(err, uploaded...), uploadedRerun), install}
 }
 
 // keepUploadedScript names the script --upload wrote in a later failure's envelope, so a re-run
 // knows the script is already on the server.
-func keepUploadedScript(err error, uploaded []utils.CreatedStep) error {
+func keepUploadedScript(err error, uploaded []utils.CreatedStep, install bool) error {
 	if err == nil || len(uploaded) == 0 {
 		return err
 	}
-	marked := uploadedBefore(err, uploaded)
+	marked := uploadedBefore(err, uploaded, install)
 	if exitErr, ok := errors.AsType[*utils.ExitError](err); ok {
 		exitErr = exitErr.KeepCreatedSteps(marked)
 		exitErr.AppendFollowUps(uploadAdvice(marked)) // a failure already printed, or with its own layout, carries it itself

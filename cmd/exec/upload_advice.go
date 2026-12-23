@@ -15,6 +15,7 @@ const (
 	uploadedSameFile    = "if you run this command again, leave out --upload and --overwrite: the file is already on the server"
 	uploadedNewContent  = "the uploaded copy is still on the server: replace it with --upload --overwrite if you change the file, or delete it if nothing uses it"
 	uploadedAnotherPath = "the uploaded copy is still on the server: leave out --upload and --overwrite if --file stays the same, or delete that copy if you choose another path"
+	uploadedSameInstall = uploadedSameFile + ". If the command refused SOURCE, upload it again with --upload --overwrite instead"
 	uploadUnclear       = "the file may already be on the server: check there before you run this command again, and if it holds a secret, replace it with --upload --overwrite or delete it"
 )
 
@@ -30,8 +31,11 @@ var uploadedAdvice = map[string]string{
 	"file_exec_invalid_path":         uploadedAnotherPath,
 }
 
-// afterUploadError marks a failure that came after --upload wrote the file.
-type afterUploadError struct{ error }
+// afterUploadError marks a failure that came after --upload wrote the file, to run or to install.
+type afterUploadError struct {
+	error
+	install bool
+}
 
 func (e *afterUploadError) Unwrap() error { return e.error }
 
@@ -52,14 +56,18 @@ func uploadAdvice(err error) []utils.NextAction {
 	if _, ok := errors.AsType[*unclearUploadError](err); ok {
 		return []utils.NextAction{{Description: uploadUnclear}}
 	}
-	if !isAfterUpload(err) || errors.Is(err, errLateSudoApproval) {
+	after, ok := errors.AsType[*afterUploadError](err)
+	if !ok || errors.Is(err, errLateSudoApproval) {
 		return nil
 	}
 	if link, ok := errors.AsType[*sudoPresenceLink](err); ok && link.url == "" {
 		return nil
 	}
 	if remoteErr, ok := errors.AsType[*event.RemoteCommandError](err); ok && !isSudoDenial(remoteErr.Output) {
-		return nil // the file ran and failed
+		if after.install {
+			return []utils.NextAction{{Description: uploadedSameInstall}}
+		}
+		return nil // the script ran and failed
 	}
 	if slices.ContainsFunc(utils.RefusalNextActions(err), func(a utils.NextAction) bool {
 		return strings.Contains(a.Description, uploadedRerun)
