@@ -31,15 +31,21 @@ type nextActionCarrier interface{ ErrorNextAction() NextAction }
 // included) are removed, surrounding space is trimmed, and the result is cut
 // to MaxServerHintBytes without splitting a character.
 func SanitizeServerHint(hint string) string {
+	clean, _ := SanitizeServerHintWithTruncation(hint)
+	return clean
+}
+
+// SanitizeServerHintWithTruncation sanitizes a hint and reports whether the byte limit shortened it.
+func SanitizeServerHintWithTruncation(hint string) (string, bool) {
 	clean := strings.TrimSpace(SanitizeTerminalText(strings.ToValidUTF8(hint, "")))
 	if len(clean) <= MaxServerHintBytes {
-		return clean
+		return clean, false
 	}
 	cut := MaxServerHintBytes
 	for cut > 0 && !utf8.RuneStart(clean[cut]) {
 		cut--
 	}
-	return strings.TrimSpace(clean[:cut])
+	return strings.TrimSpace(clean[:cut]), true
 }
 
 // IsRefusalStatus reports whether statusCode is one the server answers a
