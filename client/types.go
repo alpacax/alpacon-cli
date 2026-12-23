@@ -1,6 +1,7 @@
 package client
 
 import (
+	"context"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -43,9 +44,10 @@ type AlpaconClient struct {
 
 	// agentBlock is the first refusal of a blocked AI agent; every later request returns it unsent.
 	agentBlock atomic.Pointer[error]
-	// agentBlocked is closed once agentBlock is set. Reach it through AgentBlocked, which makes it.
-	agentBlocked     chan struct{}
-	agentBlockedOnce sync.Once
+	// untilBlocked ends once agentBlock is set. Reach it through blockContext, which makes it.
+	untilBlocked     context.Context
+	endUntilBlocked  context.CancelFunc
+	untilBlockedOnce sync.Once
 }
 
 type RawResponse struct {

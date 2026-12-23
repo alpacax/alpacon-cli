@@ -55,6 +55,19 @@ func blockAfterDrop(t *testing.T, body string, drop <-chan struct{}) (ac *client
 		w.WriteHeader(http.StatusCreated)
 		_, _ = w.Write([]byte(`{"id":"sub"}`))
 	})
+	mux.HandleFunc("POST "+sudoGrantsURL+"{id}/verify/", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(sudoMFARefusal))
+	})
+	mux.HandleFunc("/api/servers/servers/", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"count":1,"results":[{"id":"server-id"}]}`))
+	})
+	mux.HandleFunc("/api/auth0/mfa/", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"mfa_url":"https://example.com/mfa"}`))
+	})
 	mux.HandleFunc("/ws/", func(w http.ResponseWriter, r *http.Request) {
 		conn, err := upgrader.Upgrade(w, r, nil)
 		if err != nil {
@@ -238,6 +251,37 @@ func TestSudoListener_ABlockedVerificationStopsTheListener(t *testing.T) {
 	}
 }
 
+// Serial: the notices go to the process's stderr.
+func TestSudoListener_ABlockOnTheReconnectEndsTheMFAWaitSilently(t *testing.T) {
+	t.Setenv("ALPACON_NO_BROWSER", "1")
+	_, stderr := testutil.CaptureOutput(t, func() {
+		synctest.Test(t, func(t *testing.T) {
+			drop := make(chan struct{})
+			ac, _ := blockAfterDrop(t, testutil.WorkspaceAgentsBlockedBody, drop)
+			ac.WorkspaceName = "my-workspace"
+			sl := startOutageListener(t, ac)
+			sl.pollInterval = time.Hour // so that only the reconnect meets the block
+			sl.pollTimeout = 2 * time.Hour
+			require.True(t, sl.WaitConnected(3*time.Second))
+			waited := make(chan struct{})
+			go func() {
+				defer close(waited)
+				sl.handleSudoMFA(grantEvent())
+			}()
+			synctest.Wait()
+
+			close(drop)
+			<-waited
+
+			assert.True(t, utils.IsAgentBlocked(sl.Err()), "%v", sl.Err())
+		})
+	})
+
+	assert.Contains(t, stderr, "https://example.com/mfa", "the wait never started")
+	assert.NotContains(t, stderr, "re-run")
+	assert.NotContains(t, stderr, "timed out")
+}
+
 func TestCommandOutputListener_ABlockedAgentEndsTheReconnectLoop(t *testing.T) {
 	t.Parallel()
 	for name, body := range testutil.OtherForbiddenBodies {
@@ -367,4 +411,39 @@ func TestStreamSubscribed_ABlockOnAChunkReadEndsTheRunAtOnce(t *testing.T) {
 			})
 		}
 	}
+}
+
+// The fin's read of the exit state stalls, and the poll's next read is refused.
+func TestStreamSubscribed_ABlockEndsAStalledExitRead(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var refused time.Time
+		ac := newStreamingServers(t, streamingServerConfig{
+			cmdID:      "cmd-uuid",
+			serverID:   "srv-uuid",
+			wsFinFor:   "cmd-uuid",
+			runningFor: streamPollTick / 2,
+			answersDetail: func(n int, w http.ResponseWriter, r *http.Request) bool {
+				switch n {
+				case 1: // the poll's first read
+					return false
+				case 2:
+					<-r.Context().Done()
+				default:
+					refused = time.Now()
+					w.WriteHeader(http.StatusForbidden)
+					_, _ = w.Write([]byte(testutil.AgentBlockedBody))
+				}
+				return true
+			},
+		})
+
+		err := awaitStream(t, startStream(t, ac, "cmd-uuid", "srv-uuid", io.Discard, false))
+
+		assert.True(t, utils.IsAgentBlocked(err), "%v", err)
+		var failure *CommandPollError
+		require.ErrorAs(t, err, &failure)
+		assert.Equal(t, "cmd-uuid", failure.CommandID)
+		assert.Zero(t, time.Since(refused), "the run outlived the refusal")
+	})
 }

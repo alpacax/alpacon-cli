@@ -178,7 +178,7 @@ func (s pollSeams) readCommand(ac *client.AlpaconClient, id api.PathID, remainin
 		if readErr == nil {
 			detail, readErr = getCommandByPathIDWithContext(ctx, ac, id)
 		}
-		timedOut = errors.Is(ctx.Err(), context.DeadlineExceeded)
+		timedOut = errors.Is(ctx.Err(), context.DeadlineExceeded) && !utils.IsAgentBlocked(readErr)
 		if s.runRead != nil {
 			refused = utils.StructuredErrorCode(readErr) == utils.AuthMFARequired && utils.HTTPStatusCode(readErr) != http.StatusTooManyRequests
 			if utils.IsTransientRequestError(readErr) {
@@ -1134,7 +1134,7 @@ func streamSubscribed(ac *client.AlpaconClient, listener *CommandOutputListener,
 			return finish(details)
 		case err := <-pollErr:
 			defer listener.Stop()
-			return streamPollError(cmdID, polledDetails, err, approval, finish)
+			return streamPollError(cmdID, polledDetails, ac.AgentBlockOr(err), approval, finish)
 		case <-ac.AgentBlocked(): // met by any read of the stream
 			select {
 			case details := <-pollResult: // already over, so its result stands

@@ -3178,6 +3178,8 @@ type streamingServerConfig struct {
 	completedBeforeSubscription bool
 	// firstDetailRetryAfter, when set, answers the first detail request 429 with it.
 	firstDetailRetryAfter string
+	// answersDetail, when set, may answer the nth detail request itself, counted from 1, and reports whether it did.
+	answersDetail func(n int, w http.ResponseWriter, r *http.Request) bool
 }
 
 // newStreamingServers starts a WS + API server pair and returns a client for
@@ -3327,8 +3329,12 @@ func newStreamingServers(t *testing.T, cfg streamingServerConfig) *client.Alpaco
 			}
 			mu.Lock()
 			detailN++
-			first := detailN == 1
+			nth := detailN
+			first := nth == 1
 			mu.Unlock()
+			if cfg.answersDetail != nil && cfg.answersDetail(nth, w, r) {
+				return
+			}
 			if first && cfg.firstDetailDelay > 0 {
 				time.Sleep(cfg.firstDetailDelay)
 			}

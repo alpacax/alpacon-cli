@@ -1,10 +1,14 @@
 package client
 
 import (
+	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/alpacax/alpacon-cli/pkg/testutil"
 	"github.com/alpacax/alpacon-cli/utils"
@@ -99,4 +103,113 @@ func TestANilClientIsNotBlocked(t *testing.T) {
 	var ac *AlpaconClient
 	require.NoError(t, ac.AgentBlock())
 	assert.False(t, isClosed(ac.AgentBlocked()))
+}
+
+// stallingServer answers /refused/ with a block. It holds every other answer until release closes, /body/ after
+// sending the first bytes, and reports each held request on held.
+func stallingServer(t *testing.T) (ac *AlpaconClient, held <-chan string, release chan struct{}) {
+	t.Helper()
+	arrived := make(chan string, 1)
+	release = make(chan struct{})
+	ts := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/refused/" {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(testutil.AgentBlockedBody))
+			return
+		}
+		_, _ = io.Copy(io.Discard, r.Body)
+		if r.URL.Path == "/body/" {
+			_, _ = w.Write([]byte(`{"id":`))
+			_ = http.NewResponseController(w).Flush()
+		}
+		arrived <- r.URL.Path
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return
+		}
+		if r.URL.Path != "/body/" {
+			_, _ = w.Write([]byte(`{"id":`))
+		}
+		_, _ = w.Write([]byte(`"1"}`))
+	}))
+	return &AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}, arrived, release
+}
+
+type answer struct {
+	body []byte
+	err  error
+}
+
+func TestABlockEndsTheReadsInFlight(t *testing.T) {
+	t.Parallel()
+	resize := map[string]int{"rows": 1}
+	for name, tt := range map[string]struct {
+		send func(ac *AlpaconClient) ([]byte, error)
+		ends bool
+	}{
+		"read":                    {ends: true, send: func(ac *AlpaconClient) ([]byte, error) { return ac.SendGetRequest("/headers/") }},
+		"read of a response body": {ends: true, send: func(ac *AlpaconClient) ([]byte, error) { return ac.SendGetRequest("/body/") }},
+		"write that opts in": {ends: true, send: func(ac *AlpaconClient) ([]byte, error) {
+			return ac.SendPatchRequestWithContext(EndOnAgentBlock(context.Background()), "/size/", resize)
+		}},
+		"write":                {send: func(ac *AlpaconClient) ([]byte, error) { return ac.SendPostRequest("/headers/", resize) }},
+		"read of another host": {send: func(ac *AlpaconClient) ([]byte, error) { return ac.SendGetRequestToURL("http://other.test/headers/") }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) { // which also fails a goroutine left behind
+				ac, held, release := stallingServer(t)
+				done := make(chan answer, 1)
+				go func() {
+					body, err := tt.send(ac)
+					done <- answer{body, err}
+				}()
+				<-held
+
+				_, refused := ac.SendGetRequest("/refused/")
+				require.True(t, utils.IsAgentBlocked(refused), "%v", refused)
+				synctest.Wait()
+
+				if tt.ends {
+					require.Len(t, done, 1, "the request outlived the block")
+					got := <-done
+					assert.Equal(t, refused, got.err)
+					return
+				}
+				require.Empty(t, done, "the request was cut off")
+				close(release)
+				got := <-done
+				require.NoError(t, got.err)
+				assert.JSONEq(t, `{"id":"1"}`, string(got.body))
+			})
+		})
+	}
+}
+
+func TestACallersOwnEndingKeepsItsError(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{"/headers/", "/body/"} {
+		synctest.Test(t, func(t *testing.T) {
+			ac, _, _ := stallingServer(t)
+
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			_, err := ac.SendGetRequestWithContext(ctx, path)
+
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			assert.False(t, utils.IsAgentBlocked(err))
+		})
+		synctest.Test(t, func(t *testing.T) {
+			ac, held, _ := stallingServer(t)
+
+			ctx, cancel := context.WithCancel(t.Context())
+			go func() { <-held; cancel() }()
+			_, err := ac.SendGetRequestWithContext(ctx, path)
+
+			require.ErrorIs(t, err, context.Canceled)
+			assert.False(t, utils.IsAgentBlocked(err))
+		})
+	}
 }

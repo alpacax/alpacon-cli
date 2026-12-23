@@ -608,3 +608,17 @@ func TestFailedDownloadReportsABlockItsDiagnosisMet(t *testing.T) {
 		assert.Equal(t, body == testutil.AgentBlockedBody, utils.IsAgentBlocked(err), "%v", err)
 	}
 }
+
+// Another transfer meets the block while this one sits out its last gap.
+func TestATransferPollThatTimesOutAfterABlockReportsTheBlock(t *testing.T) {
+	t.Parallel()
+	ac := &client.AlpaconClient{BaseURL: testutil.StubBaseURL, HTTPClient: testutil.StubClient(func(*http.Request) (int, string) {
+		return http.StatusForbidden, testutil.AgentBlockedBody
+	})}
+	_, _ = ac.SendGetRequest("/refused/")
+
+	_, err := pollTransferStatus(ac, downloadTransfer, testPathID(t, "id"), 0, time.Second, nil)
+
+	assert.True(t, utils.IsAgentBlocked(err), "%v", err)
+	assert.NotContains(t, err.Error(), "timed out")
+}

@@ -505,6 +505,34 @@ func (ac *AlpaconClient) sendRequestWithStatus(req *http.Request) ([]byte, int, 
 }
 
 func (ac *AlpaconClient) sendRequestFor(req *http.Request, workspace bool) ([]byte, int, error) {
+	if !workspace || !endsOnBlock(req) {
+		return ac.sendRenewing(req, workspace)
+	}
+	ctx, cancel := ac.UntilAgentBlocked(req.Context())
+	defer cancel()
+	body, status, err := ac.sendRenewing(req.WithContext(ctx), workspace)
+	if blocked := ac.AgentBlock(); err != nil && ctx.Err() != nil && blocked != nil {
+		return nil, http.StatusForbidden, blocked
+	}
+	return body, status, err
+}
+
+type endOnBlockKey struct{}
+
+// EndOnAgentBlock returns a context whose write ends like a read once the client's AI agent is blocked.
+// It is for a write that means nothing by then, since the write may still have reached the server.
+func EndOnAgentBlock(ctx context.Context) context.Context {
+	return context.WithValue(ctx, endOnBlockKey{}, true)
+}
+
+// endsOnBlock reports whether a block met by another request ends req in flight: a read, or a write marked
+// with EndOnAgentBlock. Any other write is waited for, since only its answer tells whether it took effect.
+func endsOnBlock(req *http.Request) bool {
+	return (isSafeMethod(req.Method) && !isKnownWrite(req)) || req.Context().Value(endOnBlockKey{}) != nil
+}
+
+// sendRenewing is sendRequestFor without the block.
+func (ac *AlpaconClient) sendRenewing(req *http.Request, workspace bool) ([]byte, int, error) {
 	body, status, rejected, err := ac.roundTripWithStatus(req, workspace)
 	retry, ok := ac.renewedRequest(rejected, err)
 	if !ok {
@@ -655,7 +683,8 @@ func (ac *AlpaconClient) roundTripWithStatus(req *http.Request, workspace bool) 
 		err = ac.withRefusalNextFor(err, workspaceRefusal)
 		if workspaceRefusal && utils.IsAgentBlocked(err) {
 			if ac.agentBlock.CompareAndSwap(nil, &err) {
-				close(ac.agentBlockedChan())
+				ac.blockContext()
+				ac.endUntilBlocked()
 			}
 		}
 		return trace.markUnanswered(err, resp)
@@ -693,12 +722,22 @@ func (ac *AlpaconClient) AgentBlocked() <-chan struct{} {
 	if ac == nil {
 		return nil
 	}
-	return ac.agentBlockedChan()
+	return ac.blockContext().Done()
 }
 
-func (ac *AlpaconClient) agentBlockedChan() chan struct{} {
-	ac.agentBlockedOnce.Do(func() { ac.agentBlocked = make(chan struct{}) })
-	return ac.agentBlocked
+// UntilAgentBlocked returns a copy of ctx that also ends once AgentBlocked closes. The caller calls cancel when done.
+func (ac *AlpaconClient) UntilAgentBlocked(ctx context.Context) (_ context.Context, cancel context.CancelFunc) {
+	ctx, end := context.WithCancel(ctx)
+	if ac == nil {
+		return ctx, end
+	}
+	stop := context.AfterFunc(ac.blockContext(), end)
+	return ctx, func() { stop(); end() }
+}
+
+func (ac *AlpaconClient) blockContext() context.Context {
+	ac.untilBlockedOnce.Do(func() { ac.untilBlocked, ac.endUntilBlocked = context.WithCancel(context.Background()) })
+	return ac.untilBlocked
 }
 
 // AgentBlockOr returns the refusal that told this client its AI agent is blocked, or err. A failure
@@ -1108,12 +1147,21 @@ func (ac *AlpaconClient) SendDeleteRequestWithBody(url string, body any) ([]byte
 }
 
 func (ac *AlpaconClient) SendPatchRequest(url string, body any) ([]byte, error) {
-	response, _, err := ac.SendPatchRequestWithStatus(url, body)
+	return ac.SendPatchRequestWithContext(context.Background(), url, body)
+}
+
+// SendPatchRequestWithContext is SendPatchRequest bounded by ctx, as SendGetRequestWithContext is.
+func (ac *AlpaconClient) SendPatchRequestWithContext(ctx context.Context, url string, body any) ([]byte, error) {
+	response, _, err := ac.sendPatchRequest(ctx, url, body)
 	return response, err
 }
 
 // SendPatchRequestWithStatus exposes the difference between an applied and a queued change.
 func (ac *AlpaconClient) SendPatchRequestWithStatus(url string, body any) ([]byte, int, error) {
+	return ac.sendPatchRequest(context.Background(), url, body)
+}
+
+func (ac *AlpaconClient) sendPatchRequest(ctx context.Context, url string, body any) ([]byte, int, error) {
 	jsonValue, err := json.Marshal(body)
 	if err != nil {
 		return nil, 0, err
@@ -1123,7 +1171,7 @@ func (ac *AlpaconClient) SendPatchRequestWithStatus(url string, body any) ([]byt
 	if err != nil {
 		return nil, 0, err
 	}
-	return ac.sendRequestWithStatus(req)
+	return ac.sendRequestWithStatus(req.WithContext(ctx))
 }
 
 // SendGetRequestToURL sends a GET request to an absolute URL (e.g., an external service)

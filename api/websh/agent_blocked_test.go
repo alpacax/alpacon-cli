@@ -1,6 +1,7 @@
 package websh
 
 import (
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -175,4 +176,90 @@ func TestWriteToServer_SendsNothingOnceTheAgentIsBlocked(t *testing.T) {
 
 	conn.close()
 	assert.Empty(t, received)
+}
+
+// Another request, such as the sudo listener's, meets the block while a step of the reconnect is unanswered.
+// Serial: the terminal size lookup is package state.
+func TestServeConnections_ABlockEndsAStalledReconnect(t *testing.T) {
+	pinTerminalSize(t, 40, 120)
+	for _, stalled := range []string{"channel", "dial", "resize"} {
+		t.Run(stalled, func(t *testing.T) {
+			held, dropped, release := make(chan struct{}, 1), make(chan struct{}), make(chan struct{})
+			holds := func(step string, r *http.Request) bool {
+				if step != stalled {
+					return false
+				}
+				_, _ = io.Copy(io.Discard, r.Body)
+				held <- struct{}{}
+				select {
+				case <-release:
+				case <-r.Context().Done():
+				}
+				return true
+			}
+			answer := func(w http.ResponseWriter, status int, body string) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(status)
+				_, _ = w.Write([]byte(body))
+			}
+			upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+			mux := http.NewServeMux()
+			mux.HandleFunc("/first/", func(w http.ResponseWriter, r *http.Request) {
+				if ws, err := upgrader.Upgrade(w, r, nil); assert.NoError(t, err) {
+					<-dropped
+					_ = ws.Close()
+				}
+			})
+			mux.HandleFunc("/second/", func(w http.ResponseWriter, r *http.Request) {
+				if holds("dial", r) {
+					return
+				}
+				if ws, err := upgrader.Upgrade(w, r, nil); assert.NoError(t, err) {
+					_, _, _ = ws.ReadMessage()
+					_ = ws.Close()
+				}
+			})
+			mux.HandleFunc(userChannelsBaseURL, func(w http.ResponseWriter, r *http.Request) {
+				if !holds("channel", r) {
+					answer(w, http.StatusOK, `{"id":"channel-2","websocket_url":"ws://`+r.Host+`/second/"}`)
+				}
+			})
+			mux.HandleFunc(sessionsBaseURL+"sess-1/", func(w http.ResponseWriter, r *http.Request) {
+				if !holds("resize", r) {
+					answer(w, http.StatusOK, `{}`)
+				}
+			})
+			mux.HandleFunc("/refused/", func(w http.ResponseWriter, _ *http.Request) {
+				answer(w, http.StatusForbidden, testutil.AgentBlockedBody)
+			})
+			ts := testutil.NewWebSocketServer(t, mux)
+			t.Cleanup(func() { close(release) })
+
+			wsClient := newTestReconnectClient(ts.URL)
+			require.NoError(t, wsClient.dial("ws"+strings.TrimPrefix(ts.URL, "http")+"/first/"))
+			ended := make(chan struct{})
+			go func() {
+				defer close(ended)
+				wsClient.serveConnections(make(chan string))
+			}()
+			close(dropped)
+			select {
+			case <-held:
+			case <-time.After(teardownWait):
+				require.Fail(t, "the reconnect never reached the step")
+			}
+
+			_, err := wsClient.ac.SendGetRequest("/refused/")
+			require.True(t, utils.IsAgentBlocked(err), "%v", err)
+
+			select {
+			case <-ended:
+			case <-time.After(teardownWait):
+				require.Fail(t, "the terminal waited for the stalled step")
+			}
+			assertReported(t, wsClient)
+			assert.True(t, utils.IsAgentBlocked(wsClient.err), "%v", wsClient.err)
+			wsClient.closeConn()
+		})
+	}
 }

@@ -238,6 +238,9 @@ func pollTransferStatus(ac *client.AlpaconClient, kind transferKind, id api.Path
 		time.Sleep(delay)
 	}
 
+	if err := ac.AgentBlock(); err != nil { // met by another transfer
+		return TransferStatusResponse{}, fmt.Errorf("failed to check transfer status: %w", err)
+	}
 	timedOut := fmt.Sprintf("transfer status polling timed out after %v", timeout)
 	return TransferStatusResponse{}, &transferPendingError{utils.HintOnly(timedOut, lastThrottle)}
 }

@@ -472,7 +472,7 @@ func setupSudoListener(ios *utils.IOStreams, ac *client.AlpaconClient, serverNam
 
 	if !listener.WaitConnected(5 * time.Second) {
 		listener.Stop()
-		if warning := sudoListenerWarning(listener.Err()); warning != "" {
+		if warning := sudoListenerWarning(ac.AgentBlockOr(listener.Err())); warning != "" {
 			// Not utils.CliWarning: this runs in a goroutine racing
 			// OpenNewTerminal, so the terminal may already be in raw mode,
 			// where a bare newline leaves the cursor where it stood.

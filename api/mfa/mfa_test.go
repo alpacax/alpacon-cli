@@ -736,3 +736,44 @@ func TestStepUpForSudo_ABlockedAgentEndsTheWait(t *testing.T) {
 		assert.Equal(t, 1, polls.Count())
 	}
 }
+
+// Another request meets the block while the wait sits out its last gap, so no poll of its own does.
+func TestAnMFAWaitThatTimesOutAfterABlockReportsTheBlock(t *testing.T) {
+	const timeout = time.Minute
+	for name, wait := range map[string]func(ac *client.AlpaconClient) error{
+		"step-up": func(ac *client.AlpaconClient) error {
+			go func() {
+				time.Sleep(timeout / 2)
+				_, _ = ac.SendGetRequest("/refused/")
+			}()
+			return stepUpForSudo(ac, "my-server", 2*timeout, timeout)
+		},
+		"completion": func(ac *client.AlpaconClient) error {
+			_, _ = ac.SendGetRequest("/refused/")
+			return AwaitMFACompletion(ac, 2*timeout, timeout)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ac := &client.AlpaconClient{
+				BaseURL:       testutil.StubBaseURL,
+				WorkspaceName: "pinned-ws",
+				HTTPClient: testutil.StubClient(func(r *http.Request) (int, string) {
+					switch r.URL.Path {
+					case "/refused/":
+						return http.StatusForbidden, testutil.AgentBlockedBody
+					case mfaURL + "/":
+						return http.StatusOK, `{"mfa_url": "https://example.com/mfa"}`
+					default:
+						return http.StatusOK, `{"count": 1, "results": [{"id": "server-id"}]}`
+					}
+				}),
+			}
+
+			var err error
+			synctest.Test(t, func(*testing.T) { err = wait(ac) })
+
+			assert.True(t, utils.IsAgentBlocked(err), "%v", err)
+			assert.NotErrorIs(t, err, ErrMFAWaitTimedOut)
+		})
+	}
+}

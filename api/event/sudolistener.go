@@ -145,6 +145,7 @@ func (sl *SudoListener) fail(cause error) error {
 	if sl.stopping() {
 		return cause
 	}
+	cause = sl.ac.AgentBlockOr(cause)
 	sl.stateMu.Lock()
 	sl.err = cause
 	fatal := utils.IsAgentBlocked(cause) || (!sl.subscribed && isFatalRequestError(cause))
@@ -233,7 +234,7 @@ func (sl *SudoListener) handleSudoMFA(event sudoMFAEvent) {
 		}
 		err = sl.verifySudoGrant(grantID)
 	}
-	if err == nil || sl.stopIfBlocked(err) {
+	if err == nil || sl.stopIfBlocked() {
 		return
 	} else if utils.IsOutcomeUnknown(err) || utils.HTTPStatusCode(err) == http.StatusTooManyRequests || utils.HasIssuedRefusalStep(err) {
 		printSudoVerificationFailure(err)
@@ -245,8 +246,11 @@ func (sl *SudoListener) handleSudoMFA(event sudoMFAEvent) {
 	// The CLI-specific MFA link (location=cli) credits the MFA to this client, which
 	// the retried verification is checked against.
 	mfaURL, err := mfa.GetMFALinkByServerName(sl.ac, sl.serverName)
+	if sl.stopIfBlocked() {
+		return
+	}
 	if err != nil {
-		if sl.stopIfBlocked(err) || sl.reportCredentialCannotProveMFA(err) {
+		if sl.reportCredentialCannotProveMFA(err) {
 			return
 		}
 		fmt.Fprintf(os.Stderr, "\r\n\033[31mFailed to get MFA link: %s\033[0m\r\n%s", err, utils.RawTerminalHintLines(err))
@@ -257,7 +261,7 @@ func (sl *SudoListener) handleSudoMFA(event sudoMFAEvent) {
 	fmt.Fprintf(os.Stderr, "%s\r\n", mfaURL)
 	utils.OpenBrowser(mfaURL)
 
-	if err := sl.retryVerifyUntilMFA(grantID); err != nil && !sl.stopIfBlocked(err) {
+	if err := sl.retryVerifyUntilMFA(grantID); err != nil && !sl.stopIfBlocked() {
 		if errors.Is(err, errMFAWaitEnded) {
 			fmt.Fprintf(os.Stderr, "\r\n\033[31mMFA verification timed out. Please re-run the sudo command.\033[0m\r\n")
 			return
@@ -270,9 +274,10 @@ func (sl *SudoListener) handleSudoMFA(event sudoMFAEvent) {
 	}
 }
 
-// stopIfBlocked ends the listener, silently as in fail, when err says the AI agent is blocked.
-func (sl *SudoListener) stopIfBlocked(err error) bool {
-	if !utils.IsAgentBlocked(err) {
+// stopIfBlocked ends the listener, silently as in fail, once the AI agent is blocked. It asks the client, since
+// another request may have met the block while this verification ended in its own words.
+func (sl *SudoListener) stopIfBlocked() bool {
+	if sl.ac.AgentBlock() == nil {
 		return false
 	}
 	sl.Stop()
