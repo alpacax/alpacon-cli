@@ -63,7 +63,7 @@ func TestFormat(t *testing.T) {
 		{"paused", Paused, f, "Alpacon: session paused", "Work Session ses-1 is paused after a critical denial. Open the web console for the available recovery actions."},
 		{"unknown fields", Denied, Fields{}, "Alpacon: command denied", "Command was refused and did not run."},
 		{"unknown session", Paused, Fields{}, "Alpacon: session paused", "Work Session is paused after a critical denial. Open the web console for the available recovery actions."},
-		{"paused by a hold", Paused, Fields{Session: "ses-1", Held: true}, "Alpacon: session paused", "Work Session ses-1 is paused by a held command. An authorized person must use Resume on it in the Alpacon web console before the command can run."},
+		{"paused by a hold", Paused, Fields{Session: "ses-1", Held: true}, "Alpacon: session paused", "Work Session ses-1 is paused by a held command. An authorized person must select Resume in the Alpacon web console before the command can run."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

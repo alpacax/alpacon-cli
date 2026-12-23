@@ -153,7 +153,7 @@ func TestHeldCommandJSONShapeIsTheSameForBothLanes(t *testing.T) {
 			require.Len(t, assigneeActions, 2)
 			require.Len(t, approverActions, 2)
 			assert.Equal(t, approverActions[0], assigneeActions[0])
-			assert.Equal(t, utils.NextAction{Description: "Approve it out of band in the Alpacon console (web/Slack)."}, approverActions[1])
+			assert.Equal(t, utils.NextAction{Description: "Approve it in the Alpacon web console or Slack."}, approverActions[1])
 			assert.Equal(t, utils.NextAction{URL: link, Description: "The work session's assignee must confirm or reject it in the Alpacon web console; an agent cannot decide it."}, assigneeActions[1])
 			assert.Contains(t, assignee["message"], "assignee's own confirmation")
 			assert.NotContains(t, approver["message"], "assignee's own confirmation")
@@ -182,7 +182,7 @@ func TestExecLogsRuleChangedRejection(t *testing.T) {
 	_, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatTable, assigneeJobID)
 	assert.Equal(t, utils.ExitCodeNotApproved, exitCode)
 	assert.Contains(t, stderr, "the approval rule changed while it waited")
-	assert.Contains(t, stderr, "Sending the command again applies the rule that holds now.")
+	assert.Contains(t, stderr, "Sending the command again applies the current rule.")
 	for _, judgment := range []string{"score", "reasoning", "confidence"} {
 		assert.NotContains(t, stderr, judgment)
 	}

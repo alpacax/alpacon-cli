@@ -61,7 +61,7 @@ Pass --unset (with no SESSION_ID) to clear the active work-session.`,
 			}
 			ac, err := newClient()
 			if err != nil {
-				return utils.NewEnvelopeExitError(opUse, err, "Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewEnvelopeExitError(opUse, err, "Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 			ws, err := RunUseSession(ac, args[0])
 			if errors.Is(err, ErrClusterSessionNotAttachable) {
@@ -112,7 +112,7 @@ func RunUseSession(ac *client.AlpaconClient, uuid string) (*wsapi.WorkSession, e
 	// Agent sessions run non-interactively through their own token; attaching one would let
 	// interactive exec or websh run against it and fail opaquely. Mirrors the create --use guard.
 	if ws.RequesterType == "agent" {
-		return nil, fmt.Errorf("work-session %s is an agent session and is not workspace-attachable; agent sessions run non-interactively via their assigned token", ws.ID)
+		return nil, fmt.Errorf("work-session %s is an agent session and can't be set as the workspace's active session; agent sessions run non-interactively via their assigned token", ws.ID)
 	}
 	// The active slot holds the session exec, websh, cp and tunnel run under,
 	// and a cluster session serves none of them.

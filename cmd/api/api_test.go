@@ -1213,7 +1213,7 @@ func TestAPICommandJSONReportsAnMFATimeoutInOneEnvelope(t *testing.T) {
 
 	assert.Equal(t, 1, code)
 	assert.JSONEq(t, `{"code":"auth_mfa_required"}`, stdout)
-	assert.JSONEq(t, `{"ok":false,"exit_code":1,"error_code":"auth_mfa_required","message":"MFA authentication timed out after 3m0s","context":{"operation":"api"},"http_status":403}`, stderr)
+	assert.JSONEq(t, `{"ok":false,"exit_code":1,"error_code":"auth_mfa_required","message":"MFA timed out after 3m0s","context":{"operation":"api"},"http_status":403}`, stderr)
 }
 
 func TestAPICommandTableReportsAnMFATimeoutUnderTheStatusLine(t *testing.T) {
@@ -1221,7 +1221,7 @@ func TestAPICommandTableReportsAnMFATimeoutUnderTheStatusLine(t *testing.T) {
 
 	assert.Equal(t, 1, code)
 	assert.JSONEq(t, `{"code":"auth_mfa_required"}`, stdout)
-	assert.Equal(t, "HTTP 403\nError: MFA authentication timed out after 3m0s\n", stderr)
+	assert.Equal(t, "HTTP 403\nError: MFA timed out after 3m0s\n", stderr)
 }
 
 func TestRunAPI_CallerAuthorizationHeaderSkipsMFA(t *testing.T) {
@@ -1342,7 +1342,7 @@ func TestRunAPI_MFAWaitStopsOnIssuedStepAndPreservesResponseFields(t *testing.T)
 			got, valid := utils.DecodeErrorObject(stdout.Bytes())
 			require.True(t, valid, "invalid response: %s", stdout.String())
 			assert.Equal(t, want, got)
-			assert.NotContains(t, progress, "MFA authentication completed")
+			assert.NotContains(t, progress, "MFA completed")
 			assert.NotContains(t, stderr.String(), "exec logs")
 		})
 	}

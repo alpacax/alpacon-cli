@@ -11,8 +11,8 @@ func newRevokeApproveCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.C
 		Use:   "approve REQUEST_ID",
 		Short: "Approve a revoke request",
 		Long: `
-	Approves a pending certificate revoke request, moving it forward in the
-	revocation process to eventually revoke the certificate.
+	Approves a pending certificate revoke request, advancing the request to the next step in
+	the certificate revocation process.
 	`,
 		Example: `alpacon revoke approve 550e8400-e29b-41d4-a716-446655440000`,
 		Args:    cobra.ExactArgs(1),
@@ -21,7 +21,7 @@ func newRevokeApproveCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.C
 
 			alpaconClient, err := newClient()
 			if err != nil {
-				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 
 			_, err = cert.ApproveRevokeRequest(alpaconClient, requestID)

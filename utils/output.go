@@ -239,7 +239,7 @@ func (s *IOStreams) PrintTable(slice any) error {
 	v := reflect.ValueOf(slice)
 
 	if v.Kind() != reflect.Slice {
-		return NewExitError("Parsing data: Expected a list format.")
+		return NewExitError("Expected a list of rows.")
 	}
 
 	if s.IsJSON() {
@@ -362,7 +362,7 @@ func (s *IOStreams) PrintJSON(body []byte) error {
 }
 
 func notJSONError() error {
-	return NewExitError("Parsing data: Expected a JSON format.")
+	return NewExitError("Failed to parse data: expected JSON.")
 }
 
 func PrintHeader(header string) { Stdio.PrintHeader(header) }

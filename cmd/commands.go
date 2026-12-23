@@ -53,8 +53,8 @@ path, those declared above it come under inherited_flags. -h/--help is listed on
 every command whose flags Cobra parses, since each takes its own. A flag is
 required when Cobra enforces it or its usage ends in "(required)"; default is the
 flag's own text form, such as [] for an empty list. Hidden and deprecated commands
-and flags are left out, and so is the whole kube group when this workspace has no
-Kubernetes surface.
+and flags are left out, and so is the whole kube group when Kubernetes commands
+aren't available in this workspace.
 
 A command with manual_flag_parsing parses its own flags, so they are listed in its
 long description or example instead of under flags; it takes -h and --help, never

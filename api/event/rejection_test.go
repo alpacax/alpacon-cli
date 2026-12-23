@@ -51,18 +51,18 @@ func TestRejectionNamesEachCause(t *testing.T) {
 		cause, gate, wantWhat string
 		wantNext              utils.NextAction
 	}{
-		{"command_acl_denied", "command_acl", "the command ACL did not admit it", utils.NextAction{Description: "The command needs a pre-approved command entry in this workspace; without one it is refused the same way."}},
-		{"command_acl_unavailable", "command_acl", "the command ACL's verdict could not be obtained", utils.NextAction{Description: "The command pre-approval ledger gave no verdict; the command did not run."}},
-		{"risk_denied", "risk", "the risk assessor refused it", utils.NextAction{Description: "The workspace risk policy refuses this command; the same command is refused the same way."}},
-		{"risk_unavailable", "risk", "the risk assessor was unavailable", utils.NextAction{Description: "The risk assessor gave no verdict; the command did not run."}},
-		{"approval_policy_denied", "approval", "an approval policy refused it, or no one but the requester could decide it", utils.NextAction{Description: "The approval policy needs an approver other than the requester, or refuses the command outright."}},
+		{"command_acl_denied", "command_acl", "the Command ACL did not allow it", utils.NextAction{Description: "The command needs a pre-approved command entry in this workspace; without one it is refused the same way."}},
+		{"command_acl_unavailable", "command_acl", "the Command ACL's verdict could not be obtained", utils.NextAction{Description: "The command pre-approval ledger gave no verdict; the command did not run."}},
+		{"risk_denied", "risk", "Alpacon's risk review refused it", utils.NextAction{Description: "The workspace risk policy refuses this command; the same command is refused the same way."}},
+		{"risk_unavailable", "risk", "the AI review was unavailable", utils.NextAction{Description: "The AI review gave no verdict; the command did not run."}},
+		{"approval_policy_denied", "approval", "an approval policy denied it, or the request required a separate approver and no one else was eligible", utils.NextAction{Description: "The approval policy needs an approver other than the requester, or refuses the command outright."}},
 		{"approval_rejected", "approval", "an approver rejected it", utils.NextAction{Description: "Ask the approver why; the decision is in the Alpacon web console."}},
 		{"approval_expired", "approval", "its approval request expired with no decision", utils.NextAction{Description: "Ask an approver why the request went undecided."}},
 		{"approval_cancelled", "approval", "the requester cancelled its approval request", utils.NextAction{Description: "Ask the requester why the approval request was withdrawn."}},
 		{"work_session_terminated", "work_session", "its work session ended while it was held", utils.NextAction{Command: "alpacon work-session current", Description: "the work session it was held under has ended; this shows the one in use now"}},
 		{"account_bound_to_other_person", "", "the account it would run as was linked to another person before it was delivered", utils.NextAction{Description: "Only the person the account is linked to can run commands as it."}},
 		{"unsigned_file", "", "the file command reached the agent without a signature", utils.NextAction{Description: "The file needs a signature; the agent runs only signed files."}},
-		{"signature_invalid", "", "the agent could not verify the file's signature", utils.NextAction{Description: "The file's signature has to verify; the agent refuses one that does not."}},
+		{"signature_invalid", "", "the agent could not verify the file's signature", utils.NextAction{Description: "The agent refuses to run the file unless it can verify the signature."}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.cause, func(t *testing.T) {
@@ -119,7 +119,7 @@ func TestRejectionFallbacks(t *testing.T) {
 		{
 			name:        "unknown cause falls back to its gate",
 			body:        `,"rejection_cause":"new_cause","rejection_gate":"risk"`,
-			wantError:   "command cmd-9 was rejected: the risk assessor refused it (rejection_cause: new_cause, rejection_gate: risk)",
+			wantError:   "command cmd-9 was rejected: Alpacon's risk review refused it (rejection_cause: new_cause, rejection_gate: risk)",
 			wantActions: []utils.NextAction{{Description: "The workspace risk policy refuses this command."}},
 		},
 		{
@@ -203,7 +203,7 @@ func TestParserRefusalNamesTheSyntaxBeforeTheCause(t *testing.T) {
 		{
 			name:        "rejected with the code prints the text and the reason",
 			detail:      `{"id":"cmd-9","status":"rejected","rejection_cause":"command_acl_denied","rejection_gate":"command_acl","denial_code":"command_rejected_by_parser","result":"` + jsonText(t, reason) + `"}`,
-			wantError:   "command cmd-9 was rejected: the command ACL couldn't read this command's shell syntax (denial_code: command_rejected_by_parser, rejection_cause: command_acl_denied, rejection_gate: command_acl). The command ACL could not read the unquoted `$!`. Write `\"$!\"`",
+			wantError:   "command cmd-9 was rejected: the Command ACL couldn't read this command's shell syntax (denial_code: command_rejected_by_parser, rejection_cause: command_acl_denied, rejection_gate: command_acl). The command ACL could not read the unquoted `$!`. Write `\"$!\"`",
 			wantCode:    "command_rejected_by_parser",
 			wantActions: []utils.NextAction{parser},
 			wantResult:  reason,
@@ -211,7 +211,7 @@ func TestParserRefusalNamesTheSyntaxBeforeTheCause(t *testing.T) {
 		{
 			name:        "rejected with the code and no result",
 			detail:      `{"id":"cmd-9","status":"rejected","rejection_cause":"command_acl_denied","rejection_gate":"command_acl","denial_code":"command_rejected_by_parser"}`,
-			wantError:   "command cmd-9 was rejected: the command ACL couldn't read this command's shell syntax (denial_code: command_rejected_by_parser, rejection_cause: command_acl_denied, rejection_gate: command_acl)",
+			wantError:   "command cmd-9 was rejected: the Command ACL couldn't read this command's shell syntax (denial_code: command_rejected_by_parser, rejection_cause: command_acl_denied, rejection_gate: command_acl)",
 			wantCode:    "command_rejected_by_parser",
 			wantActions: []utils.NextAction{parserWithoutReason},
 		},
@@ -226,21 +226,21 @@ func TestParserRefusalNamesTheSyntaxBeforeTheCause(t *testing.T) {
 		{
 			name:        "denied with the code and no result names the syntax",
 			detail:      `{"id":"cmd-9","status":"denied","denial_code":"command_rejected_by_parser"}`,
-			wantError:   "command cmd-9 was denied; the command did not run (denial_code: command_rejected_by_parser). the command ACL couldn't read this command's shell syntax",
+			wantError:   "command cmd-9 was denied; the command did not run (denial_code: command_rejected_by_parser). the Command ACL couldn't read this command's shell syntax",
 			wantCode:    "command_rejected_by_parser",
 			wantActions: []utils.NextAction{parserWithoutReason},
 		},
 		{
 			name:        "rejected without the code keeps the cause text",
 			detail:      `{"id":"cmd-9","status":"rejected","rejection_cause":"command_acl_denied","rejection_gate":"command_acl","result":"ignored"}`,
-			wantError:   "command cmd-9 was rejected: the command ACL did not admit it (rejection_cause: command_acl_denied, rejection_gate: command_acl)",
+			wantError:   "command cmd-9 was rejected: the Command ACL did not allow it (rejection_cause: command_acl_denied, rejection_gate: command_acl)",
 			wantCode:    "command_acl_denied",
 			wantActions: []utils.NextAction{acl},
 		},
 		{
 			name:        "an unknown code falls back to the cause",
 			detail:      `{"id":"cmd-9","status":"rejected","rejection_cause":"command_acl_denied","rejection_gate":"command_acl","denial_code":"future_code","result":"Refusal details."}`,
-			wantError:   "command cmd-9 was rejected: the command ACL did not admit it (rejection_cause: command_acl_denied, rejection_gate: command_acl). Refusal details",
+			wantError:   "command cmd-9 was rejected: the Command ACL did not allow it (rejection_cause: command_acl_denied, rejection_gate: command_acl). Refusal details",
 			wantCode:    "future_code",
 			wantActions: []utils.NextAction{acl},
 			wantResult:  "Refusal details.",

@@ -11,7 +11,7 @@ func newUserDeleteCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Comm
 	cmd := &cobra.Command{
 		Use:     "delete USER",
 		Aliases: []string{"rm"},
-		Short:   "Delete a specified user",
+		Short:   "Delete a user",
 		Long: `
 	Delete an Alpacon user account by exact username. Depending on the server and
 	agent versions, the home directory is either kept in place or moved to
@@ -47,7 +47,7 @@ func newUserDeleteCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Comm
 
 			alpaconClient, err := newClient()
 			if err != nil {
-				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 
 			if err := alpaconClient.LoadCurrentUser(); err != nil {
@@ -55,7 +55,7 @@ func newUserDeleteCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Comm
 			}
 
 			if alpaconClient.Privileges == "general" {
-				return utils.NewExitError("You do not have the permission to delete users.")
+				return utils.NewExitError("You do not have permission to delete users.")
 			}
 
 			err = iam.DeleteUser(alpaconClient, userName, archiveHome)

@@ -100,7 +100,7 @@ func endServerSession(ios *utils.IOStreams, newClient clientFactory, validConfig
 		}
 	} else if ac != nil {
 		if err := auth.Logout(ac); err != nil {
-			warn("Log out from Alpacon failed: %s.", err)
+			warn("Failed to log out of Alpacon: %s.", err)
 		}
 	}
 	return ok
@@ -111,7 +111,7 @@ func reportLogout(ios *utils.IOStreams, err error) error {
 	case errors.Is(err, config.ErrLoginChanged):
 		ios.Warning("Logged out, but kept the config: another shell logged in since this command started.")
 	case err != nil:
-		return utils.NewExitError("Log out from Alpacon failed: %s.", err)
+		return utils.NewExitError("Failed to log out of Alpacon: %s.", err)
 	default:
 		ios.Success("Logout succeeded!")
 	}
@@ -123,7 +123,7 @@ func reportLogout(ios *utils.IOStreams, err error) error {
 // try again later.
 func blacklistFailure(err error) error {
 	if utils.KeepsOwnWording(err) {
-		return utils.Reword(err, fmt.Sprintf("Failed to set black list: %s.", err))
+		return utils.Reword(err, fmt.Sprintf("Failed to add the token to the blocklist: %s.", err))
 	}
-	return utils.Reword(err, "Failed to set black list. Please try again later.")
+	return utils.Reword(err, "Failed to add the token to the blocklist. Please try again later.")
 }

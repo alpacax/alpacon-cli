@@ -28,7 +28,7 @@ const (
 	guideTestKey         = "example-new-key"
 	guideTestLegacyKey   = "example-legacy-key"
 	guideTestNote        = "Replace <REGISTRATION_TOKEN> with the key you saved when the token was created."
-	guideTestEscapeNote  = "Escape the new key before you replace <REGISTRATION_TOKEN> with it: by your shell's rules in commands, and by the file's own rules (such as YAML) in Ansible files."
+	guideTestEscapeNote  = "Escape the new key before you replace <REGISTRATION_TOKEN> with it: use your shell's escaping rules for commands and the rules of the file format (such as YAML) for Ansible files."
 )
 
 func TestServerCreateRegistrationGuide(t *testing.T) {

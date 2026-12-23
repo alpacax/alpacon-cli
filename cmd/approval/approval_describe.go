@@ -51,9 +51,9 @@ operation keeps every annotation value visible. A warning identifies repeated
 JSON keys: Kubernetes may apply only the last value, and a create, update or
 patch is rejected when the first fieldValidation value in the query is Strict,
 the one value Kubernetes reads.
-The server includes the body only for readers who can decide the request or
-open its work session, and clears it after a while. Whenever the body shown
-differs from the bytes sent, a line names --body; to save the exact bytes, use
+The server includes the body only for readers who can approve or reject the
+request or open its Work Session, and clears it after a while. Whenever the body
+shown differs from the bytes sent, a line names --body; to save the exact bytes, use
 --body and redirect stdout to a file.`,
 		Args: cobra.ExactArgs(1),
 		Example: `  alpacon approval describe 550e8400-e29b-41d4-a716-446655440000
@@ -66,7 +66,7 @@ differs from the bytes sent, a line names --body; to save the exact bytes, use
 
 			ac, err := newClient()
 			if err != nil {
-				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 
 			if ios.IsJSON() {

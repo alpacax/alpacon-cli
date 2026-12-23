@@ -31,8 +31,8 @@ func newApprovalListCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Co
 		Long: `List approval requests. Defaults to pending status.
 
 The server scopes the result to what you may see: requests you can
-decide, plus ones you settled or voted on. Pass --my to list only the
-requests you submitted.`,
+approve or reject, plus those you approved, rejected, or voted on. Pass --my to
+list only the requests you submitted.`,
 		Example: `  alpacon approval ls
   alpacon approval ls --status approved
   alpacon approval ls --type sudo
@@ -49,7 +49,7 @@ requests you submitted.`,
 
 			ac, err := newClient()
 			if err != nil {
-				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 
 			requests, err := listRequests(ac, myRequests, statusFilter, typeFilter)

@@ -48,7 +48,7 @@ func NewTunnelCmd(newAPIClient func() (*client.AlpaconClient, error), ios *utils
 	Create a TCP tunnel that forwards local TCP traffic to a remote server port.
 	Use -l/--local and -r/--remote to configure local and remote ports.
 	If '-- COMMAND [ARGS...]' is provided, Alpacon runs the local command
-	in the same session with the tunnel lifecycle attached.
+	in the same session. When the local command exits, Alpacon closes the tunnel.
 
 	Use '--' before the local command so Alpacon parses tunnel flags and forwards
 	the rest to the local program exactly as provided.
@@ -151,7 +151,7 @@ func runTunnel(ios *utils.IOStreams, cmd *cobra.Command, args []string, flags tu
 	flags.authMethod = config.ResolveAuthMethod()
 	ac, err := newAPIClient()
 	if err != nil {
-		return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+		return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 	}
 	if flags.sel, err = selectTunnelWorkSession(ios, ac, flags.workSessionID, worksession.Need{Operation: worksession.Tunnel, Server: args[0], Account: flags.username}); err != nil {
 		return utils.NewExitError("%s", err)

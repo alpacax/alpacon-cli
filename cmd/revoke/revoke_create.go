@@ -58,7 +58,8 @@ func newRevokeCreateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Co
 		Long: `Create a new certificate revoke request.
 
 In a terminal, you are prompted for each of --certificate, --reason and
---requested-reason that is omitted; an empty description answer sends none.
+--requested-reason that is omitted; leave the description blank to omit it from
+the request.
 When stdin is not a terminal, --certificate and --reason are required and
 no description is sent unless --requested-reason is given.
 
@@ -126,7 +127,7 @@ Reason codes:
 
 			alpaconClient, err := newClient()
 			if err != nil {
-				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 
 			response, err := cert.CreateRevokeRequest(alpaconClient, request)

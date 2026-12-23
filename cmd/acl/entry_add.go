@@ -41,7 +41,7 @@ username; an explicit empty username is sent as given. The batch is all or
 nothing: one refused entry refuses the whole file. principal_type may be left
 out; it can only be service_token.
 
-Only a service token can be pre-approved commands: a personal API token has no
+Commands can be pre-approved only for service tokens: a personal API token has no
 command list on the ledger. Existing entries for personal API tokens are still
 listed and can be revoked.`,
 		Example: `  alpacon acl entry add --token deploy-bot --command "systemctl restart nginx" \

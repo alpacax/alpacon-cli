@@ -1404,7 +1404,7 @@ func TestRunWithApprovalWait_AnnouncesNewHeldRetryOnce(t *testing.T) {
 					} else {
 						assert.Zero(t, streamCalls)
 					}
-					assert.Contains(t, stderr.String(), "holding the command for a fresh approval")
+					assert.Contains(t, stderr.String(), "holding the command for a new approval")
 					assert.NotContains(t, stderr.String(), "Re-run the command")
 					var exitErr *utils.ExitError
 					require.ErrorAs(t, pendingApprovalFailure(ios, stderr, err, RemoteExecArgs{}), &exitErr)
@@ -1789,7 +1789,7 @@ func TestPendingApprovalFailureNamesTheResumeStepForAnApprovedCommandInAPausedSe
 	}
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &got), "stdout: %s", stdout)
 	require.Len(t, got.NextActions, 2)
-	assert.Contains(t, got.NextActions[1].Description, "must use Resume on the paused work session")
+	assert.Contains(t, got.NextActions[1].Description, "must select Resume for the paused Work Session")
 }
 
 func TestPendingApprovalFailureKeepsTheServerFieldsForAnApprovedCommand(t *testing.T) {

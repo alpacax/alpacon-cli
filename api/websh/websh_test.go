@@ -1495,7 +1495,7 @@ func TestReplay_TruncationWarnsOncePerReconnect(t *testing.T) {
 	)
 	assert.Len(t, queries, 3)
 	assert.Equal(t, "retainedtail", stdout)
-	assert.Equal(t, strings.Repeat("\r\nConnection lost, reconnecting...\r\n[Some output from the disconnect was not kept; showing what remains.]\r\n", 2), notices)
+	assert.Equal(t, strings.Repeat("\r\nConnection lost, reconnecting...\r\n[Some output from the time you were disconnected is unavailable. Showing what remains.]\r\n", 2), notices)
 }
 
 func TestReplay_StaleEpochReplaysBacklogAndResetsOffset(t *testing.T) {

@@ -15,7 +15,7 @@ func newGroupCreateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Com
 		Use:   "create",
 		Short: "Create a new group",
 		Long: `
-	Create a new group in the Alpacon. 
+	Create a new group in Alpacon. 
 	This command allows you to add a new group by specifying required group information such as name, servers, and other relevant details.
 	`,
 		Example: ` 
@@ -28,7 +28,7 @@ func newGroupCreateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Com
 
 			alpaconClient, err := newClient()
 			if err != nil {
-				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 
 			if err := alpaconClient.LoadCurrentUser(); err != nil {
@@ -36,7 +36,7 @@ func newGroupCreateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Com
 			}
 
 			if alpaconClient.Privileges == "general" {
-				return utils.NewExitError("You do not have the permission to create groups.")
+				return utils.NewExitError("You do not have permission to create groups.")
 			}
 
 			serverList, err := server.GetServerList(alpaconClient)
@@ -70,7 +70,7 @@ func promptForGroup(ios *utils.IOStreams, ac *client.AlpaconClient, serverList [
 	if groupRequest.DisplayName, err = utils.ReadRequiredInput("Display name(required): "); err != nil {
 		return groupRequest, err
 	}
-	if groupRequest.Tags, err = utils.ReadInput("Tags(optional, Add tags for this group so that people can find easily. Tags should start with \"#\" and be comma-separated.): "); err != nil {
+	if groupRequest.Tags, err = utils.ReadInput("Tags(optional, Add tags to this group so that people can find it easily. Tags should start with \"#\" and be comma-separated.): "); err != nil {
 		return groupRequest, err
 	}
 	if groupRequest.Description, err = utils.ReadInput("Description(optional): "); err != nil {

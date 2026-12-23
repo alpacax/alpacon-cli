@@ -155,7 +155,8 @@ func stdoutOf(stdout string) string { return strings.TrimSuffix(stdout, "PASS\n"
 
 func TestLineTooLongGuidance(t *testing.T) {
 	t.Parallel()
-	const base = "the server refused this command line for its length"
+	const base = "this command line is too long, so the server refused it"
+	const blocked = "the server rejected the command line because it was too long. You can't run it as a verified file yet: "
 	long := oversizedCommand()
 	tests := []struct {
 		name        string
@@ -181,7 +182,7 @@ func TestLineTooLongGuidance(t *testing.T) {
 		{
 			name:        "env cannot follow",
 			parsed:      RemoteExecArgs{Server: "prod", Command: long, Env: map[string]string{"K": "v"}},
-			wantMessage: base + ", and it cannot run as a verified file as it stands: --env values cannot ride the file lane; set the variables inside the script",
+			wantMessage: blocked + "--env doesn't work with verified file execution; set the variables inside the script",
 			wantCommand: "alpacon exec --interpreter /bin/sh " + uploadCommandTail,
 		},
 		{
@@ -193,13 +194,13 @@ func TestLineTooLongGuidance(t *testing.T) {
 		{
 			name:        "over 64 KB",
 			parsed:      RemoteExecArgs{Server: "prod", Command: strings.Repeat("a", FileContentMaxBytes+1)},
-			wantMessage: base + ", and it cannot run as a verified file as it stands: 'the command line' exceeds 65536 bytes (64 KB), the ceiling for a verified file",
+			wantMessage: blocked + "'the command line' exceeds 65536 bytes (64 KB), the limit for a verified file",
 			wantCommand: "alpacon exec --interpreter /bin/sh " + uploadCommandTail,
 		},
 		{
 			name:        "invalid UTF-8",
 			parsed:      RemoteExecArgs{Server: "prod", Command: "echo \xff\xfe"},
-			wantMessage: base + ", and it cannot run as a verified file as it stands: 'the command line' is not valid UTF-8; the content travels as JSON text, which would alter the bytes the agent hashes",
+			wantMessage: blocked + "'the command line' is not valid UTF-8; the content is sent as JSON text, which would alter the bytes the agent hashes",
 			wantCommand: "alpacon exec --interpreter /bin/sh " + uploadCommandTail,
 		},
 		{
@@ -307,7 +308,7 @@ func TestExecLineTooLongExits1WithTheFileLaneCommand(t *testing.T) {
 
 			assert.Equal(t, 1, exitCode, "stderr: %s", stderr)
 			assert.Empty(t, stdoutOf(stdout))
-			assert.Contains(t, stderr, "the server refused this command line for its length; run it as a verified file.\n")
+			assert.Contains(t, stderr, "this command line is too long, so the server refused it; run it as a verified file.\n")
 			assert.Contains(t, stderr, "save the command to a local file, then run:\n  "+tc.want+"\n")
 			assert.NotContains(t, stderr, command)
 			assert.Equal(t, []string{"inline-submit"}, s.snapshotSteps())
@@ -331,7 +332,7 @@ func TestExecLineTooLongJSONEnvelopeNamesTheCommand(t *testing.T) {
 		NextActions []utils.NextAction `json:"next_actions"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(stderr), &got), "stderr must be the envelope alone: %s", stderr)
-	assert.Equal(t, "the server refused this command line for its length; run it as a verified file.", got.Message)
+	assert.Equal(t, "this command line is too long, so the server refused it; run it as a verified file.", got.Message)
 	assert.Equal(t, "max_length", got.ErrorCode)
 	assert.Equal(t, http.StatusBadRequest, got.HTTPStatus)
 	require.Len(t, got.NextActions, 1)
@@ -357,7 +358,7 @@ func TestExecLineTooLongWithEnvNeverPrintsTheValue(t *testing.T) {
 
 			assert.Equal(t, 1, exitCode, "stderr: %s", stderr)
 			assert.NotContains(t, stdout+stderr, "s3cr3t-value")
-			assert.Contains(t, stderr, "--env values cannot ride the file lane")
+			assert.Contains(t, stderr, "--env doesn't work with verified file execution")
 			assert.Equal(t, []string{"inline-submit"}, s.snapshotSteps())
 		})
 	}

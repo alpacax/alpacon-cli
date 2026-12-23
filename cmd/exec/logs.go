@@ -59,9 +59,9 @@ included, is the finished command's output—unless that output is itself such
 an object. A failed command with a remote exit status exits with it. A command
 that ends in error, is cancelled or reports no exit status exits 1.
 Either way stderr ends with an error envelope, which carries remote_exit_code
-whenever the server reported an exit status. After a sudo denial a person can
-clear it also carries sudo_denial.category, and sudo_grant_status and held as
-the command detail sends them, null included; both are left out when no
+whenever the server reported an exit status. If a person can resolve a sudo denial,
+the error envelope also includes sudo_denial.category, and sudo_grant_status and
+held as the command detail sends them, null included; both are left out when no
 denial filed an approval and each is null or missing. A command that exits 0
 after such a denial ends stderr with one {"ok":true, ...} line carrying the
 same keys.`,
@@ -91,12 +91,12 @@ same keys.`,
 
 			alpaconClient, err := newClient()
 			if err != nil {
-				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 
-			resume := utils.ExecLogsAction(jobID, "Read this command again with a credential the server lets read it")
+			resume := utils.ExecLogsAction(jobID, "Check the command's status again with a credential that permits you to read the command")
 			if wait {
-				resume = utils.ExecLogsWaitAction(jobID, "Wait on this command again with a credential the server lets read it; it was not cancelled")
+				resume = utils.ExecLogsWaitAction(jobID, "The command wasn't canceled. Resume waiting with a credential that permits you to read the command")
 			}
 			readStarted := time.Now()
 			readCtx, cancelRead := context.Background(), context.CancelFunc(func() {})
@@ -440,10 +440,10 @@ func logsWaitMessage(details event.EventDetails, resumeShown, pausedEarlier bool
 func logsWaitResumeGuidance(details event.EventDetails, pausedEarlier bool) string {
 	switch details.WorkSessionStatus() {
 	case apiworksession.StatusPaused:
-		return "; an authorized person must also use Resume on the paused work session"
+		return "; an authorized person must also select Resume for the paused Work Session"
 	case "":
 		if details.WorkSessionPaused || pausedEarlier { // an earlier read's pause, when this one names no session
-			return "; if the work session is still paused, an authorized person must also use Resume on it"
+			return "; if the work session is still paused, an authorized person must also select Resume"
 		}
 	}
 	return ""
@@ -551,7 +551,7 @@ func logsAccountFlags(details event.EventDetails) (flags []string, note string, 
 		quoted, ok := utils.ShellWord(details.WorkSessionID())
 		if !ok {
 			quoted, runnable = "WORK_SESSION", false
-			note = "replace WORK_SESSION with the work session's ID, which the command detail names but no shell word can carry"
+			note = "replace WORK_SESSION with the work session's ID, which the command details show but the CLI can't safely quote across all supported shells"
 		}
 		flags = append(flags, "--work-session "+quoted)
 	}

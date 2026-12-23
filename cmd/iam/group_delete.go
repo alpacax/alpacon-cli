@@ -10,11 +10,11 @@ func newGroupDeleteCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Com
 	cmd := &cobra.Command{
 		Use:     "delete GROUP",
 		Aliases: []string{"rm"},
-		Short:   "Delete a specified group",
+		Short:   "Delete a group",
 		Long: `
-	This command is used to permanently delete a specified group from the Alpacon. 
+	This command is used to permanently delete a specified group from Alpacon. 
 	The command requires the exact group name as an argument.
-	NOTE : alpacon(Alpacon users) group cannot delete or update memberships
+	NOTE: You can't delete the alpacon (Alpacon users) group or change its memberships.
 	`,
 		Example: `
 	alpacon group delete developers
@@ -34,7 +34,7 @@ func newGroupDeleteCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Com
 
 			alpaconClient, err := newClient()
 			if err != nil {
-				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 
 			if err := alpaconClient.LoadCurrentUser(); err != nil {
@@ -42,7 +42,7 @@ func newGroupDeleteCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Com
 			}
 
 			if alpaconClient.Privileges == "general" {
-				return utils.NewExitError("You do not have the permission to delete groups.")
+				return utils.NewExitError("You do not have permission to delete groups.")
 			}
 
 			err = iam.DeleteGroup(alpaconClient, groupName)

@@ -78,7 +78,7 @@ func TestAuthorityCreationNeedsNoOwner(t *testing.T) {
 				"Domain name of the root certificate: ",
 				"Root certificate validity in days (default: 3650): ",
 				"Child certificate validity in days (default: 365): ",
-				"Maximum valid days that users can request (default: 730): ",
+				"Maximum validity in days that users can request (default: 730): ",
 				"Name of server to run this CA on: ",
 			}
 			for i, prompt := range prompts {

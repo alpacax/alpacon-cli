@@ -12,7 +12,7 @@ import (
 func newUserUpdateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
 	return &cobra.Command{
 		Use:   "update USER",
-		Short: "Update the user information",
+		Short: "Update a user",
 		Long: `Open a user's details in your editor and save the fields you changed.
 
 Only the fields you actually edit are sent, and the response is printed so you can
@@ -38,7 +38,7 @@ instead.`,
 
 			alpaconClient, err := newClient()
 			if err != nil {
-				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 
 			userID, edit, err := iam.PrepareUserUpdate(alpaconClient, userName)

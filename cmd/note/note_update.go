@@ -11,7 +11,7 @@ func newNoteUpdateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Comm
 		Use:   "update NOTE_ID",
 		Short: "Update a note",
 		Long: `
-	Update an existing note in the Alpacon.
+	Update an existing note in Alpacon.
 	This command opens your editor with the current note data, allowing you to modify fields such as
 	content and privacy settings. After saving, the updated note information is displayed for verification.
 	`,
@@ -27,7 +27,7 @@ func newNoteUpdateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Comm
 
 			alpaconClient, err := newClient()
 			if err != nil {
-				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 
 			noteDetail, err := note.UpdateNote(alpaconClient, noteID)

@@ -11,7 +11,7 @@ func newServerUpdateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Co
 		Use:   "update SERVER",
 		Short: "Update the server information",
 		Long: `
-	Update the server information in the Alpacon.
+	Update the server information in Alpacon.
 	This command opens your editor with the current server data, allowing you to modify fields such as
 	name, groups, and other configuration. Not all fields may be editable depending on your permissions.
 	After saving, the updated server information is displayed for verification.
@@ -28,7 +28,7 @@ func newServerUpdateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Co
 
 			alpaconClient, err := newClient()
 			if err != nil {
-				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 
 			serverDetail, err := server.UpdateServer(alpaconClient, serverName)

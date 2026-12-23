@@ -109,7 +109,7 @@ func TestCommandsReturnMFAFailureWithoutRewording(t *testing.T) {
 				var exitErr *utils.ExitError
 				require.ErrorAs(t, err, &exitErr)
 				assert.Equal(t, 1, exitErr.Code)
-				require.EqualError(t, err, "MFA authentication failed: failed to get the MFA URL: "+detail)
+				require.EqualError(t, err, "MFA failed: failed to get the MFA URL: "+detail)
 				assert.Equal(t, 1, linkRequests)
 				if tc.accept && format == utils.OutputFormatJSON {
 					assert.Contains(t, stdout, `"status": "failed"`)
@@ -119,9 +119,9 @@ func TestCommandsReturnMFAFailureWithoutRewording(t *testing.T) {
 				var printed bytes.Buffer
 				utils.FprintExitError(&printed, exitErr)
 				if format == utils.OutputFormatJSON && tc.detail == "" {
-					assert.JSONEq(t, `{"ok":false,"exit_code":1,"error_code":"http_500","message":"MFA authentication failed: failed to get the MFA URL: step-up unavailable","context":{"operation":""},"http_status":500,"server":{"detail":"step-up unavailable"}}`, printed.String())
+					assert.JSONEq(t, `{"ok":false,"exit_code":1,"error_code":"http_500","message":"MFA failed: failed to get the MFA URL: step-up unavailable","context":{"operation":""},"http_status":500,"server":{"detail":"step-up unavailable"}}`, printed.String())
 				} else if format == utils.OutputFormatTable {
-					assert.Contains(t, printed.String(), "Error: MFA authentication failed:")
+					assert.Contains(t, printed.String(), "Error: MFA failed:")
 				}
 			})
 		}

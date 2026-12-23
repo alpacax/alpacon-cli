@@ -10,7 +10,7 @@ func newMemberCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command 
 		Use:   "member",
 		Short: "Manage group members",
 		Long: `
-	Member command provides tools for managing group members. 
+	The member command manages group members. 
 	It includes functionalities to add, delete, and modify member roles within groups. 
 	Use this command to oversee group membership and control access to group resources.
 	`,

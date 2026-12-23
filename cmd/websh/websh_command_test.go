@@ -110,7 +110,7 @@ func TestWebshSubcommandsReportAClientThatCannotBeBuilt(t *testing.T) {
 			stderr, code := executeWebsh(noClient, tt.args...)
 
 			assert.Equal(t, utils.ExitCodeGeneralError, code)
-			assert.Contains(t, stderr, "Connection to Alpacon API failed: no client in this test. Consider re-logging.\n")
+			assert.Contains(t, stderr, "Connection to Alpacon API failed: no client in this test. Try logging in again.\n")
 			assert.Contains(t, stderr, "For issues, check the latest version or report on")
 		})
 	}
@@ -134,7 +134,7 @@ func TestWebshSessionRefusedByTheWorkSessionGateExits3WithTheDiagnostic(t *testi
 		"--work-session", "550e8400-e29b-41d4-a716-446655440000", "my-server")
 
 	assert.Equal(t, utils.ExitCodeWorkSessionDenied, code)
-	assert.Contains(t, stderr, "the websh operation requires an active WorkSession on this authentication.")
+	assert.Contains(t, stderr, "the websh operation requires an active WorkSession with this authentication method.")
 	assert.Contains(t, stderr, "  target server : my-server\n")
 }
 

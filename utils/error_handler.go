@@ -12,7 +12,7 @@ const (
 	// MFAFreshDescription is the next action for a refusal whose MFA the server already holds as fresh.
 	MFAFreshDescription = mfaFreshPrefix + "run the command again"
 	mfaFreshPrefix      = "MFA is already complete: "
-	mfaWaitMessage      = "Waiting for MFA authentication..."
+	mfaWaitMessage      = "Waiting for MFA..."
 )
 
 var maxRetryDuration = 3 * time.Minute
@@ -192,7 +192,7 @@ func handleSubmissionError(err error, serverName string, callbacks ErrorHandlerC
 		}
 
 		if err := callbacks.OnMFARequired(serverName); err != nil {
-			return NewExitError("MFA authentication failed: %s", err)
+			return NewExitError("MFA failed: %s", err)
 		}
 
 		if callbacks.RetryOperation == nil {
@@ -245,7 +245,7 @@ func retryUntilMFAAccepted(retry func() error) error {
 		// An attempt that would start past the deadline is never sent: the wait
 		// ends instead, without sitting out a gap nothing follows.
 		if remaining := maxRetryDuration - time.Since(startTime); delay > remaining {
-			return fmt.Errorf("MFA authentication timed out after %v", maxRetryDuration)
+			return fmt.Errorf("MFA timed out after %v", maxRetryDuration)
 		}
 
 		time.Sleep(delay)
@@ -255,7 +255,7 @@ func retryUntilMFAAccepted(retry func() error) error {
 		spinner.Stop()
 		err := retry()
 		if err == nil {
-			CliSuccess("MFA authentication completed")
+			CliSuccess("MFA completed")
 			return nil
 		}
 		switch {

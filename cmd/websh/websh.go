@@ -203,11 +203,11 @@ Executing a command (SERVER followed by COMMAND) runs through the same executor
 as 'alpacon exec'—identical output, exit codes, and sudo-approval handling.
 ALPACON_EXEC_TIMEOUT sets how long the CLI waits for the command to be delivered
 and, once it is, for its result (default 30m). A command that keeps running does
-not renew the wait. Use a positive duration such as 45m. Zero or a negative
+not extend the timeout. Use a positive duration such as 45m. Zero or a negative
 duration exits 2 before submission. If the CLI cannot parse the
 duration, it warns and uses 30m. If the wait ends while the command is still
 running, the CLI exits 10. Follow it with 'alpacon exec logs --wait JOB_ID'.
-With --output json, the last line of stderr carries error_code
+With --output json, the last line of stderr contains error_code
 command_still_running and the follow-up command in next_actions. A remote
 command that exits 10 itself reports remote_command_failed.
 Command execution does not accept exec-only flags such as --detach, --wait, or --wait-approval.
@@ -215,26 +215,26 @@ Command execution does not accept exec-only flags such as --detach, --wait, or -
 Exit code 3 indicates a WorkSession gate denial; run with --output json to
 parse a machine-readable diagnostic on stderr.
 Exit code 4 indicates the command is pending human approval. A held command runs
-after approval and any required WorkSession resume, and never runs in a
-WorkSession that has ended: check it with 'alpacon exec logs JOB_ID' instead
-of running it again, which would submit it a second time. A sudo command
-denied pending approval does not run on approval: approve it in the Alpacon
-console (web), then re-run. To block until it is approved, run it with
+after approval and, if the Work Session is paused, after it resumes, and never
+runs in a WorkSession that has ended: check it with 'alpacon exec logs JOB_ID'
+instead of running it again, which would submit it a second time. A sudo command
+denied pending approval does not run automatically once approved: approve it in
+the Alpacon console (web), then re-run. To block until it is approved, run it with
 'alpacon exec --wait' the first time.
 Exit code 7 indicates the verification gate held the command and is asking what
 it is for. websh command mode has no --purpose, so it cannot state one up front:
 answer with 'alpacon exec purpose JOB_ID "..."', or submit through
 'alpacon exec --purpose' when the command is expected to be held.
 When websh runs a command, the server rejects it before it runs if its command
-line carries a credential—a -p/--password flag, a KEY=VALUE secret such as
+line contains a credential—a -p/--password flag, a KEY=VALUE secret such as
 PGPASSWORD=..., or a user:pass@host connection string—with exit code 1. Pass
 the secret with --env="KEY" instead; --output json emits an error envelope on
 stderr with error_code command_inline_credential.
-A command whose line carries a script body—a heredoc, a multi-line -c or -e
+A command with a script body on its command line—a heredoc, a multi-line -c or -e
 body, or a decoded payload piped into a shell—can be refused when the
 workspace approval policy blocks script bodies, with exit code 6 and the code
 use_file_execution. Save the script to a file and run it with
-'alpacon exec --file', as the printed commands show; --output json carries them
+'alpacon exec --file', as the printed commands show; --output json lists them
 in next_actions.
 'websh SERVER COMMAND' requires an active, approved WorkSession for browser login
 and personal API tokens. Service tokens use endpoint-specific authorization.
@@ -362,7 +362,7 @@ func runWebsh(ios *utils.IOStreams, cmd *cobra.Command, args []string, newClient
 
 	alpaconClient, err := newClient()
 	if err != nil {
-		return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+		return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 	}
 
 	sel, err := selectWorkSession(ios, alpaconClient, parsed.WorkSessionID, worksession.Need{Operation: worksession.Websh, Server: serverName, Account: username})

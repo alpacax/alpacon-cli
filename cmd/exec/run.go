@@ -40,7 +40,7 @@ const sudoPresenceGuidance = "sudo needs a recent MFA: complete a step-up, then 
 
 // commandInlineCredentialMessage is the exec-facing error line for the
 // server's inline-credential gate (utils.CommandInlineCredential).
-const commandInlineCredentialMessage = "server rejected this command—the command line carries a credential"
+const commandInlineCredentialMessage = "server rejected this command—the command line contains a credential"
 
 const execUserRequiredHint = "Specify an execution user with -u USERNAME (and optionally -g GROUP), or use USERNAME@SERVER.\n%s"
 
@@ -144,7 +144,7 @@ var sudoDenialHints = []sudoDenialEntry{
 		// cmd/worksession/worksession_update.go, which answers the same gap.
 		code:         "WORK_SESSION_SCOPE_NOT_ALLOWED",
 		personClears: true,
-		guidance: "sudo was denied: your work session does not include the 'sudo' scope, the ceiling checked before any policy.\n" +
+		guidance: "sudo was denied: your Work Session lacks the 'sudo' scope, which the server checks before evaluating any policy.\n" +
 			"Add it and re-run (--scope replaces the whole list, so name every scope you keep; omit SESSION_ID to use the active session):\n" +
 			"  alpacon work-session update [SESSION_ID] --scope command,sudo\n" +
 			"Adding a scope may require approval before it takes effect. If this scope change is already pending, wait for its approval before rerunning the command. A new session created with --sudo gets the scope on its own.\n",
@@ -153,7 +153,7 @@ var sudoDenialHints = []sudoDenialEntry{
 		// A command with no requesting user, i.e. a service-token submission, which this deployment
 		// does not elevate. Re-running it with the same token repeats the denial.
 		code: "SUDO_COMMAND_NOT_AUTHORIZED",
-		guidance: "sudo was denied: this command names no accountable user, so it cannot be elevated—a service token is not one on this deployment.\n" +
+		guidance: "sudo was denied: this command is not tied to an accountable user, so it cannot be elevated—a service token is not one on this deployment.\n" +
 			"Sign in with " + utils.LoginWithoutTokenHint + ", then re-run the command under that login.\n",
 	},
 	{
@@ -188,7 +188,7 @@ var sudoDenialHints = []sudoDenialEntry{
 		// Restating the session's purpose does not clear this: the server queues that edit for an
 		// approval of its own, so the reviewer is the only way out and the entry is not selfService.
 		code: "SUDO_INTENT_DEVIATION",
-		guidance: "sudo needs approval: this command was judged off-purpose for your work session, so an approval request was created. Re-run after a reviewer approves it.\n" +
+		guidance: "sudo needs approval: Alpacon found that the command falls outside your Work Session's stated purpose, so an approval request was created. Re-run after a reviewer approves it.\n" +
 			"If the session's stated purpose understated the work, it can be restated, but that edit is itself queued for approval and is not a way around the reviewer.\n",
 		pendingApproval: true,
 	},
@@ -416,7 +416,7 @@ func sudoDenialGuidance(output string) string {
 			return ""
 		}
 		return fmt.Sprintf(
-			"sudo was denied (%s). This build carries no guidance for that code—the server may be newer than the CLI.\n"+
+			"sudo was denied (%s). This version of the CLI has no guidance for that code—the server may be newer than the CLI.\n"+
 				"Read the denial in the Alpacon console (web), and update the CLI so a later run explains it.\n", code)
 	}
 	// No code slot to anchor on, so a command printing the same sentence in its own
@@ -427,7 +427,7 @@ func sudoDenialGuidance(output string) string {
 		if serverHintFollows(output, sudoDenialCodelessLine) {
 			return ""
 		}
-		return "sudo was denied, and the denial carried no code to explain it.\n" +
+		return "sudo was denied without an error code to explain why.\n" +
 			"Read the denial in the Alpacon console (web).\n"
 	}
 	return ""
@@ -500,7 +500,7 @@ func credentialInlineExample(invokedAs Invocation) string {
 // warning about. invokedAs picks the example; empty falls back to exec.
 func credentialInlineHint(ios *utils.IOStreams, invokedAs Invocation) string {
 	return fmt.Sprintf(
-		"%s move the secret to --env instead (its value is read from your shell, so it never lands on the command line the server stores):\n"+
+		"%s move the secret to --env instead (its value is read from your shell, so it never appears on the command line the server stores):\n"+
 			"  %s\n",
 		ios.Yellow("Hint:"), credentialInlineExample(invokedAs))
 }
@@ -773,7 +773,7 @@ func waitForHeldCommand(ac *client.AlpaconClient, pending *event.PendingApproval
 		if pending.AssigneeConfirms() {
 			action = "the assignee's confirmation"
 		}
-		waiting = fmt.Sprintf("Waiting for %s in the Alpacon web console; an authorized person must also use Resume on the paused work session...", action)
+		waiting = fmt.Sprintf("Waiting for %s in the Alpacon web console; an authorized person must also select Resume for the paused Work Session...", action)
 	}
 	spinner := utils.NewSpinner(waiting)
 	spinner.Start()
@@ -919,7 +919,7 @@ func runAfterApproval(ios *utils.IOStreams, run commandRun, held *utils.HeldRequ
 	case isApprovalDenial(ios, err):
 		ios.Warning("The approval was granted but the command was denied again; the grant appears already used or expired. Re-run the command to request approval again.")
 	case pending:
-		ios.Warning("The approval was granted but the grant did not carry this run; the server is holding the command for a fresh approval.")
+		ios.Warning("The approval was granted, but it did not cover this run; the server is holding the command for a new approval.")
 	}
 	return err
 }
@@ -1064,7 +1064,7 @@ func pendingApprovalFailure(ios *utils.IOStreams, stderr io.Writer, err error, p
 // heldJobAction replaces the advice to re-run with --wait, which would submit a held command twice.
 func heldJobAction(commandID, sessionStatus string) utils.NextAction {
 	if apiworksession.IsEndedStatus(sessionStatus) {
-		return utils.ExecLogsAction(commandID, "Read the held command's state; it cannot run in its ended work session")
+		return utils.ExecLogsAction(commandID, "Check the held command's status. It can't run because its Work Session has ended")
 	}
 	return utils.ExecLogsWaitAction(commandID, "Wait for the held command to be decided; running the command again would submit it a second time")
 }
@@ -1089,7 +1089,7 @@ func approvedNotStarted(ios *utils.IOStreams, commandID string, pending *event.P
 
 func notStarted(ios *utils.IOStreams, commandID string, pending *event.PendingApprovalError, confirmed bool, state string) error {
 	sessionStatus := pending.WorkSessionStatus
-	read := utils.ExecLogsAction(commandID, "Read the command again shortly")
+	read := utils.ExecLogsAction(commandID, "Check the command's status again shortly")
 	if confirmed {
 		read = utils.ExecLogsWaitAction(commandID, "Wait for the command to run")
 	}
@@ -1113,9 +1113,9 @@ func notStarted(ios *utils.IOStreams, commandID string, pending *event.PendingAp
 func resumeActions(pending *event.PendingApprovalError) []utils.NextAction {
 	switch {
 	case pending.WorkSessionStatus == apiworksession.StatusPaused:
-		return []utils.NextAction{{Description: "An authorized person must use Resume on the paused work session in the Alpacon web console before the command can run."}}
+		return []utils.NextAction{{Description: "An authorized person must select Resume for the paused Work Session in the Alpacon web console before the command can run."}}
 	case pending.WorkSessionStatus == "" && pending.SessionMayBePaused():
-		return []utils.NextAction{{Description: "If the work session is still paused, an authorized person must use Resume on it in the Alpacon web console before the command can run."}}
+		return []utils.NextAction{{Description: "If the Work Session is still paused, an authorized person must select Resume in the Alpacon web console before the command can run."}}
 	}
 	return nil
 }
@@ -1159,10 +1159,10 @@ func withSessionResumeGuidance(message string, pending *event.PendingApprovalErr
 	}
 	if status == "paused" {
 		return lead + "The work session is paused. Approval or confirmation alone will not run this command; " +
-			"an authorized person must also use Resume in the Alpacon web console."
+			"an authorized person must also select Resume in the Alpacon web console."
 	}
 	return lead + "Approval or confirmation alone will not run this command while the work session is paused. " +
-		"If it is still paused, an authorized person must use Resume in the Alpacon web console."
+		"If it is still paused, an authorized person must select Resume in the Alpacon web console."
 }
 
 // RunCommandWithRetry streams a command and handles submission retries on one event stream.

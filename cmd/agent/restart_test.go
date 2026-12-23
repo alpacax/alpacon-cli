@@ -22,7 +22,7 @@ func TestAgentRestart(t *testing.T) {
 		wantActions int
 	}{
 		{name: "requests the restart", args: []string{"my-server", "-y"}, status: http.StatusCreated, body: `{}`, wantActions: 1},
-		{name: "busy server", args: []string{"my-server", "-y"}, status: http.StatusConflict, body: `{"code": "server_busy_with_user_work"}`, wantCode: utils.ExitCodeServerBusy, want: "busy with active user work", wantActions: 1},
+		{name: "busy server", args: []string{"my-server", "-y"}, status: http.StatusConflict, body: `{"code": "server_busy_with_user_work"}`, wantCode: utils.ExitCodeServerBusy, want: "busy with user activity", wantActions: 1},
 		{name: "server error", args: []string{"my-server", "-y", "--force"}, status: http.StatusInternalServerError, body: `{"detail": "unavailable"}`, wantCode: utils.ExitCodeGeneralError, want: "Failed to restart the agent", wantActions: 1},
 	}
 	for _, tt := range tests {

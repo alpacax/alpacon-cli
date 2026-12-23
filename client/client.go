@@ -357,13 +357,13 @@ func authStatusCodeMessage(statusCode int, code string) (string, bool) {
 	case utils.ApprovalPolicyConsoleOnly:
 		return "approval policies can only be created, changed or deleted from the web console", true
 	case utils.SudoPolicyConsoleOnly:
-		return "sudo policies are created or widened from the web console only; to run a command with sudo on a work session that an approver decides, use 'alpacon work-session update <ID> --sudo \"<command without sudo>\"'", true
+		return "sudo policies are created or widened from the web console only; to request approval to run a command with sudo in a Work Session, use 'alpacon work-session update <ID> --sudo \"<command without sudo>\"'", true
 	case utils.WorkSessionSudoBypassConsoleOnly, utils.WorkSessionSessionAuthorizedSudoConsoleOnly:
 		return "this workspace adds session-authorized sudo to a work session from the web console only; open the session in the console and add Sudo there, or use your standing sudo access", true
 	case utils.SudoVerifyCredentialCannotProveMFA:
 		return "this credential cannot complete sudo MFA—sign in with 'alpacon login' to complete sudo MFA", true
 	case utils.SudoPolicyBypassAgentSessionNeedsPresence, utils.SudoPolicySessionAuthorizedAgentSessionNeedsPresence:
-		return "an AI agent session cannot be given session-authorized sudo (--sudo) unless a person is present, which the server reads from a sign-in that completed MFA shortly before—run 'alpacon login' again from your own terminal, completing MFA, then retry right away", true
+		return "an AI agent session cannot be given session-authorized sudo (--sudo) unless a person is present, which the server infers from a recent sign-in with MFA—run 'alpacon login' again from your own terminal, completing MFA, then retry right away", true
 	case utils.SudoPolicyBypassAgentSessionNeedsApproval, utils.SudoPolicySessionAuthorizedAgentSessionNeedsApproval:
 		return "session-authorized sudo cannot be bound to an AI agent session directly—request it on the work session with 'alpacon work-session update <ID> --sudo \"<command without sudo>\"', and a person approves the change", true
 	case utils.AuthTokenMissing, utils.AuthAuthenticationFailed:
@@ -1771,11 +1771,11 @@ func codeSentence(code string) (sentence string, known bool) {
 	case utils.AuthVerificationUnavailable:
 		return "the server could not verify your credential right now—it was not rejected, so try again in a moment", true
 	case utils.APICursorExpired:
-		return "the search snapshot this page was read from expired—read the listing again from the start", true
+		return "the search snapshot for this page expired—restart the search from the beginning", true
 	case utils.APIInvalidCursor:
-		return "the server would not take this page's cursor—read the listing again from the start", true
+		return "the server rejected this page's cursor—restart the search from the beginning", true
 	case utils.APISearchUnavailable:
-		return "the search backend would not start this read right now—try again in a moment", true
+		return "the search backend can't run this query right now—try again in a moment", true
 	case utils.ServerPAMInstallUnsupported:
 		return "alpamon-pam cannot be installed on this server—its operating system or package manager has no alpamon-pam package", true
 	case utils.ServerPAMInstallRequiresSudoWithMFA:
@@ -1785,7 +1785,7 @@ func codeSentence(code string) (sentence string, known bool) {
 	case utils.WorkSessionTargetAccountAbsent:
 		return "the account does not exist on at least one target server and will not be created there—drop that server or name a different account with --account", true
 	case utils.WorkSessionTargetAccountNotReachable:
-		return "your roles cannot open that account on at least one target server—ask for a group role on that server, or name an account you can open with --account", true
+		return "on at least one target server, your roles don't allow you to use that account for this Work Session—ask for a group role on that server, or use --account to specify an account your roles allow you to use", true
 	case utils.TargetAccountOtherPerson:
 		return "that account belongs to another person on at least one target server, and no session may run as it—name your own account or a shared one with --account", true
 	case utils.WorkSessionAgentSessionRequired:

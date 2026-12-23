@@ -33,7 +33,7 @@ leave both platform flags set. Revoking a role a user does not hold is never
 refused—it reports nothing to do.
 
 These are not group membership roles. 'alpacon group member add --role' sets a
-member's tier within a group (owner, manager, member), a different axis from a
+member's tier within a group (owner, manager, member), which is separate from a
 workspace RBAC role.
 
 Changing a role binding requires a workspace superuser and recent multi-factor

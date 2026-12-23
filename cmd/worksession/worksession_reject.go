@@ -11,9 +11,10 @@ func newWorkSessionRejectCmd() *cobra.Command {
 		Short: "Reject a session (moved to the Alpacon console)",
 		Long: `Rejecting work sessions has moved to the Alpacon console (web).
 
-The CLI is an execution and request surface only; a human approves or rejects
-out of band in the web console or Slack. The server rejects approve/reject from
-the CLI credential channel. Use 'alpacon work-session ls' to track status.`,
+You can run commands and submit requests in the CLI. A person approves
+or rejects Work Session requests in the web console or Slack. The server rejects
+approve/reject requests made with CLI credentials. Use 'alpacon work-session ls'
+to track status.`,
 		Args: cobra.ArbitraryArgs,
 		Example: `  # Reject in the Alpacon console (web), then track status here:
   alpacon work-session ls --status rejected`,

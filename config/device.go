@@ -91,7 +91,7 @@ func readDeviceID(path string) (string, error) {
 	if err != nil {
 		// Say the downgrade out loud: anyone who can write in the config directory
 		// can force it by leaving a link where the file belongs.
-		warnOnce("device id file", err, "ignoring the device id: %v. Multi-factor presence checks fall back to a weaker network fingerprint while that stands.", err)
+		warnOnce("device id file", err, "ignoring the device id: %v. Until this is fixed, MFA presence checks fall back to a weaker network fingerprint.", err)
 		return "", fmt.Errorf("cannot use the device id file: %w", err)
 	}
 

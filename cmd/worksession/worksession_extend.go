@@ -29,7 +29,7 @@ workspace's approval policy, the same rule as requesting a new session. When it
 is queued for review the CLI reports that and exits (see "Exit codes" in the
 README) rather than waiting. Check back with
 'alpacon work-session describe SESSION_ID', or run 'extend' again with a new
-reason once the request settles.`,
+reason once the request is no longer pending.`,
 		Args: cobra.ExactArgs(1),
 		Example: `  alpacon work-session extend 550e8400-e29b-41d4-a716-446655440000 --expires-in 2h --reason "customer escalation, still triaging"
   alpacon work-session extend 550e8400-e29b-41d4-a716-446655440000 --expires-at 2026-05-09T10:00:00Z --reason "customer escalation, still triaging"`,
@@ -55,7 +55,7 @@ reason once the request settles.`,
 
 			ac, err := newClient()
 			if err != nil {
-				return utils.NewEnvelopeExitError(opExtend, err, "Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewEnvelopeExitError(opExtend, err, "Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 
 			req := wsapi.WorkSessionExtendRequest{ExpiresAt: expiresAtVal, Reason: strings.TrimSpace(extendReason)}
@@ -99,7 +99,7 @@ func printExtendPending(ios *utils.IOStreams, id string, req *wsapi.PendingExten
 	describeCmd := fmt.Sprintf("alpacon work-session describe %s", id)
 	next := []utils.NextAction{
 		{Command: describeCmd, Description: "check status; --output json shows pending_extension_request"},
-		{Description: "retry 'work-session extend' with a new reason after the request settles"},
+		{Description: "retry 'work-session extend' with a new reason once the request is no longer pending"},
 	}
 	if ios.IsJSON() {
 		envelope := extendPendingJSON{

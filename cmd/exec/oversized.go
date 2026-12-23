@@ -35,10 +35,10 @@ func lineTooLongGuidance(ios *utils.IOStreams, parsed RemoteExecArgs) (message, 
 	action = uploadScriptAction(append(flags, "--interpreter "+inlineLineInterpreter), parsed.Server)
 	action.Description = "save the command to a local file, then write it to the server and run it in one step with " + inlineLineInterpreter + ", the shell a command line runs in, adding --overwrite to replace a file already at that path"
 
-	message = "the server refused this command line for its length; run it as a verified file"
+	message = "this command line is too long, so the server refused it; run it as a verified file"
 	lead := "save the command to a local file, then run:"
 	if reason := fileLaneObstacle(parsed); reason != "" {
-		message = "the server refused this command line for its length, and it cannot run as a verified file as it stands: " + reason
+		message = "the server rejected the command line because it was too long. You can't run it as a verified file yet: " + reason
 		lead = "once that is fixed, save the command to a local file and run:"
 	}
 	return message, denialHintLine(ios, lead+"\n  "+action.Command+"\n"), action
@@ -48,7 +48,7 @@ func lineTooLongGuidance(ios *utils.IOStreams, parsed RemoteExecArgs) (message, 
 // content over 64 KB, or content that is not valid UTF-8.
 func fileLaneObstacle(parsed RemoteExecArgs) string {
 	if len(parsed.Env) > 0 {
-		return "--env values cannot ride the file lane; set the variables inside the script"
+		return "--env doesn't work with verified file execution; set the variables inside the script"
 	}
 	_, reason := readScriptContent(strings.NewReader(parsed.Command), "the command line")
 	return reason

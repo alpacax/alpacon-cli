@@ -16,7 +16,7 @@ func NewAuditCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
 		Aliases: []string{"audit-log"},
 		Short:   "Retrieve and display audit activity logs",
 		Long: `
-	Retrieve and display audit activity logs from the Alpacon, with options to filter by user,
+	Retrieve and display audit activity logs from Alpacon, with options to filter by user,
 	application, and model. Use the '--tail' flag to show the newest N entries.
 	`,
 		Example: `
@@ -51,7 +51,7 @@ func runAudit(ios *utils.IOStreams, cmd *cobra.Command, args []string, newClient
 
 	alpaconClient, err := newClient()
 	if err != nil {
-		return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+		return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 	}
 
 	auditList, err := audit.GetAuditLogList(alpaconClient, tail, userName, app, model)

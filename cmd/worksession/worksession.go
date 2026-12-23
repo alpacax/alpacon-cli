@@ -43,14 +43,16 @@ func NewWorkSessionCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Com
 		Short:   "Create and manage work sessions",
 		Long: `Create, inspect, and manage work sessions.
 
-Work sessions are approval-gated units that authorize access-path operations on Alpacon.
+Work sessions are approval-gated units that authorize specific operations on
+servers or a Kubernetes cluster in Alpacon.
 
 Gated operations:
   websh—'alpacon websh' (browser-based terminal)
   command—'alpacon exec' (remote command execution)
   webftp—'alpacon cp' (file transfer)
   tunnel—'alpacon tunnel' (port forwarding)
-  sudo—'Privilege elevation' on Alpacon web (binding op: pending/approved/active allowed)
+  sudo—'Privilege elevation' on Alpacon web (can be bound while the Work Session
+    is pending, approved, or active)
   kube—'alpacon kube login' and 'kube config' (Kubernetes API reads: get, list, watch,
     logs; needs a session that targets the cluster with --cluster); kube_write adds
     create, update, patch and delete; kube_exec adds exec, attach and port-forward

@@ -43,9 +43,10 @@ All inline users must name the same user; -u overrides them all.
 Use --work-session to attach this transfer to a specific work-session. This
 overrides the workspace's active work-session set via 'alpacon work-session use'.
 
-A download waits for a command. If ALPACON_EXEC_TIMEOUT is zero or negative,
-it exits 2 before the download. If the CLI cannot parse the duration, it warns
-and uses the default of 30m. An upload doesn't use this setting.
+A download runs a command on the server and waits for it. If
+ALPACON_EXEC_TIMEOUT is zero or negative, it exits 2 before the download. If the
+CLI cannot parse the duration, it warns and uses the default of 30m. An upload
+doesn't use this setting.
 
 With --output json, stdout carries each transfer's file_id and status. A pending
 transfer includes a next action to check its status. It causes exit 1 unless
@@ -439,7 +440,7 @@ func uploadObject(client *client.AlpaconClient, src []string, dest, username, gr
 				"  • Check destination directory permissions\n"+
 				"  • Ensure destination directory exists",
 				remotePath, serverName, asRoot,
-				copyAdvice("Upload to writable location", "Upload to a writable location such as /tmp/", opts, true, failed, serverName+":/tmp/"))
+				copyAdvice("Upload to a writable location", "Upload to a writable location such as /tmp/", opts, true, failed, serverName+":/tmp/"))
 		} else if strings.Contains(errStr, "server not found") || strings.Contains(errStr, "unknown host") {
 			return serverName, results, utils.NewExitError("Server '%s' not found.\n\n"+
 				"Please check:\n"+

@@ -9,11 +9,11 @@ import (
 func newAuthorityUpdateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
 	return &cobra.Command{
 		Use:   "update AUTHORITY",
-		Short: "Update the authority information",
+		Short: "Update a certificate authority",
 		Long: `
-	Update the certificate authority information in the Alpacon.
+	Update the certificate authority information in Alpacon.
 	This command opens your editor with the current authority data, allowing you to modify fields such as
-	valid days, organization, and other configuration. Not all fields may be editable depending on your permissions.
+	validity period, organization, and other settings. Not all fields may be editable depending on your permissions.
 	After saving, the updated authority information is displayed for verification.
 	`,
 		Example: `
@@ -28,7 +28,7 @@ func newAuthorityUpdateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra
 
 			alpaconClient, err := newClient()
 			if err != nil {
-				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 
 			authorityID, err := cert.GetAuthorityIDByName(alpaconClient, authorityName)

@@ -62,9 +62,9 @@ func newWorkSessionCreateCmd(newClient clientFactory, ios *utils.IOStreams) *cob
 		Long: `Create a new work session.
 
 Without a terminal, --purpose, --scope, --server (or --cluster) and --expires-in
-or --expires-at are required. The assessor judges each command against the
-purpose; an agent should also pass --purpose on each exec, which skips the
-purpose demand.
+or --expires-at are required. Alpacon reviews each command against the
+purpose; an agent should also pass --purpose on each exec, which prevents the
+server from asking for the command's purpose.
 
 Without --wait or --wait-approval, create returns once the session exists and
 prints its ID, so a caller can report the ID before blocking. Wait on that
@@ -76,7 +76,7 @@ or, when the token cannot subscribe to events, check it with:
 
   alpacon work-session describe SESSION_ID
 
-Running create again with --wait would file a second session.
+Running create again with --wait would create a second session.
 
 --sudo pre-declares sudo command patterns, so a caller with no terminal (e.g. an
 AI agent running 'exec') can run matching sudo commands in the approved session
@@ -89,20 +89,21 @@ When an AI agent drives the CLI, the session is an agent session. The CLI detect
 Claude Code, Codex, Gemini CLI, GitHub Copilot, Cursor, Cline, and Goose; for any
 other agent, set AI_AGENT=<name>. An agent session refuses --use and the websh
 scope and runs only as the --account it names. Pass --work-session SESSION_ID
-before the server on each command: 'alpacon exec --work-session SESSION_ID
-web-01 -- uptime'.
+before the server on each command:
+'alpacon exec --work-session SESSION_ID web-01 -- uptime'.
 
 --cluster targets a Kubernetes cluster instead of servers. A cluster session takes
-only the kube scopes: kube reads (get, list, watch, logs) and is always held;
-kube_write adds create, update, patch and delete; kube_exec adds exec, attach and
-port-forward, and is refused for an agent session. kube_write and kube_exec each
-add kube when it is not named. An agent session may hold kube_write; in a
-workspace that enforces approvals each of its writes still waits for a person's
-approval. Your role mappings on the cluster also limit the session, though RBAC
-bindings made outside Alpacon can grant it more where the workspace policy lets
-the session open with a warning. A cluster session refuses --account, --sudo and
---use. Open it with 'alpacon kube login CLUSTER --work-session SESSION_ID', or
-let 'alpacon kube login CLUSTER' create the session itself.`,
+only the kube scopes: kube is always included and allows reads (get, list,
+watch, logs); kube_write adds create, update, patch and delete; kube_exec adds
+exec, attach and port-forward, and is refused for an agent session. kube_write
+and kube_exec each add kube when it is not named. An agent session may hold
+kube_write; in a workspace that enforces approvals each of its writes still
+waits for a person's approval. Your role mappings on the cluster also limit the
+session, though RBAC bindings made outside Alpacon can grant it more where the
+workspace policy lets the session open with a warning. A cluster session refuses
+--account, --sudo and --use. Open it with
+'alpacon kube login CLUSTER --work-session SESSION_ID',
+or let 'alpacon kube login CLUSTER' create the session itself.`,
 		Example: `  alpacon work-session create --scope command,websh --server web-01 --expires-in 2h --purpose "restart nginx on web-01 to clear 502s"
   alpacon work-session create --scope command --server web-01,db-01 --expires-at 2027-01-15T10:00:00Z --purpose "deploy" --wait
   alpacon work-session create --scope command --server web-01 --expires-in 1h --purpose "hotfix" --use
@@ -200,7 +201,7 @@ let 'alpacon kube login CLUSTER' create the session itself.`,
 			shouldWait := waitTimeout > 0
 
 			if useAfterCreate && sessionRequesterType == "agent" {
-				return utils.NewUsageEnvelopeExitError(opCreate, "--use cannot be combined with an agent session (agent sessions are not workspace-attachable; pass the session ID to each command with --work-session).%s", detectedAgentSuffix(detected))
+				return utils.NewUsageEnvelopeExitError(opCreate, "--use cannot be combined with an agent session (you can't set an agent session as the workspace's active session; pass the session ID to each command with --work-session).%s", detectedAgentSuffix(detected))
 			}
 
 			var scopeList []string
@@ -242,7 +243,7 @@ let 'alpacon kube login CLUSTER' create the session itself.`,
 
 			ac, err := newClient()
 			if err != nil {
-				return utils.NewEnvelopeExitError(opCreate, err, "Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewEnvelopeExitError(opCreate, err, "Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 			// Check --use before the create, so it never leaves a session it cannot attach.
 			if useAfterCreate && ac.WorkspaceName == "" {
@@ -321,7 +322,7 @@ let 'alpacon kube login CLUSTER' create the session itself.`,
 				activeSession, err := RunUseSession(ac, session.ID)
 				if err != nil {
 					// Partial success (created, use failed)—nil omits the server error_code.
-					return utils.NewSessionEnvelopeExitError(opCreate, session.ID, []utils.NextAction{statusReadAction(session.ID)}, nil, "Work session created (%s) but failed to set as active: %s. %s to retry.", session.ID, err, useHint(session.ID))
+					return utils.NewSessionEnvelopeExitError(opCreate, session.ID, []utils.NextAction{statusReadAction(session.ID)}, nil, "Work session created (%s) but the CLI couldn't make it the active session: %s. %s to retry.", session.ID, err, useHint(session.ID))
 				}
 				message := activeWorkSessionSetMessage("", activeSession.ID, activeSession.Description)
 				if ios.IsJSON() {
@@ -391,7 +392,7 @@ let 'alpacon kube login CLUSTER' create the session itself.`,
 			desc, err := RunUse(ac, session.ID)
 			if err != nil {
 				// Partial success (approved, use failed)—nil omits the server error_code.
-				return utils.NewSessionEnvelopeExitError(opCreate, session.ID, []utils.NextAction{statusReadAction(session.ID)}, nil, "Work session %s %s but failed to set as active: %s. %s to retry.", session.ID, admittedOutcome(finalSession), err, useHint(session.ID))
+				return utils.NewSessionEnvelopeExitError(opCreate, session.ID, []utils.NextAction{statusReadAction(session.ID)}, nil, "Work session %s %s but the CLI couldn't make it the active session: %s. %s to retry.", session.ID, admittedOutcome(finalSession), err, useHint(session.ID))
 			}
 			message := activeWorkSessionSetMessage(admittedMessage(finalSession, session.ID)+" ", session.ID, desc)
 			if ios.IsJSON() {
@@ -411,7 +412,7 @@ let 'alpacon kube login CLUSTER' create the session itself.`,
 	cmd.Flags().StringVar(&expiresIn, "expires-in", "", "Session duration (e.g. 1h, 2h, 4h)")
 	cmd.Flags().StringVar(&expiresAt, "expires-at", "", "Absolute expiry time (RFC3339)")
 	cmd.Flags().StringVar(&requesterType, "requester-type", "user", "Requester type: 'user' (default) or 'agent'. A detected AI agent always gets 'agent'; set AI_AGENT=<name> for an agent the CLI does not detect")
-	cmd.Flags().BoolVar(&wait, "wait", false, "Poll until the session is approved, then exit (default timeout 5m; does not set as active; combine with --use to attach automatically)")
+	cmd.Flags().BoolVar(&wait, "wait", false, "Poll until the session is approved, then exit (default timeout 5m; doesn't set the session as the workspace's active session; combine with --use to attach automatically)")
 	cmd.Flags().StringVar(&waitApproval, "wait-approval", "", "Like --wait with a custom wait timeout (e.g. 30m; default 5m). Implies --wait")
 	cmd.Flags().BoolVar(&useAfterCreate, "use", false, "Set the created session as the workspace's active session (requires status to reach 'active'; combine with --wait when approval is needed; refused with --requester-type agent)")
 	cmd.Flags().StringArrayVar(&createSudo, "sudo", nil, "Pre-declare sudo patterns for non-interactive sudo via 'exec'. Write each command without its leading sudo. Matching commands can run without another interactive MFA prompt. Separate patterns with commas and repeat the flag to add another policy. Literal commas in patterns are unsupported. Wildcards are allowed. Each part of a compound command must match a pattern. Implies the 'sudo' scope. Patterns are submitted for approval with the session.")
@@ -564,7 +565,7 @@ func terminalWaitNextActions(sessionID string) []utils.NextAction {
 	quoted, ok := ShellWord(sessionID)
 	if !ok {
 		return []utils.NextAction{
-			{Description: "run alpacon work-session describe with this session's ID to see why it settled"},
+			{Description: "run alpacon work-session describe with this session's ID to see why it ended up in this state"},
 			{Description: "run alpacon work-session complete with this session's ID"},
 		}
 	}
@@ -737,7 +738,7 @@ func ShellWord(value string) (quoted string, ok bool) { return utils.ShellWord(v
 func eventWaitAction(id string) utils.NextAction {
 	quoted, ok := ShellWord(id)
 	if !ok {
-		return utils.NextAction{Description: "run alpacon event wait --type work_session --until activated,resumed --fail-fast --timeout 10m with this session's ID in --target; running create again would file a second session"}
+		return utils.NextAction{Description: "run alpacon event wait --type work_session --until activated,resumed --fail-fast --timeout 10m with this session's ID in --target; running create again would create a second session"}
 	}
 	return utils.NextAction{
 		Command:     fmt.Sprintf("alpacon event wait --type work_session --target %s --until activated,resumed --fail-fast --timeout 10m", quoted),
@@ -789,7 +790,7 @@ func describeAction(id string) utils.NextAction {
 }
 
 func statusReadAction(id string) utils.NextAction {
-	return describeActionFor(id, "the session exists; read its status instead of creating another")
+	return describeActionFor(id, "the session exists; check its status instead of creating another")
 }
 
 func describeActionFor(id, description string) utils.NextAction {
@@ -955,12 +956,12 @@ func waitForApproval(ctx context.Context, ios *utils.IOStreams, ac *client.Alpac
 			}
 			if failures >= utils.MaxConsecutivePollFailures {
 				// The session exists and is still pending, so exit on the pending contract like the
-				// timeout: exit 1 reads as retryable, and an agent would file a second session.
+				// timeout: exit 1 reads as retryable, and an agent would create a second session.
 				state := "is still pending"
 				if reason := inactiveReason(last); reason != "" {
 					state = reason
 				}
-				ios.Warning("Approval wait gave up after %d failed polls (%s); the work session %s.", failures, err, state)
+				ios.Warning("Stopped waiting after %d failed polls (%s); the work session %s.", failures, err, state)
 				return nil, &pendingWaitError{message: fmt.Sprintf("gave up after %d failed polls", failures), last: last}
 			}
 			ios.Warning("Poll failed (%s); still waiting.", err)

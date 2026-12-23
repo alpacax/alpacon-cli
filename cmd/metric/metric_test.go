@@ -134,7 +134,7 @@ func TestMetricStopsWithPartialServers(t *testing.T) {
 			if tc.name == "table" {
 				assert.Contains(t, out, "my-server")
 				assert.Contains(t, out, "bytes_per_sec")
-				assert.Contains(t, stderr, "Partial metric history (servers read: 1)")
+				assert.Contains(t, stderr, "Partial metric history (servers loaded: 1)")
 				return
 			}
 			assert.JSONEq(t, `{"count":3,"current":1,"last":1,"previous":null,"next":null,"results":[`+pointServer+`],`+metadata+`}`, out)

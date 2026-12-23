@@ -110,7 +110,7 @@ func sessionGoneMessage(cluster string, err error) (string, []any) {
 	if utils.HTTPStatusCode(refused.err) == http.StatusUnauthorized {
 		return "The server no longer accepts this login, so the kube session for %s cannot be checked; run 'alpacon login', then %s.", []any{cluster, relogin}
 	}
-	return "The server refused to check the kube session for %s, so the saved token is not used: %s. Resolve that refusal, then %s.", []any{cluster, refused.err, relogin}
+	return "The server refused to check the kube session for %s, so the saved token is not used: %s. Fix that problem, then %s.", []any{cluster, refused.err, relogin}
 }
 
 // reloginStep names kube login for cluster, as a command when shellWord keeps the name literal.

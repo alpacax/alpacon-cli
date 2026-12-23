@@ -28,5 +28,5 @@ func SelectAsset(release *Release, name string) (Asset, error) {
 			return asset, nil
 		}
 	}
-	return Asset{}, fmt.Errorf("release %s carries no asset named %s", release.Version, name)
+	return Asset{}, fmt.Errorf("release %s has no asset named %s", release.Version, name)
 }

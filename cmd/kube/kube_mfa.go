@@ -64,21 +64,22 @@ A workspace can require a recent MFA for writes and deletes in kube sessions. Wh
 yours is older than the workspace allows, the cluster refuses the request and the
 message kubectl prints names this command. Run from a terminal, it prints a link and
 opens it in your browser; once you finish MFA there, it exits and you retry the
-request. The MFA then holds until the workspace's MFA window passes. kubectl cannot
-ask for it itself, so this is how Helm, Lens and any other client get past the
-refusal too.
+request. Your MFA check remains valid until the workspace's MFA window expires.
+kubectl cannot ask for it itself, so this is how Helm, Lens and any other client
+get past the refusal too.
 
-The MFA counts for this CLI only: the cluster checks the CLI that opened the kube
-session, so run this command on the machine and login that ran 'alpacon kube
-login' or 'alpacon kube config'. A session opened by another CLI, or before your
-last 'alpacon login', keeps being refused after this command succeeds; run
+This MFA check applies only to this CLI: the cluster checks the CLI that opened
+the kube session, so run this command on the machine and login that ran 'alpacon
+kube login' or 'alpacon kube config'. A session opened by another CLI, or before
+your last 'alpacon login', keeps being refused after this command succeeds; run
 'alpacon kube login' for the cluster again to open one this CLI can confirm.
 When the MFA is still fresh, it says so and issues no link.
 
 Unless stdin and stderr are both terminals, as when an AI agent or a script runs it
-or stderr is redirected, it hands out the link and exits 9 at once, without opening
-a browser or waiting. The link still works after the command exits: hand it to the
-person who signs in, and run 'alpacon kube mfa' again once they are done to confirm.
+or stderr is redirected, it prints the link and immediately exits with code 9,
+without opening a browser or waiting. The link still works after the command
+exits: hand it to the person who signs in, and run 'alpacon kube mfa' again once
+they are done to confirm.
 An interactive run that waits 3 minutes without seeing the MFA finish exits 9 the
 same way. Under --output json the error envelope holds the link in next_actions.`,
 		Example: `  alpacon kube mfa
@@ -87,7 +88,7 @@ same way. Under --output json the error envelope holds the link in next_actions.
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
 			ac, err := newClient()
 			if err != nil {
-				return utils.NewEnvelopeExitError(opKubeMFA, err, "Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewEnvelopeExitError(opKubeMFA, err, "Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 			return runKubeMFA(ios, ac, opts)
 		}),
@@ -178,7 +179,7 @@ func printKubeMFAResult(ios *utils.IOStreams, result kubeMFAResult) error {
 	} else {
 		ios.Success("MFA verified for this CLI in workspace %q.", result.Workspace)
 	}
-	ios.Info("Retry the Kubernetes request. Writes and deletes in the kube sessions this CLI opened go through until the workspace's MFA window passes.")
+	ios.Info("Retry the Kubernetes request. Until the workspace's MFA window expires, this MFA check covers writes and deletes in kube sessions opened by this CLI.")
 	ios.Info("If the cluster refuses it the same way again, its kube session was opened by another CLI or before your last 'alpacon login'; run 'alpacon kube login' for the cluster again.")
 	return nil
 }

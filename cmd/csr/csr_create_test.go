@@ -95,7 +95,7 @@ func TestParseValidDaysInput(t *testing.T) {
 			t.Parallel()
 			got, err := parseValidDaysInput(tt.input)
 			if tt.wantErr {
-				require.EqualError(t, err, "valid days must be a positive integer")
+				require.EqualError(t, err, "validity period in days must be a positive integer")
 				return
 			}
 			require.NoError(t, err)
@@ -165,7 +165,7 @@ func TestCreateSignRequestErrorText(t *testing.T) {
 			}
 			want := tt.want
 			if want == "" {
-				want = "Failed to send sign request to server: " + err.Error() + "."
+				want = "Failed to send the signing request to the server: " + err.Error() + "."
 			}
 			assert.Equal(t, want, createSignRequestErrorText(err, tt.validDays))
 		})
@@ -186,7 +186,7 @@ func TestCreateSignRequestErrorText_ServerHintReplacesTheLocalSentence(t *testin
 	err := hintedRefusal{code: certapi.CodeInvalidPeriod, hint: hint}
 
 	got := createSignRequestErrorText(err, 90)
-	assert.Equal(t, "Failed to send sign request to server: "+err.Error()+".", got)
+	assert.Equal(t, "Failed to send the signing request to the server: "+err.Error()+".", got)
 	assert.Equal(t, hint, utils.RefusalHint(utils.Reword(err, got)))
 
 	assert.Contains(t, createSignRequestErrorText(hintedRefusal{code: certapi.CodeInvalidPeriod}, 90), "The CA refused a validity of 90 days")

@@ -34,7 +34,7 @@ func runFileACLDelete(ios *utils.IOStreams, cmd *cobra.Command, args []string, n
 
 	alpaconClient, err := newClient()
 	if err != nil {
-		return utils.NewExitError("Connection to Alpacon API failed: %v. Consider re-logging.", err)
+		return utils.NewExitError("Connection to Alpacon API failed: %v. Try logging in again.", err)
 	}
 
 	if err = security.DeleteFileACL(alpaconClient, aclID); err != nil {

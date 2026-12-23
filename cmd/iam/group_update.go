@@ -9,9 +9,9 @@ import (
 func newGroupUpdateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
 	return &cobra.Command{
 		Use:   "update GROUP",
-		Short: "Update the group information",
+		Short: "Update a group",
 		Long: `
-	Update the group information in the Alpacon.
+	Update the group information in Alpacon.
 	This command opens your editor with the current group data, allowing you to modify fields such as
 	display name, tags, servers, and other configuration. Not all fields may be editable depending on your permissions.
 	After saving, the updated group information is displayed for verification.
@@ -28,7 +28,7 @@ func newGroupUpdateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Com
 
 			alpaconClient, err := newClient()
 			if err != nil {
-				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 
 			groupDetail, err := iam.UpdateGroup(alpaconClient, groupName)

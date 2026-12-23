@@ -28,21 +28,21 @@ func TestJobActions_NameTheCommandOnlyForAUUID(t *testing.T) {
 			commandID: "job-1",
 			wantLogs:  NextAction{Description: "check it: alpacon exec logs refuses the ID the server returned, so look the command up in the Alpacon web console"},
 			wantWait:  NextAction{Description: "check it: alpacon exec logs refuses the ID the server returned, so look the command up in the Alpacon web console"},
-			wantState: NextAction{Description: "alpacon exec purpose refuses the ID the server returned, so this demand cannot be answered from the CLI"},
+			wantState: NextAction{Description: "alpacon exec purpose refuses the ID the server returned, so this purpose request cannot be answered from the CLI"},
 		},
 		{
 			name:      "shell syntax",
 			commandID: "a b$(x)",
 			wantLogs:  NextAction{Description: "check it: alpacon exec logs refuses the ID the server returned, so look the command up in the Alpacon web console"},
 			wantWait:  NextAction{Description: "check it: alpacon exec logs refuses the ID the server returned, so look the command up in the Alpacon web console"},
-			wantState: NextAction{Description: "alpacon exec purpose refuses the ID the server returned, so this demand cannot be answered from the CLI"},
+			wantState: NextAction{Description: "alpacon exec purpose refuses the ID the server returned, so this purpose request cannot be answered from the CLI"},
 		},
 		{
 			name:      "uuid with control text",
 			commandID: id + "\x1b[2K",
 			wantLogs:  NextAction{Description: "check it: alpacon exec logs refuses the ID the server returned, so look the command up in the Alpacon web console"},
 			wantWait:  NextAction{Description: "check it: alpacon exec logs refuses the ID the server returned, so look the command up in the Alpacon web console"},
-			wantState: NextAction{Description: "alpacon exec purpose refuses the ID the server returned, so this demand cannot be answered from the CLI"},
+			wantState: NextAction{Description: "alpacon exec purpose refuses the ID the server returned, so this purpose request cannot be answered from the CLI"},
 		},
 	}
 	for _, tt := range tests {

@@ -27,7 +27,7 @@ func TestScriptBodyAction(t *testing.T) {
 
 	action, ok = scriptBodyAction(RemoteExecArgs{Server: "srv", Env: map[string]string{"DB_URL": ""}}, signal)
 	require.True(t, ok, "--env still gets the hint, with a warning")
-	assert.Contains(t, action.Description, "--env values cannot ride the file lane")
+	assert.Contains(t, action.Description, "--env doesn't work with verified file execution")
 
 	_, ok = scriptBodyAction(RemoteExecArgs{Server: "srv"}, nil)
 	assert.False(t, ok, "no suggestion")

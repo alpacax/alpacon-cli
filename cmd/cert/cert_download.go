@@ -33,7 +33,7 @@ func newCertDownloadCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Co
 
 			alpaconClient, err := newClient()
 			if err != nil {
-				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 
 			err = cert.DownloadCertificate(alpaconClient, certID, filePath)
@@ -46,7 +46,7 @@ func newCertDownloadCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Co
 		}),
 	}
 	var filePath string
-	cmd.Flags().StringVarP(&filePath, "out", "o", "", "path where certificate should be stored")
+	cmd.Flags().StringVarP(&filePath, "out", "o", "", "path where the certificate should be stored")
 	return cmd
 }
 

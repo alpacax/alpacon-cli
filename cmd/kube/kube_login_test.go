@@ -33,7 +33,7 @@ func TestParseKubeScopes(t *testing.T) {
 		wantErr string
 	}{
 		{name: "repeated", raw: []string{"kube", " kube "}, want: []string{"kube"}},
-		{name: "typo", raw: []string{"kube", "kube-exec"}, wantErr: "holds only kube, kube_write and kube_exec, not kube-exec"},
+		{name: "typo", raw: []string{"kube", "kube-exec"}, wantErr: "supports only kube, kube_write and kube_exec, not kube-exec"},
 		{name: "blank", raw: []string{" "}, wantErr: "needs the kube scope"},
 	}
 	for _, tt := range tests {
@@ -542,7 +542,7 @@ func TestKubeLoginStepsUpOnceWhenTheOpenNeedsMFA(t *testing.T) {
 		"login", "prod-east", "--work-session", "3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47", "--kubeconfig", path)
 
 	require.Equal(t, 0, code, stderr)
-	assert.Contains(t, stderr, "MFA authentication required. Please visit:")
+	assert.Contains(t, stderr, "MFA required. Please visit:")
 	assert.Contains(t, stderr, "https://auth.example.com/mfa?ticket=t-1")
 	assert.Len(t, srv.mfaLinkQueries(), 1)
 	assert.Equal(t, 2, srv.creates())

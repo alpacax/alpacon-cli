@@ -11,7 +11,7 @@ func newWebhookUpdateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.C
 		Use:   "update WEBHOOK",
 		Short: "Update a webhook configuration",
 		Long: `
-	Update an existing webhook configuration in the Alpacon.
+	Update an existing webhook configuration in Alpacon.
 	This command opens your editor with the current webhook data, allowing you to modify fields such as
 	name, URL, SSL verification, and enabled status. After saving, the updated webhook information
 	is displayed for verification.
@@ -28,7 +28,7 @@ func newWebhookUpdateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.C
 
 			alpaconClient, err := newClient()
 			if err != nil {
-				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 
 			webhookDetail, err := webhook.UpdateWebhook(alpaconClient, webhookName)
