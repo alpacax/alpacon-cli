@@ -1273,7 +1273,7 @@ func TestAgentSudoPresenceDenialReportsOneEnvelope(t *testing.T) {
 
 			var upload fileUpload
 			if tc.uploaded {
-				upload.created = []utils.CreatedStep{{Step: "upload", ID: "upload-1"}}
+				upload.written(utils.CreatedStep{Step: "upload", ID: "upload-1"}, FileExecArgs{From: "run_test.go", Upload: true})
 			}
 			failure := commandResultFailure(ios, stderr, upload.mark(err), ExecInvocation)
 			exitErr := ios.CommandExitError(nil, nil, upload.keep(failure))
@@ -1282,7 +1282,7 @@ func TestAgentSudoPresenceDenialReportsOneEnvelope(t *testing.T) {
 			assert.Contains(t, stderr.String(), `"next_actions":[`)
 			switch {
 			case tc.uploaded:
-				assert.Contains(t, stderr.String(), `{"description":"MFA is already complete: `+uploadedRerun+`"}`)
+				assert.Contains(t, stderr.String(), `{"description":"MFA is already complete: re-run this command without --upload and --overwrite, since the file is already on the server"}`)
 				assert.Contains(t, stderr.String(), `"created":[{"step":"upload","id":"upload-1"}]`)
 				assert.NotContains(t, stderr.String(), "complete a step-up")
 			case tc.wantFresh:

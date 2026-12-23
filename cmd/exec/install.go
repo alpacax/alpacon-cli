@@ -3,6 +3,7 @@ package exec
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"path"
@@ -21,6 +22,11 @@ const (
 	installAccountIDMax = 1<<32 - 2
 	// commandLineMaxLength is the server's ceiling on a command line, in characters.
 	commandLineMaxLength = 2048
+
+	installUnsupportedAgent = "install_file_unsupported_agent"
+	// installExistingFileHint takes the place of that refusal's hint when the file was there before
+	// the run: nothing has compared its content with the local file.
+	installExistingFileHint = "update it with 'alpacon agent upgrade SERVER'. The file at the --file path was there before this run, so check its content first if you install it any other way"
 
 	installTooLargeHint = "'sudo install' takes a larger file already on the server, but the approver does not see its content"
 )
@@ -62,7 +68,7 @@ var installRefusals = []struct {
 		hint:    "with the file on the server, run 'sudo /usr/bin/alpamon install-file' as an ordinary command; the approver then sees only the file's SHA-256",
 	},
 	{
-		code:    "install_file_unsupported_agent",
+		code:    installUnsupportedAgent,
 		message: "the agent on the server does not support --install-to",
 		hint:    "update it with 'alpacon agent upgrade SERVER'. Until then 'sudo install' works, but the approver does not see the file's content",
 	},
@@ -195,12 +201,31 @@ func workSessionFailure(err error, operation string, parsed RemoteExecArgs, auth
 	return utils.WorkSessionExitErrorThen(err, operation, parsed.Server, authMethod, activeWS, then)
 }
 
+// installTransferError marks the failure of an install that moved its file over WebFTP. A re-run
+// does so again, so the session keeps needing webftp.
+type installTransferError struct{ error }
+
+func (e *installTransferError) Unwrap() error { return e.error }
+
+// withInstallScopes adds webftp to the scope list of the sudo guidance when err's re-run needs it.
+func withInstallScopes(err error, guidance string) string {
+	if _, ok := errors.AsType[*installTransferError](err); !ok {
+		return guidance
+	}
+	return strings.Replace(guidance, "--scope command,sudo", "--scope command,webftp,sudo", 1)
+}
+
 // installFailure reports a refusal of an --install-to submission and returns exit 1, or nil when
 // err is something else.
-func installFailure(ios *utils.IOStreams, stderr io.Writer, err error) error {
+func installFailure(ios *utils.IOStreams, stderr io.Writer, err error, file *FileExecArgs) error {
 	code, _ := utils.ParseErrorResponse(err)
 	for _, r := range installRefusals {
 		if r.code == code {
+			upload, ok := errors.AsType[*uploadError](err)
+			existing := ok && upload.existing || file != nil && !file.Upload && !file.FromServer
+			if existing && code == installUnsupportedAgent {
+				r.hint = installExistingFileHint
+			}
 			return codedRefusalWithExit(ios, stderr, utils.ExitCodeGeneralError, "command", err, r.message,
 				denialHintLine(ios, r.hint+".\n"), inlineCredentialActions(err, utils.NextAction{Description: r.hint + "."}))
 		}

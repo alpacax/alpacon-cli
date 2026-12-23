@@ -197,7 +197,7 @@ func TestExecInstallRefusals(t *testing.T) {
 		{name: "content mismatch", code: "install_file_content_mismatch", message: "does not match the SHA-256 in the command", next: "run the command again"},
 		{name: "content too large", code: "install_file_content_too_large", message: "at most 65536 bytes (64 KB)", next: "'sudo install' takes a larger file"},
 		{name: "content not text", code: "install_file_content_not_text", message: "it is not plain text", next: "the approver then sees only the file's SHA-256"},
-		{name: "unsupported agent", code: "install_file_unsupported_agent", message: "does not support --install-to", next: "alpacon agent upgrade SERVER"},
+		{name: "unsupported agent", code: "install_file_unsupported_agent", message: "does not support --install-to", next: "so check its content first"},
 		{name: "inline credential", code: utils.CommandInlineCredential, message: fileExecInlineCredentialMessage, next: "take the secret out of the file"},
 	}
 	for _, tt := range tests {
@@ -351,5 +351,5 @@ func TestReRunHint_Install(t *testing.T) {
 			Install: &InstallArgs{Target: "/etc/app.conf", Mode: "640", Owner: "root", Group: "app"},
 		},
 	})
-	assert.Equal(t, "alpacon exec -u alice --file /home/alice/app.conf --file-from ./app.conf --upload --overwrite --install-to /etc/app.conf --mode 640 --group app prod", hint.Command)
+	assert.Equal(t, "alpacon exec -u alice --file /home/alice/app.conf --file-from ./app.conf --upload --install-to /etc/app.conf --mode 640 --group app prod", hint.Command)
 }

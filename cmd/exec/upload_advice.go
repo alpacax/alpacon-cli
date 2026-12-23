@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -12,8 +14,9 @@ import (
 )
 
 const (
-	uploadedRerun = "re-run this command without --upload and --overwrite, since the file is already on the server"
-	uploadedFile  = "if you run this command again, leave out --upload and --overwrite: the file is already on the server"
+	uploadedRerun = "re-run this command %s, since " + fileOnServer
+	uploadedFile  = "if you run this command again, run it %s: " + fileOnServer
+	fileOnServer  = "the file is already on the server"
 	uploadUnclear = "the file may be at %s on the server; if it holds a secret, check whether that copy is yours before you replace or delete it"
 	existingFile  = "the file already at %s was left as it is. If it holds other content, check whose file it is before you pass --overwrite, or choose another --file path"
 )
@@ -21,37 +24,81 @@ const (
 // fileUpload is what --upload did before the submission.
 type fileUpload struct {
 	created  []utils.CreatedStep
-	installs bool   // the same command works again, with --upload
+	installs bool
 	existing string // the --file path when an install left the file already there as it was
+	// again says how to run the command again now that the file is written, or is empty when the same
+	// command does it. That never replaces the file: somebody may have changed it since, and a local
+	// input such as stdin may be empty by then.
+	again string
+}
+
+// written records a finished upload and returns the --file arguments of a re-run.
+func (u *fileUpload) written(step utils.CreatedStep, file FileExecArgs) *FileExecArgs {
+	u.created, u.installs = append(u.created, step), file.Install != nil
+	overwrite := file.Overwrite
+	file.Overwrite = false
+	from := file.From
+	if from == "" {
+		from = file.Path
+	}
+	switch {
+	case !canReadAgain(from):
+		u.again = "with --from-server, and without --upload, --overwrite and --file-from"
+		file.Upload, file.From, file.FromServer = false, "", true
+	case !u.installs:
+		u.again = "without --upload and --overwrite"
+		file.Upload = false
+	case overwrite:
+		u.again = "without --overwrite"
+	}
+	return &file
+}
+
+// canReadAgain reports whether path is a regular file. /dev/stdin counts as none even when the
+// shell redirected a regular file to it.
+func canReadAgain(path string) bool {
+	abs, err := filepath.Abs(path)
+	if err != nil || strings.HasPrefix(abs, "/dev/") || strings.HasPrefix(abs, "/proc/") {
+		return false
+	}
+	info, err := os.Stat(abs)
+	return err == nil && info.Mode().IsRegular()
 }
 
 // uploadError marks a failure since the transfer began with what a re-run has to know about the
 // file. applies, when set, says for which failures.
 type uploadError struct {
 	error
-	advice  string
-	applies func(error) bool
+	advice   string
+	applies  func(error) bool
+	existing bool // the install used a file that was already there
 }
 
 func (e *uploadError) Unwrap() error { return e.error }
 
 // mark records the upload on a submission or run failure before any report prints it, and words a
-// fresh-MFA rerun so it does not upload a script again.
+// fresh-MFA rerun so it does not replace the file.
 func (u *fileUpload) mark(err error) error {
 	switch {
 	case err == nil:
 		return nil
 	case u.existing != "":
-		return &uploadError{err, fmt.Sprintf(existingFile, u.existing), contentMayDiffer}
+		return &uploadError{error: err, advice: fmt.Sprintf(existingFile, u.existing), applies: contentMayDiffer, existing: true}
 	case len(u.created) == 0:
 		return err
 	}
 	err = utils.WithCreatedSteps(err, u.created...)
-	if u.installs {
+	if u.again == "" {
 		return err
 	}
-	return &uploadError{utils.WithRerun(err, uploadedRerun), uploadedFile, scriptDidNotRun}
+	applies := rerunUnsaid
+	if !u.installs {
+		applies = func(err error) bool { return !isCommandFailure(err) && rerunUnsaid(err) } // not once the script ran
+	}
+	return &uploadError{error: utils.WithRerun(err, u.rerun()), advice: fmt.Sprintf(uploadedFile, u.again), applies: applies}
 }
+
+func (u *fileUpload) rerun() string { return fmt.Sprintf(uploadedRerun, u.again) }
 
 // keep is mark for a failure that may already be an ExitError, whose envelope then names the upload.
 func (u *fileUpload) keep(err error) error {
@@ -76,16 +123,16 @@ func contentMayDiffer(err error) bool {
 	return isCommandFailure(err) || isCommandInlineCredentialError(err)
 }
 
-// scriptDidNotRun leaves out the failures whose own message says what a re-run does.
-func scriptDidNotRun(err error) bool {
-	if isCommandFailure(err) || isCommandInlineCredentialError(err) || errors.Is(err, errLateSudoApproval) {
+// rerunUnsaid leaves out the failures whose own message says what a re-run does.
+func rerunUnsaid(err error) bool {
+	if isCommandInlineCredentialError(err) || errors.Is(err, errLateSudoApproval) {
 		return false
 	}
 	if link, ok := errors.AsType[*sudoPresenceLink](err); ok && link.url == "" {
 		return false
 	}
 	return !slices.ContainsFunc(utils.RefusalNextActions(err), func(a utils.NextAction) bool {
-		return strings.Contains(a.Description, uploadedRerun)
+		return strings.Contains(a.Description, fileOnServer)
 	})
 }
 

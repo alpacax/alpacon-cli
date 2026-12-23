@@ -1223,11 +1223,14 @@ func commandResultFailure(ios *utils.IOStreams, stderr io.Writer, err error, inv
 				}
 				result.NextActions = append(result.NextActions, link.nextAction(err))
 			}
+			for i := range result.NextActions {
+				result.NextActions[i].Description = withInstallScopes(err, result.NextActions[i].Description)
+			}
 			result.FollowUps = uploadAdvice(err)
 			return result
 		}
 		return utils.NewFailureExitErrorFunc(remoteErr.ExitCode(), failure, func(w io.Writer, s *utils.IOStreams) {
-			_, _ = fmt.Fprint(w, remoteFailureReport(s, remoteErr))
+			_, _ = fmt.Fprint(w, withInstallScopes(err, remoteFailureReport(s, remoteErr)))
 			printUploadAdvice(w, err)
 		})
 	}
