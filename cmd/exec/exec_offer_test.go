@@ -79,9 +79,14 @@ func execOfferServerWithStatus(t *testing.T, createdScopes *[]string, status str
 
 func enableExecOffer(t *testing.T) {
 	t.Helper()
+	answerExecOffer(t, "y\npurpose\n1h\n")
+}
+
+func answerExecOffer(t *testing.T, input string) {
+	t.Helper()
 	read, write, err := os.Pipe()
 	require.NoError(t, err)
-	_, err = write.WriteString("y\npurpose\n1h\n")
+	_, err = write.WriteString(input)
 	require.NoError(t, err)
 	require.NoError(t, write.Close())
 	original := os.Stdin
@@ -188,7 +193,7 @@ func TestExecOfferAfterUploadSaysNotToUploadAgain(t *testing.T) {
 	_, stderr, exitCode := runInProcess(t, server.URL, "", "", []string{"--detach", "--upload", "--file", "/tmp/deploy.sh", "--file-from", local, "-u", "root", "prod"})
 
 	assert.Equal(t, utils.ExitCodeNotApproved, exitCode)
-	assert.Contains(t, stderr, "then re-run this command without --upload and --overwrite, since the script is already on the server (run exec with -u root, the account the session was created for).\n")
+	assert.Contains(t, stderr, "then re-run this command without --upload and --overwrite, since the file is already on the server (run exec with -u root, the account the session was created for).\n")
 }
 
 func TestExecFromServerOfferResendsWithCreatedFileCommandSession(t *testing.T) {
