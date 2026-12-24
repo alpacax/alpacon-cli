@@ -55,10 +55,11 @@ func LoginAndSaveCredentials(loginReq *LoginRequest, token string, insecure bool
 
 	if token != "" {
 		alpaconClient := &client.AlpaconClient{
-			HTTPClient: httpClient,
-			BaseURL:    loginReq.WorkspaceURL,
-			Token:      token,
-			UserAgent:  utils.GetUserAgent(),
+			HTTPClient:    httpClient,
+			BaseURL:       loginReq.WorkspaceURL,
+			WorkspaceName: workspaceName,
+			Token:         token,
+			UserAgent:     utils.GetUserAgent(),
 		}
 
 		_, err := alpaconClient.SendGetRequest(statusURL)
