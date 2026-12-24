@@ -84,13 +84,16 @@ A script that exists only on the server takes --from-server: the CLI reads the
 file from the server as the account the script runs as, and submits those
 bytes, so no local copy is needed. With --upload the bytes written are the bytes submitted, and the agent still
 hashes the file at execution and refuses a mismatch. A file --upload wrote stays
-on the server even when the submission is then refused. An approval binds
+on the server even when the submission is then refused. --upload and
+--from-server move the file through WebFTP, so the work session needs the webftp
+scope as well as command. An approval binds
 exactly those bytes, on that server, as that account, with those arguments—it
 does not mean "the file is safe". Environment, libraries, the interpreter's
 version and anything the script fetches at run time are yours; only the first
 entrypoint is verified. Composition (pipes, redirection, &&) goes inside the
 script, where it is reviewed and hashed with it; a one-off composition around a
-script stays on the ordinary command line. A reviewer can mark an approval
+script stays on the ordinary command line. A command line that carries or runs a
+script gets a hint on stderr naming the --file command to use next time. A reviewer can mark an approval
 standing, and an unchanged re-run then stops asking anyone—one changed byte
 re-queues review. The approver decides whether to grant reuse, and a grant
 always expires: after the days --reuse-days proposed, or at the workspace
@@ -498,6 +501,9 @@ func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 		return utils.NewCommandRunningExitError(timeout.CommandID, timeout.CommandStatus, timeout)
 	}
 	if commandFinished(err) {
+		hintArgs := parsed
+		hintArgs.WorkSessionID = selection.ID()
+		printScriptHint(stderr, hintArgs) // ahead of any JSON line, which stays last on stderr
 		warnOfLaterBlock(ios, stderr, alpaconClient, err)
 	}
 	if err == nil && buf != nil {
