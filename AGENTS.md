@@ -35,7 +35,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .github/scripts/run-installer-test
 
 These rules fail CI when broken. Read the test before working around it; its comments say why.
 
-- `api/` never calls `config.LoadConfig` or the readers built on it (`IsSaaS`, `GetActiveWorkSession`, `GetActiveWorkSessionFor`, `ResolveAuthMethod`): `TestAPILayerNeverReadsConfig` (`api/config_boundary_test.go`).
+- `api/` and `client/` never call `config.LoadConfig` or the readers built on it (`IsSaaS`, `GetActiveWorkSession`, `GetActiveWorkSessionFor`, `ResolveAuthMethod`), except one `LoadConfig` each in `NewAlpaconAPIClient` and `refreshLocked` (`client/client.go`): `TestConfigIsReadOnlyWhereAllowed` (`api/config_boundary_test.go`).
 - An ID reaches a URL path only through `api.RequireID` (caller input), `api.RequireResponseID` (server answer) and `api.IDURL`; a request URL under `api/` is a constant, `BuildURL` with a constant path, `IDURL`, or a URL field decoded from a server response: `TestAPILayerSendsRequestsOnlyToCheckedURLs` (`api/id_boundary_test.go`).
 - Every credential-carrying HTTP client comes from `httpclient.New`: `TestNoOtherHTTPClient` (`pkg/httpclient/boundary_test.go`).
 - `os.Stderr` is written only through `utils.TrackedStderr()`, and a child process gets `utils.StderrForChild()`; any other use but `os.Stderr.Fd()` or a comparison fails: `TestNoUntrackedStderrWrite` (`utils/stderr_line_boundary_test.go`).
