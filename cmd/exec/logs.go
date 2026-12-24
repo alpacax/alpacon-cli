@@ -141,7 +141,7 @@ same keys.`,
 			hintShown := ""
 			noteHint := func(d event.EventDetails) { // each hint is shown once
 				if hint := d.WaitHint(); hint != "" && hint != hintShown {
-					_, _ = fmt.Fprint(ios.ErrOut, denialHintLine(ios, hint+"\n"))
+					ios.Hint(hint)
 					hintShown = hint
 				}
 			}

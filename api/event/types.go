@@ -181,6 +181,9 @@ type PendingApprovalError struct {
 	Hint string
 	// HintShown says this run already printed Hint.
 	HintShown bool `json:"-"`
+	// OnHint, when set, gets the hint of every read in StreamApprovedCommand's wait. It runs on
+	// the polling goroutine and can still be called shortly after the wait returned.
+	OnHint func(hint string) `json:"-"`
 }
 
 // ApprovalLaneAssignee is the approval_lane of a held command whose

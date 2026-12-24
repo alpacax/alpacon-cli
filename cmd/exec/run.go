@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/alpacax/alpacon-cli/api/event"
@@ -755,7 +756,7 @@ func runWithApprovalWait(ios *utils.IOStreams, ac *client.AlpaconClient, run com
 		utils.SignalApprovalPending(current, fields)
 		announcedID = pending.CommandID
 		printWaitHint(ios, pending) // before the wait, since an approved command reports only its own result
-		return settledApprovalDenial(ios, waitForHeldCommand(ac, pending, out, deadline))
+		return settledApprovalDenial(ios, waitForHeldCommand(ios, ac, pending, out, deadline))
 	}
 
 	current := waitIfHeld(err)
@@ -803,7 +804,7 @@ func reportsAgentBlock(err error) bool {
 	return ok && event.BlockTermination(ended.ErrorPhase, ended.DenialCode) != ""
 }
 
-func waitForHeldCommand(ac *client.AlpaconClient, pending *event.PendingApprovalError, out io.Writer, deadline time.Time) error {
+func waitForHeldCommand(ios *utils.IOStreams, ac *client.AlpaconClient, pending *event.PendingApprovalError, out io.Writer, deadline time.Time) error {
 	waiting := "Waiting for approval in the Alpacon web console (output streams once approved)..."
 	if pending.AssigneeConfirms() {
 		waiting = "Waiting for the assignee's confirmation in the Alpacon web console (output streams once confirmed)..."
@@ -822,7 +823,9 @@ func waitForHeldCommand(ac *client.AlpaconClient, pending *event.PendingApproval
 	if remaining <= 0 {
 		return pending
 	}
+	finishHints := printHintsDuringWait(ios, pending)
 	streamErr := streamApprovedCommand(ac, pending, spinner.StopWriter(out), remaining)
+	finishHints()
 	if latest, ok := errors.AsType[*event.PendingApprovalError](streamErr); ok && latest != pending {
 		mergePendingApprovalMetadata(latest, pending)
 	}
@@ -1114,7 +1117,33 @@ func printWaitHint(ios *utils.IOStreams, pending *event.PendingApprovalError) {
 		return
 	}
 	pending.HintShown = true
-	_, _ = fmt.Fprint(ios.ErrOut, denialHintLine(ios, pending.Hint+"\n"))
+	ios.Hint(pending.Hint)
+}
+
+// printHintsDuringWait prints each new hint the wait on pending reads. The returned function ends
+// that and records the last hint on pending; a read that lands later prints nothing.
+func printHintsDuringWait(ios *utils.IOStreams, pending *event.PendingApprovalError) (finish func()) {
+	var mu sync.Mutex
+	last, finished := pending.Hint, false
+	shown := map[string]bool{last: pending.HintShown}
+	pending.OnHint = func(hint string) {
+		mu.Lock()
+		defer mu.Unlock()
+		if finished {
+			return
+		}
+		if !shown[hint] {
+			ios.Hint(hint)
+			shown[hint] = true
+		}
+		last = hint
+	}
+	return func() {
+		mu.Lock()
+		defer mu.Unlock()
+		finished = true
+		pending.Hint, pending.HintShown = last, shown[last]
+	}
 }
 
 // heldJobAction replaces the advice to re-run with --wait, which would submit a held command twice.

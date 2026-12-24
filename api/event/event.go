@@ -122,17 +122,22 @@ type readHistory struct {
 	sessionEnded                            func(status string) bool // nil follows a hold whatever its session's state
 	ended                                   *CommandWorkSession      // an ended session never becomes active again
 	holdSeen, holdOpen, approved, delivered bool
+	onHint                                  func(hint string) // PendingApprovalError.OnHint
 }
 
 func newSubmissionHistory(held *PendingApprovalError) *readHistory {
 	history := &readHistory{sessionEnded: types.IsEndedWorkSessionStatus}
 	if held != nil {
 		history.observe(EventDetails{Status: "awaiting_approval", WorkSession: &CommandWorkSession{ID: held.WorkSessionID, Status: held.WorkSessionStatus}})
+		history.onHint = held.OnHint
 	}
 	return history
 }
 
 func (h *readHistory) observe(d EventDetails) (EventDetails, bool) {
+	if hint := d.WaitHint(); hint != "" && h.onHint != nil {
+		h.onHint(hint)
+	}
 	switch status := d.WorkSessionStatus(); {
 	case h.sessionEnded == nil:
 	case status != "" && h.sessionEnded(status):

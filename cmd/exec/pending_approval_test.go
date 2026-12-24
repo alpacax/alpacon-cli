@@ -1290,3 +1290,66 @@ func TestMergePendingApprovalMetadataKeepsTheHintState(t *testing.T) {
 		})
 	}
 }
+
+func TestApprovalWaitShowsAHintThatArrivesDuringTheWait(t *testing.T) {
+	const jobID = "8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f"
+	const held = `{"id":"` + jobID + `","status":"awaiting_approval"}`
+	const hinted = `{"id":"` + jobID + `","status":"awaiting_approval","hint":"` + sampleWaitHint + `"}`
+	const rehinted = `{"id":"` + jobID + `","status":"awaiting_approval","hint":"Split the script."}`
+	const finished = `{"id":"` + jobID + `","status":"completed","success":true,"exit_code":0,"result":"hello"}`
+	hintLine, secondLine := "Hint: "+sampleWaitHint+"\n", "Hint: Split the script.\n"
+	for _, tc := range []struct {
+		name, format string
+		viaLogs      bool
+		reads        []string
+		wantSecond   int
+		wantExit     int
+	}{
+		{name: "exec table", format: "table", reads: []string{held, hinted, hinted, finished}},
+		{name: "exec JSON", format: "json", reads: []string{held, hinted, hinted, finished}},
+		{name: "exec second hint", format: "table", reads: []string{hinted, rehinted, hinted, finished}, wantSecond: 1},
+		{name: "exec timeout", format: "table", reads: []string{held, hinted}, wantExit: utils.ExitCodePendingApproval},
+		{name: "logs table", format: "table", viaLogs: true, reads: []string{held, hinted, hinted, finished}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var reads atomic.Int32
+			ts := newResultPollServer(func(w http.ResponseWriter) {
+				_, _ = io.WriteString(w, tc.reads[min(int(reads.Add(1)), len(tc.reads))-1])
+			})
+			t.Cleanup(ts.Close)
+			wait := "10s"
+			if tc.wantExit != 0 {
+				wait = "300ms"
+			}
+
+			var stdout, stderr string
+			var code int
+			if tc.viaLogs {
+				stdout, stderr, code = runExecLogsHelper(t, ts.URL, tc.format, "--wait", "--timeout", wait, jobID)
+			} else {
+				stdout, stderr, code = runExecHelper(t, ts.URL, "--output", tc.format, "--wait-approval", wait, "prod", "--", "uptime")
+			}
+
+			assert.Equal(t, tc.wantExit, code, "stderr: %s", stderr)
+			assert.Equal(t, 1, strings.Count(stderr, hintLine), "stderr: %s", stderr)
+			assert.Equal(t, tc.wantSecond, strings.Count(stderr, secondLine), "stderr: %s", stderr)
+			if tc.wantExit == 0 {
+				assert.Equal(t, "hello", strings.TrimSuffix(stdout, "\n"))
+			}
+		})
+	}
+}
+
+func TestHintsDuringWaitStopWithTheWait(t *testing.T) {
+	t.Parallel()
+	ios, _, stderr := utils.TestIOStreams()
+	pending := &event.PendingApprovalError{CommandID: "held"}
+	finish := printHintsDuringWait(ios, pending)
+	pending.OnHint(sampleWaitHint)
+	finish()
+	pending.OnHint("Split the script.")
+
+	assert.Equal(t, "Hint: "+sampleWaitHint+"\n", stderr.String())
+	assert.Equal(t, sampleWaitHint, pending.Hint)
+	assert.True(t, pending.HintShown)
+}
