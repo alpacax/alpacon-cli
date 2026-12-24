@@ -4736,3 +4736,14 @@ func TestStreamWaitsForResultAfterAcknowledgementTimeout(t *testing.T) {
 		})
 	}
 }
+
+func TestWaitHintIsReadOnlyWhileTheCommandAwaitsApproval(t *testing.T) {
+	t.Parallel()
+	const hint = "Run the command on its own line first."
+	for status, want := range map[string]string{"awaiting_approval": hint, "queued": "", "completed": "", "rejected": ""} {
+		t.Run(status, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, want, EventDetails{Status: status, Hint: hint}.WaitHint())
+		})
+	}
+}

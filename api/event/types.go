@@ -177,6 +177,10 @@ type PendingApprovalError struct {
 	VerificationStatus string `json:"-"`
 	// Approved says the last read came between approval and the run.
 	Approved bool
+	// Hint is the server's advice for the held command (EventDetails.WaitHint).
+	Hint string
+	// HintShown says this run already printed Hint.
+	HintShown bool `json:"-"`
 }
 
 // ApprovalLaneAssignee is the approval_lane of a held command whose
@@ -292,6 +296,8 @@ type EventDetails struct {
 	// unless the command awaits approval, and absent on an older server.
 	ApprovalLane string `json:"approval_lane"`
 	ConsoleURL   string `json:"console_url,omitempty"`
+	// Hint is the server's advice, absent on an older server. Read it through WaitHint.
+	Hint string `json:"hint,omitempty"`
 	CommandRejection
 	// RejectionNote is what the approver wrote when rejecting the hold: null unless a
 	// person rejected it, sent only to the requester and the approvers, and absent on
@@ -560,10 +566,13 @@ func (e *PendingApprovalError) SessionMayBePaused() bool {
 }
 
 func (e *PendingApprovalError) ErrorFields() map[string]any {
-	if e.ConsoleURL == "" && e.WorkSessionID == "" && !e.WorkSessionPaused {
+	if e.ConsoleURL == "" && e.WorkSessionID == "" && !e.WorkSessionPaused && e.Hint == "" {
 		return nil
 	}
 	fields := make(map[string]any)
+	if e.Hint != "" {
+		fields["hint"] = e.Hint
+	}
 	if e.ConsoleURL != "" {
 		fields["console_url"] = e.ConsoleURL
 	}
@@ -591,6 +600,15 @@ func (d EventDetails) WorkSessionStatus() string {
 		return d.WorkSession.Status
 	}
 	return ""
+}
+
+// WaitHint returns the server's hint for a command awaiting approval, safe to print on one
+// line, or "" in any other status.
+func (d EventDetails) WaitHint() string {
+	if !IsAwaitingApprovalStatus(d.Status) {
+		return ""
+	}
+	return utils.SanitizeWaitHint(d.Hint)
 }
 
 // Failed reports whether the command ran and failed. A failed status needs no success field to say so.

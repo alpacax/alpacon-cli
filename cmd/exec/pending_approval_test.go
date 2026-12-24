@@ -1183,3 +1183,110 @@ func TestApprovalWaitTimeoutKeepsTheDenialWhenNothingMoved(t *testing.T) {
 
 	assert.Same(t, denial, err)
 }
+
+const sampleWaitHint = "Run the command on its own line first."
+
+func TestHeldCommandShowsTheServerHintOnce(t *testing.T) {
+	const jobID = "8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f"
+	for _, tc := range []struct {
+		name, lane     string
+		json, viaLogs  bool
+		wait           []string
+		wantStderrHint int
+	}{
+		{name: "exec table", wantStderrHint: 1},
+		{name: "exec assignee table", lane: "assignee", wantStderrHint: 1},
+		{name: "exec wait timeout table", wait: []string{"--wait-approval", "50ms"}, wantStderrHint: 1},
+		{name: "exec JSON", json: true},
+		{name: "exec wait timeout JSON", json: true, wait: []string{"--wait-approval", "50ms"}, wantStderrHint: 1},
+		{name: "logs table", viaLogs: true, wantStderrHint: 1},
+		{name: "logs assignee table", viaLogs: true, lane: "assignee", wantStderrHint: 1},
+		{name: "logs wait timeout table", viaLogs: true, wait: []string{"--wait", "--timeout", "50ms"}, wantStderrHint: 1},
+		{name: "logs JSON", viaLogs: true, json: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run := func(fields string) (stdout, stderr string) {
+				ts := newHeldCommandServer(t, fields)
+				format := utils.OutputFormatTable
+				if tc.json {
+					format = utils.OutputFormatJSON
+				}
+				var code int
+				if tc.viaLogs {
+					stdout, stderr, code = runExecLogsHelper(t, ts.URL, format, append(tc.wait, jobID)...)
+				} else {
+					args := append([]string{"--output", format}, tc.wait...)
+					stdout, stderr, code = runExecHelper(t, ts.URL, append(args, "prod", "--", "uptime")...)
+				}
+				assert.Equal(t, utils.ExitCodePendingApproval, code)
+				return strings.ReplaceAll(stdout, ts.URL, ""), strings.ReplaceAll(stderr, ts.URL, "")
+			}
+			lane := ""
+			if tc.lane != "" {
+				lane = fmt.Sprintf(`,"approval_lane":%q`, tc.lane)
+			}
+			// The escape byte is removed, so the hint cannot redraw the terminal.
+			stdout, stderr := run(lane + `,"hint":"Run the command\u001b[2K on its own line first."`)
+			plainStdout, plainStderr := run(lane)
+
+			assert.Equal(t, tc.wantStderrHint, strings.Count(stderr, "Hint: "+sampleWaitHint+"\n"), "stderr: %s", stderr)
+			assert.Equal(t, plainStderr, strings.ReplaceAll(stderr, "Hint: "+sampleWaitHint+"\n", ""), "nothing else changes")
+			assert.NotContains(t, plainStderr, "Hint:")
+			if !tc.json {
+				assert.Equal(t, plainStdout, stdout)
+				return
+			}
+			var hinted, plain map[string]any
+			require.NoError(t, json.Unmarshal([]byte(stdout), &hinted), "stdout: %s", stdout)
+			require.NoError(t, json.Unmarshal([]byte(plainStdout), &plain), "stdout: %s", plainStdout)
+			server, _ := hinted["server"].(map[string]any)
+			assert.Equal(t, sampleWaitHint, server["hint"])
+			delete(server, "hint")
+			assert.Equal(t, plain, hinted, "nothing else changes")
+		})
+	}
+}
+
+func TestApprovalWaitShowsTheServerHintBeforeTheCommandRuns(t *testing.T) {
+	t.Run("exec", func(t *testing.T) {
+		_ = stubApprovalWaitSeams(t, time.Second, "SUDO_APPROVAL_REQUIRED")
+		streamApprovedCommand = func(*client.AlpaconClient, *event.PendingApprovalError, io.Writer, time.Duration) error { return nil }
+		ios, _, stderr := utils.TestIOStreams()
+		run := func() error { return &event.PendingApprovalError{CommandID: "held", Hint: sampleWaitHint} }
+
+		require.NoError(t, runWithApprovalWait(ios, nil, run, time.Second, io.Discard))
+		assert.Equal(t, 1, strings.Count(stderr.String(), "Hint: "+sampleWaitHint+"\n"))
+	})
+	t.Run("logs", func(t *testing.T) {
+		held := ok(strings.TrimSuffix(heldJob, "}") + `,"hint":"` + sampleWaitHint + `"}`)
+		ts, _ := newJobServer(t, held, held, ok(finishedJob))
+
+		stdout, stderr, code := runExecLogsHelper(t, ts.URL, utils.OutputFormatTable, "--wait", logsWaitJobID)
+		assert.Equal(t, 0, code)
+		assert.Equal(t, "hello\n", stdout)
+		assert.Equal(t, 1, strings.Count(stderr, "Hint: "+sampleWaitHint+"\n"), "stderr: %s", stderr)
+	})
+}
+
+func TestMergePendingApprovalMetadataKeepsTheHintState(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		latest    event.PendingApprovalError
+		wantHint  string
+		wantShown bool
+	}{
+		{name: "no later read", wantHint: sampleWaitHint, wantShown: true},
+		{name: "same hint", latest: event.PendingApprovalError{CommandStatus: "awaiting_approval", Hint: sampleWaitHint}, wantHint: sampleWaitHint, wantShown: true},
+		{name: "new hint", latest: event.PendingApprovalError{CommandStatus: "awaiting_approval", Hint: "Split the script."}, wantHint: "Split the script."},
+		{name: "withdrawn hint", latest: event.PendingApprovalError{CommandStatus: "awaiting_approval"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			latest := tc.latest
+			mergePendingApprovalMetadata(&latest, &event.PendingApprovalError{Hint: sampleWaitHint, HintShown: true})
+			assert.Equal(t, tc.wantHint, latest.Hint)
+			assert.Equal(t, tc.wantShown, latest.HintShown)
+		})
+	}
+}

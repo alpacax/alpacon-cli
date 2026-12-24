@@ -754,6 +754,7 @@ func runWithApprovalWait(ios *utils.IOStreams, ac *client.AlpaconClient, run com
 		}
 		utils.SignalApprovalPending(current, fields)
 		announcedID = pending.CommandID
+		printWaitHint(ios, pending) // before the wait, since an approved command reports only its own result
 		return settledApprovalDenial(ios, waitForHeldCommand(ac, pending, out, deadline))
 	}
 
@@ -1071,6 +1072,9 @@ func pendingApprovalFailure(ios *utils.IOStreams, stderr io.Writer, err error, p
 			utils.NextAction{}, // retry: a re-run would submit it again
 			extra...,
 		)
+		if !ios.IsJSON() { // the envelope carries it under server
+			printWaitHint(ios, pendingErr)
+		}
 		return utils.NewSilentExitError(utils.ExitCodePendingApproval)
 	}
 	output, ok := approvalDenialOutput(ios, err)
@@ -1102,6 +1106,15 @@ func pendingApprovalFailure(ios *utils.IOStreams, stderr io.Writer, err error, p
 		utils.RefusalNextActions(err)...,
 	)
 	return utils.NewSilentExitError(utils.ExitCodePendingApproval)
+}
+
+// printWaitHint prints the server's hint for a held command, once per run.
+func printWaitHint(ios *utils.IOStreams, pending *event.PendingApprovalError) {
+	if pending.Hint == "" || pending.HintShown {
+		return
+	}
+	pending.HintShown = true
+	_, _ = fmt.Fprint(ios.ErrOut, denialHintLine(ios, pending.Hint+"\n"))
 }
 
 // heldJobAction replaces the advice to re-run with --wait, which would submit a held command twice.
@@ -1186,6 +1199,10 @@ func mergePendingApprovalMetadata(latest, known *event.PendingApprovalError) {
 		latest.FileSuggestion = known.FileSuggestion
 		latest.ScriptBodySuggestion = known.ScriptBodySuggestion
 	}
+	if !latest.HasCommandDetails() && latest.Hint == "" {
+		latest.Hint = known.Hint
+	}
+	latest.HintShown = known.HintShown && latest.Hint == known.Hint
 }
 
 func withSessionResumeGuidance(message string, pending *event.PendingApprovalError) string {
