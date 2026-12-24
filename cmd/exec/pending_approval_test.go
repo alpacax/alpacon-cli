@@ -1353,3 +1353,34 @@ func TestHintsDuringWaitStopWithTheWait(t *testing.T) {
 	assert.Equal(t, sampleWaitHint, pending.Hint)
 	assert.True(t, pending.HintShown)
 }
+
+func TestABlockedHintWriteDoesNotHoldUpTheEndOfTheWait(t *testing.T) {
+	t.Parallel()
+	ios, _, _ := utils.TestIOStreams()
+	reader, writer := io.Pipe()
+	ios.ErrOut = writer
+	pending := &event.PendingApprovalError{CommandID: "held"}
+	finish := printHintsDuringWait(ios, pending)
+	printed := make(chan struct{})
+	go func() {
+		defer close(printed)
+		pending.OnHint(sampleWaitHint)
+	}()
+	first := make([]byte, 1)
+	_, err := reader.Read(first) // the write has started and stays blocked on the rest
+	require.NoError(t, err)
+
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		finish()
+	}()
+	select {
+	case <-finished:
+	case <-time.After(5 * time.Second):
+		t.Error("the wait did not end while stderr was blocked")
+	}
+	require.NoError(t, reader.Close())
+	<-printed
+	<-finished
+}

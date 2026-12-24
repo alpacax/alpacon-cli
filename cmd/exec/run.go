@@ -1128,15 +1128,14 @@ func printHintsDuringWait(ios *utils.IOStreams, pending *event.PendingApprovalEr
 	shown := map[string]bool{last: pending.HintShown}
 	pending.OnHint = func(hint string) {
 		mu.Lock()
-		defer mu.Unlock()
-		if finished {
-			return
+		show := !finished && !shown[hint]
+		if !finished {
+			shown[hint], last = true, hint
 		}
-		if !shown[hint] {
+		mu.Unlock()
+		if show { // outside the lock: a blocked stderr must not hold up the end of the wait
 			ios.Hint(hint)
-			shown[hint] = true
 		}
-		last = hint
 	}
 	return func() {
 		mu.Lock()
