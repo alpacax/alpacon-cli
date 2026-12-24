@@ -200,10 +200,10 @@ func (e *CommandRejectedError) Error() string {
 	return e.detailError(e.subject())
 }
 
-// endedEarly says the grant reads expired because something ended it before its
-// deadline, not because nobody decided in time.
+// endedEarly says something ended the grant before its deadline, so neither a
+// reviewer nor the deadline did.
 func (e *CommandRejectedError) endedEarly() bool {
-	return e.Expired && (e.SudoGrantReason == utils.ApprovalCancelled || e.SudoGrantReason == rejectionCauseWorkSessionTerminated)
+	return e.SudoGrantReason == utils.ApprovalCancelled || e.SudoGrantReason == rejectionCauseWorkSessionTerminated
 }
 
 func (e *CommandRejectedError) subject() string {

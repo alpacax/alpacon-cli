@@ -343,6 +343,7 @@ func TestSudoGrantRefusalKeepsTheReviewerWording(t *testing.T) {
 		{"expired for an unknown reason", &CommandRejectedError{CommandID: "cmd-9", SudoGrant: true, Expired: true, SudoGrantReason: "a_new_code"}, "command cmd-9 was not approved before the approval request expired"},
 		{"cancelled", &CommandRejectedError{CommandID: "cmd-9", SudoGrant: true, Expired: true, SudoGrantReason: "approval_cancelled"}, "command cmd-9 was not approved: its approval request was cancelled or replaced by a newer one"},
 		{"session ended", &CommandRejectedError{CommandID: "cmd-9", SudoGrant: true, Expired: true, SudoGrantReason: "work_session_terminated"}, "command cmd-9 was not approved: its work session ended while it was held"},
+		{"session ended on a rejected grant", &CommandRejectedError{CommandID: "cmd-9", SudoGrant: true, SudoGrantReason: "work_session_terminated"}, "command cmd-9 was not approved: its work session ended while it was held"},
 		{"rejected with its reason", &CommandRejectedError{CommandID: "cmd-9", SudoGrant: true, SudoGrantReason: "sudo_approval_rejected"}, "command cmd-9 was rejected by a reviewer"},
 	}
 	for _, tc := range cases {
