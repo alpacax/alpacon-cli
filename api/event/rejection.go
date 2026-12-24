@@ -87,6 +87,9 @@ const denialCodeRejectedByParser = "command_rejected_by_parser"
 // the server cannot hide in its records. It comes with cause risk_denied, and no approval overrides it.
 const DenialCodeCredentialUnmaskable = "command_credential_unmaskable"
 
+// DenialCodeSecretExposed marks a command, or the file sent with one, refused for a secret in plain text.
+const DenialCodeSecretExposed = "command_secret_exposed"
+
 // denialTexts answers a denial_code that says more than the cause it comes with.
 // It is read ahead of the cause, on a rejected or a denied command alike.
 var denialTexts = map[string]rejectionText{

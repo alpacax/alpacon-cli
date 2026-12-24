@@ -14,17 +14,18 @@ import (
 )
 
 const (
-	uploadedRerun = "re-run this command %s, since " + fileOnServer
-	uploadedFile  = "if you run this command again, run it %s: " + fileOnServer
-	fileOnServer  = "the file is already on the server"
-	uploadUnclear = "the file may be at %s on the server; if it holds a secret, check whether that copy is yours before you replace or delete it"
-	uploadedKey   = "the uploaded copy is still at %s on the server: once the secret is out of the file, pass --overwrite to replace that copy, or delete it"
-	existingFile  = "the file already at %s was left as it is. If it holds other content, check whose file it is before you pass --overwrite, or choose another --file path"
+	uploadedRerun  = "re-run this command %s, since " + fileOnServer
+	uploadedFile   = "if you run this command again, run it %s: " + fileOnServer
+	fileOnServer   = "the file is already on the server"
+	uploadUnclear  = "the file may be at %s on the server; if it holds a secret, check whether that copy is yours before you replace or delete it"
+	uploadedSecret = "the uploaded copy is still at %s on the server: once the secret is out of the file, pass --overwrite to replace that copy, or delete it"
+	existingFile   = "the file already at %s was left as it is. If it holds other content, check whose file it is before you pass --overwrite, or choose another --file path"
 )
 
 // fileUpload is what --upload did before the submission.
 type fileUpload struct {
 	created  []utils.CreatedStep
+	path     string // of the file --upload wrote
 	installs bool
 	existing string // the --file path when an install left the file already there as it was
 	// again says how to run the command again now that the file is written, or is empty when the same
@@ -35,7 +36,7 @@ type fileUpload struct {
 
 // written records a finished upload and returns the --file arguments of a re-run.
 func (u *fileUpload) written(step utils.CreatedStep, file FileExecArgs) *FileExecArgs {
-	u.created, u.installs = append(u.created, step), file.Install != nil
+	u.created, u.path, u.installs = append(u.created, step), file.Path, file.Install != nil
 	overwrite := file.Overwrite
 	file.Overwrite = false
 	from := file.From
@@ -89,6 +90,9 @@ func (u *fileUpload) mark(err error) error {
 		return err
 	}
 	err = utils.WithCreatedSteps(err, u.created...)
+	if refusedForSecret(err) {
+		return &uploadError{error: err, advice: fmt.Sprintf(uploadedSecret, u.path)} // the same content is refused again
+	}
 	if u.again == "" {
 		return err
 	}
@@ -134,7 +138,7 @@ func withKeyFileAdvice(err error, upload *fileUpload, parsed RemoteExecArgs, lin
 	case upload.existing != "":
 		advice = fmt.Sprintf(existingFile, source) + ". If " + advice
 	case len(upload.created) > 0:
-		advice = fmt.Sprintf(uploadedKey, source) + ". If " + advice
+		advice = fmt.Sprintf(uploadedSecret, source) + ". If " + advice
 	case !parsed.File.FromServer && canReadAgain(local):
 		copyFile := fmt.Sprintf("alpacon cp --no-overwrite %s%s %s:%s", flags, argvQuote(utils.SanitizeTerminalText(local)), server, source)
 		advice = fmt.Sprintf("if %s. If it is not at %s yet, first copy it with `%s`, in a session with the command, webftp and sudo scopes", advice, source, copyFile)
@@ -150,7 +154,13 @@ func isCommandFailure(err error) bool {
 }
 
 func contentMayDiffer(err error) bool {
-	return isCommandFailure(err) || isCommandInlineCredentialError(err)
+	return isCommandFailure(err) || isCommandInlineCredentialError(err) || refusedForSecret(err)
+}
+
+// refusedForSecret reports whether the server rejected the command for a secret on its line or in its file.
+func refusedForSecret(err error) bool {
+	rejected, ok := errors.AsType[*event.CommandRejectedError](err)
+	return ok && (rejected.DenialCode.Value == event.DenialCodeCredentialUnmaskable || rejected.DenialCode.Value == event.DenialCodeSecretExposed)
 }
 
 // rerunUnsaid leaves out the failures whose own message says what a re-run does.

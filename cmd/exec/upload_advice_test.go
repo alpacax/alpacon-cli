@@ -36,11 +36,15 @@ func (s *refusedFileStream) RunFileCommand(string, event.FileExecution, string, 
 func TestExecFailureAfterUploadSaysWhatToDoWithTheFile(t *testing.T) {
 	coded := func(code string) error { return utils.MarkSubmission(execUserCodedErr{code: code}) }
 	denied := func(output string) error { return &event.RemoteCommandError{CommandID: "cmd-1", Output: output} }
+	secret := func(code string) error {
+		return &event.CommandRejectedError{CommandID: "cmd-1", Reported: true, Cause: "risk_denied", DenialCode: types.SentString{Value: code, Sent: true}}
+	}
 	expires := time.Now().Add(time.Hour)
 	const (
 		scriptAgain  = "run it without --upload and --overwrite: the file is already on the server"
 		installAgain = "run it without --overwrite: the file is already on the server"
 		credential   = "The uploaded copy with the secret is still on the server: replace it with --upload --overwrite or delete it"
+		uploaded     = "the uploaded copy is still at /home/alice/backup.sh on the server: once the secret is out of the file, pass --overwrite to replace that copy, or delete it"
 		scopes       = "use a session with the command, webftp and sudo scopes, which --install-to needs"
 		unclear      = "the file may be at /home/alice/backup.sh on the server; if it holds a secret, check whether that copy is yours"
 		existing     = "the file already at /home/alice/backup.sh was left as it is. If it holds other content, check whose file it is"
@@ -62,6 +66,10 @@ func TestExecFailureAfterUploadSaysWhatToDoWithTheFile(t *testing.T) {
 		{name: "work session scope", err: coded(utils.WorkSessionScopeNotAllowed), submit: true, want: scopes},
 		{name: "credential in the file", err: coded(utils.CommandInlineCredential), submit: true, want: credential, without: "run it with"},
 		{name: "credential in the script", err: coded(utils.CommandInlineCredential), submit: true, run: true, want: credential, without: "run it with"},
+		{name: "unmaskable credential in the script", err: secret(event.DenialCodeCredentialUnmaskable), run: true, want: uploaded, without: "run it with"},
+		{name: "exposed secret in the script", err: secret(event.DenialCodeSecretExposed), run: true, want: uploaded, without: "run it with"},
+		{name: "exposed secret in the file", err: secret(event.DenialCodeSecretExposed), want: uploaded, without: "run it with"},
+		{name: "exposed secret with an existing source", status: existsNow, err: secret(event.DenialCodeSecretExposed), want: existing, without: "the uploaded copy"},
 		{name: "unsupported agent", err: coded("install_file_unsupported_agent"), submit: true},
 		{name: "unsupported agent for a script", err: coded("file_exec_unsupported_agent"), submit: true, run: true, want: scriptAgain},
 		{name: "account refused", err: coded("server_username_groupname_invalid"), submit: true, run: true, want: scriptAgain},
