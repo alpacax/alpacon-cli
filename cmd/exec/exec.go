@@ -501,7 +501,9 @@ func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 		return utils.NewCommandRunningExitError(timeout.CommandID, timeout.CommandStatus, timeout)
 	}
 	if commandFinished(err) {
-		printScriptHint(stderr, parsed) // ahead of any JSON line, which stays last on stderr
+		hintArgs := parsed
+		hintArgs.WorkSessionID = selection.ID()
+		printScriptHint(stderr, hintArgs) // ahead of any JSON line, which stays last on stderr
 		warnOfLaterBlock(ios, stderr, alpaconClient, err)
 	}
 	if err == nil && buf != nil {

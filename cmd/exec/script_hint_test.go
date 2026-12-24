@@ -75,7 +75,7 @@ func TestPrintScriptHint(t *testing.T) {
 		args       []string
 	}{
 		{"script by path keeps the account", "alpacon exec -u deploy --file /tmp/x.sh --from-server prod\n", []string{"-u", "deploy", "prod", "--", "/bin/bash", "/tmp/x.sh"}},
-		{"script by path keeps the interpreter and arguments", "alpacon exec --file /opt/job.py --from-server --interpreter /usr/bin/python3 prod -- --days 14\n", []string{"prod", "--", "/usr/bin/python3", "/opt/job.py", "--days", "14"}},
+		{"script by path keeps the interpreter", "alpacon exec --file /opt/job.py --from-server --interpreter /usr/bin/python3 prod\nPut the script's arguments after --.\n", []string{"prod", "--", "/usr/bin/python3", "/opt/job.py", "--days", "14"}},
 		{"sudo", "", []string{"prod", "--", "sudo", "bash", "/srv/x.sh"}},
 		{"script body", "alpacon exec --upload --file /path/to/script.sh --file-from ./script.sh prod\n", []string{"prod", "--", "bash -s <<EOF\ndf\nEOF"}},
 		{"script body in a container keeps the container command", "alpacon exec --upload --file /path/to/script.sh --file-from ./script.sh prod\n", []string{"prod", "--", "docker exec -i web sh <<EOF\ndf\nEOF"}},
@@ -98,10 +98,21 @@ func TestPrintScriptHint(t *testing.T) {
 				return
 			}
 			assert.Contains(t, stderr.String(), "  "+tt.want)
+			assert.NotContains(t, stderr.String(), "14")
 			assert.Contains(t, stderr.String(), "webftp")
 			assert.Contains(t, stderr.String(), "file_exec_unsupported_agent")
 		})
 	}
+}
+
+func TestScriptHintAsksForTheDecodedScript(t *testing.T) {
+	t.Parallel()
+	var stderr bytes.Buffer
+
+	printScriptHint(&stderr, RemoteExecArgs{Server: "prod", Command: "echo ZGYgLWg= | base64 -d | bash"})
+
+	assert.Contains(t, stderr.String(), "save the script itself, decoded, to a local file")
+	assert.NotContains(t, stderr.String(), "save all of it")
 }
 
 // Serial: these swap the newCommandStream and selectWorkSession seams.
@@ -120,7 +131,7 @@ func TestExecHintsAtTheFileLaneAfterAScriptRan(t *testing.T) {
 			require.NoError(t, RemoteExec(ios, testClientFactory("https://workspace.example"), stdout, stderr, parsed))
 
 			assert.Equal(t, "done\n", stdout.String(), "the hint stays off stdout")
-			assert.Contains(t, stderr.String(), "--file /tmp/x.sh --from-server prod")
+			assert.Contains(t, stderr.String(), "alpacon exec --work-session old-session --file /tmp/x.sh --from-server prod")
 		})
 	}
 }

@@ -68,11 +68,20 @@ func printScriptHint(stderr io.Writer, parsed RemoteExecArgs) {
 	}
 	var hint string
 	if carriesScriptBody(parsed.Command) {
-		hint = "this command line carried a script. Next time, save all of it to a local script, any sudo, ssh or container command included, and run that in one step:\n  " +
+		save := "save all of it to a local script, any sudo, ssh or container command included,"
+		if decodedScriptPattern.MatchString(parsed.Command) {
+			save = "save the script itself, decoded, to a local file (with any sudo, ssh or container command it runs under)"
+		}
+		hint = "this command line carried a script. Next time, " + save + " and run that in one step:\n  " +
 			uploadScriptAction(runAsFlags(parsed), parsed.Server).Command +
 			"\nPut the script's arguments after --, and " + interpreterNote + "."
 	} else {
 		run := scriptRun(parsed.Command)
+		if run == nil {
+			return
+		}
+		hasArgs := len(run.Args) > 0
+		run.Args = nil
 		action, ok := fileSuggestionAction(parsed, run)
 		if !ok {
 			return
@@ -80,6 +89,9 @@ func printScriptHint(stderr io.Writer, parsed RemoteExecArgs) {
 		hint = "this command line ran a script by its path. Next time, run it as a verified file:\n  " + action.Command
 		if run.InterpreterName != "" {
 			hint += fmt.Sprintf("\nReplace <absolute-path-of-%[1]s> with the path 'command -v %[1]s' prints on the server.", run.InterpreterName)
+		}
+		if hasArgs {
+			hint += "\nPut the script's arguments after --."
 		}
 	}
 	_, _ = fmt.Fprintf(stderr, "Hint: %s\n"+
