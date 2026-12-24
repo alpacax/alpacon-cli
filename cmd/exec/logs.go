@@ -138,6 +138,13 @@ same keys.`,
 					pauseSignaled = true
 				}
 			}
+			hintShown := ""
+			noteHint := func(d event.EventDetails) { // each hint is shown once
+				if hint := d.WaitHint(); hint != "" && hint != hintShown {
+					ios.Hint(hint)
+					hintShown = hint
+				}
+			}
 			held := (event.IsAwaitingApprovalStatus(details.Status) || event.IsApprovedHandoff(details)) && !apiworksession.IsEndedStatus(details.WorkSessionStatus())
 			if wait && (held || (event.IsRunningStatus(details.Status) && !event.IsApprovedHandoff(details))) { // an approval cannot run it in an ended session
 				lateResultShown := false
@@ -162,6 +169,7 @@ same keys.`,
 				if event.IsAwaitingApprovalStatus(details.Status) {
 					emitApprovalPending(details, alpaconClient)
 					bannerShown = true
+					noteHint(details)
 				}
 				if event.IsAwaitingApprovalStatus(details.Status) || event.IsApprovedHandoff(details) || awaitsResume(details) {
 					signalPause(details)
@@ -221,6 +229,7 @@ same keys.`,
 							emitApprovalPending(d, alpaconClient) // the caller can act on the hold while the wait goes on
 							bannerShown = true
 						}
+						noteHint(d)
 						if event.IsAwaitingApprovalStatus(d.Status) || event.IsApprovedHandoff(d) {
 							signalPause(d)
 						}
@@ -333,6 +342,9 @@ same keys.`,
 				message = withSessionResumeGuidance(message, pending)
 				cause := utils.WithSignalFields(pending, localsignal.Fields{}, alpaconClient) // the client's console origin
 				ios.PrintPendingApprovalAwaitingWithError(message, requestID, cause, heldJobAction(jobID, pending.WorkSessionStatus), utils.NextAction{} /* retry: a re-run would submit it again */)
+				if !ios.IsJSON() { // the envelope carries it under server
+					noteHint(details)
+				}
 				return utils.NewSilentExitError(utils.ExitCodePendingApproval)
 			}
 
@@ -526,6 +538,7 @@ func pendingFromDetails(details event.EventDetails, pausedEarlier bool) *event.P
 		WorkSessionStatus:    details.WorkSessionStatus(),
 		ConsoleURL:           details.ConsoleURL,
 		ApprovalLane:         details.ApprovalLane,
+		Hint:                 details.WaitHint(),
 	}
 }
 
