@@ -106,6 +106,7 @@ type JSONErrorEnvelope[T any] struct {
 	NextActions    []NextAction   `json:"next_actions,omitempty"`
 	// The command's sudo approval state; see SudoGrant.
 	SudoGrantStatus json.RawMessage `json:"sudo_grant_status,omitempty"`
+	SudoGrantReason json.RawMessage `json:"sudo_grant_reason,omitempty"`
 	Held            json.RawMessage `json:"held,omitempty"`
 	SudoDenial      *SudoDenial     `json:"sudo_denial,omitempty"`
 }
@@ -121,7 +122,7 @@ type NextAction struct {
 
 func (e *JSONErrorEnvelope[T]) setSudoGrant(g *SudoGrant) {
 	f := g.fields()
-	e.SudoGrantStatus, e.Held, e.SudoDenial = f.SudoGrantStatus, f.Held, f.SudoDenial
+	e.SudoGrantStatus, e.SudoGrantReason, e.Held, e.SudoDenial = f.SudoGrantStatus, f.SudoGrantReason, f.Held, f.SudoDenial
 }
 
 func (a NextAction) equal(b NextAction) bool {
