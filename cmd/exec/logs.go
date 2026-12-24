@@ -60,9 +60,10 @@ an object. A failed command with a remote exit status exits with it. A command
 that ends in error, is cancelled or reports no exit status exits 1.
 Either way stderr ends with an error envelope, which carries remote_exit_code
 whenever the server reported an exit status. After a sudo denial a person can
-clear it also carries sudo_denial.category, and sudo_grant_status and held as
-the command detail sends them, null included; both are left out when no
-denial filed an approval and each is null or missing. A command that exits 0
+clear it also carries sudo_denial.category, and sudo_grant_status,
+sudo_grant_reason (why a rejected or expired grant ended) and held as the
+command detail sends them, null included; all are left out when no denial
+filed an approval and sudo_grant_status and held are null or missing. A command that exits 0
 after such a denial ends stderr with one {"ok":true, ...} line carrying the
 same keys.`,
 		Example: `  alpacon exec logs 550e8400-e29b-41d4-a716-446655440000

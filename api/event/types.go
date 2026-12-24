@@ -78,7 +78,7 @@ type RemoteCommandError struct {
 	// Held is the open approval the command detail named, or the one the wait
 	// read last; nil when there is none or the server predates the field.
 	Held *utils.HeldRequest
-	// SudoGrant is the detail's sudo_grant_status and held as sent, or as the wait read them last.
+	// SudoGrant is the detail's sudo grant keys as sent, or as the wait read them last.
 	SudoGrant SudoGrantWire
 }
 
@@ -319,10 +319,11 @@ type CommandWorkSession struct {
 	Status string `json:"status,omitempty"`
 }
 
-// SudoGrantWire holds sudo_grant_status and held verbatim; a nil field is a key the server did not
-// send, which an explicit null is not.
+// SudoGrantWire holds sudo_grant_status, sudo_grant_reason and held verbatim; a nil field is a key
+// the server did not send, which an explicit null is not.
 type SudoGrantWire struct {
 	Status json.RawMessage `json:"sudo_grant_status"`
+	Reason json.RawMessage `json:"sudo_grant_reason"`
 	Held   json.RawMessage `json:"held"`
 }
 
@@ -610,9 +611,19 @@ func (d EventDetails) StatusError() *CommandStatusError {
 	return &CommandStatusError{Status: d.Status, ErrorPhase: phase, DenialCode: d.DenialCode.Value, Output: d.Result, ReportedExitCode: d.ExitCode}
 }
 
-// Equal reports whether both keys were sent alike with the same bytes.
+// EndReason is the code for why the grant ended, empty when the server sent none.
+func (w SudoGrantWire) EndReason() string {
+	var reason string
+	if json.Unmarshal(w.Reason, &reason) != nil {
+		return ""
+	}
+	return reason
+}
+
+// Equal reports whether every key was sent alike with the same bytes.
 func (w SudoGrantWire) Equal(other SudoGrantWire) bool {
 	return (w.Status == nil) == (other.Status == nil) && bytes.Equal(w.Status, other.Status) &&
+		(w.Reason == nil) == (other.Reason == nil) && bytes.Equal(w.Reason, other.Reason) &&
 		(w.Held == nil) == (other.Held == nil) && bytes.Equal(w.Held, other.Held)
 }
 
