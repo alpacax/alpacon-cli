@@ -6,7 +6,7 @@ import (
 	"sync/atomic"
 )
 
-// stderrMidLine is true while the last byte written through TrackedStderr was not a newline.
+// stderrMidLine is true while stderr may have been left mid-line.
 var stderrMidLine atomic.Bool
 
 type stderrTracker struct{}
