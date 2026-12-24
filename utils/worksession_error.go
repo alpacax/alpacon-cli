@@ -18,8 +18,8 @@ const (
 	OperationWebsh   = "websh"
 	OperationTunnel  = "tunnel"
 	// OperationKube targets a cluster rather than a server: it needs a session
-	// that holds the kube scope and targets that cluster.
-	OperationKube = "kube"
+	// that holds the kube_read scope and targets that cluster.
+	OperationKube = "kube_read"
 )
 
 // agentForbiddenScopes are the scopes an agent session cannot hold: an
@@ -242,7 +242,7 @@ func workSessionText(operation, code string, read bool) struct{ message, reason 
 
 func workSessionMessage(operation string) string {
 	if operation == OperationKube {
-		return "opening a kube session requires a WorkSession in the active state that targets the cluster with the kube scope."
+		return "opening a kube session requires a WorkSession in the active state that targets the cluster with the kube_read scope."
 	}
 	return fmt.Sprintf("the %s operation requires an active WorkSession on this authentication.", operation)
 }
@@ -431,7 +431,7 @@ func describeOnly(action NextAction, value string) NextAction {
 }
 
 // kubeWorkSessionNextActions suggests a session that targets the cluster with
-// the kube scope. 'alpacon kube login' finds or creates one for a person; an
+// the kube_read scope. 'alpacon kube login' finds or creates one for a person; an
 // agent session cannot be attached, so an agent creates its own and names it
 // with --work-session.
 func kubeWorkSessionNextActions(code, clusterName, activeWS string) []NextAction {
@@ -444,8 +444,8 @@ func kubeWorkSessionNextActions(code, clusterName, activeWS string) []NextAction
 		Description: "find or create a work session for this cluster",
 	}
 	agentCreate := NextAction{
-		Command:     fmt.Sprintf(`alpacon work-session create --scope kube --cluster %s --expires-in 1h --purpose "<intent>" --requester-type agent`, cluster),
-		Description: fmt.Sprintf("AI agent: create an agent session (use --scope kube,kube_write when the work changes resources), then run `alpacon kube login %s --work-session <ID>`", cluster),
+		Command:     fmt.Sprintf(`alpacon work-session create --scope kube_read --cluster %s --expires-in 1h --purpose "<intent>" --requester-type agent`, cluster),
+		Description: fmt.Sprintf("AI agent: create an agent session (use --scope kube_read,kube_write when the work changes resources), then run `alpacon kube login %s --work-session <ID>`", cluster),
 	}
 	reuse := NextAction{
 		Command:     "alpacon work-session ls --status active",

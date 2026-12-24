@@ -32,9 +32,11 @@ func TestParseKubeScopes(t *testing.T) {
 		want    []string
 		wantErr string
 	}{
-		{name: "repeated", raw: []string{"kube", " kube "}, want: []string{"kube"}},
-		{name: "typo", raw: []string{"kube", "kube-exec"}, wantErr: "holds only kube, kube_write and kube_exec, not kube-exec"},
-		{name: "blank", raw: []string{" "}, wantErr: "needs the kube scope"},
+		{name: "repeated", raw: []string{"kube_read", " kube_read "}, want: []string{"kube_read"}},
+		{name: "typo", raw: []string{"kube_read", "kube-exec"}, wantErr: "holds only kube_read, kube_write and kube_exec, not kube-exec"},
+		{name: "the scope's former name", raw: []string{"kube"}, wantErr: "the kube scope is now kube_read"},
+		{name: "the former name beside kube_write", raw: []string{"kube", "kube_write"}, wantErr: "the kube scope is now kube_read"},
+		{name: "blank", raw: []string{" "}, wantErr: "needs the kube_read scope"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -90,7 +92,7 @@ func TestReadKubeLoginInput(t *testing.T) {
 			check: func(t *testing.T, in kubeLoginInput) {
 				t.Helper()
 				assert.Equal(t, "debug", in.purpose)
-				assert.Equal(t, []string{"kube", "kube_exec"}, in.scopes)
+				assert.Equal(t, []string{"kube_read", "kube_exec"}, in.scopes)
 				assert.Equal(t, 2*time.Hour, in.duration)
 				assert.Equal(t, 30*time.Minute, in.waitTimeout)
 				assert.Equal(t, 18443, in.proxyPort)
@@ -128,7 +130,7 @@ func TestReadKubeLoginInput(t *testing.T) {
 			detected: agent,
 			check:    func(t *testing.T, in kubeLoginInput) { t.Helper(); assert.Equal(t, "agent", in.requesterType) },
 		},
-		{name: "agent with kube_exec", flags: kubeLoginFlagValues{scopes: []string{"kube", "kube_exec"}}, set: []string{"scope"}, detected: agent, wantErr: `"kube_exec" is not allowed for agent sessions`},
+		{name: "agent with kube_exec", flags: kubeLoginFlagValues{scopes: []string{"kube_read", "kube_exec"}}, set: []string{"scope"}, detected: agent, wantErr: `"kube_exec" is not allowed for agent sessions`},
 		{name: "agent with kube_write and kube_exec", flags: kubeLoginFlagValues{scopes: []string{"kube_write", "kube_exec"}}, set: []string{"scope"}, detected: agent, wantErr: `"kube_exec" is not allowed for agent sessions`},
 		{
 			name:     "agent with kube_write",
@@ -138,7 +140,7 @@ func TestReadKubeLoginInput(t *testing.T) {
 			check: func(t *testing.T, in kubeLoginInput) {
 				t.Helper()
 				assert.Equal(t, "agent", in.requesterType)
-				assert.Equal(t, []string{"kube", "kube_write"}, in.scopes)
+				assert.Equal(t, []string{"kube_read", "kube_write"}, in.scopes)
 			},
 		},
 		{name: "blank cluster", cluster: "  ", wantErr: "CLUSTER must name a cluster"},
@@ -147,7 +149,7 @@ func TestReadKubeLoginInput(t *testing.T) {
 		{name: "empty purpose", set: []string{"purpose"}, wantErr: "--purpose cannot be empty"},
 		{name: "bad duration", flags: kubeLoginFlagValues{duration: "-1h"}, set: []string{"duration"}, wantErr: "must be a positive duration"},
 		{name: "bad port", flags: kubeLoginFlagValues{proxyPort: 0}, set: []string{"proxy-port"}, wantErr: "--proxy-port must be a port number"},
-		{name: "session and scope", flags: kubeLoginFlagValues{workSession: "ws-1", scopes: []string{"kube"}}, set: []string{"work-session", "scope"}, wantErr: "cannot be combined with --work-session"},
+		{name: "session and scope", flags: kubeLoginFlagValues{workSession: "ws-1", scopes: []string{"kube_read"}}, set: []string{"work-session", "scope"}, wantErr: "cannot be combined with --work-session"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

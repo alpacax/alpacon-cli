@@ -43,13 +43,14 @@ before the request. To change the expiry of an approved or active session, use
 'alpacon work-session extend'.
 
 --scope and --server replace the whole list (not append). On a session that
-targets a cluster, --scope takes kube, kube_write and kube_exec, and kube_write
-or kube_exec alone also sends kube, which such a session always holds. --sudo
-adds session-authorized sudo command patterns to a session that holds the
-'sudo' scope, or gets it from --scope in the same update; this is the recovery
-path when an 'exec' sudo was denied. The additions may require approval before they take effect. Write each
-pattern without the leading sudo: "systemctl restart nginx" matches
-'sudo systemctl restart nginx', and a pattern that begins with sudo is refused.
+targets a cluster, --scope takes kube_read, kube_write and kube_exec, and
+kube_write or kube_exec alone also sends kube_read, which such a session always
+holds. --sudo adds session-authorized sudo command patterns to a session that
+holds the 'sudo' scope, or gets it from --scope in the same update; this is the
+recovery path when an 'exec' sudo was denied. The additions may require approval
+before they take effect. Write each pattern without the leading sudo:
+"systemctl restart nginx" matches 'sudo systemctl restart nginx', and a pattern
+that begins with sudo is refused.
 
 If SESSION_ID is omitted, the effective work session is resolved from the
 ALPACON_WORK_SESSION environment variable, then the workspace's active session
@@ -166,11 +167,14 @@ ALPACON_WORK_SESSION environment variable, then the workspace's active session
 			updated, status, err := applyWorkSessionUpdate(ac, sessionID, req, newSudo, ios)
 			if err != nil {
 				hint := TargetErrorHint(err)
-				if refusedKubeWrite(err, req.Scopes) {
-					hint = updateKubeWriteHint(ac, sessionID, req.Scopes, err, hint)
+				switch {
+				case refusedKubeRead(err, req.Scopes):
+					hint = updateKubeReadHint(ac, sessionID)
 					if blocked := ac.AgentBlock(); blocked != nil {
 						err, hint = blocked, ""
 					}
+				case refusedAgentKubeExec(err, req.Scopes):
+					hint = agentKubeExecHint
 				}
 				if hint != "" {
 					return utils.NewEnvelopeExitError(opUpdate, err, "Failed to update work session: %s.", hint)
@@ -188,7 +192,7 @@ ALPACON_WORK_SESSION environment variable, then the workspace's active session
 	}
 	cmd.Flags().StringVar(&updateTitle, "title", "", "New session title")
 	cmd.Flags().StringVar(&updateDescription, "description", "", "New session description (markdown supported)")
-	cmd.Flags().StringSliceVar(&updateScopes, "scope", nil, "Replace the session scopes. Valid: command, editor, sudo, tunnel, webftp, websh, and kube, kube_write, kube_exec on a cluster session, where kube_write and kube_exec add kube (repeatable; comma-separated values also accepted; replaces the whole list)")
+	cmd.Flags().StringSliceVar(&updateScopes, "scope", nil, "Replace the session scopes. Valid: command, editor, sudo, tunnel, webftp, websh, and kube_read, kube_write, kube_exec on a cluster session, where kube_write and kube_exec add kube_read (repeatable; comma-separated values also accepted; replaces the whole list)")
 	cmd.Flags().StringSliceVar(&updateServers, "server", nil, "Replace the target servers by name (repeatable; comma-separated values also accepted; replaces the whole list)")
 	cmd.Flags().StringVar(&updateStartsAt, "starts-at", "", "New scheduled start time (RFC3339; pending sessions only)")
 	cmd.Flags().StringVar(&updateExpiresAt, "expires-at", "", "New absolute expiry time (RFC3339; pending sessions only — use 'extend' for approved/active sessions)")
@@ -197,25 +201,15 @@ ALPACON_WORK_SESSION environment variable, then the workspace's active session
 	return cmd
 }
 
-// updateKubeWriteHint words a refused update that asked for kube_write,
-// telling a target mismatch or an agent's kube_exec from an older server.
-func updateKubeWriteHint(ac *client.AlpaconClient, sessionID string, scopes []string, refusal error, targetHint string) string {
+// updateKubeReadHint words a refused update that asked for kube_read, telling
+// a session that targets servers from an older server.
+func updateKubeReadHint(ac *client.AlpaconClient, sessionID string) string {
 	session, err := wsapi.GetWorkSession(ac, sessionID)
 	switch {
 	case err != nil:
-		return "the kube scopes fit only a session that targets a cluster, and an agent session cannot hold kube_exec; if neither applies, " + olderServerScopeHint
+		return "the kube scopes fit only a session that targets a cluster; if this one does, " + olderServerScopeHint
 	case !wsapi.IsClusterSession(session):
-		if targetHint == "" {
-			return scopeTargetHint
-		}
-		return targetHint
-	}
-	if err := ValidateAgentScopes(session.RequesterType, scopes); err != nil {
-		agentHint := err.Error() + "; an agent session may hold kube and kube_write"
-		if refusedUnknownKubeWrite(refusal, scopes) {
-			return olderServerScopeHint + "; also, " + agentHint
-		}
-		return agentHint + "; if it is still refused without kube_exec, " + olderServerScopeHint
+		return scopeTargetHint
 	}
 	return olderServerScopeHint
 }

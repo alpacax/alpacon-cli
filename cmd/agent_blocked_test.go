@@ -143,7 +143,7 @@ func TestABlockMetPartwayIsWhatTheCommandReports(t *testing.T) {
 				"POST /api/work-sessions/sessions/": {Status: http.StatusCreated, Body: `{"id": "` + id + `", "status": "active"}`},
 			},
 			refused: "GET " + sessionPath, otherCode: utils.ExitCodeGeneralError, other: "to retry"},
-		{name: "read behind an update's scope hint", args: []string{"work-session", "update", id, "--scope", "kube,kube_write"},
+		{name: "read behind an update's scope hint", args: []string{"work-session", "update", id, "--scope", "kube_read,kube_write"},
 			answers: map[string]cmdtest.Reply{"PATCH " + sessionPath: {Status: http.StatusBadRequest, Body: `{"code": "` + utils.WorkSessionInvalidScope + `"}`}},
 			refused: "GET " + sessionPath, otherCode: utils.ExitCodeGeneralError, other: "the kube scopes fit only a session that targets a cluster"},
 		{name: "read behind an ended session", args: []string{"work-session", "complete", id},
