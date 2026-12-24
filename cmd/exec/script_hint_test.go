@@ -76,6 +76,7 @@ func TestPrintScriptHint(t *testing.T) {
 	}{
 		{"script by path keeps the account", "alpacon exec -u deploy --file /tmp/x.sh --from-server prod\n", []string{"-u", "deploy", "prod", "--", "/bin/bash", "/tmp/x.sh"}},
 		{"script by path keeps the interpreter", "alpacon exec --file /opt/job.py --from-server --interpreter /usr/bin/python3 prod\nPut the script's arguments after --.\n", []string{"prod", "--", "/usr/bin/python3", "/opt/job.py", "--days", "14"}},
+		{"script body only checked", "", []string{"prod", "--", "echo ZGYgLWg= | base64 -d > /tmp/x.sh && bash -n /tmp/x.sh"}},
 		{"sudo", "", []string{"prod", "--", "sudo", "bash", "/srv/x.sh"}},
 		{"script body", "alpacon exec --upload --file /path/to/script.sh --file-from ./script.sh prod\n", []string{"prod", "--", "bash -s <<EOF\ndf\nEOF"}},
 		{"script body in a container keeps the container command", "alpacon exec --upload --file /path/to/script.sh --file-from ./script.sh prod\n", []string{"prod", "--", "docker exec -i web sh <<EOF\ndf\nEOF"}},
@@ -113,6 +114,7 @@ func TestScriptHintAsksForTheDecodedScript(t *testing.T) {
 
 	assert.Contains(t, stderr.String(), "save the script itself, decoded, to a local file")
 	assert.NotContains(t, stderr.String(), "save all of it")
+	assert.Contains(t, stderr.String(), "do not use it only to save or check one")
 }
 
 // Serial: these swap the newCommandStream and selectWorkSession seams.

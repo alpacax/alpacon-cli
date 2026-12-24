@@ -20,6 +20,9 @@ var (
 	decodedScriptPattern = regexp.MustCompile(`base64\s+(?:-d|-D|--decode)\b[^\n]*?(?:\|\s*(?:sudo\s+)?(?:/\S*/)?` + scriptInterpreters + `\b|(?:>|\btee\s)\s*\S+\.(?:sh|bash|py|pl|rb)\b)`)
 	shebangPattern       = regexp.MustCompile(`#!\s*/\S`)
 
+	// A shell's -n, which reads a script without running it.
+	syntaxCheckPattern = regexp.MustCompile(`(?:^|[\s;&|(/'"])(?:ba|z|da|k)?sh\s+(?:-\w+\s+)*-\w*n\w*(?:\s|$)`)
+
 	interpreterNamePattern = regexp.MustCompile(`^` + scriptInterpreters + `$`)
 )
 
@@ -61,9 +64,10 @@ func scriptRun(command string) *event.FileExecutionSuggestion {
 // printScriptHint points a finished command line that carried or ran a script at the verified file
 // lane. A held or refused one is answered by the server's own suggestion, but a command approved
 // without a hold gets none, so its caller would send the next script the same way. A run with
-// --env gets no hint, since the file lane takes no environment.
+// --env gets no hint, since the file lane takes no environment, and neither does a syntax check,
+// since --file always runs the script.
 func printScriptHint(stderr io.Writer, parsed RemoteExecArgs) {
-	if parsed.File != nil || len(parsed.Env) > 0 {
+	if parsed.File != nil || len(parsed.Env) > 0 || syntaxCheckPattern.MatchString(parsed.Command) {
 		return
 	}
 	var hint string
@@ -72,9 +76,9 @@ func printScriptHint(stderr io.Writer, parsed RemoteExecArgs) {
 		if decodedScriptPattern.MatchString(parsed.Command) {
 			save = "save the script itself, decoded, to a local file (with any sudo, ssh or container command it runs under)"
 		}
-		hint = "this command line carried a script. Next time, " + save + " and run that in one step:\n  " +
+		hint = "this command line carried a script. Next time you want to run one, " + save + " and run that in one step:\n  " +
 			uploadScriptAction(runAsFlags(parsed), parsed.Server).Command +
-			"\nPut the script's arguments after --, and " + interpreterNote + "."
+			"\nThis command runs the script, so do not use it only to save or check one. Put the script's arguments after --, and " + interpreterNote + "."
 	} else {
 		run := scriptRun(parsed.Command)
 		if run == nil {
