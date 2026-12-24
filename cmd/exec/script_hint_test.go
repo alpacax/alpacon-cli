@@ -39,23 +39,29 @@ func TestCarriesScriptBody(t *testing.T) {
 	}
 }
 
-func TestServerScriptPath(t *testing.T) {
+func TestScriptRun(t *testing.T) {
 	t.Parallel()
-	tests := []struct{ command, want string }{
-		{"bash /tmp/x.sh --days 14", "/tmp/x.sh"},
-		{"cd /srv && sudo bash -x '/srv/x.sh'", "/srv/x.sh"},
-		{"/usr/bin/python3 /opt/job.py", "/opt/job.py"},
-		{"chmod +x /tmp/x.sh && /tmp/x.sh", "/tmp/x.sh"},
-		{"cat /tmp/x.sh", ""},
-		{"ls -l /tmp/x.sh; id", ""},
-		{"bash x.sh", ""},
-		{"docker exec web bash /app/x.sh", ""},
-		{"kubectl exec pod -- sh /app/x.sh", ""},
+	tests := []struct {
+		command string
+		want    *event.FileExecutionSuggestion
+	}{
+		{"bash /tmp/x.sh", &event.FileExecutionSuggestion{Path: "/tmp/x.sh", InterpreterName: "bash", Args: []string{}}},
+		{"python3 /opt/job.py --days 14", &event.FileExecutionSuggestion{Path: "/opt/job.py", InterpreterName: "python3", Args: []string{"--days", "14"}}},
+		{"/usr/bin/python3 /opt/job", &event.FileExecutionSuggestion{Path: "/opt/job", Interpreter: "/usr/bin/python3", Args: []string{}}},
+		{"sudo bash /srv/x.sh", nil},
+		{"bash -x /srv/x.sh", nil},
+		{"cd /srv && bash /srv/x.sh", nil},
+		{"bash /srv/x.sh 'a b'", nil},
+		{"./venv/bin/python /srv/x.py", nil},
+		{"/tmp/x.sh", nil},
+		{"cat /tmp/x.sh", nil},
+		{"bash x.sh", nil},
+		{"docker exec web bash /app/x.sh", nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.command, func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, tt.want, serverScriptPath(tt.command))
+			assert.Equal(t, tt.want, scriptRun(tt.command))
 		})
 	}
 }
@@ -66,7 +72,9 @@ func TestPrintScriptHint(t *testing.T) {
 		name, want string
 		args       []string
 	}{
-		{"script by path keeps the account", "alpacon exec -u deploy --file /tmp/x.sh --from-server prod\n", []string{"-u", "deploy", "prod", "--", "bash", "/tmp/x.sh"}},
+		{"script by path keeps the account", "alpacon exec -u deploy --file /tmp/x.sh --from-server prod\n", []string{"-u", "deploy", "prod", "--", "/bin/bash", "/tmp/x.sh"}},
+		{"script by path keeps the interpreter and arguments", "alpacon exec --file /opt/job.py --from-server --interpreter /usr/bin/python3 prod -- --days 14\n", []string{"prod", "--", "/usr/bin/python3", "/opt/job.py", "--days", "14"}},
+		{"sudo", "", []string{"prod", "--", "sudo", "bash", "/srv/x.sh"}},
 		{"script body", "alpacon exec --upload --file /path/to/script.sh --file-from ./script.sh prod\n", []string{"prod", "--", "bash -s <<EOF\ndf\nEOF"}},
 		{"plain command", "", []string{"prod", "--", "uptime"}},
 		{"verified file", "", []string{"--file", "/tmp/x.sh", "prod"}},
@@ -88,6 +96,7 @@ func TestPrintScriptHint(t *testing.T) {
 			}
 			assert.Contains(t, stderr.String(), "  "+tt.want)
 			assert.Contains(t, stderr.String(), "webftp")
+			assert.Contains(t, stderr.String(), "file_exec_unsupported_agent")
 		})
 	}
 }
@@ -103,7 +112,7 @@ func TestExecHintsAtTheFileLaneAfterAScriptRan(t *testing.T) {
 			installExecOfferSelection(t, worksession.Command)
 			ios, stdout, stderr := utils.TestIOStreams()
 			require.NoError(t, ios.SetOutputFormat(format))
-			parsed := ParseRemoteExecArgs(ios, []string{"prod", "--", "bash", "/tmp/x.sh"})
+			parsed := ParseRemoteExecArgs(ios, []string{"prod", "--", "/bin/bash", "/tmp/x.sh"})
 
 			require.NoError(t, RemoteExec(ios, testClientFactory("https://workspace.example"), stdout, stderr, parsed))
 

@@ -3,8 +3,11 @@ package exec
 import (
 	"fmt"
 	"io"
+	"path"
 	"regexp"
 	"strings"
+
+	"github.com/alpacax/alpacon-cli/api/event"
 )
 
 const scriptInterpreters = `(?:(?:ba|z|da|k)?sh|python[0-9.]*|perl|ruby|node)`
@@ -17,11 +20,7 @@ var (
 	decodedScriptPattern = regexp.MustCompile(`base64\s+(?:-d|-D|--decode)\b[^\n]*?(?:\|\s*(?:sudo\s+)?(?:/\S*/)?` + scriptInterpreters + `\b|(?:>|\btee\s)\s*\S+\.(?:sh|bash|py|pl|rb)\b)`)
 	shebangPattern       = regexp.MustCompile(`#!\s*/\S`)
 
-	// An absolute script path, given to an interpreter or run directly.
-	scriptPathPattern = regexp.MustCompile(`(?:(?:^|[\s;&|(/'"])` + scriptInterpreters + `\s+(?:-\w+\s+)*|(?:^|[;&|(])\s*(?:sudo\s+)?)['"]?(/[^\s'";&|<>()$*?` + "`" + `]+\.(?:sh|bash|py|pl|rb))(?:$|[\s'";&|)])`)
-
-	// A path after one of these names a file inside a container, which --from-server cannot read.
-	containerPattern = regexp.MustCompile(`\b(?:docker|podman|nerdctl|kubectl|crictl)\b`)
+	interpreterNamePattern = regexp.MustCompile(`^` + scriptInterpreters + `$`)
 )
 
 // minInlineProgramNewlines keeps a one-line -c or -e program, which the reviewer reads as it is,
@@ -36,14 +35,30 @@ func carriesScriptBody(command string) bool {
 		(strings.Count(command, "\n") >= minInlineProgramNewlines && inlineProgramPattern.MatchString(command))
 }
 
-// serverScriptPath returns the absolute path of the script on the server that a command line runs,
-// or "" when it runs none or the path belongs to a container.
-func serverScriptPath(command string) string {
-	match := scriptPathPattern.FindStringSubmatch(command)
-	if match == nil || containerPattern.MatchString(command) {
-		return ""
+// shellSpecial holds the characters that make a command line more than plain words.
+const shellSpecial = "'\"\\`$&|;<>()[]{}*?~#!\n\r"
+
+// scriptRun reads a command line that is exactly an interpreter, an absolute script path and plain
+// arguments, the only form --file runs the same way. Anything else, such as sudo, an interpreter
+// option, a second command or a quoted word, returns nil.
+func scriptRun(command string) *event.FileExecutionSuggestion {
+	if strings.ContainsAny(command, shellSpecial) {
+		return nil
 	}
-	return match[1]
+	words := strings.Fields(command)
+	if len(words) < 2 || !strings.HasPrefix(words[1], "/") || !interpreterNamePattern.MatchString(path.Base(words[0])) {
+		return nil
+	}
+	run := &event.FileExecutionSuggestion{Path: words[1], Args: words[2:]}
+	switch {
+	case strings.HasPrefix(words[0], "/"):
+		run.Interpreter = words[0]
+	case strings.Contains(words[0], "/"):
+		return nil
+	default:
+		run.InterpreterName = words[0]
+	}
+	return run
 }
 
 // printScriptHint points a finished command line that carried or ran a script at the verified file
@@ -54,18 +69,24 @@ func printScriptHint(stderr io.Writer, parsed RemoteExecArgs) {
 	if parsed.File != nil || len(parsed.Env) > 0 {
 		return
 	}
-	var command, lead string
+	var hint string
 	if carriesScriptBody(parsed.Command) {
-		lead = "this command line carried a script. Next time, save the script to a local file and run it in one step:"
-		command = uploadScriptAction(runAsFlags(parsed), parsed.Server).Command
-	} else if path := serverScriptPath(parsed.Command); path != "" && !hasControlChar(path) {
-		lead = "this command line ran a script by its path. Next time, run it as a verified file:"
-		command = strings.Join(append([]string{string(ExecInvocation)}, runAsFlags(parsed)...), " ") +
-			" --file " + argvQuote(path) + " --from-server " + argvQuote(displayServer(parsed.Server))
+		hint = "this command line carried a script. Next time, save all of it to a local script, any sudo included, and run that in one step:\n  " +
+			uploadScriptAction(runAsFlags(parsed), parsed.Server).Command +
+			"\nPut the script's arguments after --, and " + interpreterNote + "."
 	} else {
-		return
+		run := scriptRun(parsed.Command)
+		action, ok := fileSuggestionAction(parsed, run)
+		if !ok {
+			return
+		}
+		hint = "this command line ran a script by its path. Next time, run it as a verified file:\n  " + action.Command
+		if run.InterpreterName != "" {
+			hint += fmt.Sprintf("\nReplace <absolute-path-of-%[1]s> with the path 'command -v %[1]s' prints on the server.", run.InterpreterName)
+		}
 	}
-	_, _ = fmt.Fprintf(stderr, "Hint: %s\n  %s\n"+
-		"Put the script's arguments after --, and %s. The reviewer can then read the script, and an approver can let an unchanged script run again without review. The work session needs the command and webftp scopes.\n",
-		lead, command, interpreterNote)
+	_, _ = fmt.Fprintf(stderr, "Hint: %s\n"+
+		"The reviewer can then read the script, and an approver can let an unchanged script run again without review. The work session needs the command and webftp scopes.\n"+
+		"If --file is refused with file_exec_unsupported_agent or file_exec_assessor_disabled, this server cannot run verified files: keep using the ordinary command line there and ignore this hint.\n",
+		hint)
 }
