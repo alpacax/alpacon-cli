@@ -20,6 +20,7 @@ var exitCodes = []exitCode{
 	{utils.ExitCodeUpdateAvailable, "a newer release exists"},
 	{utils.ExitCodeMFARequired, "MFA required: finish MFA in a browser, then run the command again"},
 	{utils.ExitCodeCommandRunning, "command still running (command_still_running): follow it with alpacon exec logs --wait JOB_ID"},
+	{utils.ExitCodePlanStepWaiting, "held behind the previous plan step: nothing was submitted"},
 }
 
 type exitCode struct {
@@ -58,6 +59,7 @@ result or an error object:
   exit 4  {"status":"pending_approval"}   waiting on a human approver
   exit 7  {"status":"purpose_required"}   the gate asks what it is for
   exit 8  {"update_available":true}       update --check found a release
+  exit 11 {"status":"plan_step_waiting"}  exec held behind the previous plan step
 
 Every other failure under --output json ends stderr with one single-line
 JSON object. A completed 'user permission can-i -q' denial exits quietly.

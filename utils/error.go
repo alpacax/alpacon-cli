@@ -263,6 +263,17 @@ const (
 
 	// ExitCodeCommandRunning means the CLI stopped waiting while the command was still running.
 	ExitCodeCommandRunning = 10
+
+	// ExitCodePlanStepWaiting is the process exit code for a command the server held, unsubmitted,
+	// because it is a step of its work session's execution plan and the previous step's command
+	// had not finished. exec reads that command for up to a minute and reports whether it
+	// finished or is still running; it exits with this code either way and never sends the held
+	// command again, so the caller decides what to send next.
+	ExitCodePlanStepWaiting = 11
+
+	// PlanStepWaitingStatus is the stable machine-readable status string emitted under
+	// --output json for a command held behind the previous step of its execution plan.
+	PlanStepWaitingStatus = "plan_step_waiting"
 )
 
 type ErrorResponse struct {
