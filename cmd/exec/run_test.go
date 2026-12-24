@@ -282,7 +282,7 @@ func TestACancelledRequestEndsTheWaitAndSaysSo(t *testing.T) {
 				assert.Less(t, time.Since(started), time.Second)
 				rejected, ok := errors.AsType[*event.CommandRejectedError](err)
 				require.True(t, ok, "%v", err)
-				assert.Contains(t, rejected.Error(), "the requester cancelled its approval request")
+				assert.Contains(t, rejected.Error(), "its approval request was cancelled or replaced by a newer one")
 				assert.Equal(t, "approval_cancelled", rejected.ErrorCode())
 				var exitErr *utils.ExitError
 				require.ErrorAs(t, commandResultFailure(ios, errOut, err, ExecInvocation), &exitErr)

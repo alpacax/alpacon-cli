@@ -187,6 +187,9 @@ func (e *CommandRejectedError) Error() string {
 		return e.denialError()
 	case e.Cause == RejectionCauseUseFileExecution:
 		return e.subject() + " was refused because its command line carries a script body (" + RejectionCauseUseFileExecution + ")"
+	case e.Cause == "" && e.endedEarly() && e.SudoGrantReason == utils.ApprovalCancelled:
+		// On a grant this code also covers a request that a stricter retry replaced.
+		return e.subject() + " was not approved: its approval request was cancelled or replaced by a newer one"
 	case e.Cause == "" && e.endedEarly():
 		return e.subject() + " was not approved: " + causeTexts[e.SudoGrantReason].what
 	case e.Cause == "" && e.Expired:
