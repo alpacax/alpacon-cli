@@ -23,16 +23,13 @@ var (
 	interpreterNamePattern = regexp.MustCompile(`^` + scriptInterpreters + `$`)
 )
 
-// minInlineProgramNewlines keeps a one-line -c or -e program, which the reviewer reads as it is,
-// from being called a script.
-const minInlineProgramNewlines = 2
-
-// carriesScriptBody reports whether a command line holds the text of a script.
+// carriesScriptBody reports whether a command line holds the text of a script. A one-line -c or -e
+// program is not one: the reviewer reads it as it is.
 func carriesScriptBody(command string) bool {
 	return shebangPattern.MatchString(command) ||
 		heredocPattern.MatchString(command) ||
 		decodedScriptPattern.MatchString(command) ||
-		(strings.Count(command, "\n") >= minInlineProgramNewlines && inlineProgramPattern.MatchString(command))
+		(strings.Contains(command, "\n") && inlineProgramPattern.MatchString(command))
 }
 
 // shellSpecial holds the characters that make a command line more than plain words.
@@ -71,7 +68,7 @@ func printScriptHint(stderr io.Writer, parsed RemoteExecArgs) {
 	}
 	var hint string
 	if carriesScriptBody(parsed.Command) {
-		hint = "this command line carried a script. Next time, save all of it to a local script, any sudo included, and run that in one step:\n  " +
+		hint = "this command line carried a script. Next time, save all of it to a local script, any sudo, ssh or container command included, and run that in one step:\n  " +
 			uploadScriptAction(runAsFlags(parsed), parsed.Server).Command +
 			"\nPut the script's arguments after --, and " + interpreterNote + "."
 	} else {
