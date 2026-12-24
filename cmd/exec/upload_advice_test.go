@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/alpacax/alpacon-cli/api/event"
+	"github.com/alpacax/alpacon-cli/api/types"
 	"github.com/alpacax/alpacon-cli/client"
 	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/stretchr/testify/assert"
@@ -223,6 +224,105 @@ func TestExecScopeHintAfterPipedScriptKeepsWebFTP(t *testing.T) {
 	assert.NotZero(t, exitCode)
 	assert.Contains(t, stdout+stderr, "--scope command,webftp,sudo")
 	assert.Contains(t, stdout+stderr, "with --from-server")
+}
+
+// No approval overrides this refusal, and a file that is itself a key has no secret to take out of
+// it, so the advice is the commands that install it without sending its content.
+func TestExecInstallOfAKeySaysHowToInstallItWithoutItsContent(t *testing.T) {
+	const (
+		install = "`alpacon exec -u alice -g app prod -- sudo /usr/bin/alpamon install-file --sha256 " + installSHA256 + " --mode 600 --owner root --group root /home/alice/tls.pem /etc/tls.pem`"
+		sees    = ". The approver then sees only the command and the file's SHA-256, not its content"
+		reason  = "This file may have a password, token or private key."
+	)
+	local := filepath.Join(t.TempDir(), "tls.pem")
+	require.NoError(t, os.WriteFile(local, []byte(installScript), 0o600))
+	rejected := func(code string) error {
+		details := event.EventDetails{ID: "cmd-1", Status: "rejected", Result: reason}
+		details.RejectionCause = types.SentString{Value: "risk_denied", Sent: true}
+		details.RejectionGate = types.SentString{Value: "risk", Sent: true}
+		details.DenialCode = types.SentString{Value: code, Sent: code != ""}
+		return details.Rejection()
+	}
+	tests := []struct {
+		name   string
+		status string // of the transfer
+		args   []string
+		run    bool // the file lane that runs the file instead of --install-to
+		code   string
+		want   string
+	}{
+		{
+			name: "uploaded", args: []string{"--upload", "--overwrite", "--file-from", local}, code: event.DenialCodeCredentialUnmaskable,
+			want: "the uploaded copy is still at /home/alice/tls.pem on the server: once the secret is out of the file, pass --overwrite to replace that copy, or delete it. If the file is itself a key, install it with " + install + sees,
+		},
+		{
+			name: "existing source", status: `{"success":false,"message":"/home/alice/tls.pem already exists."}`, args: []string{"--upload", "--file-from", local}, code: event.DenialCodeCredentialUnmaskable,
+			want: "the file already at /home/alice/tls.pem was left as it is. If it holds other content, check whose file it is before you pass --overwrite, or choose another --file path. If the file is itself a key, install it with " + install + sees,
+		},
+		{
+			name: "not uploaded", args: []string{"--file-from", local}, code: event.DenialCodeCredentialUnmaskable,
+			want: "if the file is itself a key, install it with " + install + ". If it is not at /home/alice/tls.pem yet, first copy it with `alpacon cp --no-overwrite -u alice -g app " + argvQuote(local) + " prod:/home/alice/tls.pem`, in a session with the command, webftp and sudo scopes" + sees,
+		},
+		{name: "another code", args: []string{"--file-from", local}, code: "a_code_of_a_newer_server"},
+		{name: "no code", args: []string{"--file-from", local}},
+		{name: "a script", args: []string{"--file-from", local}, run: true, code: event.DenialCodeCredentialUnmaskable},
+	}
+	for _, tt := range tests {
+		for _, format := range []string{utils.OutputFormatTable, utils.OutputFormatJSON} {
+			t.Run(tt.name+"/"+format, func(t *testing.T) {
+				status := tt.status
+				if status == "" {
+					status = `{"success":true}`
+				}
+				originalStream := newCommandStream
+				t.Cleanup(func() { newCommandStream = originalStream })
+				newCommandStream = func(*client.AlpaconClient) commandStream { return &refusedFileStream{err: rejected(tt.code)} }
+				args := append([]string{"-u", "alice", "-g", "app", "--file", "/home/alice/tls.pem"}, tt.args...)
+				if !tt.run {
+					args = append(args, "--install-to", "/etc/tls.pem", "--mode", "600")
+				}
+				var s fileUploadServer
+
+				stdout, stderr, exitCode, _ := runExecCommandInBubble(t, fileUploadHandler(&s, status), "", format, append(args, "prod")...)
+
+				assert.Equal(t, utils.ExitCodeNotApproved, exitCode)
+				var advice []string
+				if format == utils.OutputFormatTable {
+					for line := range strings.Lines(stderr) {
+						if next, ok := strings.CutPrefix(line, "Next: "); ok {
+							advice = append(advice, strings.TrimSuffix(next, "\n"))
+						}
+					}
+				} else {
+					for _, action := range lastEnvelope(t, stderr).NextActions[1:] {
+						assert.Empty(t, action.Command)
+						advice = append(advice, action.Description)
+					}
+				}
+				if tt.want == "" {
+					assert.Empty(t, advice)
+				} else {
+					assert.Equal(t, []string{tt.want}, advice)
+				}
+				assert.NotContains(t, stdout+stderr, "echo backup")
+				if tt.code == event.DenialCodeCredentialUnmaskable {
+					assert.NotContains(t, stderr, "risk assessor")
+					assert.NotContains(t, stderr, "refused the same way")
+				}
+			})
+		}
+	}
+}
+
+// The file read from the server is there already, so there is nothing to copy.
+func TestKeyFileAdviceForAFileReadFromTheServer(t *testing.T) {
+	t.Parallel()
+	refused := &event.CommandRejectedError{DenialCode: types.SentString{Value: event.DenialCodeCredentialUnmaskable, Sent: true}}
+	parsed := RemoteExecArgs{Server: "prod", File: &FileExecArgs{Path: "/home/alice/tls.pem", FromServer: true, Install: &InstallArgs{Target: "/etc/tls.pem"}}}
+
+	actions := uploadAdvice(withKeyFileAdvice(refused, &fileUpload{}, parsed, "sudo LINE"))
+
+	assert.Equal(t, []utils.NextAction{{Description: "if the file is itself a key, install it with `alpacon exec prod -- sudo LINE`. The approver then sees only the command and the file's SHA-256, not its content"}}, actions)
 }
 
 func TestCanReadAgain(t *testing.T) {

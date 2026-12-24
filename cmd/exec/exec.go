@@ -472,6 +472,9 @@ func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 		err = RunExecWithApprovalWait(ios, alpaconClient, parsed.Server, parsed.Command, parsed.Username, parsed.Groupname, env, selection, parsed.Purpose, parsed.WaitTimeout(), out)
 	}
 	err = upload.mark(err)
+	if file != nil {
+		err = withKeyFileAdvice(err, upload, parsed, file.InstallLine)
+	}
 	if err != nil && parsed.File != nil && (parsed.File.Upload || parsed.File.FromServer) {
 		err = &rerunTransfersError{err}
 	}

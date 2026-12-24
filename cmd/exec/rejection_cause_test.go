@@ -69,6 +69,14 @@ func TestRejectedCommandReportsCauseGateAndNextStep(t *testing.T) {
 			wantExit:    utils.ExitCodeGeneralError,
 		},
 		{
+			name:        "a credential the server can't hide",
+			extra:       map[string]any{"rejection_cause": "risk_denied", "rejection_gate": "risk", "denial_code": "command_credential_unmaskable"},
+			wantMessage: "was rejected: it has a credential that Alpacon can't safely hide (denial_code: command_credential_unmaskable, rejection_cause: risk_denied, rejection_gate: risk)",
+			wantCode:    "command_credential_unmaskable",
+			wantServer:  map[string]any{"rejection_cause": "risk_denied", "rejection_gate": "risk", "denial_code": "command_credential_unmaskable"},
+			wantNext:    utils.NextAction{Description: "No approval can allow it as written; the server's message says what to change."},
+		},
+		{
 			name: "syntax the command ACL could not read",
 			extra: map[string]any{
 				"rejection_cause": "command_acl_denied", "rejection_gate": "command_acl", "denial_code": "command_rejected_by_parser",

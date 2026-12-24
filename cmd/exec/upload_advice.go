@@ -18,6 +18,7 @@ const (
 	uploadedFile  = "if you run this command again, run it %s: " + fileOnServer
 	fileOnServer  = "the file is already on the server"
 	uploadUnclear = "the file may be at %s on the server; if it holds a secret, check whether that copy is yours before you replace or delete it"
+	uploadedKey   = "the uploaded copy is still at %s on the server: once the secret is out of the file, pass --overwrite to replace that copy, or delete it"
 	existingFile  = "the file already at %s was left as it is. If it holds other content, check whose file it is before you pass --overwrite, or choose another --file path"
 )
 
@@ -112,6 +113,35 @@ func (u *fileUpload) keep(err error) error {
 		return exitErr
 	}
 	return marked
+}
+
+// withKeyFileAdvice replaces the advice on a refusal no approval overrides, of an install whose
+// content holds a credential. Taking the secret out of a file that is itself a key leaves nothing, so
+// that file goes through as an ordinary command, without its content.
+func withKeyFileAdvice(err error, upload *fileUpload, parsed RemoteExecArgs, line string) error {
+	rejected, ok := errors.AsType[*event.CommandRejectedError](err)
+	if !ok || !parsed.installs() || rejected.DenialCode.Value != event.DenialCodeCredentialUnmaskable {
+		return err
+	}
+	source, server := parsed.File.Path, argvQuote(displayServer(parsed.Server))
+	flags := strings.Join(append(runAsFlags(parsed), ""), " ")
+	advice := fmt.Sprintf("the file is itself a key, install it with `%s %s%s -- %s`", ExecInvocation, flags, server, line)
+	local := parsed.File.From
+	if local == "" {
+		local = source
+	}
+	switch {
+	case upload.existing != "":
+		advice = fmt.Sprintf(existingFile, source) + ". If " + advice
+	case len(upload.created) > 0:
+		advice = fmt.Sprintf(uploadedKey, source) + ". If " + advice
+	case !parsed.File.FromServer && canReadAgain(local):
+		copyFile := fmt.Sprintf("alpacon cp --no-overwrite %s%s %s:%s", flags, argvQuote(utils.SanitizeTerminalText(local)), server, source)
+		advice = fmt.Sprintf("if %s. If it is not at %s yet, first copy it with `%s`, in a session with the command, webftp and sudo scopes", advice, source, copyFile)
+	default:
+		advice = "if " + advice
+	}
+	return &uploadError{error: err, advice: advice + ". The approver then sees only the command and the file's SHA-256, not its content"}
 }
 
 func isCommandFailure(err error) bool {
