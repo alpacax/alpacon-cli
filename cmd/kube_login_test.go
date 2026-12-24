@@ -47,6 +47,7 @@ type kubeLoginServer struct {
 	wsCreateRefuse string // body of a 400 the work session create answers, if any
 	wsScopes       string // JSON array of the work session's scopes; default those created, else ["kube_read"]
 	pollScopes     string // JSON array a read of it returns; default wsScopes
+	firstRead      string // the work session the first read answers, as JSON; "" answers wsPollStatus
 
 	mu       sync.Mutex
 	requests []string
@@ -145,6 +146,12 @@ func (s *kubeLoginServer) start(t *testing.T) *httptest.Server {
 				"servers":[{"id":"s-1","name":"web-01"}],"clusters":[],"expires_at":"2099-01-01T00:00:00Z"}`, serverWSID)
 		case r.Method == http.MethodGet && r.URL.Path == "/api/work-sessions/sessions/"+loginWSID+"/":
 			s.mu.Lock()
+			if first := s.firstRead; first != "" {
+				s.firstRead = ""
+				s.mu.Unlock()
+				_, _ = w.Write([]byte(first))
+				return
+			}
 			status := s.wsPollStatus
 			if s.pendingReads > 0 {
 				s.pendingReads--
@@ -795,12 +802,100 @@ func TestKubeLoginReadingSkipsAWriteSession(t *testing.T) {
 	}
 }
 
-// A session that turns active without a scope the login asked for, or with
+// A session that turns active without the kube_write a login asked for opens
+// for what was granted, exits 0 and warns that writes were not granted.
+func TestKubeLoginOpensWithoutWritesNotGranted(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name  string
+		srv   *kubeLoginServer
+		env   []string
+		scope string
+		want  []any
+	}{
+		{name: "created active without it", srv: &kubeLoginServer{wsCreateStatus: "active", wsScopes: `["kube_read"]`}, scope: "kube_write", want: []any{"kube_read"}},
+		{name: "approved without it", srv: &kubeLoginServer{wsCreateStatus: "pending", wsPollStatus: "active", wsScopes: `["kube_read","kube_write"]`, pollScopes: `["kube_read"]`}, scope: "kube_read,kube_write", want: []any{"kube_read"}},
+		{name: "approved with pod access and without it", srv: &kubeLoginServer{wsCreateStatus: "pending", wsPollStatus: "active", pollScopes: `["kube_read","kube_exec"]`}, scope: "kube_write,kube_exec", want: []any{"kube_read", "kube_exec"}},
+		{name: "agent approved without it", srv: &kubeLoginServer{wsCreateStatus: "pending", wsPollStatus: "active", requesterType: "agent", pollScopes: `["kube_read"]`}, env: []string{"AI_AGENT=test-agent"}, scope: "kube_write", want: []any{"kube_read"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ts := tt.srv.start(t)
+			home := kubeLoginHome(t, ts.URL)
+			path := filepath.Join(t.TempDir(), "config")
+
+			stdout, stderr, exitCode := runKubeLoginWithEnv(t, home, tt.env, "prod-east", "--output", "json", "--kubeconfig", path,
+				"--purpose", "roll out api v2", "--scope", tt.scope, "--duration", "1h")
+
+			require.Equal(t, 0, exitCode, "stderr: %s", stderr)
+			assert.Contains(t, stderr, "Warning: Writes were not granted: WorkSession "+loginWSID+" became active without kube_write, so Alpacon does not allow create, update, patch and delete on it.")
+			var result map[string]any
+			require.NoError(t, json.Unmarshal([]byte(stdout), &result), "stdout: %s", stdout)
+			assert.Equal(t, tt.want, result["scopes"])
+			assert.Equal(t, 1, tt.srv.count("POST /api/kubernetes/sessions/"))
+			assert.FileExists(t, path)
+		})
+	}
+}
+
+// A pending session the login found, rather than created, opens the same way
+// when it is approved without kube_write.
+func TestKubeLoginOpensAFoundSessionWithoutWritesNotGranted(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		list bool
+		env  []string
+	}{
+		{name: "from the list", list: true},
+		{name: "from ALPACON_WORK_SESSION", env: []string{"ALPACON_WORK_SESSION=" + loginWSID}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			srv := &kubeLoginServer{wsPollStatus: "active", wsScopes: `["kube_read"]`}
+			pending := srv.workSessionWith("pending", `["kube_read","kube_write"]`)
+			if tt.list {
+				srv.wsList = "[" + pending + "]"
+			} else {
+				srv.firstRead = pending
+			}
+			ts := srv.start(t)
+			home := kubeLoginHome(t, ts.URL)
+
+			_, stderr, exitCode := runKubeLoginWithEnv(t, home, tt.env, "prod-east", "--kubeconfig", filepath.Join(t.TempDir(), "config"), "--scope", "kube_write")
+
+			require.Equal(t, 0, exitCode, "stderr: %s", stderr)
+			assert.Contains(t, stderr, "Writes were not granted")
+			assert.Zero(t, srv.count("POST /api/work-sessions/sessions/"))
+			assert.Equal(t, 1, srv.count("POST /api/kubernetes/sessions/"))
+		})
+	}
+}
+
+// A login whose kube session could not be opened does not say it opened one
+// without writes.
+func TestKubeLoginWarnsOfMissingWritesOnlyOnceOpen(t *testing.T) {
+	t.Parallel()
+	srv := &kubeLoginServer{wsCreateStatus: "active", wsScopes: `["kube_read"]`, kubeCreateCode: "cluster_not_connected"}
+	ts := srv.start(t)
+	home := kubeLoginHome(t, ts.URL)
+
+	_, stderr, exitCode := runKubeLogin(t, home, "prod-east", "--kubeconfig", filepath.Join(t.TempDir(), "config"),
+		"--purpose", "roll out api v2", "--scope", "kube_write", "--duration", "1h")
+
+	assert.Equal(t, utils.ExitCodeGeneralError, exitCode, "stderr: %s", stderr)
+	assert.NotContains(t, stderr, "Writes were not granted")
+}
+
+// A session that turns active without kube_exec the login asked for, or with
 // kube_write a login that reads did not ask for, opens no kube session and
 // writes no kubeconfig. The step it names keeps the login's own flags.
 func TestKubeLoginRefusesASessionWhoseScopesChanged(t *testing.T) {
 	t.Parallel()
-	const without = "became active without kube_write, which this login asked for"
+	const without = "became active without kube_exec, which this login asked for"
+	const withoutBoth = "became active without kube_write, kube_exec, which this login asked for"
 	const with = "became active with kube_write, which this login did not ask for"
 	tests := []struct {
 		name  string
@@ -809,8 +904,9 @@ func TestKubeLoginRefusesASessionWhoseScopesChanged(t *testing.T) {
 		scope []string
 		want  string
 	}{
-		{name: "created active without it", srv: &kubeLoginServer{wsCreateStatus: "active", wsScopes: `["kube_read"]`}, scope: []string{"--scope", "kube_read,kube_write"}, want: without},
-		{name: "approved without it", srv: &kubeLoginServer{wsCreateStatus: "pending", wsPollStatus: "active", wsScopes: `["kube_read","kube_write"]`, pollScopes: `["kube_read"]`}, scope: []string{"--scope", "kube_read,kube_write"}, want: without},
+		{name: "created active without it", srv: &kubeLoginServer{wsCreateStatus: "active", wsScopes: `["kube_read"]`}, scope: []string{"--scope", "kube_read,kube_exec"}, want: without},
+		{name: "approved without it", srv: &kubeLoginServer{wsCreateStatus: "pending", wsPollStatus: "active", wsScopes: `["kube_read","kube_exec"]`, pollScopes: `["kube_read"]`}, scope: []string{"--scope", "kube_read,kube_exec"}, want: without},
+		{name: "approved without writes and pod access", srv: &kubeLoginServer{wsCreateStatus: "pending", wsPollStatus: "active", pollScopes: `["kube_read"]`}, scope: []string{"--scope", "kube_write,kube_exec"}, want: withoutBoth},
 		{name: "created active with it", srv: &kubeLoginServer{wsCreateStatus: "active", wsScopes: `["kube_read","kube_write"]`}, scope: []string{"--scope", "kube_read"}, want: with},
 		{name: "approved with it", srv: &kubeLoginServer{wsCreateStatus: "pending", wsPollStatus: "active", wsScopes: `["kube_read"]`, pollScopes: `["kube_read","kube_write"]`}, scope: []string{"--scope", "kube_read"}, want: with},
 		{name: "agent default approved with it", srv: &kubeLoginServer{wsCreateStatus: "pending", wsPollStatus: "active", requesterType: "agent", wsScopes: `["kube_read"]`, pollScopes: `["kube_read","kube_write"]`}, env: []string{"AI_AGENT=test-agent"}, want: with},

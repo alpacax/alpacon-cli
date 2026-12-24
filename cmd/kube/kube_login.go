@@ -72,7 +72,9 @@ one, from --purpose, --scope and --duration, prompting for any that is missing
 in an interactive shell. A session waiting on approval is waited on for
 --wait-approval (default 5m). Once active, a session it created or found must
 still hold the scopes the login asked for, and must not have gained kube_write
-when the login asks only to read. The active WorkSession is never changed, so
+when the login asks only to read. The one exception is kube_write: when only
+that scope was not granted, the command opens the session without writes and
+prints a warning. The active WorkSession is never changed, so
 exec, websh, cp and tunnel keep the session they use.
 
 An AI agent's session may hold kube_write but not kube_exec. Without --scope,
@@ -331,6 +333,7 @@ func runKubeLogin(ios *utils.IOStreams, cmd *cobra.Command, args []string, flags
 		kubeConfigResult:   *result,
 		WorkSessionCreated: choice.created,
 		Scopes:             choice.scopes,
+		writesNotGranted:   choice.writesNotGranted,
 	}, ac.Insecure, time.Now()); err != nil {
 		return err
 	}
@@ -379,6 +382,8 @@ type workSessionChoice struct {
 	id      string
 	created bool
 	scopes  []string // as granted, when the command read the session
+
+	writesNotGranted bool // the login asked for kube_write and the session became active without it
 }
 
 func chosen(ws *wsapi.WorkSession, created bool) workSessionChoice {
@@ -483,16 +488,39 @@ func scopesWant(clusterID, requesterType string, scopes []string) worksession.Wa
 	return want
 }
 
-// scopeMismatchError refuses a session that became active without a scope the
-// login asked for, or with one it rules out, before a kube session is opened
-// on it.
-func scopeMismatchError(in kubeLoginInput, ws *wsapi.WorkSession, want worksession.Want) error {
-	var missing, unasked []string
+// activated is the choice of a session that just became active. One that lacks
+// only the kube_write the login asked for is used as it is, since what it does
+// hold is part of what was asked; one that lacks another scope, or gained the
+// kube_write a login that reads rules out, is refused.
+func activated(in kubeLoginInput, ws *wsapi.WorkSession, created bool, want worksession.Want) (workSessionChoice, error) {
+	choice := chosen(ws, created)
+	if slices.Equal(missingScopes(ws, want), []string{worksession.ScopeKubeWrite}) {
+		choice.writesNotGranted = true
+		return choice, nil
+	}
+	if err := scopeMismatchError(in, ws, want); err != nil {
+		return workSessionChoice{}, err
+	}
+	return choice, nil
+}
+
+// missingScopes returns the scopes want asks for that ws does not hold.
+func missingScopes(ws *wsapi.WorkSession, want worksession.Want) []string {
+	var missing []string
 	for _, scope := range want.Scopes {
 		if !slices.Contains(ws.Scopes, scope) {
 			missing = append(missing, scope)
 		}
 	}
+	return missing
+}
+
+// scopeMismatchError refuses a session that became active without a scope the
+// login asked for, or with one it rules out, before a kube session is opened
+// on it.
+func scopeMismatchError(in kubeLoginInput, ws *wsapi.WorkSession, want worksession.Want) error {
+	missing := missingScopes(ws, want)
+	var unasked []string
 	for _, scope := range want.Without {
 		if slices.Contains(ws.Scopes, scope) {
 			unasked = append(unasked, scope)
@@ -616,17 +644,15 @@ func createClusterWorkSession(ios *utils.IOStreams, ac *client.AlpaconClient, in
 
 	want := scopesWant(clusterID, in.requesterType, scopes)
 	if session.Status == wsapi.StatusActive {
-		if err := scopeMismatchError(in, session, want); err != nil {
-			return workSessionChoice{}, err
-		}
-		return chosen(session, true), nil
+		return activated(in, session, true, want)
 	}
 	return waitForWorkSession(ios, ac, in, session, true, want)
 }
 
 // waitForWorkSession waits for ws to activate, saying first how to come back
 // to it, since Ctrl+C or the timeout leaves it waiting on approval. The
-// approval may change the scopes, so the active session must still fit want's.
+// approval may change the scopes, so activated checks the active session's
+// against want's.
 func waitForWorkSession(ios *utils.IOStreams, ac *client.AlpaconClient, in kubeLoginInput, ws *wsapi.WorkSession, created bool, want worksession.Want) (workSessionChoice, error) {
 	resume := resumeAction(in, ws.ID)
 	comeBack := "run '" + resume.Command + "'"
@@ -645,13 +671,14 @@ func waitForWorkSession(ios *utils.IOStreams, ac *client.AlpaconClient, in kubeL
 		}
 		return workSessionChoice{}, worksession.WaitExitError(ios, opKubeLogin, ws, wait, utils.NextAction{}, err)
 	}
-	if err := scopeMismatchError(in, final, want); err != nil {
+	choice, err := activated(in, final, created, want)
+	if err != nil {
 		return workSessionChoice{}, err
 	}
 	if !ios.IsJSON() {
 		worksession.PrintSessionAdvisories(ios, final)
 	}
-	return chosen(final, created), nil
+	return choice, nil
 }
 
 // resumeAction is the command that comes back to the WorkSession id, writing
@@ -748,10 +775,15 @@ type kubeLoginResult struct {
 	kubeConfigResult
 	WorkSessionCreated bool     `json:"work_session_created"`
 	Scopes             []string `json:"scopes,omitempty"`
+
+	writesNotGranted bool // warned about on stderr; Scopes says it under --output json
 }
 
 func printKubeLoginResult(ios *utils.IOStreams, stdout io.Writer, result kubeLoginResult, insecure bool, now time.Time) error {
 	printKubeConfigWarnings(ios, &result.kubeConfigResult, insecure)
+	if result.writesNotGranted {
+		ios.Warning("Writes were not granted: WorkSession %s became active without kube_write, so Alpacon does not allow create, update, patch and delete on it. To ask for writes again, log in again with kube_write in --scope.", utils.SanitizeTerminalText(result.WorkSessionID))
+	}
 
 	if ios.IsJSON() {
 		if err := utils.PrintJSONValue(stdout, result); err != nil {
