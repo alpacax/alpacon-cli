@@ -108,27 +108,27 @@ func ShowLogo(rightLines []string) {
 		bodyEar, bodyEleven, bodyTen, bodyEight, bodyTwo, bodyBar = "██", "███████████", "██████████", "████████", "██", "█"
 	}
 
-	fmt.Fprintln(os.Stderr)
+	_, _ = fmt.Fprintln(TrackedStderr())
 	if inline {
-		fmt.Fprintf(os.Stderr, "   %s%s%s  %s%s%s      %s%s%s      %s\n", pb, bodyEar, r, pb, bodyEar, r, pb, bodyBar, r, header)
-		fmt.Fprintf(os.Stderr, " %s%s%s   %s▄%s      %s\n", pb, bodyEleven, r, p, r, tinted(rightLines[1]))
-		fmt.Fprintf(os.Stderr, " %s%s%s%s▀%s%s%s%s%s▄%s         %s\n", pb, bodyEight, r, a, r, pb, bodyTwo, r, p, r, tinted(rightLines[2]))
-		fmt.Fprintf(os.Stderr, "  %s%s%s%s▀%s\n", pb, bodyTen, r, s, r)
+		fmt.Fprintf(TrackedStderr(), "   %s%s%s  %s%s%s      %s%s%s      %s\n", pb, bodyEar, r, pb, bodyEar, r, pb, bodyBar, r, header)
+		fmt.Fprintf(TrackedStderr(), " %s%s%s   %s▄%s      %s\n", pb, bodyEleven, r, p, r, tinted(rightLines[1]))
+		fmt.Fprintf(TrackedStderr(), " %s%s%s%s▀%s%s%s%s%s▄%s         %s\n", pb, bodyEight, r, a, r, pb, bodyTwo, r, p, r, tinted(rightLines[2]))
+		fmt.Fprintf(TrackedStderr(), "  %s%s%s%s▀%s\n", pb, bodyTen, r, s, r)
 	} else {
-		fmt.Fprintf(os.Stderr, "   %s%s%s  %s%s%s      %s%s%s\n", pb, bodyEar, r, pb, bodyEar, r, pb, bodyBar, r)
-		fmt.Fprintf(os.Stderr, " %s%s%s   %s▄%s\n", pb, bodyEleven, r, p, r)
-		fmt.Fprintf(os.Stderr, " %s%s%s%s▀%s%s%s%s%s▄%s\n", pb, bodyEight, r, a, r, pb, bodyTwo, r, p, r)
-		fmt.Fprintf(os.Stderr, "  %s%s%s%s▀%s\n", pb, bodyTen, r, s, r)
+		fmt.Fprintf(TrackedStderr(), "   %s%s%s  %s%s%s      %s%s%s\n", pb, bodyEar, r, pb, bodyEar, r, pb, bodyBar, r)
+		fmt.Fprintf(TrackedStderr(), " %s%s%s   %s▄%s\n", pb, bodyEleven, r, p, r)
+		fmt.Fprintf(TrackedStderr(), " %s%s%s%s▀%s%s%s%s%s▄%s\n", pb, bodyEight, r, a, r, pb, bodyTwo, r, p, r)
+		fmt.Fprintf(TrackedStderr(), "  %s%s%s%s▀%s\n", pb, bodyTen, r, s, r)
 		if header != "" {
-			fmt.Fprintf(os.Stderr, "\n  %s\n", header)
+			fmt.Fprintf(TrackedStderr(), "\n  %s\n", header)
 		}
 		for _, line := range rightLines[1:] {
 			if line != "" {
-				fmt.Fprintf(os.Stderr, "  %s\n", tinted(line))
+				fmt.Fprintf(TrackedStderr(), "  %s\n", tinted(line))
 			}
 		}
 	}
-	fmt.Fprintln(os.Stderr)
+	_, _ = fmt.Fprintln(TrackedStderr())
 }
 
 func GetUserAgent() string {

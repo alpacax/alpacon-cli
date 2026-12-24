@@ -63,7 +63,7 @@ type reconnector struct {
 	// resendSize re-sends the terminal size, which is what makes the remote shell
 	// redraw at the right width once the new connection is up.
 	resendSize func() error
-	// notice is where the reconnect line is printed, os.Stderr in production.
+	// notice is where the reconnect line is printed, utils.TrackedStderr() in production.
 	notice io.Writer
 	// baseDelay is the first backoff step, lowered by tests so a reconnect
 	// assertion does not have to sit through the production delay.

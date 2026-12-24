@@ -3,6 +3,7 @@ package utils
 import (
 	"bytes"
 	"io"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -74,6 +75,25 @@ func TestSpinner_AnimatingBranchPairsTheActiveCount(t *testing.T) {
 		s.Stop()
 		assert.Equal(t, int32(0), activeSpinners.Load(), "and Stop disarms it")
 	})
+}
+
+// Serial: swaps os.Stderr and reads the process-wide line state.
+func TestSpinner_StopLeavesNoBlankLineBeforeTheEnvelope(t *testing.T) {
+	stderrMidLine.Store(false)
+	t.Cleanup(func() { stderrMidLine.Store(false) })
+
+	stderr := captureStderr(t, func() {
+		s := NewSpinner("Waiting for approval...")
+		s.enabled = true
+		s.Start()
+		s.Stop()
+		PrintJSONError(TrackedStderr(), JSONErrorEnvelope[cliErrorCtx]{ExitCode: 1, ErrorCode: ErrorCodeCLI, Message: "boom"})
+	})
+
+	_, envelope, erased := strings.Cut(stderr, "\r\033[K")
+	require.True(t, erased, "stderr: %q", stderr)
+	assert.True(t, strings.HasPrefix(envelope, "{"), "stderr: %q", stderr)
+	lastLineIsEnvelope(t, envelope)
 }
 
 // Stop closes stopCh and doneCh; a Start that reuses them launches a goroutine

@@ -3,7 +3,6 @@ package event
 import (
 	"encoding/json"
 	"fmt"
-	"os"
 
 	"github.com/alpacax/alpacon-cli/utils"
 )
@@ -58,6 +57,6 @@ func StandingGrantLine(details EventDetails) string {
 
 func printStandingGrant(details EventDetails) {
 	if line := StandingGrantLine(details); line != "" {
-		_, _ = fmt.Fprintln(os.Stderr, line)
+		_, _ = fmt.Fprintln(utils.TrackedStderr(), line)
 	}
 }

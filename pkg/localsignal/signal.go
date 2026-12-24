@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/url"
-	"os"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -90,10 +89,6 @@ func New(w io.Writer, red func(string) string, debug func(string, ...any)) *Emit
 			return filepath.Join(dir, "state", "signals.json"), err
 		},
 	}
-}
-
-func Emit(kind Kind, fields Fields) {
-	New(os.Stderr, nil, nil).Emit(kind, fields)
 }
 
 // Emit waits only for the bounded notification attempt, including in a process about to exit.

@@ -88,7 +88,7 @@ func (s *Spinner) Start() {
 	if !s.enabled {
 		// Off a TTY, print the message as one static line per Start. No caller restarts it on a
 		// timer, so a long wait shows one line in a redirected log rather than a heartbeat.
-		fmt.Fprintln(os.Stderr, msg)
+		_, _ = fmt.Fprintln(TrackedStderr(), msg)
 		return
 	}
 	activeSpinners.Add(1)
@@ -111,7 +111,7 @@ func (s *Spinner) Start() {
 				displayMsg = baseMsg + dots[dotIdx%len(dots)]
 			}
 
-			fmt.Fprintf(os.Stderr, "\r%s %s", Yellow(frame), displayMsg)
+			fmt.Fprintf(TrackedStderr(), "\r%s %s", Yellow(frame), displayMsg)
 			frameIdx++
 
 			dotCounter++
@@ -124,7 +124,8 @@ func (s *Spinner) Start() {
 			// closes stopCh rather than up to a frame later.
 			select {
 			case <-stopCh:
-				fmt.Fprint(os.Stderr, "\r\033[K")
+				_, _ = fmt.Fprint(TrackedStderr(), "\r\033[K")
+				stderrMidLine.Store(false) // the erase leaves the cursor at line start
 				return
 			case <-ticker.C:
 			}

@@ -61,7 +61,7 @@ func HandleMFAError(ac *client.AlpaconClient, serverName string) error {
 		return err
 	}
 
-	fmt.Fprintf(os.Stderr, "\nMFA authentication required. Please visit:\n%s\n\n", mfaURL)
+	fmt.Fprintf(utils.TrackedStderr(), "\nMFA authentication required. Please visit:\n%s\n\n", mfaURL)
 	utils.OpenBrowser(mfaURL)
 
 	return nil
@@ -78,7 +78,7 @@ func HandleMFAErrorForServerID(ac *client.AlpaconClient, serverID string) error 
 		return err
 	}
 
-	fmt.Fprintf(os.Stderr, "\nMFA authentication required. Please visit:\n%s\n\n", mfaURL)
+	fmt.Fprintf(utils.TrackedStderr(), "\nMFA authentication required. Please visit:\n%s\n\n", mfaURL)
 	utils.OpenBrowser(mfaURL)
 
 	return nil
@@ -137,7 +137,7 @@ func WorkspaceErrorCallbacks(ac *client.AlpaconClient, retry func() error) utils
 				return err
 			}
 
-			fmt.Fprintf(os.Stderr, "\nMFA authentication required. Please visit:\n%s\n\n", mfaURL)
+			fmt.Fprintf(utils.TrackedStderr(), "\nMFA authentication required. Please visit:\n%s\n\n", mfaURL)
 			utils.OpenBrowser(mfaURL)
 			return nil
 		},
@@ -241,8 +241,8 @@ func stepUpForSudo(ac *client.AlpaconClient, serverName string, pollInterval, ti
 		return fmt.Errorf("failed to get the MFA step-up link: %w", err)
 	}
 
-	fmt.Fprintf(os.Stderr, "\nsudo needs a recent MFA to proceed. Open this link to verify:\n%s\n", stepUpURL)
-	fmt.Fprintf(os.Stderr, "Press Enter to open it in your browser, or open the link manually.\n")
+	fmt.Fprintf(utils.TrackedStderr(), "\nsudo needs a recent MFA to proceed. Open this link to verify:\n%s\n", stepUpURL)
+	fmt.Fprintf(utils.TrackedStderr(), "Press Enter to open it in your browser, or open the link manually.\n")
 
 	// Open the browser on Enter without blocking the poll. The done guard makes a late
 	// Enter a no-op, EOF on stdin just skips the auto-open, and the goroutine lives
