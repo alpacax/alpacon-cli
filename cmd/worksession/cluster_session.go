@@ -134,7 +134,7 @@ const scopeTargetHint = "the scopes do not fit the target: a cluster session hol
 // olderServerScopeHint says what to do when a server that predates kube_read
 // refused it. Such a server names the read scope kube, which the CLI no longer
 // sends, so its sessions are created and changed elsewhere.
-const olderServerScopeHint = "this workspace's Alpacon server is older and does not know the kube_read scope; until it is updated, create or change the session in the Alpacon web console and open it with 'alpacon kube login CLUSTER --work-session SESSION_ID'"
+const olderServerScopeHint = "this workspace's Alpacon server is older and does not know the kube_read scope; until it is updated, create or change the session in the Alpacon web console, log in with 'alpacon login' without -t if you use an API token, and open the session with 'alpacon kube login CLUSTER --work-session SESSION_ID'"
 
 // tokenKubeExecHint words a refused kube_exec on a session created with a
 // personal API token, which the server makes an agent session.

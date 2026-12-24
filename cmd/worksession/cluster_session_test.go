@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 
@@ -279,6 +280,17 @@ func TestWorkSessionCreateClusterNamesAnOlderServer(t *testing.T) {
 	assert.Empty(t, stdout)
 	assert.Contains(t, stderr, `"message":"Failed to create work session: `+olderServerScopeHint+`."`)
 	assert.Contains(t, stderr, `"error_code":"work_session_invalid_scope"`)
+}
+
+// kube login refuses an API token, so the steps for an older server name the
+// login before the command that opens the session.
+func TestOlderServerScopeHintNamesTheLoginFirst(t *testing.T) {
+	t.Parallel()
+
+	_, afterLogin, found := strings.Cut(olderServerScopeHint, "'alpacon login' without -t")
+
+	require.True(t, found, "hint: %s", olderServerScopeHint)
+	assert.Contains(t, afterLogin, "'alpacon kube login CLUSTER --work-session SESSION_ID'")
 }
 
 // Only a personal API token turns a person's session into an agent's, so a

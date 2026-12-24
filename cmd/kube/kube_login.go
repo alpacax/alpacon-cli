@@ -72,10 +72,10 @@ one, from --purpose, --scope and --duration, prompting for any that is missing
 in an interactive shell. A session waiting on approval is waited on for
 --wait-approval (default 5m). Once active, a session it created or found must
 still hold the scopes the login asked for, and must not have gained kube_write
-when the login asks only to read. The one exception is kube_write: when only
-that scope was not granted, the command opens the session without writes and
-prints a warning. The active WorkSession is never changed, so
-exec, websh, cp and tunnel keep the session they use.
+when the login asks only to read. The one exception is kube_write: when the
+session lacks that scope and otherwise holds exactly what the login asked for,
+the command opens it without writes and prints a warning. The active WorkSession
+is never changed, so exec, websh, cp and tunnel keep the session they use.
 
 An AI agent's session may hold kube_write but not kube_exec. Without --scope,
 an agent asks for kube_read alone; pass --scope kube_read,kube_write when the work
@@ -489,12 +489,13 @@ func scopesWant(clusterID, requesterType string, scopes []string) worksession.Wa
 }
 
 // activated is the choice of a session that just became active. One that lacks
-// only the kube_write the login asked for is used as it is, since what it does
-// hold is part of what was asked; one that lacks another scope, or gained the
-// kube_write a login that reads rules out, is refused.
+// kube_write is used as it is when every scope it holds was asked for and no
+// other is missing. Any other session that lacks a scope the login asked for,
+// or holds the kube_write a login that reads rules out, is refused.
 func activated(in kubeLoginInput, ws *wsapi.WorkSession, created bool, want worksession.Want) (workSessionChoice, error) {
 	choice := chosen(ws, created)
-	if slices.Equal(missingScopes(ws, want), []string{worksession.ScopeKubeWrite}) {
+	unasked := slices.ContainsFunc(ws.Scopes, func(scope string) bool { return !slices.Contains(want.Scopes, scope) })
+	if !unasked && slices.Equal(missingScopes(ws, want), []string{worksession.ScopeKubeWrite}) {
 		choice.writesNotGranted = true
 		return choice, nil
 	}

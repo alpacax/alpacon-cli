@@ -889,14 +889,16 @@ func TestKubeLoginWarnsOfMissingWritesOnlyOnceOpen(t *testing.T) {
 	assert.NotContains(t, stderr, "Writes were not granted")
 }
 
-// A session that turns active without kube_exec the login asked for, or with
-// kube_write a login that reads did not ask for, opens no kube session and
-// writes no kubeconfig. The step it names keeps the login's own flags.
+// A session that turns active with other scopes than the login asked for, a
+// missing kube_write alone aside, opens no kube session and writes no
+// kubeconfig. The step it names keeps the login's own flags.
 func TestKubeLoginRefusesASessionWhoseScopesChanged(t *testing.T) {
 	t.Parallel()
 	const without = "became active without kube_exec, which this login asked for"
 	const withoutBoth = "became active without kube_write, kube_exec, which this login asked for"
+	const withoutWrites = "became active without kube_write, which this login asked for"
 	const with = "became active with kube_write, which this login did not ask for"
+	found := "[" + (&kubeLoginServer{}).workSessionWith("pending", `["kube_read","kube_write","kube_exec"]`) + "]"
 	tests := []struct {
 		name  string
 		srv   *kubeLoginServer
@@ -907,6 +909,8 @@ func TestKubeLoginRefusesASessionWhoseScopesChanged(t *testing.T) {
 		{name: "created active without it", srv: &kubeLoginServer{wsCreateStatus: "active", wsScopes: `["kube_read"]`}, scope: []string{"--scope", "kube_read,kube_exec"}, want: without},
 		{name: "approved without it", srv: &kubeLoginServer{wsCreateStatus: "pending", wsPollStatus: "active", wsScopes: `["kube_read","kube_exec"]`, pollScopes: `["kube_read"]`}, scope: []string{"--scope", "kube_read,kube_exec"}, want: without},
 		{name: "approved without writes and pod access", srv: &kubeLoginServer{wsCreateStatus: "pending", wsPollStatus: "active", pollScopes: `["kube_read"]`}, scope: []string{"--scope", "kube_write,kube_exec"}, want: withoutBoth},
+		{name: "created and approved with other scopes", srv: &kubeLoginServer{wsCreateStatus: "pending", wsPollStatus: "active", pollScopes: `["kube_read","kube_exec"]`}, scope: []string{"--scope", "kube_write"}, want: withoutWrites},
+		{name: "found and approved with other scopes", srv: &kubeLoginServer{wsList: found, wsPollStatus: "active", pollScopes: `["kube_read","kube_exec"]`}, scope: []string{"--scope", "kube_write"}, want: withoutWrites},
 		{name: "created active with it", srv: &kubeLoginServer{wsCreateStatus: "active", wsScopes: `["kube_read","kube_write"]`}, scope: []string{"--scope", "kube_read"}, want: with},
 		{name: "approved with it", srv: &kubeLoginServer{wsCreateStatus: "pending", wsPollStatus: "active", wsScopes: `["kube_read"]`, pollScopes: `["kube_read","kube_write"]`}, scope: []string{"--scope", "kube_read"}, want: with},
 		{name: "agent default approved with it", srv: &kubeLoginServer{wsCreateStatus: "pending", wsPollStatus: "active", requesterType: "agent", wsScopes: `["kube_read"]`, pollScopes: `["kube_read","kube_write"]`}, env: []string{"AI_AGENT=test-agent"}, want: with},
