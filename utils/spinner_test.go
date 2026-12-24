@@ -3,7 +3,6 @@ package utils
 import (
 	"bytes"
 	"io"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -78,7 +77,7 @@ func TestSpinner_AnimatingBranchPairsTheActiveCount(t *testing.T) {
 }
 
 // Serial: swaps os.Stderr and reads the process-wide line state.
-func TestSpinner_StopLeavesNoBlankLineBeforeTheEnvelope(t *testing.T) {
+func TestSpinner_EnvelopeAfterStopStartsOnItsOwnLine(t *testing.T) {
 	stderrMidLine.Store(false)
 	t.Cleanup(func() { stderrMidLine.Store(false) })
 
@@ -90,10 +89,8 @@ func TestSpinner_StopLeavesNoBlankLineBeforeTheEnvelope(t *testing.T) {
 		PrintJSONError(TrackedStderr(), JSONErrorEnvelope[cliErrorCtx]{ExitCode: 1, ErrorCode: ErrorCodeCLI, Message: "boom"})
 	})
 
-	_, envelope, erased := strings.Cut(stderr, "\r\033[K")
-	require.True(t, erased, "stderr: %q", stderr)
-	assert.True(t, strings.HasPrefix(envelope, "{"), "stderr: %q", stderr)
-	lastLineIsEnvelope(t, envelope)
+	assert.Contains(t, stderr, "\r\033[K\n{", "the erase writes no newline of its own")
+	lastLineIsEnvelope(t, stderr)
 }
 
 // Stop closes stopCh and doneCh; a Start that reuses them launches a goroutine

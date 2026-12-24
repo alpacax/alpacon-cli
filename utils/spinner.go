@@ -125,7 +125,6 @@ func (s *Spinner) Start() {
 			select {
 			case <-stopCh:
 				_, _ = fmt.Fprint(TrackedStderr(), "\r\033[K")
-				stderrMidLine.Store(false) // the erase leaves the cursor at line start
 				return
 			case <-ticker.C:
 			}
