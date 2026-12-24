@@ -21,6 +21,7 @@ func NewServerCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command 
 	cmd.AddCommand(
 		newServerListCmd(newClient, ios),
 		newServerDetailCmd(newClient, ios),
+		newTagCmd(newClient, ios, false),
 		newServerCreateCmd(newClient, ios),
 		newServerDeleteCmd(newClient, ios),
 		newServerUpdateCmd(newClient, ios),

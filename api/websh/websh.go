@@ -2,10 +2,12 @@ package websh
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -178,7 +180,9 @@ func SendTerminalSize(ac *client.AlpaconClient, sessionID string) error {
 		return err
 	}
 
-	_, err = ac.SendPatchRequest(
+	// An interactive terminal waits for this before it can stop, and a lost resize costs nothing.
+	_, err = ac.SendPatchRequestWithContext(
+		client.EndOnAgentBlock(context.Background()),
 		api.IDURL(sessionsBaseURL, pathID, "", nil),
 		&SessionSizeRequest{Rows: rows, Cols: cols},
 	)
@@ -186,7 +190,8 @@ func SendTerminalSize(ac *client.AlpaconClient, sessionID string) error {
 }
 
 func createUserChannel(ac *client.AlpaconClient, req *ConnectRequest) (SessionResponse, error) {
-	responseBody, err := ac.SendPostRequest(userChannelsBaseURL, req)
+	// A terminal waits for this before it can stop, and a channel nobody connects to does nothing.
+	responseBody, err := ac.SendPostRequestWithContext(client.EndOnAgentBlock(context.Background()), userChannelsBaseURL, req)
 	if err != nil {
 		return SessionResponse{}, err
 	}
@@ -331,11 +336,28 @@ func (wsClient *WebsocketClient) dial(websocketURL string) error {
 		}
 		dialURL = utils.SetQuery(websocketURL, query, "replay", "replay_from")
 	}
-	conn, resp, err := websocket.DefaultDialer.Dial(dialURL, wsClient.header)
+	ctx, cancel := wsClient.ac.UntilAgentBlocked(context.Background())
+	defer cancel()
+	// The dialer stops watching ctx once it is connected, so closing the connection is what ends a stalled handshake.
+	release := func() bool { return true }
+	dialer := websocket.Dialer{
+		Proxy:            websocket.DefaultDialer.Proxy,
+		HandshakeTimeout: websocket.DefaultDialer.HandshakeTimeout,
+		NetDialContext: func(dialCtx context.Context, network, addr string) (net.Conn, error) {
+			conn, err := new(net.Dialer).DialContext(dialCtx, network, addr)
+			if err == nil {
+				release = context.AfterFunc(ctx, func() { _ = conn.Close() })
+			}
+			return conn, err
+		},
+	}
+	conn, resp, err := dialer.DialContext(ctx, dialURL, wsClient.header)
+	release()
 	if err != nil {
 		return utils.WebsocketDialError("websocket connection failed", err, resp)
 	}
 	wsClient.conn = newConnection(conn)
+	wsClient.conn.blocked = wsClient.ac.AgentBlocked()
 	wsClient.conn.replay = &wsClient.replay
 	wsClient.conn.idleWarnings = wsClient.idleWarnings
 	if wsClient.reconnect != nil {
@@ -389,9 +411,10 @@ func (wsClient *WebsocketClient) closeConn() {
 
 // finish keeps the first outcome. err is written before done closes, so anyone who
 // saw done can read it. A deliberate close ends the session rather than failing it;
-// every other close code stays an error.
+// every other close code stays an error. A blocked AI agent outranks whatever else ended the session.
 func (wsClient *WebsocketClient) finish(err error) {
 	wsClient.finishOnce.Do(func() {
+		err = wsClient.ac.AgentBlockOr(err)
 		if endsSession(err) {
 			printCloseReason(err)
 			err = nil
@@ -536,10 +559,11 @@ func openInteractiveTerminal(ac *client.AlpaconClient, sessionResponse SessionRe
 	}
 
 	wsClient := newWebsocketClient(header)
+	wsClient.ac = ac
 	wsClient.reconnect = reconnect
 
 	if err := wsClient.dial(sessionResponse.WebsocketURL); err != nil {
-		return err
+		return ac.AgentBlockOr(err)
 	}
 	defer wsClient.closeConn()
 
@@ -598,6 +622,9 @@ func (wsClient *WebsocketClient) serveConnections(inputChan <-chan string) {
 		select {
 		case <-wsClient.done:
 			return
+		case <-wsClient.ac.AgentBlocked():
+			wsClient.finish(wsClient.ac.AgentBlock())
+			return
 		case <-conn.ended:
 		}
 
@@ -649,7 +676,8 @@ func (wsClient *WebsocketClient) redial() bool {
 			continue
 		}
 		// Before the pumps, so the redraw the resize provokes lands on a socket already
-		// being read. A refused size is not worth ending a working session over.
+		// being read. A refused size is not worth ending a working session over; serveConnections
+		// ends it if the refusal says the AI agent is blocked.
 		if r.resendSize != nil {
 			_ = r.resendSize()
 		}
@@ -668,6 +696,8 @@ func (wsClient *WebsocketClient) wait(delay time.Duration) bool {
 	select {
 	case <-wsClient.done:
 		return false
+	case <-wsClient.ac.AgentBlocked():
+		return true // the next request returns the refusal
 	case <-timer.C:
 		return true
 	}
@@ -831,6 +861,11 @@ func (c *connection) writeToServer(inputChan <-chan string) {
 		case input := <-inputChan:
 			inputBuffer = append(inputBuffer, []rune(input)...)
 		case <-ticker.C:
+			select {
+			case <-c.blocked:
+				return
+			default:
+			}
 			if len(inputBuffer) > 0 {
 				err := c.ws.WriteMessage(websocket.BinaryMessage, []byte(string(inputBuffer)))
 				if err != nil {

@@ -270,7 +270,7 @@ need 'alpacon login' without -t (on a machine without a browser, open the printe
   alpacon websh --share --read-only=true my-server
 
   # Join an existing shared session
-  alpacon websh join --url https://myws.us1.alpacon.io/websh/shared/abcd1234?channel=default --password my-session-pass
+  alpacon websh join "https://myws.us1.alpacon.io/websh/join?channel=550e8400-e29b-41d4-a716-446655440000&region=us1" -p my-session-pass
 
   # Session management
   alpacon websh ls                                                # List active sessions
@@ -410,6 +410,8 @@ func runWebsh(ios *utils.IOStreams, cmd *cobra.Command, args []string, newClient
 			return utils.NewExitErrorWithCode(utils.ExitCodeGeneralError, "Could not reconnect to the session.")
 		case errors.Is(err, websh.ErrSessionGone):
 			return utils.NewExitErrorWithCode(utils.ExitCodeGeneralError, "The session is no longer open.")
+		case utils.IsAgentBlocked(err):
+			return utils.NewExitError("Websh session ended: %s.", err)
 		default:
 			return utils.NewExitErrorWithCode(utils.ExitCodeGeneralError, "Websh session ended with error: %s.", err)
 		}
@@ -474,7 +476,7 @@ func setupSudoListener(ios *utils.IOStreams, ac *client.AlpaconClient, serverNam
 
 	if !listener.WaitConnected(5 * time.Second) {
 		listener.Stop()
-		if warning := sudoListenerWarning(listener.Err()); warning != "" {
+		if warning := sudoListenerWarning(ac.AgentBlockOr(listener.Err())); warning != "" {
 			// Not utils.CliWarning: this runs in a goroutine racing
 			// OpenNewTerminal, so the terminal may already be in raw mode,
 			// where a bare newline leaves the cursor where it stood.
@@ -488,10 +490,11 @@ func setupSudoListener(ios *utils.IOStreams, ac *client.AlpaconClient, serverNam
 
 // sudoListenerWarning explains why the sudo MFA listener never connected, or returns ""
 // when the failure is not worth telling the user about: a 404 is an older server without
-// the events API, and the websh session runs fine without it. The server's own text is
+// the events API, and the websh session runs fine without it. A blocked AI agent's session
+// ends with the refusal, so nothing is said here either. The server's own text is
 // sanitized because this command is about to put the terminal into raw mode.
 func sudoListenerWarning(cause error) string {
-	if utils.HTTPStatusCode(cause) == http.StatusNotFound {
+	if utils.HTTPStatusCode(cause) == http.StatusNotFound || utils.IsAgentBlocked(cause) {
 		return ""
 	}
 	reason := "timed out connecting to the event channel"

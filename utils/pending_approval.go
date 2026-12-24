@@ -3,6 +3,8 @@ package utils
 import (
 	"fmt"
 	"slices"
+
+	"github.com/alpacax/alpacon-cli/pkg/localsignal"
 )
 
 // pendingApprovalCtx is the machine-readable context for a pending-approval signal. A field is
@@ -35,27 +37,39 @@ type pendingApprovalJSON struct {
 	sudoGrantFields
 }
 
-// pendingApprovalNextActions orders the follow-ups: wait, retry, the console pointer, then extra.
+// pendingApprovalNextActions returns the follow-ups with the lane-neutral or approver console pointer.
 func pendingApprovalNextActions(wait, retry NextAction, sessionStatus string, triggeredPause bool, extra ...NextAction) []NextAction {
-	actions := make([]NextAction, 0, 3+len(extra))
-	for _, action := range []NextAction{wait, retry} {
-		if !action.isZero() {
-			actions = append(actions, action)
-		}
+	return orderPendingActions(wait, retry, consoleGuidance(sessionStatus, triggeredPause, wait.isZero(), false, ""), extra)
+}
+
+// consoleGuidance returns the console pointer for the session's state; consoleURL is carried only where
+// the assignee has something to confirm.
+func consoleGuidance(sessionStatus string, mayBePaused, noWait, assignee bool, consoleURL string) NextAction {
+	if sessionStatus != "" && sessionStatus != "active" && sessionStatus != "paused" {
+		return NextAction{Description: "Check the command and work session in the Alpacon web console; the command cannot run unless its work session is active."}
+	}
+	lead, url := "Approve or confirm it in the Alpacon web console.", ""
+	if assignee {
+		lead, url = "The work session's assignee must confirm or reject it in the Alpacon web console; an agent cannot decide it.", consoleURL
+	}
+	switch {
+	case sessionStatus == "paused":
+		return NextAction{URL: url, Description: lead + " An authorized person must also use Resume on the paused work session before the command can run."}
+	case sessionStatus == "" && mayBePaused:
+		return NextAction{URL: url, Description: lead + " If the work session is still paused, an authorized person must also use Resume before the command can run."}
+	case assignee:
+		return NextAction{URL: url, Description: lead}
 	}
 	guidance := "Approve it out of band in the Alpacon console (web/Slack)."
-	if wait.isZero() {
+	if noWait {
 		guidance += " Where supported, --wait (or --wait-approval DURATION for a longer timeout) blocks until approval only when passed on the first run."
 	}
-	if sessionStatus == "paused" {
-		guidance = "Approve or confirm it in the Alpacon web console. An authorized person must also use Resume on the paused work session before the command can run."
-	} else if sessionStatus == "" && triggeredPause {
-		guidance = "Approve or confirm it in the Alpacon web console. If the work session is still paused, an authorized person must also use Resume before the command can run."
-	} else if sessionStatus != "" && sessionStatus != "active" {
-		guidance = "Check the command and work session in the Alpacon web console; the command cannot run unless its work session is active."
-	}
-	actions = append(actions, NextAction{Description: guidance})
-	return append(actions, extra...)
+	return NextAction{Description: guidance}
+}
+
+func orderPendingActions(wait, retry, guidance NextAction, extra []NextAction) []NextAction {
+	actions := slices.DeleteFunc([]NextAction{wait, retry}, NextAction.isZero)
+	return append(append(actions, guidance), extra...)
 }
 
 func (a NextAction) isZero() bool {
@@ -135,7 +149,13 @@ func (s *IOStreams) printPendingApproval(message string, ctx pendingApprovalCtx,
 			break
 		}
 	}
-	s.printPending(message, ctx, fields, nil, pendingApprovalNextActions(wait, retry, sessionStatus, mayBePaused, extra...))
+	actions := pendingApprovalNextActions(wait, retry, sessionStatus, mayBePaused, extra...)
+	if held := responseSignalFields(cause, localsignal.Fields{}); held.Assignee {
+		workspaceURL, baseDomain := signalOrigin(held.Origin)
+		url := localsignal.ConsoleLink(held.ConsoleURL, workspaceURL, baseDomain)
+		actions = orderPendingActions(wait, retry, consoleGuidance(sessionStatus, mayBePaused, wait.isZero(), true, url), extra)
+	}
+	s.printPending(message, ctx, fields, nil, actions)
 }
 
 // PrintPendingOutcome is the pending envelope with the caller's actions alone, for an open outcome

@@ -426,6 +426,9 @@ func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 			if failure := submitFailure(ios, stderr, err, parsed, file != nil); failure != nil {
 				return failure
 			}
+			if isCommandInlineCredentialError(err) {
+				return commandResultFailure(ios, stderr, err, parsed.InvokedAs)
+			}
 			return utils.NewExitError("failed to submit command on '%s': %s", parsed.Server, err)
 		}
 		if ios.IsJSON() {
@@ -511,6 +514,9 @@ func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 		}
 		return utils.NewCommandRunningExitError(timeout.CommandID, timeout.CommandStatus, timeout)
 	}
+	if commandFinished(err) {
+		warnOfLaterBlock(ios, stderr, alpaconClient, err)
+	}
 	if err == nil && buf != nil {
 		utils.FprintSudoGrantNotice(stderr, out.settledGrant())
 	}
@@ -585,7 +591,7 @@ func submitFailure(ios *utils.IOStreams, stderr io.Writer, err error, parsed Rem
 		return failure
 	}
 	if fileLane {
-		return fileExecInlineCredentialFailure(ios, stderr, err)
+		return fileExecInlineCredentialFailure(ios, stderr, err, parsed.File != nil && parsed.File.Upload)
 	}
 	return nil
 }

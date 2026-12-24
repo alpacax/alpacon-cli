@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -505,6 +506,34 @@ func (ac *AlpaconClient) sendRequestWithStatus(req *http.Request) ([]byte, int, 
 }
 
 func (ac *AlpaconClient) sendRequestFor(req *http.Request, workspace bool) ([]byte, int, error) {
+	if !workspace || !endsOnBlock(req) {
+		return ac.sendRenewing(req, workspace)
+	}
+	ctx, cancel := ac.UntilAgentBlocked(req.Context())
+	defer cancel()
+	body, status, err := ac.sendRenewing(req.WithContext(ctx), workspace)
+	if blocked := ac.AgentBlock(); err != nil && ctx.Err() != nil && blocked != nil {
+		return nil, http.StatusForbidden, blocked
+	}
+	return body, status, err
+}
+
+type endOnBlockKey struct{}
+
+// EndOnAgentBlock returns a context whose write ends like a read once the client's AI agent is blocked.
+// It is for a write that means nothing by then, since the write may still have reached the server.
+func EndOnAgentBlock(ctx context.Context) context.Context {
+	return context.WithValue(ctx, endOnBlockKey{}, true)
+}
+
+// endsOnBlock reports whether a block met by another request ends req in flight: a read, or a write marked
+// with EndOnAgentBlock. Any other write is waited for, since only its answer tells whether it took effect.
+func endsOnBlock(req *http.Request) bool {
+	return (isSafeMethod(req.Method) && !isKnownWrite(req)) || req.Context().Value(endOnBlockKey{}) != nil
+}
+
+// sendRenewing is sendRequestFor without the block.
+func (ac *AlpaconClient) sendRenewing(req *http.Request, workspace bool) ([]byte, int, error) {
 	body, status, rejected, err := ac.roundTripWithStatus(req, workspace)
 	retry, ok := ac.renewedRequest(rejected, err)
 	if !ok {
@@ -634,6 +663,9 @@ func replayableClone(req *http.Request) (*http.Request, bool) {
 // roundTripWithStatus returns the response body, the HTTP status, kept on a failure when a response came back,
 // and the request that response answers (see httpclient.RecordingLastHop), or req when Do failed.
 func (ac *AlpaconClient) roundTripWithStatus(req *http.Request, workspace bool) ([]byte, int, *http.Request, error) {
+	if err := ac.AgentBlock(); err != nil {
+		return nil, http.StatusForbidden, req, err
+	}
 	traced, trace := traceWrites(req)
 	hop := traced
 	resp, err := httpclient.RecordingLastHop(trace.clientFor(ac.HTTPClient), &hop).Do(traced)
@@ -654,8 +686,18 @@ func (ac *AlpaconClient) roundTripWithStatus(req *http.Request, workspace bool) 
 		fields, _ = utils.DecodeErrorObject(respBody)
 	}
 	workspaceRefusal := workspace && utils.IsRefusalResponse(resp.StatusCode, fields) && ac.IsWorkspaceResponse(resp)
+	refused := func(err error) error {
+		err = ac.withRefusalNextFor(err, workspaceRefusal)
+		if workspaceRefusal && utils.IsAgentBlocked(err) {
+			if ac.agentBlock.CompareAndSwap(nil, &err) {
+				ac.blockContext()
+				ac.endUntilBlocked()
+			}
+		}
+		return trace.markUnanswered(err, resp)
+	}
 	if err != nil && (!workspaceRefusal || !hasIssuedRefusalBody(respBody, resp.StatusCode)) {
-		return nil, resp.StatusCode, hop, trace.markUnanswered(ac.withRefusalNextFor(err, workspaceRefusal), resp)
+		return nil, resp.StatusCode, hop, refused(err)
 	}
 
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
@@ -663,10 +705,54 @@ func (ac *AlpaconClient) roundTripWithStatus(req *http.Request, workspace bool) 
 		if resp.StatusCode == http.StatusPaymentRequired {
 			apiErr = ac.rewritePlanLimitMessage(apiErr)
 		}
-		return nil, resp.StatusCode, hop, trace.markUnanswered(ac.withRefusalNextFor(apiErr, workspaceRefusal), resp)
+		return nil, resp.StatusCode, hop, refused(apiErr)
 	}
 
 	return respBody, resp.StatusCode, hop, nil
+}
+
+// AgentBlock returns the refusal that told this client its AI agent is blocked, or nil.
+func (ac *AlpaconClient) AgentBlock() error {
+	if ac == nil {
+		return nil
+	}
+	if err := ac.agentBlock.Load(); err != nil {
+		return *err
+	}
+	return nil
+}
+
+// AgentBlocked is closed once a refusal told this client its AI agent is blocked. A loop that outlives
+// one request selects on it, so a block met by any other request of the client ends the loop too.
+func (ac *AlpaconClient) AgentBlocked() <-chan struct{} {
+	if ac == nil {
+		return nil
+	}
+	return ac.blockContext().Done()
+}
+
+// UntilAgentBlocked returns a copy of ctx that also ends once AgentBlocked closes. The caller calls cancel when done.
+func (ac *AlpaconClient) UntilAgentBlocked(ctx context.Context) (_ context.Context, cancel context.CancelFunc) {
+	ctx, end := context.WithCancel(ctx)
+	if ac == nil {
+		return ctx, end
+	}
+	stop := context.AfterFunc(ac.blockContext(), end)
+	return ctx, func() { stop(); end() }
+}
+
+func (ac *AlpaconClient) blockContext() context.Context {
+	ac.untilBlockedOnce.Do(func() { ac.untilBlocked, ac.endUntilBlocked = context.WithCancel(context.Background()) })
+	return ac.untilBlocked
+}
+
+// AgentBlockOr returns the refusal that told this client its AI agent is blocked, or err. A failure
+// that sends a further request for its own wording passes through it.
+func (ac *AlpaconClient) AgentBlockOr(err error) error {
+	if blocked := ac.AgentBlock(); blocked != nil {
+		return blocked
+	}
+	return err
 }
 
 func hasIssuedRefusalBody(body []byte, status int) bool {
@@ -1067,12 +1153,21 @@ func (ac *AlpaconClient) SendDeleteRequestWithBody(url string, body any) ([]byte
 }
 
 func (ac *AlpaconClient) SendPatchRequest(url string, body any) ([]byte, error) {
-	response, _, err := ac.SendPatchRequestWithStatus(url, body)
+	return ac.SendPatchRequestWithContext(context.Background(), url, body)
+}
+
+// SendPatchRequestWithContext is SendPatchRequest bounded by ctx, as SendGetRequestWithContext is.
+func (ac *AlpaconClient) SendPatchRequestWithContext(ctx context.Context, url string, body any) ([]byte, error) {
+	response, _, err := ac.sendPatchRequest(ctx, url, body)
 	return response, err
 }
 
 // SendPatchRequestWithStatus exposes the difference between an applied and a queued change.
 func (ac *AlpaconClient) SendPatchRequestWithStatus(url string, body any) ([]byte, int, error) {
+	return ac.sendPatchRequest(context.Background(), url, body)
+}
+
+func (ac *AlpaconClient) sendPatchRequest(ctx context.Context, url string, body any) ([]byte, int, error) {
 	jsonValue, err := json.Marshal(body)
 	if err != nil {
 		return nil, 0, err
@@ -1082,7 +1177,7 @@ func (ac *AlpaconClient) SendPatchRequestWithStatus(url string, body any) ([]byt
 	if err != nil {
 		return nil, 0, err
 	}
-	return ac.sendRequestWithStatus(req)
+	return ac.sendRequestWithStatus(req.WithContext(ctx))
 }
 
 // SendGetRequestToURL sends a GET request to an absolute URL (e.g., an external service)
@@ -1295,7 +1390,63 @@ func parseAPIError(body []byte, statusCode int) error {
 			err.message = refusalMessage(statusCode, code, gate, missing)
 		}
 	}
+	// Appended last, so the comparison above still sees the message as parsed.
+	if isEnvRefusal(code) {
+		if parsed, ok := utils.DecodeErrorObject(body); ok {
+			err.message = nameRefusedKeys(err.message, refusedKeys(parsed, statusCode))
+		}
+	}
 	return err
+}
+
+func isEnvRefusal(code string) bool {
+	return code == "command_dangerous_env" || code == "command_invalid_env"
+}
+
+const (
+	maxRefusedKeys      = 64
+	maxRefusedKeyLength = 128
+)
+
+var variableName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// refusedKeys returns the variable names an environment refusal lists in "refused_keys",
+// or nil unless the whole list is names, so that a value is never shown.
+func refusedKeys(parsed map[string]any, statusCode int) []string {
+	entries, _ := parsed["refused_keys"].([]any)
+	if statusCode != http.StatusBadRequest || len(entries) == 0 || len(entries) > maxRefusedKeys {
+		return nil
+	}
+	keys := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		key, ok := entry.(string)
+		if !ok || len(key) > maxRefusedKeyLength || !variableName.MatchString(key) {
+			return nil
+		}
+		keys = append(keys, key)
+	}
+	return keys
+}
+
+// nameRefusedKeys adds to message the refused variables it does not already name.
+// The server names one in backticks; the same letters elsewhere are an ordinary word.
+func nameRefusedKeys(message string, keys []string) string {
+	label := "Refused variables"
+	var missing []string
+	for _, key := range keys {
+		if strings.Contains(message, "`"+key+"`") {
+			label = "Also refused"
+		} else if !slices.Contains(missing, key) {
+			missing = append(missing, key)
+		}
+	}
+	if len(missing) == 0 {
+		return message
+	}
+	if !strings.HasSuffix(message, ".") {
+		message += "."
+	}
+	return fmt.Sprintf("%s %s: %s.", message, label, strings.Join(missing, ", "))
 }
 
 func (e *apiError) ErrorFields() map[string]any {
@@ -1304,7 +1455,7 @@ func (e *apiError) ErrorFields() map[string]any {
 		return nil
 	}
 	// Keep environment values out of the JSON error's server fields as well.
-	if code := stringField(parsed, "code"); code == "command_dangerous_env" || code == "command_invalid_env" {
+	if code := stringField(parsed, "code"); isEnvRefusal(code) {
 		fields, _ := parsed["field_errors"].(map[string]any)
 		clean := make(map[string]any)
 		if message := strings.TrimSpace(stringField(parsed, "message")); message != "" && message != genericFieldMessage {
@@ -1321,6 +1472,9 @@ func (e *apiError) ErrorFields() map[string]any {
 			if len(entries) > 0 {
 				clean["field_errors"] = map[string]any{"non_field_errors": entries}
 			}
+		}
+		if keys := refusedKeys(parsed, e.statusCode); keys != nil {
+			clean["refused_keys"] = keys
 		}
 		parsed = clean
 	}
@@ -1368,7 +1522,7 @@ func parseAPIErrorPayload(body []byte, statusCode int) (message string, code str
 
 	// Environment refusals name keys and reasons in these messages. Do not render
 	// other validation fields, which may contain environment values.
-	if code == "command_dangerous_env" || code == "command_invalid_env" {
+	if isEnvRefusal(code) {
 		if message := strings.TrimSpace(stringField(parsed, "message")); message != "" && message != genericFieldMessage {
 			return message, code, source, gate, axis, missing, true
 		}
@@ -1739,6 +1893,8 @@ func codeSentence(code string) (sentence string, known bool) {
 		return "that account belongs to another person on at least one target server, and no session may run as it—name your own account or a shared one with --account", true
 	case utils.WorkSessionAgentSessionRequired:
 		return "this CLI runs under an AI agent, and the work session is a user session—create an agent session with 'alpacon work-session create' and pass its ID with --work-session", true
+	case "acl_command_unsupported_syntax":
+		return "This pattern can't be saved because of its shell syntax.", true
 	case utils.CommandACLMoved:
 		return "command ACLs are now managed on the command pre-approval ledger, which this CLI cannot change yet—a Command ACL admin issues or revokes the entry under Pre-approved commands on the service token's page in the web console; a personal API token has no command list on the ledger", true
 	}

@@ -512,6 +512,13 @@ func TestSendRequest_CodeOnlyBodyRendersReadableMessage(t *testing.T) {
 	}
 }
 
+func TestParseAPIError_CodeOnlyUnsupportedCommandPattern(t *testing.T) {
+	t.Parallel()
+	message, code, _, _, _, _, _ := parseAPIErrorPayload([]byte(`{"code":"acl_command_unsupported_syntax"}`), http.StatusBadRequest)
+	assert.Equal(t, "This pattern can't be saved because of its shell syntax.", message)
+	assert.Equal(t, "acl_command_unsupported_syntax", code)
+}
+
 func TestSendRequest_UnknownCodeOnlyBodyNamesTheCodeInAFallback(t *testing.T) {
 	t.Parallel()
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

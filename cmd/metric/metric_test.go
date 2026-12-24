@@ -43,9 +43,34 @@ func TestMetricJSONWriteFailure(t *testing.T) {
 	_, stderr, code := cmdtest.RunJSON(func(ios *utils.IOStreams) *cobra.Command {
 		ios.Out = closedOutput{}
 		return NewMetricCmd(fake.Factory(), ios)
-	}, "cpu", "--tag", "env:prod", "--start", start)
+	}, "cpu", "--tag", "env=prod", "--start", start)
 	require.Equal(t, 1, code, stderr)
 	assert.Contains(t, stderr, io.ErrClosedPipe.Error())
+}
+
+func TestMetricTagFilters(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, tag, want string }{
+		{"key only", "team", "team"},
+		{"colon in key", "cloud:region=us-east-1", "cloud:region:us-east-1"},
+		{"separators in value", "ref=a:b=c", "ref:a:b=c"},
+		{"empty value", "env=", "env:"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			fake := cmdtest.Server(t, map[string]cmdtest.Reply{
+				"GET /api/metrics/daily/cpu/": {
+					Status: http.StatusOK,
+					Body:   `{"current":1,"count":1,"results":[` + emptyServer + `],` + metadata + `}`,
+					Inspect: func(r *http.Request) {
+						assert.Equal(t, []string{tc.want}, r.URL.Query()["tag"])
+					},
+				},
+			})
+			_, stderr, code := cmdtest.RunJSON(buildMetric(fake.Factory()), "cpu", "--resolution", "daily", "--tag", tc.tag, "--start", start)
+			require.Equal(t, 0, code, stderr)
+		})
+	}
 }
 
 func TestMetricCombinesServersAndFreezesTheFirstWindow(t *testing.T) {
@@ -74,7 +99,7 @@ func TestMetricCombinesServersAndFreezesTheFirstWindow(t *testing.T) {
 		assert.Equal(t, want, q)
 	}))
 	defer ts.Close()
-	out, stderr, code := cmdtest.RunJSON(buildMetric(cmdtest.ClientFactory(ts)), "disk-io", "--server", serverID, "--server", otherID, "--tag", "env:prod", "--tag", "cloud:region:us-east-1", "--group", otherID, "--group", serverID, "--device", "sda", "--start", "2026-12-19T09:00:00+09:00")
+	out, stderr, code := cmdtest.RunJSON(buildMetric(cmdtest.ClientFactory(ts)), "disk-io", "--server", serverID, "--server", otherID, "--tag", "env=prod", "--tag", "cloud:region=us-east-1", "--group", otherID, "--group", serverID, "--device", "sda", "--start", "2026-12-19T09:00:00+09:00")
 	require.Equal(t, 0, code, stderr)
 	assert.Contains(t, stderr, "1 of 2 servers")
 	assert.JSONEq(t, `{"count":2,"current":1,"last":1,"previous":null,"next":null,"results":[`+pointServer+","+emptyServer+`],"extra":true,`+metadata+`}`, out)
@@ -103,7 +128,7 @@ func TestMetricStopsWithPartialServers(t *testing.T) {
 				_, _ = fmt.Fprint(w, `{"code":"permission_denied","detail":"Access denied"}`)
 			}))
 			defer ts.Close()
-			out, stderr, code := tc.run(buildMetric(cmdtest.ClientFactory(ts)), "disk-io", "--tag", "env:prod", "--device", "sda", "--start", start)
+			out, stderr, code := tc.run(buildMetric(cmdtest.ClientFactory(ts)), "disk-io", "--tag", "env=prod", "--device", "sda", "--start", start)
 			require.Equal(t, 1, code, stderr)
 			assert.Contains(t, stderr, "1 of 3 servers")
 			if tc.name == "table" {
@@ -173,7 +198,7 @@ func TestMetricNoData(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			fake := cmdtest.Server(t, map[string]cmdtest.Reply{"GET /api/metrics/hourly/cpu/": {Status: 200, Body: tc.body}})
-			out, stderr, code := cmdtest.RunCaptured(buildMetric(fake.Factory()), "cpu", "--tag", "env:prod", "--start", start)
+			out, stderr, code := cmdtest.RunCaptured(buildMetric(fake.Factory()), "cpu", "--tag", "env=prod", "--start", start)
 			require.Equal(t, 0, code, stderr)
 			if tc.wantOut == "" {
 				assert.Empty(t, out)
@@ -189,6 +214,8 @@ func TestMetricHelpDescribesServerSupport(t *testing.T) {
 	t.Parallel()
 	out, stderr, code := cmdtest.RunCaptured(buildMetric(cmdtest.NoClient), "cpu", "--help")
 	require.Equal(t, 0, code, stderr)
+	assert.Contains(t, out, "Match KEY or KEY=VALUE")
+	assert.Contains(t, out, "--tag env=prod")
 	assert.Contains(t, out, "The command needs a server that returns metrics history for several servers.")
 }
 
@@ -209,7 +236,7 @@ func TestMetricRefusals(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			fake := cmdtest.Server(t, map[string]cmdtest.Reply{"GET /api/metrics/hourly/cpu/": {Status: tc.status, Body: tc.body}})
-			out, stderr, code := cmdtest.RunJSON(buildMetric(fake.Factory()), "cpu", "--tag", "env:prod", "--start", start)
+			out, stderr, code := cmdtest.RunJSON(buildMetric(fake.Factory()), "cpu", "--tag", "env=prod", "--start", start)
 			require.Equal(t, 1, code, stderr)
 			assert.Empty(t, out)
 			assert.Contains(t, stderr, tc.want)
@@ -222,14 +249,18 @@ func TestMetricUsageBeforeLogin(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, args, want string }{
 		{"selector", "cpu --start " + start, "--server"},
-		{"missing start", "cpu --tag env:prod", "--start"},
-		{"missing offset", "cpu --tag env:prod --start 2026-12-19T00:00:00", "--start"},
-		{"empty window", "cpu --tag env:prod --start " + start + " --end " + start, "--end"},
+		{"missing start", "cpu --tag env=prod", "--start"},
+		{"missing offset", "cpu --tag env=prod --start 2026-12-19T00:00:00", "--start"},
+		{"empty window", "cpu --tag env=prod --start " + start + " --end " + start, "--end"},
 		{"missing device", "disk-io --server my-server", "--device"},
 		{"missing interface", "traffic --server my-server", "--interface"},
-		{"tag separator", "cpu --tag env:prod,team:ops", "--tag"},
+		{"tag separator", "cpu --tag env=prod,team=ops", "comma"},
+		{"missing key", "cpu --tag =prod", "nonempty KEY"},
+		{"colon separator", "cpu --tag env:prod", "KEY=VALUE"},
+		{"multiple colons", "cpu --tag cloud:region:us-east-1", "KEY=VALUE"},
+		{"empty value for colon key", "cpu --tag env=prod --tag cloud:region=", "nonempty value"},
 		{"missing tag value", "cpu --tag env:", "--tag"},
-		{"realtime filters", "cpu --resolution realtime --tag env:prod", "--server"},
+		{"realtime filters", "cpu --resolution realtime --tag env=prod", "--server"},
 		{"realtime fleet", "cpu --resolution realtime --server a --server b", "--server"},
 		{"resolution", "memory --resolution weekly", "--resolution"},
 		{"manual page", "cpu --page 2", "--page"},

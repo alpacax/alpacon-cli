@@ -13,6 +13,7 @@ import (
 	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // stubClient answers every request from respond.
@@ -228,4 +229,58 @@ func TestWebshRecordsShowsTheRecordsReadBeforeAFailureAndExits1WithNoErrorLine(t
 	assert.Empty(t, stderr)
 	assert.Contains(t, warning, "Showing only the 1 records read before the request failed:")
 	assert.Contains(t, stdout, "ls -la")
+}
+
+// Serial: HOME points at an empty directory so no real config is read.
+func TestWebshInlineCredentialEnvelopeShowsTheWebshRewrite(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	newClient := stubClient(func(r *http.Request) (int, string) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/servers/servers/":
+			return http.StatusOK, `{"count":1,"results":[{"id":"srv-1","name":"my-server"}]}`
+		case r.Method == http.MethodPost && r.URL.Path == "/api/events/commands/":
+			return http.StatusBadRequest, `{"code":"command_inline_credential","source":"command"}`
+		default:
+			return http.StatusNotFound, `{}`
+		}
+	})
+
+	stdout, stderr, failure, code := executeWebshCaptured(newClient, "--output", "json", "my-server", "mysql -phunter2")
+
+	assert.Equal(t, utils.ExitCodeGeneralError, code)
+	assert.Empty(t, stdout)
+	output := stderr + failure
+	var envelope utils.JSONErrorEnvelope[map[string]any]
+	require.NoError(t, json.Unmarshal([]byte(output), &envelope), "stderr: %s", output)
+	assert.Equal(t, utils.CommandInlineCredential, envelope.ErrorCode)
+	require.Len(t, envelope.NextActions, 1)
+	assert.Equal(t, `alpacon websh --env="SECRET_NAME" db-server '<command>'`, envelope.NextActions[0].Command)
+	assert.NotContains(t, output, "mysql")
+	assert.NotContains(t, output, "hunter2")
+}
+
+// Serial: HOME points at an empty directory so no real config is read.
+func TestWebshCommandEnvironmentRefusalNamesRefusedKeys(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("ALPACON_WORK_SESSION", "")
+	newClient := stubClient(func(req *http.Request) (int, string) {
+		switch {
+		case req.Method == http.MethodGet && req.URL.Path == "/api/servers/servers/":
+			return http.StatusOK, `{"count":1,"results":[{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","name":"my-server"}]}`
+		case req.Method == http.MethodPost && req.URL.Path == "/api/events/commands/":
+			return http.StatusBadRequest, `{"code":"command_dangerous_env","refused_keys":["PATH"]}`
+		default: // the output stream is refused, so the run falls back to polling at once
+			return http.StatusNotFound, `{}`
+		}
+	})
+
+	var stderr string
+	var code int
+	testutil.CaptureOutput(t, func() {
+		stderr, code = executeWebsh(newClient, "--env=PATH=ENV_VALUE_MUST_NOT_APPEAR", "my-server", "whoami")
+	})
+
+	assert.Equal(t, utils.ExitCodeGeneralError, code)
+	assert.Contains(t, stderr, "Refused variables: PATH.")
+	assert.NotContains(t, stderr, "ENV_VALUE_MUST_NOT_APPEAR")
 }

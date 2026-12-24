@@ -3163,6 +3163,9 @@ type streamingServerConfig struct {
 	finSubscribeStatus int
 	// chunkStatus, when set, answers every chunk request with it.
 	chunkStatus int
+	// chunkRefusal answers the chunk requests refusesChunks picks with 403 and this body.
+	chunkRefusal  string
+	refusesChunks func(url.Values) bool
 	// runningFor, when set, answers the detail endpoint "running" until that long
 	// after the first subscription and terminal from then on, and sends the
 	// wsFinFor frame at that moment instead of right after the chunks.
@@ -3175,6 +3178,8 @@ type streamingServerConfig struct {
 	completedBeforeSubscription bool
 	// firstDetailRetryAfter, when set, answers the first detail request 429 with it.
 	firstDetailRetryAfter string
+	// answersDetail, when set, may answer the nth detail request itself, counted from 1, and reports whether it did.
+	answersDetail func(n int, w http.ResponseWriter, r *http.Request) bool
 }
 
 // newStreamingServers starts a WS + API server pair and returns a client for
@@ -3307,6 +3312,11 @@ func newStreamingServers(t *testing.T, cfg streamingServerConfig) *client.Alpaco
 				_, _ = w.Write([]byte(`{"detail":"unavailable"}`))
 				return
 			}
+			if cfg.refusesChunks != nil && cfg.refusesChunks(r.URL.Query()) {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(cfg.chunkRefusal))
+				return
+			}
 			fromSeq, _ := strconv.Atoi(r.URL.Query().Get("seq__gte"))
 			var results []Chunk
 			if cfg.chunksFor != nil {
@@ -3319,8 +3329,12 @@ func newStreamingServers(t *testing.T, cfg streamingServerConfig) *client.Alpaco
 			}
 			mu.Lock()
 			detailN++
-			first := detailN == 1
+			nth := detailN
+			first := nth == 1
 			mu.Unlock()
+			if cfg.answersDetail != nil && cfg.answersDetail(nth, w, r) {
+				return
+			}
 			if first && cfg.firstDetailDelay > 0 {
 				time.Sleep(cfg.firstDetailDelay)
 			}
@@ -3536,6 +3550,35 @@ func TestRunCommandStreaming_FallbackToResultWhenNothingStreamed(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "buffered-only\n", stdoutBuf.String())
 	})
+}
+
+func TestCommandACLRejectionStdout(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name            string
+		subscribeStatus int
+		denialCode      string
+		wantOutput      string
+	}{
+		{name: "coded live stream", denialCode: "command_acl_no_match"},
+		{name: "coded polling fallback", subscribeStatus: http.StatusForbidden, denialCode: "command_acl_no_match"},
+		{name: "legacy live stream", wantOutput: "command ACL result"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ac := newStreamingServers(t, streamingServerConfig{
+					cmdID: "cmd-uuid", serverID: "srv-uuid", subscribeStatus: tc.subscribeStatus,
+					terminal: rejectedDetails(t, `,"rejection_cause":"command_acl_denied","result":"command ACL result","denial_code":`+strconv.Quote(tc.denialCode)),
+				})
+				var out bytes.Buffer
+				err := runCommandStreamingWithWriter(ac, "srv", "echo hi", "", "", nil, "", "", &out)
+				var rejected *CommandRejectedError
+				require.ErrorAs(t, err, &rejected)
+				assert.Equal(t, utils.ExitCodeNotApproved, rejected.ExitCode())
+				assert.Equal(t, tc.wantOutput, out.String())
+			})
+		})
+	}
 }
 
 func captureStderr(t *testing.T, fn func()) string {

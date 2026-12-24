@@ -10,7 +10,8 @@ import (
 	"github.com/alpacax/alpacon-cli/pkg/cloud"
 )
 
-func consoleLink(raw, workspaceURL, baseDomain string) string {
+// ConsoleLink returns raw, re-serialized, if it is safe to show and trusted for the workspace, else "".
+func ConsoleLink(raw, workspaceURL, baseDomain string) string {
 	link := consoleOrigin(raw)
 	workspace := consoleOrigin(workspaceURL)
 	if link == nil || workspace == nil || link.Scheme != workspace.Scheme {

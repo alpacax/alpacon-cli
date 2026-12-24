@@ -3,6 +3,7 @@ package utils
 import (
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"regexp"
 	"slices"
@@ -30,15 +31,21 @@ type nextActionCarrier interface{ ErrorNextAction() NextAction }
 // included) are removed, surrounding space is trimmed, and the result is cut
 // to MaxServerHintBytes without splitting a character.
 func SanitizeServerHint(hint string) string {
+	clean, _ := SanitizeServerHintWithTruncation(hint)
+	return clean
+}
+
+// SanitizeServerHintWithTruncation sanitizes a hint and reports whether the byte limit shortened it.
+func SanitizeServerHintWithTruncation(hint string) (string, bool) {
 	clean := strings.TrimSpace(SanitizeTerminalText(strings.ToValidUTF8(hint, "")))
 	if len(clean) <= MaxServerHintBytes {
-		return clean
+		return clean, false
 	}
 	cut := MaxServerHintBytes
 	for cut > 0 && !utf8.RuneStart(clean[cut]) {
 		cut--
 	}
-	return strings.TrimSpace(clean[:cut])
+	return strings.TrimSpace(clean[:cut]), true
 }
 
 // IsRefusalStatus reports whether statusCode is one the server answers a
@@ -102,7 +109,8 @@ func KeepsOwnWording(err error) bool { return IsOutcomeUnknown(err) || RefusalHi
 func refusalHints(err error) []string {
 	var hints []string
 	seen := map[string]bool{}
-	for e := range answerChain(err) {
+	leaf := func(e error) bool { return isOutcomeMark(e) || isHintReplaced(e) }
+	for e := range walkErrors(err, leaf) {
 		carrier, ok := e.(hintCarrier)
 		if !ok {
 			continue
@@ -241,6 +249,27 @@ type rewordedError struct {
 
 func (e *rewordedError) Error() string { return e.message }
 func (e *rewordedError) Unwrap() error { return e.err }
+
+// ReplaceHint returns an error that reads as message in place of err's server
+// hint, which neither output format shows. The rest of err still reads through
+// the chain. Use it only where the hint the server sends for a code names a
+// step this route refuses; Reword keeps the hint.
+func ReplaceHint(err error, message string) error {
+	return &hintReplacedError{rewordedError{message: message, err: err}}
+}
+
+type hintReplacedError struct{ rewordedError }
+
+func (e *hintReplacedError) ErrorFields() map[string]any {
+	fields := maps.Clone(serverErrorFields(e.err))
+	delete(fields, "hint")
+	return fields
+}
+
+func isHintReplaced(err error) bool {
+	_, ok := err.(*hintReplacedError)
+	return ok
+}
 
 // PrintRefusalHints writes err's refusal guidance to w, one "Hint:" line per
 // RefusalNextActions entry, for output written outside the Cli* helpers.

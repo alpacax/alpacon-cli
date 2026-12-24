@@ -69,3 +69,37 @@ func TestExecEnvironmentRefusalOutput(t *testing.T) {
 		}
 	}
 }
+
+func TestExecEnvironmentRefusalNamesRefusedKeys(t *testing.T) {
+	for _, code := range []string{"command_dangerous_env", "command_invalid_env"} {
+		for _, format := range []string{utils.OutputFormatTable, utils.OutputFormatJSON} {
+			// --detach submits on its own path, apart from the streaming run.
+			for _, flags := range [][]string{nil, {"--detach"}} {
+				t.Run(fmt.Sprintf("%s/%s/flags_%d", code, format, len(flags)), func(t *testing.T) {
+					ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						w.Header().Set("Content-Type", "application/json")
+						switch {
+						case r.Method == http.MethodGet && r.URL.Path == "/api/servers/servers/":
+							_, _ = w.Write([]byte(`{"count":1,"results":[{"id":"550e8400-e29b-41d4-a716-446655440000","name":"my-server"}]}`))
+						case r.Method == http.MethodPost && r.URL.Path == "/api/events/commands/":
+							w.WriteHeader(http.StatusBadRequest)
+							_, _ = fmt.Fprintf(w, `{"code":%q,"refused_keys":["PATH","LD_PRELOAD"]}`, code)
+						default:
+							http.NotFound(w, r)
+						}
+					}))
+					defer ts.Close()
+					args := append([]string{"--output", format, `--env=PATH=ENV_VALUE_MUST_NOT_APPEAR`}, flags...)
+					_, stderr, exitCode := runExecHelper(t, ts.URL, append(args, "my-server", "--", "uptime")...)
+					assert.Equal(t, utils.ExitCodeGeneralError, exitCode, "stderr: %s", stderr)
+					assert.Contains(t, stderr, "Refused variables: PATH, LD_PRELOAD.")
+					assert.NotContains(t, stderr, "For issues,")
+					assert.NotContains(t, stderr, "ENV_VALUE_MUST_NOT_APPEAR")
+					if format == utils.OutputFormatJSON {
+						assert.Equal(t, []any{"PATH", "LD_PRELOAD"}, lastEnvelope(t, stderr).Server["refused_keys"])
+					}
+				})
+			}
+		}
+	}
+}

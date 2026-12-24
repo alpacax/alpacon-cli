@@ -124,6 +124,11 @@ const (
 	// whatever its scopes and ACL rules say; only 'alpacon login' without -t lifts it.
 	AuthInteractiveChannelRequiresPresence = "auth_interactive_channel_requires_presence"
 
+	// AuthSessionPrincipalRequired rides a 403: only a signed-in person can do this. Most routes
+	// accept 'alpacon login' without -t. Deleting or reactivating a user needs the web console where
+	// the workspace signs in through Auth0.
+	AuthSessionPrincipalRequired = "auth_session_principal_required"
+
 	// AuthMFARequiresHumanPrincipal rides a 403: the action needs a person's MFA, which a token
 	// (API or service) cannot complete; 'alpacon login' without -t can. Removing the action from
 	// the workspace's MFA required actions also lifts it, except for actions the server always

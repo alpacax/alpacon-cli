@@ -1,8 +1,6 @@
 package server
 
 import (
-	"strings"
-
 	"github.com/alpacax/alpacon-cli/api/server"
 	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/spf13/cobra"
@@ -32,13 +30,9 @@ tags. Run alpacon server describe SERVER for all tags.`,
 			if len(args) != 0 {
 				return utils.NewUsageExitError("server ls accepts no positional arguments. Repeat --tag for each condition.")
 			}
-			var filters []string
-			for _, tag := range tags {
-				filter, err := tagFilter(tag)
-				if err != nil {
-					return err
-				}
-				filters = append(filters, filter)
+			filters, err := utils.ParseTagFilters(tags)
+			if err != nil {
+				return err
 			}
 			alpaconClient, err := newClient()
 			if err != nil {
@@ -55,21 +49,4 @@ tags. Run alpacon server describe SERVER for all tags.`,
 	}
 	cmd.Flags().StringArrayVar(&tags, "tag", nil, "Match KEY or KEY=VALUE (repeat to require every tag)")
 	return cmd
-}
-
-func tagFilter(tag string) (string, error) {
-	key, value, hasValue := strings.Cut(tag, "=")
-	if strings.TrimSpace(key) == "" {
-		return "", utils.NewUsageExitError("--tag requires a nonempty KEY or KEY=VALUE")
-	}
-	if strings.Contains(tag, ",") {
-		return "", utils.NewUsageExitError("--tag cannot contain a comma because it separates filters. Repeat --tag for each condition.")
-	}
-	if strings.Contains(key, ":") && value == "" {
-		return "", utils.NewUsageExitError("A --tag key with a colon needs a nonempty value. Use KEY=VALUE, for example --tag cloud:region=us-east-1.")
-	}
-	if hasValue {
-		return key + ":" + value, nil
-	}
-	return key, nil
 }

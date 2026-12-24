@@ -967,6 +967,21 @@ func TestDialTunnelPrintsTheLookupFailureOnlyWithTheDebugSwitch(t *testing.T) {
 	}
 }
 
+func TestDialTunnelReportsABlockTheLookupMet(t *testing.T) {
+	t.Parallel()
+	ac, session, lookups := newRefusingTunnelServer(t, http.StatusServiceUnavailable, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(testutil.AgentBlockedBody))
+	})
+
+	_, err := dialTunnel(ac, session, "db-1", config.GetSmuxConfig().MaxFrameSize, time.Second)
+
+	assert.True(t, utils.IsAgentBlocked(err), "%v", err)
+	assert.Equal(t, testutil.AgentBlockedHint, utils.RefusalHint(err))
+	assert.Equal(t, int32(1), lookups.Load())
+}
+
 func TestDialTunnelReportsTheDialErrorWhenTheLookupHangs(t *testing.T) {
 	t.Parallel()
 	ac, session, _ := newRefusingTunnelServer(t, http.StatusServiceUnavailable, func(http.ResponseWriter, *http.Request) {})

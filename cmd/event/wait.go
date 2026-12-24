@@ -156,6 +156,9 @@ func runWait(ios *utils.IOStreams, cmd *cobra.Command, newClient func() (*client
 
 	frame, outcome, err := waiter.Wait()
 	stopReporting()
+	if err == nil && (outcome == eventapi.OutcomeTimeout || outcome == eventapi.OutcomeCanceled) {
+		err = alpaconClient.AgentBlock()
+	}
 	if err != nil {
 		// Stripped because the server wrote it and it lands in a terminal.
 		return utils.NewEnvelopeExitError(opWait, err, "%s.", strip(err.Error()))

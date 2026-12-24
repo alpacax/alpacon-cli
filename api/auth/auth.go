@@ -133,12 +133,14 @@ type loginStatusError struct {
 	status     string
 	statusCode int
 	code       string
+	hint       string
 }
 
 func (e *loginStatusError) Error() string       { return "response status: " + e.status }
 func (e *loginStatusError) HTTPStatusCode() int { return e.statusCode }
 func (e *loginStatusError) ErrorCode() string   { return e.code }
 func (e *loginStatusError) ErrorSource() string { return "" }
+func (e *loginStatusError) ErrorHint() string   { return e.hint }
 
 func newLoginStatusError(resp *http.Response) error {
 	e := &loginStatusError{status: resp.Status, statusCode: resp.StatusCode}
@@ -146,6 +148,7 @@ func newLoginStatusError(resp *http.Response) error {
 		var parsed utils.ErrorResponse
 		if json.Unmarshal(body, &parsed) == nil {
 			e.code = parsed.Code
+			e.hint = utils.ParseRefusalHint(body, resp.StatusCode)
 		}
 	}
 	return e

@@ -2,6 +2,7 @@ package event
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/alpacax/alpacon-cli/api/types"
 	"github.com/alpacax/alpacon-cli/utils"
@@ -32,6 +33,7 @@ type CommandRejectedError struct {
 	Note string
 	// WorkSessionPaused says this denial paused its work session.
 	WorkSessionPaused bool
+	resultTruncated   bool
 }
 
 // RejectionCauseUseFileExecution is the rejection_cause of a command line that
@@ -39,6 +41,7 @@ type CommandRejectedError struct {
 const RejectionCauseUseFileExecution = "use_file_execution"
 
 const (
+	rejectionCauseCommandACLDenied = "command_acl_denied"
 	RejectionCauseApprovalExpired  = utils.ApprovalExpired
 	RejectionCauseApprovalRejected = "approval_rejected"
 	// RejectionCauseSignatureInvalid comes with status completed, since the agent
@@ -62,7 +65,7 @@ type rejectionText struct {
 const workSessionCurrent = "alpacon work-session current"
 
 var causeTexts = map[string]rejectionText{
-	"command_acl_denied":              {"the command ACL did not admit it", utils.NextAction{Description: "The command needs a pre-approved command entry in this workspace; without one it is refused the same way."}},
+	rejectionCauseCommandACLDenied:    {"the command ACL did not admit it", utils.NextAction{Description: "The command needs a pre-approved command entry in this workspace; without one it is refused the same way."}},
 	"command_acl_unavailable":         {"the command ACL's verdict could not be obtained", utils.NextAction{Description: "The command pre-approval ledger gave no verdict; the command did not run."}},
 	"risk_denied":                     {"the risk assessor refused it", utils.NextAction{Description: "The workspace risk policy refuses this command; the same command is refused the same way."}},
 	"risk_unavailable":                {"the risk assessor was unavailable", utils.NextAction{Description: "The risk assessor gave no verdict; the command did not run."}},
@@ -75,6 +78,15 @@ var causeTexts = map[string]rejectionText{
 	"account_bound_to_other_person":   {"the account it would run as was linked to another person before it was delivered", utils.NextAction{Description: "Only the person the account is linked to can run commands as it."}},
 	"unsigned_file":                   {"the file command reached the agent without a signature", utils.NextAction{Description: "The file needs a signature; the agent runs only signed files."}},
 	RejectionCauseSignatureInvalid:    {"the agent could not verify the file's signature", utils.NextAction{Description: "The file's signature has to verify; the agent refuses one that does not."}},
+}
+
+// denialCodeRejectedByParser marks a command the Command ACL could not parse.
+const denialCodeRejectedByParser = "command_rejected_by_parser"
+
+// denialTexts answers a denial_code that says more than the cause it comes with.
+// It is read ahead of the cause, on a rejected or a denied command alike.
+var denialTexts = map[string]rejectionText{
+	denialCodeRejectedByParser: {"the command ACL couldn't read this command's shell syntax", utils.NextAction{Description: "Rewrite the command as the reason suggests, or run it as a script a rule allows by name."}},
 }
 
 // gateTexts answers a cause this CLI does not know yet from the gate that
@@ -103,6 +115,13 @@ type CommandRejection struct {
 func (d EventDetails) IsRejected() bool {
 	return IsRejectedStatus(d.Status) || IsDeniedStatus(d.Status) ||
 		(IsCompletedStatus(d.Status) && d.RejectionCause.Value == RejectionCauseSignatureInvalid)
+}
+
+// skipRefusalOutput keeps a coded command ACL reason in the refusal diagnostic.
+// Rejected rows without a denial code retain their historical output path.
+func (d EventDetails) skipRefusalOutput() bool {
+	return IsDeniedStatus(d.Status) ||
+		(IsRejectedStatus(d.Status) && d.RejectionCause.Value == rejectionCauseCommandACLDenied && d.DenialCode.Value != "")
 }
 
 // Reported says either key was sent, which an older server never does.
@@ -146,7 +165,10 @@ func (d EventDetails) Rejection() *CommandRejectedError {
 		Reported:          d.Reported(),
 		WorkSessionPaused: d.WorkSessionPaused,
 	}
-	if denied {
+	switch {
+	case e.isCodedACLRefusal() || e.DenialCode.Value == denialCodeRejectedByParser:
+		e.Result, e.resultTruncated = utils.SanitizeServerHintWithTruncation(d.Result)
+	case denied:
 		e.Result = d.Result
 	}
 	if d.RejectionNote != nil {
@@ -204,7 +226,20 @@ func (e *CommandRejectedError) WantsFileExecution() bool {
 // SubmittedCommandDenied keeps a denied command out of the WorkSession gate diagnostic.
 func (e *CommandRejectedError) SubmittedCommandDenied() bool { return e.Denied }
 
+// denialText returns the text for a denial_code this CLI has words for.
+func (e *CommandRejectedError) denialText() (rejectionText, bool) {
+	t, ok := denialTexts[e.DenialCode.Value]
+	return t, ok
+}
+
+func (e *CommandRejectedError) isCodedACLRefusal() bool {
+	return e.Cause == rejectionCauseCommandACLDenied && e.DenialCode.Value != ""
+}
+
 func (e *CommandRejectedError) text() rejectionText {
+	if t, ok := e.denialText(); ok {
+		return t
+	}
 	if e.Cause == "" {
 		return notRecordedText
 	}
@@ -218,14 +253,31 @@ func (e *CommandRejectedError) text() rejectionText {
 }
 
 func (e *CommandRejectedError) detailError(subject string) string {
-	if e.Cause == "" {
+	_, coded := e.denialText()
+	if e.Cause == "" && !coded {
 		return subject + " was rejected; " + notRecordedText.what
 	}
-	detail := "rejection_cause: " + utils.SanitizeTerminalText(e.Cause)
-	if e.Gate != "" {
-		detail += ", rejection_gate: " + utils.SanitizeTerminalText(e.Gate)
+	var detail []string
+	if coded {
+		detail = append(detail, "denial_code: "+utils.SanitizeTerminalText(e.DenialCode.Value))
 	}
-	return fmt.Sprintf("%s was rejected: %s (%s)", subject, e.text().what, detail)
+	if e.Cause != "" {
+		detail = append(detail, "rejection_cause: "+utils.SanitizeTerminalText(e.Cause))
+	}
+	if e.Gate != "" {
+		detail = append(detail, "rejection_gate: "+utils.SanitizeTerminalText(e.Gate))
+	}
+	message := fmt.Sprintf("%s was rejected: %s (%s)", subject, e.text().what, strings.Join(detail, ", "))
+	if reason := e.codedReason(); reason != "" {
+		message += ". " + reason
+	}
+	return message
+}
+
+// codedReason is the server's result as the last sentence of a message the
+// caller ends with its own period.
+func (e *CommandRejectedError) codedReason() string {
+	return strings.TrimRight(e.Result, ".")
 }
 
 func (e *CommandRejectedError) denialError() string {
@@ -236,13 +288,25 @@ func (e *CommandRejectedError) denialError() string {
 	} else if e.Cause != "" {
 		detail = "rejection_cause: " + utils.SanitizeTerminalText(e.Cause)
 	}
-	reason := utils.SanitizeTerminalOneLine(e.Result)
+	_, coded := e.denialText()
+	var reason string
+	switch {
+	case coded:
+		// This message takes a next step, whose caller adds the closing period.
+		reason = e.codedReason()
+	case e.isCodedACLRefusal():
+		if aclReason := e.codedReason(); aclReason != "" {
+			reason = e.text().what + ". " + aclReason
+		}
+	default:
+		reason = utils.SanitizeTerminalOneLine(e.Result)
+	}
 	if reason == "" {
 		if e.DenialCode.Value == "account_not_resolved" {
 			reason = "The execution account could not be resolved."
 		}
 	}
-	if reason == "" && e.Cause != "" {
+	if reason == "" && (e.Cause != "" || coded) {
 		reason = e.text().what
 	}
 	message := subject + " was denied; the command did not run"
@@ -255,9 +319,18 @@ func (e *CommandRejectedError) denialError() string {
 	return message
 }
 
-// NextActions returns guidance for legacy rejections. Denied commands and
-// special approval outcomes carry no generic action.
+// NextActions returns guidance for a known denial code, a denied command with a
+// command ACL reason, or a legacy rejection.
 func (e *CommandRejectedError) NextActions() []utils.NextAction {
+	if t, ok := e.denialText(); ok {
+		if e.DenialCode.Value == denialCodeRejectedByParser && (e.codedReason() == "" || e.resultTruncated) {
+			t.next.Description = "Run the command as a script a rule allows by name."
+		}
+		return []utils.NextAction{t.next}
+	}
+	if e.Denied && e.isCodedACLRefusal() && e.codedReason() != "" {
+		return []utils.NextAction{e.text().next}
+	}
 	if e.Denied || e.Cause == RejectionCauseUseFileExecution || (e.Cause == "" && (e.SudoGrant || e.Expired)) {
 		return nil
 	}
