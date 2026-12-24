@@ -315,6 +315,18 @@ Note: All flags must be placed before the server name.
 	return cmd
 }
 
+// agentTerminalRefusal gives watch and invite their own advice because neither accepts --work-session.
+func agentTerminalRefusal(err error) error {
+	if utils.StructuredErrorCode(err) != utils.WorkSessionAgentSessionRequired {
+		return nil
+	}
+	if utils.KeepsOwnWording(err) || utils.HasExecutableRefusalStep(err) {
+		return nil
+	}
+	err = utils.Reword(err, "An AI agent can't use a terminal opened by a person. That person can share it from the console or their own CLI.")
+	return utils.NewEnvelopeExitError("", err, "%s", err)
+}
+
 func runWebsh(ios *utils.IOStreams, cmd *cobra.Command, args []string, newClient clientFactory) error {
 	parsed, parseErr := ParseWebshArgs(ios, args)
 	if err := ios.ResolveOutput(parsed.OutputFormat, parsed.OutputGiven); err != nil && !errors.Is(parseErr, errOutputMissingValue) {
