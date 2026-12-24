@@ -68,7 +68,9 @@ Quick start (for humans and AI agents):
        --server <SERVER> \
        --expires-in 1h \                    #   (required non-interactively; or --expires-at <RFC3339>)
        --use --wait
-  3. alpacon exec <SERVER> -- <COMMAND>     # run work inside the session
+  3. alpacon exec <SERVER> -- <COMMAND>     # run one command line inside the session
+     alpacon exec --upload --file /path/on/server.sh --file-from ./script.sh <SERVER>
+                                            # run a script (scopes: command, webftp)
   4. alpacon work-session complete <SESSION_ID>  # finish the session when done
 
 AI agents can start with:
@@ -77,6 +79,7 @@ AI agents can start with:
     --purpose "<what you're doing>" --scope command --server <SERVER> --expires-in 1h
 On exit 0, read work_session_id from the JSON result and pass it to exec:
   ALPACON_OUTPUT=json alpacon exec --work-session <SESSION_ID> <SERVER> -- <COMMAND>
+To run a script, add webftp to --scope and use exec --upload --file as in step 3.
 On exit 4, follow next_actions and wait for approval before running exec.
 
 Detected agents default to JSON without color, progress, or prompts.
