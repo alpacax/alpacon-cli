@@ -173,7 +173,7 @@ func TestRunUse_RejectsClusterSession(t *testing.T) {
 			"id":             "ses-kube",
 			"status":         "active",
 			"requester_type": "user",
-			"scopes":         []string{"kube"},
+			"scopes":         []string{"kube_read"},
 			"clusters":       []map[string]string{{"id": "c-1", "name": "prod-east"}},
 		})
 	}))
@@ -199,7 +199,7 @@ func TestRunUse_RejectsAHiddenClusterSession(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{
 			"id": "550e8400-e29b-41d4-a716-446655440000", "status": "active", "requester_type": "user",
-			"scopes": ["kube"], "servers": [], "servers_hidden": 0, "clusters": [], "clusters_hidden": 1
+			"scopes": ["kube_read"], "servers": [], "servers_hidden": 0, "clusters": [], "clusters_hidden": 1
 		}`))
 	}))
 	defer ts.Close()

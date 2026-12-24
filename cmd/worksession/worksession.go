@@ -51,7 +51,7 @@ Gated operations:
   webftp—'alpacon cp' (file transfer)
   tunnel—'alpacon tunnel' (port forwarding)
   sudo—'Privilege elevation' on Alpacon web (binding op: pending/approved/active allowed)
-  kube—'alpacon kube login' and 'kube config' (Kubernetes API reads: get, list, watch,
+  kube_read—'alpacon kube login' and 'kube config' (Kubernetes API reads: get, list, watch,
     logs; needs a session that targets the cluster with --cluster); kube_write adds
     create, update, patch and delete; kube_exec adds exec, attach and port-forward
 

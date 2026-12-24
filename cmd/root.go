@@ -84,8 +84,8 @@ Use --output table or ALPACON_OUTPUT=table to restore the human interface.
 See 'alpacon help output' for the full precedence and output contract.
 
 For a Kubernetes cluster, 'alpacon kube login <CLUSTER>' finds or creates a
-session that targets the cluster (scopes kube, kube_write, kube_exec) and
-writes the kubeconfig context kubectl uses.
+session that targets the cluster (scopes kube_read, kube_write, kube_exec)
+and writes the kubeconfig context kubectl uses.
 
 Every command, flag and exit code as one JSON document: 'alpacon commands'.
 See 'alpacon work-session --help' for session lifecycle and error codes.`,

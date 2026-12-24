@@ -167,7 +167,7 @@ const (
 
 	// Refusals of a work session create's targets and lifetime. A session
 	// targets servers or exactly one cluster, never both and never neither; a
-	// cluster session holds kube and optionally kube_write and kube_exec,
+	// cluster session holds kube_read and optionally kube_write and kube_exec,
 	// nothing else, and names no account; and its lifetime stays within the
 	// workspace's maximum.
 	WorkSessionMixedTargets               = "work_session_mixed_targets"

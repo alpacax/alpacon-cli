@@ -338,9 +338,9 @@ func TestSummarizeWorkSessionJSON(t *testing.T) {
 	}{
 		{
 			name: "cluster session before activation",
-			ws: &wsapi.WorkSession{ID: "ws-k", Status: "pending", Scopes: []string{"kube"}, Servers: []types.ServerSummary{},
+			ws: &wsapi.WorkSession{ID: "ws-k", Status: "pending", Scopes: []string{"kube_read"}, Servers: []types.ServerSummary{},
 				Clusters: []types.ClusterSummary{{ID: "c-1", Name: "prod-east"}}},
-			want: `{"id":"ws-k","status":"pending","scopes":["kube"],"servers":[],"clusters":["prod-east"]}`,
+			want: `{"id":"ws-k","status":"pending","scopes":["kube_read"],"servers":[],"clusters":["prod-east"]}`,
 		},
 		{
 			name: "server session",
