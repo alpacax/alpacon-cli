@@ -16,6 +16,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode"
@@ -728,34 +730,65 @@ func editTempFile(f editFile, data []byte, edit func(path string) error) ([]byte
 	return edited, nil
 }
 
-// editorSignals end the process while the edit runs; Go exits on them without running defers.
+// editorSignals end the process while an edit or an upload in parts runs; Go exits on them without running defers.
 var editorSignals = []os.Signal{os.Interrupt, syscall.SIGHUP, syscall.SIGTERM}
 
-// cleanupOnSignal runs cleanup and re-raises the signal if one in editorSignals arrives before stop.
-// stop returns once the watcher is gone, so a signal that raced it is re-raised, not dropped.
-func cleanupOnSignal(cleanup func()) (stop func()) {
+// watchSignal calls handle with the signal in editorSignals that arrives after the first ignore of
+// them and before stop. release gives the next signal its default action. stop returns once the
+// watcher is gone, so a signal that raced it is handled, not dropped.
+func watchSignal(ignore int, handle func(sig os.Signal, release func())) (stop func()) {
 	sigs := make(chan os.Signal, 1)
 	for _, sig := range editorSignals {
 		if !signal.Ignored(sig) { // Notify would un-ignore a signal nohup asked to ignore
 			signal.Notify(sigs, sig)
 		}
 	}
+	release := func() { signal.Stop(sigs) }
 	done := make(chan struct{})
 	exited := make(chan struct{})
 	go func() {
-		sig := pendingSignal(sigs, done)
-		if sig == nil {
-			close(exited)
-			return
+		defer close(exited)
+		for range ignore {
+			if pendingSignal(sigs, done) == nil {
+				return
+			}
 		}
-		cleanup()
-		signal.Stop(sigs)
-		reraise(sig)
+		if sig := pendingSignal(sigs, done); sig != nil {
+			handle(sig, release)
+		}
 	}()
 	return func() {
-		signal.Stop(sigs)
+		release()
 		close(done)
 		<-exited
+	}
+}
+
+// cleanupOnSignal runs cleanup and re-raises the signal if one in editorSignals arrives before stop.
+func cleanupOnSignal(cleanup func()) (stop func()) {
+	return watchSignal(0, func(sig os.Signal, release func()) {
+		cleanup()
+		release()
+		reraise(sig)
+	})
+}
+
+// firstSignalHandlers counts the OnFirstSignal handlers whose signal has not come yet.
+var firstSignalHandlers atomic.Int32
+
+// OnFirstSignal runs handle once if a signal in editorSignals arrives before stop, instead of ending
+// the process. The next signal has its default action again, so a second Ctrl+C ends the process.
+func OnFirstSignal(handle func()) (stop func()) {
+	firstSignalHandlers.Add(1)
+	disarm := sync.OnceFunc(func() { firstSignalHandlers.Add(-1) })
+	stopWatch := watchSignal(0, func(_ os.Signal, release func()) {
+		disarm()
+		release()
+		handle()
+	})
+	return func() {
+		stopWatch()
+		disarm()
 	}
 }
 
