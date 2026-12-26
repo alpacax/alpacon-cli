@@ -2,7 +2,7 @@
   {
     "status": 413,
     "code": "webftp_file_too_large",
-    "message": "This file exceeds the 5,368,709,120-byte transfer limit."
+    "message": "This file exceeds the transfer size limit."
   },
   {
     "status": 400,
@@ -38,5 +38,10 @@
     "status": 503,
     "code": "webftp_storage_unavailable",
     "message": "Storage is temporarily unavailable. Retry this operation."
+  },
+  {
+    "status": 409,
+    "code": "webftp_multipart_incomplete",
+    "message": "Some parts of this file are missing. Upload the missing parts and try again."
   }
 ]

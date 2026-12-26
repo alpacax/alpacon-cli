@@ -16,6 +16,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode"
@@ -272,51 +274,33 @@ func DeleteFile(path string) error {
 	return os.Remove(path)
 }
 
-// CleanupTempFile closes f and removes the backing file. Safe to call with
-// a nil pointer. Intended as the cleanup half of SpoolToTempFile.
-func CleanupTempFile(f *os.File) {
-	if f == nil {
-		return
-	}
-	name := f.Name()
-	_ = f.Close()
-	_ = os.Remove(name)
-}
-
-// SpoolToTempFile creates a temp file, invokes fn to write into it, closes it
-// to surface flush errors, then reopens it for reading with its size. On any
-// error the temp file is closed and removed. The caller owns cleanup on
-// success.
-func SpoolToTempFile(pattern string, fn func(io.Writer) error) (*os.File, int64, error) {
+// SpoolToTempFile creates a temp file, invokes fn to write into it and returns it rewound, with its
+// size and the cleanup the caller owes. The file loses its name before fn runs where the system
+// allows that, so a process that is killed leaves no copy behind.
+func SpoolToTempFile(pattern string, fn func(io.Writer) error) (*os.File, int64, func(), error) {
 	f, err := os.CreateTemp("", pattern)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, nil, err
 	}
-	name := f.Name()
-
-	if err := fn(f); err != nil {
-		CleanupTempFile(f)
-		return nil, 0, err
+	cleanup := func() { _ = f.Close() }
+	if os.Remove(f.Name()) != nil { // Windows keeps the name of an open file
+		cleanup = func() {
+			_ = f.Close()
+			_ = os.Remove(f.Name())
+		}
 	}
-
-	if err := f.Close(); err != nil {
-		_ = os.Remove(name)
-		return nil, 0, err
+	var size int64
+	if err = fn(f); err == nil {
+		size, err = f.Seek(0, io.SeekEnd)
 	}
-
-	info, err := os.Stat(name)
+	if err == nil {
+		_, err = f.Seek(0, io.SeekStart)
+	}
 	if err != nil {
-		_ = os.Remove(name)
-		return nil, 0, err
+		cleanup()
+		return nil, 0, nil, err
 	}
-
-	readFile, err := os.Open(name)
-	if err != nil {
-		_ = os.Remove(name)
-		return nil, 0, err
-	}
-
-	return readFile, info.Size(), nil
+	return f, size, cleanup, nil
 }
 
 func ZipToWriter(folderPath string, w io.Writer) error {
@@ -728,34 +712,65 @@ func editTempFile(f editFile, data []byte, edit func(path string) error) ([]byte
 	return edited, nil
 }
 
-// editorSignals end the process while the edit runs; Go exits on them without running defers.
+// editorSignals end the process while an edit or an upload in parts runs; Go exits on them without running defers.
 var editorSignals = []os.Signal{os.Interrupt, syscall.SIGHUP, syscall.SIGTERM}
 
-// cleanupOnSignal runs cleanup and re-raises the signal if one in editorSignals arrives before stop.
-// stop returns once the watcher is gone, so a signal that raced it is re-raised, not dropped.
-func cleanupOnSignal(cleanup func()) (stop func()) {
+// watchSignal calls handle with the signal in editorSignals that arrives after the first ignore of
+// them and before stop. release gives the next signal its default action. stop returns once the
+// watcher is gone, so a signal that raced it is handled, not dropped.
+func watchSignal(ignore int, handle func(sig os.Signal, release func())) (stop func()) {
 	sigs := make(chan os.Signal, 1)
 	for _, sig := range editorSignals {
 		if !signal.Ignored(sig) { // Notify would un-ignore a signal nohup asked to ignore
 			signal.Notify(sigs, sig)
 		}
 	}
+	release := func() { signal.Stop(sigs) }
 	done := make(chan struct{})
 	exited := make(chan struct{})
 	go func() {
-		sig := pendingSignal(sigs, done)
-		if sig == nil {
-			close(exited)
-			return
+		defer close(exited)
+		for range ignore {
+			if pendingSignal(sigs, done) == nil {
+				return
+			}
 		}
-		cleanup()
-		signal.Stop(sigs)
-		reraise(sig)
+		if sig := pendingSignal(sigs, done); sig != nil {
+			handle(sig, release)
+		}
 	}()
 	return func() {
-		signal.Stop(sigs)
+		release()
 		close(done)
 		<-exited
+	}
+}
+
+// cleanupOnSignal runs cleanup and re-raises the signal if one in editorSignals arrives before stop.
+func cleanupOnSignal(cleanup func()) (stop func()) {
+	return watchSignal(0, func(sig os.Signal, release func()) {
+		cleanup()
+		release()
+		reraise(sig)
+	})
+}
+
+// firstSignalHandlers counts the OnFirstSignal handlers whose signal has not come yet.
+var firstSignalHandlers atomic.Int32
+
+// OnFirstSignal runs handle once if a signal in editorSignals arrives before stop, instead of ending
+// the process. The next signal has its default action again, so a second Ctrl+C ends the process.
+func OnFirstSignal(handle func()) (stop func()) {
+	firstSignalHandlers.Add(1)
+	disarm := sync.OnceFunc(func() { firstSignalHandlers.Add(-1) })
+	stopWatch := watchSignal(0, func(_ os.Signal, release func()) {
+		disarm()
+		release()
+		handle()
+	})
+	return func() {
+		stopWatch()
+		disarm()
 	}
 }
 

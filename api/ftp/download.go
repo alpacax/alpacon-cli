@@ -204,9 +204,10 @@ func pendingCommandCheck(ac *client.AlpaconClient, serverID string, id api.PathI
 		return nil
 	}
 	done := false
-	return func() (time.Time, error) {
+	untilDone := !event.ExecTimeoutSet() // a limit the user set ends the wait even while the command runs
+	return func() (commandProgress, error) {
 		if done {
-			return time.Time{}, nil
+			return commandProgress{}, nil
 		}
 		detail, err := event.GetCommandByID(ac, id.String())
 		if err != nil {
@@ -221,22 +222,26 @@ func pendingCommandCheck(ac *client.AlpaconClient, serverID string, id api.PathI
 					done = true
 				}
 			}
-			return time.Time{}, nil
+			return commandProgress{}, nil
 		}
 		detail, delivered, err := waitDownloadApproval(ac, serverID, id, detail, timeout)
+		if untilDone && timedOutRunning(err) {
+			return commandProgress{delivered, true}, nil // the approval wait's own run limit
+		}
 		if err != nil {
-			return time.Time{}, err
+			return commandProgress{}, err
 		}
 		if event.IsRunningStatus(detail.Status) || detail.Status == "" {
-			return delivered, nil
+			running := detail.Status != "" && !event.IsUndispatchedStatus(detail.Status)
+			return commandProgress{delivered, running}, nil
 		}
 		done = true
-		return delivered, downloadCommandFailure(detail)
+		return commandProgress{delivered: delivered}, downloadCommandFailure(detail)
 	}
 }
 
 func downloadCommandPoll(ac *client.AlpaconClient, serverID string, id api.PathID) event.CommandPoll {
-	return event.CommandPoll{Client: ac, ID: id, Transfer: true, RunRead: func(read func() error) error {
+	return event.CommandPoll{Client: ac, ID: id, Transfer: true, LossLimit: connectionLossLimit, RunRead: func(read func() error) error {
 		return runTransferStep(ac, serverID, time.Time{}, func() error {
 			err := read()
 			if errors.Is(err, context.DeadlineExceeded) {
@@ -269,14 +274,24 @@ func waitDownloadApproval(ac *client.AlpaconClient, serverID string, id api.Path
 	return detail, delivered, err
 }
 
+func timedOutRunning(err error) bool {
+	timeout, ok := errors.AsType[*event.ClientTimeoutError](err)
+	return ok && timeout.DuringRun()
+}
+
 func waitDownloadCommand(ac *client.AlpaconClient, serverID string, id api.PathID, timeout time.Duration) error {
-	detail, err := downloadCommandPoll(ac, serverID, id).PollExecution()
-	if err != nil {
-		return err
+	for {
+		detail, err := downloadCommandPoll(ac, serverID, id).PollExecution()
+		if err != nil {
+			return err
+		}
+		detail, _, err = waitDownloadApproval(ac, serverID, id, detail, timeout)
+		if timedOutRunning(err) && !event.ExecTimeoutSet() {
+			continue // PollExecution follows a running command past the approval wait's run limit
+		}
+		if err != nil {
+			return err
+		}
+		return downloadCommandFailure(detail)
 	}
-	detail, _, err = waitDownloadApproval(ac, serverID, id, detail, timeout)
-	if err != nil {
-		return err
-	}
-	return downloadCommandFailure(detail)
 }

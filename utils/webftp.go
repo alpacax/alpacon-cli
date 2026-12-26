@@ -3,8 +3,8 @@ package utils
 // WebFTPMessage gives the same guidance for workspace errors and asynchronous failures.
 func WebFTPMessage(code string) string {
 	switch code {
-	case "webftp_file_too_large":
-		return "This file exceeds the 5,368,709,120-byte transfer limit."
+	case WebFTPFileTooLarge:
+		return "This file exceeds the transfer size limit."
 	case "webftp_invalid_metadata":
 		return "The file name, byte count, or SHA-256 metadata is invalid."
 	case "webftp_not_ready":
@@ -17,7 +17,9 @@ func WebFTPMessage(code string) string {
 		return "Transfer not found."
 	case "webftp_transfer_conflict":
 		return "This report conflicts with the recorded transfer. Check its status."
-	case "webftp_storage_unavailable":
+	case WebFTPMultipartIncomplete:
+		return "Some parts of this file are missing. Upload the missing parts and try again."
+	case WebFTPStorageUnavailable:
 		return "Storage is temporarily unavailable. Retry this operation."
 	}
 	return ""

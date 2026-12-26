@@ -16,6 +16,8 @@ import (
 type (
 	writeKey struct{} // set on a write's context, which its redirect hops and their replay inherit
 
+	repeatableKey struct{} // set by WithRepeatable
+
 	// writeTrace follows a state-changing request through its redirects and transport retries.
 	writeTrace struct {
 		changesState bool
@@ -31,8 +33,16 @@ func isKnownWrite(req *http.Request) bool {
 	return req.Method == http.MethodGet && uploadTrigger.MatchString(req.URL.Path)
 }
 
+// WithRepeatable marks a request under ctx as one the server answers the same way however often it
+// arrives, so a lost response leaves nothing unknown and the caller may send it again. Use it only
+// for a request whose repeat creates nothing, such as starting an upload in parts that is already open.
+func WithRepeatable(ctx context.Context) context.Context {
+	return context.WithValue(ctx, repeatableKey{}, true)
+}
+
 func traceWrites(req *http.Request) (*http.Request, *writeTrace) {
-	t := &writeTrace{changesState: !isSafeMethod(req.Method) || isKnownWrite(req) || req.Context().Value(writeKey{}) != nil}
+	repeatable := req.Context().Value(repeatableKey{}) != nil
+	t := &writeTrace{changesState: !repeatable && (!isSafeMethod(req.Method) || isKnownWrite(req) || req.Context().Value(writeKey{}) != nil)}
 	if !t.changesState {
 		return req, t
 	}

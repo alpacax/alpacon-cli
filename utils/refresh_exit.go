@@ -48,4 +48,14 @@ func WaitForTokenRefreshes() {
 func Exit(code int) { WaitForTokenRefreshes(); os.Exit(code) }
 
 // ProtectRefreshOnSignal lets an active grant save before a terminating signal is re-raised.
-func ProtectRefreshOnSignal() func() { return cleanupOnSignal(func() {}) }
+// The signal an armed OnFirstSignal handler is waiting for is left to that handler.
+func ProtectRefreshOnSignal() func() {
+	ignore := 0
+	if firstSignalHandlers.Load() > 0 {
+		ignore = 1
+	}
+	return watchSignal(ignore, func(sig os.Signal, release func()) {
+		release()
+		reraise(sig)
+	})
+}
