@@ -38,12 +38,17 @@ func TestRequestFailureCarriesOutcomeUnknownOnlyWhenAWriteMayHaveLandedWithItsRe
 		_, err := ac.SendGetRequest("/api/webftp/uploads/550e8400-e29b-41d4-a716-446655440000/upload/")
 		return err
 	}
+	repeatablePost := func(ac *AlpaconClient) error {
+		_, err := ac.SendPostRequestWithContext(WithRepeatable(context.Background()), "/api/webftp/uploads/550e8400-e29b-41d4-a716-446655440000/multipart/", map[string]int64{"size": 1})
+		return err
+	}
 	tests := []struct {
 		name        string
 		handler     http.HandlerFunc
 		send        func(*AlpaconClient) error
 		wantUnknown bool
 	}{
+		{name: "repeatable_post_whose_connection_drops_before_the_response", handler: testutil.DropAfterReading, send: repeatablePost},
 		{name: "patch_whose_connection_drops_before_the_response", handler: testutil.DropAfterReading, send: patch, wantUnknown: true},
 		{name: "raw_post_whose_connection_drops_before_the_response", handler: testutil.DropAfterReading, send: rawPost, wantUnknown: true},
 		{name: "post_whose_2xx_body_is_cut_off", handler: cutBodyAfterReading(http.StatusCreated), send: post, wantUnknown: true},
