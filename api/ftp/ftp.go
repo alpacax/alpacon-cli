@@ -347,25 +347,10 @@ func (e *slotError) Error() string { return e.label + ": " + e.err.Error() }
 func (e *slotError) Unwrap() error { return e.err }
 
 func snapshotBody(f io.Reader) (*os.File, int64, func(), error) {
-	snapshot, err := os.CreateTemp("", "alpacon-upload-*")
-	if err != nil {
-		return nil, 0, nil, err
-	}
-	// Unlink before writing so even an interrupted upload leaves no copy
-	// on systems that allow removal of an open file.
-	cleanup := func() { utils.CleanupTempFile(snapshot) }
-	if os.Remove(snapshot.Name()) == nil {
-		cleanup = func() { _ = snapshot.Close() }
-	}
-	size, err := io.Copy(snapshot, f)
-	if err == nil {
-		_, err = snapshot.Seek(0, io.SeekStart)
-	}
-	if err != nil {
-		cleanup()
-		return nil, 0, nil, err
-	}
-	return snapshot, size, cleanup, nil
+	return utils.SpoolToTempFile("alpacon-upload-*", func(w io.Writer) error {
+		_, err := io.Copy(w, f)
+		return err
+	})
 }
 
 // bulkUploadSource prepares a batch after its create. Bulk requests send names only.
@@ -846,7 +831,7 @@ func remoteDirPath(remotePath string, windows bool) string {
 	return remotePath + "/"
 }
 
-func createFolderZipTempFile(folderPath string) (*os.File, int64, error) {
+func createFolderZipTempFile(folderPath string) (*os.File, int64, func(), error) {
 	return utils.SpoolToTempFile("alpacon-folder-*.zip", func(w io.Writer) error {
 		return utils.ZipToWriter(folderPath, w)
 	})
@@ -912,11 +897,11 @@ func UploadFolder(ac *client.AlpaconClient, src []string, dest, username, groupn
 			AllowUnzip:     true,
 			WorkSession:    workSessionID,
 		}
-		zipFile, _, err := createFolderZipTempFile(src[0])
+		zipFile, _, cleanup, err := createFolderZipTempFile(src[0])
 		if err != nil {
 			return nil, err
 		}
-		defer utils.CleanupTempFile(zipFile)
+		defer cleanup()
 		result, err := executeSingleUpload(ac, request, zipFile)
 		return uploadResults([]TransferResult{result}, src, serverName, typedDir(typed, srv.Windows()), []string{filepath.Base(src[0])}), unlessPending(err)
 	}
@@ -944,19 +929,19 @@ func UploadFolder(ac *client.AlpaconClient, src []string, dest, username, groupn
 	results, err := executeBulkUploadFrom(ac, request, func() ([]io.Reader, []int64, func(), error) {
 		readers := make([]io.Reader, len(src))
 		sizes := make([]int64, len(src))
-		zipFiles := make([]*os.File, len(src))
+		var cleanups []func()
 		cleanup := func() {
-			for _, f := range zipFiles {
-				utils.CleanupTempFile(f)
+			for _, c := range cleanups {
+				c()
 			}
 		}
 		for i, folderPath := range src {
-			zipFile, size, err := createFolderZipTempFile(folderPath)
+			zipFile, size, closeZip, err := createFolderZipTempFile(folderPath)
 			if err != nil {
 				cleanup()
 				return nil, nil, nil, err
 			}
-			zipFiles[i] = zipFile
+			cleanups = append(cleanups, closeZip)
 			readers[i] = readOnly{zipFile}
 			sizes[i] = size
 		}

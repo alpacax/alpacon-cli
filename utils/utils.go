@@ -274,51 +274,33 @@ func DeleteFile(path string) error {
 	return os.Remove(path)
 }
 
-// CleanupTempFile closes f and removes the backing file. Safe to call with
-// a nil pointer. Intended as the cleanup half of SpoolToTempFile.
-func CleanupTempFile(f *os.File) {
-	if f == nil {
-		return
-	}
-	name := f.Name()
-	_ = f.Close()
-	_ = os.Remove(name)
-}
-
-// SpoolToTempFile creates a temp file, invokes fn to write into it, closes it
-// to surface flush errors, then reopens it for reading with its size. On any
-// error the temp file is closed and removed. The caller owns cleanup on
-// success.
-func SpoolToTempFile(pattern string, fn func(io.Writer) error) (*os.File, int64, error) {
+// SpoolToTempFile creates a temp file, invokes fn to write into it and returns it rewound, with its
+// size and the cleanup the caller owes. The file loses its name before fn runs where the system
+// allows that, so a process that is killed leaves no copy behind.
+func SpoolToTempFile(pattern string, fn func(io.Writer) error) (*os.File, int64, func(), error) {
 	f, err := os.CreateTemp("", pattern)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, nil, err
 	}
-	name := f.Name()
-
-	if err := fn(f); err != nil {
-		CleanupTempFile(f)
-		return nil, 0, err
+	cleanup := func() { _ = f.Close() }
+	if os.Remove(f.Name()) != nil { // Windows keeps the name of an open file
+		cleanup = func() {
+			_ = f.Close()
+			_ = os.Remove(f.Name())
+		}
 	}
-
-	if err := f.Close(); err != nil {
-		_ = os.Remove(name)
-		return nil, 0, err
+	var size int64
+	if err = fn(f); err == nil {
+		size, err = f.Seek(0, io.SeekEnd)
 	}
-
-	info, err := os.Stat(name)
+	if err == nil {
+		_, err = f.Seek(0, io.SeekStart)
+	}
 	if err != nil {
-		_ = os.Remove(name)
-		return nil, 0, err
+		cleanup()
+		return nil, 0, nil, err
 	}
-
-	readFile, err := os.Open(name)
-	if err != nil {
-		_ = os.Remove(name)
-		return nil, 0, err
-	}
-
-	return readFile, info.Size(), nil
+	return f, size, cleanup, nil
 }
 
 func ZipToWriter(folderPath string, w io.Writer) error {
