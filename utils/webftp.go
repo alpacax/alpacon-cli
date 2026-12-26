@@ -17,7 +17,7 @@ func WebFTPMessage(code string) string {
 		return "Transfer not found."
 	case "webftp_transfer_conflict":
 		return "This report conflicts with the recorded transfer. Check its status."
-	case "webftp_storage_unavailable":
+	case WebFTPStorageUnavailable:
 		return "Storage is temporarily unavailable. Retry this operation."
 	}
 	return ""

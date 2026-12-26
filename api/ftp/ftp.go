@@ -117,6 +117,8 @@ const (
 	perFilePollTimeout = 10 * time.Second
 	perMBPollTimeout   = 5 * time.Second
 
+	connectionLossLimit = 5 * time.Minute // how long a wait that can take hours rides through a lost connection
+
 	bulkUploadConcurrency = 4 // uploads transfer payload bytes, keep low
 	bulkPollConcurrency   = 8 // status polls are lightweight, allow more
 )
@@ -155,8 +157,17 @@ func transferStatusURL(kind transferKind, id api.PathID) string {
 // retry loop. pollTransfer returns the original error to the caller.
 type terminalFailure struct{ error }
 
-// A command held for approval gets a new execution window at delivery.
-type pendingCheck func() (delivered time.Time, err error)
+// commandProgress is what a pending transfer's command says about the wait.
+type commandProgress struct {
+	delivered time.Time // when a command held for approval was delivered, which starts a new execution window
+	running   bool      // the agent is still working
+}
+
+type pendingCheck func() (commandProgress, error)
+
+// maxRunningWait bounds the wait for a running command when the user set no limit. It outlasts the
+// server's own limit for the largest transfer, so it only ends a wait the server never closes.
+const maxRunningWait = 10 * time.Hour
 
 func statusNotReady(err error) bool {
 	return utils.HTTPStatusCode(err) == http.StatusConflict && utils.StructuredErrorCode(err) == "webftp_not_ready"
@@ -170,6 +181,8 @@ func pollTransferStatus(ac *client.AlpaconClient, kind transferKind, id api.Path
 	budget := utils.NewThrottleBudget(timeout)
 	failures := 0
 	throttles := 0
+	longWait := false // set once the command is seen running, whose result can take hours
+	var firstLoss time.Time
 	// lastThrottle is the 429 the latest poll got, if it got one, so a poll
 	// that times out while throttled still carries the server's hint.
 	var lastThrottle error
@@ -183,7 +196,7 @@ func pollTransferStatus(ac *client.AlpaconClient, kind transferKind, id api.Path
 		lastThrottle = nil
 		switch {
 		case err == nil || statusNotReady(err):
-			failures, throttles = 0, 0
+			failures, throttles, firstLoss = 0, 0, time.Time{}
 			// A not-ready response has the same meaning as null success.
 			var statusResp TransferStatusResponse
 			if err == nil {
@@ -204,21 +217,25 @@ func pollTransferStatus(ac *client.AlpaconClient, kind transferKind, id api.Path
 				return statusResp, nil
 			}
 			if onPending != nil {
-				delivered, err := onPending()
+				command, err := onPending()
 				if err != nil {
 					return TransferStatusResponse{}, terminalFailure{err}
 				}
-				if !delivered.IsZero() {
-					start = delivered
+				if !command.delivered.IsZero() {
+					start = command.delivered
 					deadline = start.Add(timeout)
 					budget.Reset()
+				}
+				longWait = longWait || command.running
+				if command.running && !event.ExecTimeoutSet() && time.Since(start) < maxRunningWait {
+					deadline = time.Now().Add(timeout)
 				}
 			}
 			delay = utils.NextPollTick(tick, time.Since(start))
 		case !utils.IsTransientRequestError(err):
 			return TransferStatusResponse{}, fmt.Errorf("failed to check transfer status: %w", err)
 		case utils.HTTPStatusCode(err) == http.StatusTooManyRequests:
-			lastThrottle = err
+			lastThrottle, firstLoss = err, time.Time{} // an answer, so the connection is back
 			delay = utils.NextPollBackoff(tick, throttles, utils.RetryAfter(err))
 			throttles++
 			budget.WarnThrottled(delay)
@@ -227,7 +244,12 @@ func pollTransferStatus(ac *client.AlpaconClient, kind transferKind, id api.Path
 			}
 		default:
 			failures++
-			if failures >= utils.MaxConsecutivePollFailures {
+			if firstLoss.IsZero() {
+				firstLoss = time.Now()
+			}
+			code := utils.StructuredErrorCode(err)
+			ridesOut := longWait && (code == "" || code == utils.WebFTPStorageUnavailable) && time.Since(firstLoss) < connectionLossLimit
+			if failures >= utils.MaxConsecutivePollFailures && !ridesOut {
 				return TransferStatusResponse{}, fmt.Errorf("failed to check transfer status: %w", err)
 			}
 			delay = utils.NextPollBackoff(tick, failures-1, utils.RetryAfter(err))

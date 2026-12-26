@@ -21,6 +21,7 @@ const (
 	ServerUsernameGroupnameInvalid = "server_username_groupname_invalid"
 	WebFTPNameTooLong              = "webftp_name_too_long"
 	WebFTPInvalidPath              = "webftp_invalid_path"
+	WebFTPStorageUnavailable       = "webftp_storage_unavailable"
 )
 
 // Synthetic error_code values: the CLI's own, for failures the server sent no code for.

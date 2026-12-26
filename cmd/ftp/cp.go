@@ -45,7 +45,8 @@ overrides the workspace's active work-session set via 'alpacon work-session use'
 
 A download waits for a command. If ALPACON_EXEC_TIMEOUT is zero or negative,
 it exits 2 before the download. If the CLI cannot parse the duration, it warns
-and uses the default of 30m. An upload doesn't use this setting.
+and uses the default of 30m. If it isn't set, a download whose command is still
+running keeps waiting past 30m. An upload doesn't use this setting.
 
 With --output json, stdout carries each transfer's file_id and status. A pending
 transfer includes a next action to check its status. It causes exit 1 unless
