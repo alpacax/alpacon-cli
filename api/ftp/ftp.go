@@ -56,11 +56,11 @@ func (e *unconfirmedError) Unwrap() error { return e.error }
 
 // sendTrigger runs send, the request that starts an upload the server already created, and marks
 // its error unconfirmed when the server may have acted on it.
-func sendTrigger(send func(ctx context.Context) ([]byte, error)) error {
+func sendTrigger(ctx context.Context, send func(ctx context.Context) ([]byte, error)) error {
 	// Nothing is sent before the dial and the TLS handshake end. An answered attempt followed by another
 	// hop was redirected, so it may have acted; a hop after a token renewal is the client's resend instead.
 	var connected, answered, unanswered, renewed, redirected atomic.Bool
-	ctx := httptrace.WithClientTrace(client.WithRenewalNotice(context.Background(), func() { renewed.Store(true) }), &httptrace.ClientTrace{
+	ctx = httptrace.WithClientTrace(client.WithRenewalNotice(ctx, func() { renewed.Store(true) }), &httptrace.ClientTrace{
 		GetConn: func(string) {
 			switch {
 			case !connected.Swap(false):
@@ -142,10 +142,14 @@ func backoffDelay(attempt int, initial, limit time.Duration) time.Duration {
 	return d
 }
 
-type transferKind struct{ name, apiURL string }
+type transferKind struct {
+	name, apiURL string
+	longWait     bool // the result can take hours, so a lost connection ends the wait only after connectionLossLimit
+}
 
 var (
 	uploadTransfer   = transferKind{name: "upload", apiURL: uploadAPIURL}
+	partsTransfer    = transferKind{name: "upload", apiURL: uploadAPIURL, longWait: true}
 	downloadTransfer = transferKind{name: "download", apiURL: downloadAPIURL}
 )
 
@@ -181,7 +185,7 @@ func pollTransferStatus(ac *client.AlpaconClient, kind transferKind, id api.Path
 	budget := utils.NewThrottleBudget(timeout)
 	failures := 0
 	throttles := 0
-	longWait := false // set once the command is seen running, whose result can take hours
+	longWait := kind.longWait
 	var firstLoss time.Time
 	// lastThrottle is the 429 the latest poll got, if it got one, so a poll
 	// that times out while throttled still carries the server's hint.
@@ -270,7 +274,7 @@ func pollTransferStatus(ac *client.AlpaconClient, kind transferKind, id api.Path
 
 // putUpload refuses a missing grant and the workspace multipart endpoint.
 // Only the storage service accepts a raw PUT.
-func putUpload(ac *client.AlpaconClient, response UploadResponse, id api.PathID, file io.Reader, size int64) error {
+func putUpload(ctx context.Context, ac *client.AlpaconClient, response UploadResponse, id api.PathID, file io.Reader, size int64) error {
 	if response.UploadURL == "" {
 		if !response.nullUploadURL {
 			return nil // Legacy uploads without a PUT still need the trigger.
@@ -280,30 +284,25 @@ func putUpload(ac *client.AlpaconClient, response UploadResponse, id api.PathID,
 		}
 		return errors.New("no upload URL available. Check the upload permission")
 	}
-	// A workspace rename can leave the trigger on another host. The same
-	// host can also serve raw storage under a different path.
-	// URL.Path is decoded. IDURL always produces a valid escaped path.
-	triggerPath, _ := url.PathUnescape(api.IDURL(uploadAPIURL, id, "upload", nil))
 	var headers map[string]string
 	if len(response.UploadHeaders) > 0 {
 		if err := json.Unmarshal(response.UploadHeaders, &headers); err != nil {
 			return errors.New("invalid upload headers")
 		}
 	}
-	return uploadToS3(ac, response.UploadURL, file, size, headers, triggerPath)
+	return uploadToS3(ctx, ac, response.UploadURL, file, size, headers, triggerPathOf(id))
+}
+
+// triggerPathOf is the path that starts the upload, which must never be taken for storage. A workspace
+// rename can leave it on another host, and the same host can also serve raw storage under another path.
+func triggerPathOf(id api.PathID) string {
+	// URL.Path is decoded. IDURL always produces a valid escaped path.
+	path, _ := url.PathUnescape(api.IDURL(uploadAPIURL, id, "upload", nil))
+	return path
 }
 
 // uploadToS3 sends the exact body and the storage headers supplied at create.
-func uploadToS3(ac *client.AlpaconClient, uploadURL string, file io.Reader, size int64, headers map[string]string, triggerPath string) error {
-	storage, err := httpclient.ForTransfer(ac.HTTPClient, uploadURL, func(target *url.URL) error {
-		if target.Path == triggerPath {
-			return errors.New("unsupported upload transport: this server requires multipart uploads")
-		}
-		return nil
-	})
-	if err != nil {
-		return err
-	}
+func uploadToS3(ctx context.Context, ac *client.AlpaconClient, uploadURL string, file io.Reader, size int64, headers map[string]string, triggerPath string) error {
 	// A non-nil reader with length zero means unknown length to net/http.
 	if size == 0 {
 		file = http.NoBody
@@ -312,9 +311,42 @@ func uploadToS3(ac *client.AlpaconClient, uploadURL string, file io.Reader, size
 	if isFile {
 		file = readOnly{f}
 	}
-	req, err := http.NewRequest(http.MethodPut, uploadURL, file)
+	// Reuse the open file even if its original path changes during a redirect.
+	var again func() io.Reader
+	if isFile {
+		again = func() io.Reader { return io.NewSectionReader(f, 0, size) }
+	}
+	return putObject(ctx, ac, uploadURL, file, again, size, headers, triggerPath)
+}
+
+// unsendableError is a storage link refused before anything was sent to it.
+type unsendableError struct{ error }
+
+func (e *unsendableError) Unwrap() error { return e.error }
+
+// storageError is storage's own refusal of a PUT. It deliberately offers no HTTPStatusCode, which
+// would let a caller take it for the workspace's answer.
+type storageError struct {
+	status     int
+	retryAfter time.Duration
+}
+
+func (e *storageError) Error() string { return fmt.Sprintf("upload failed with status %d", e.status) }
+
+// putObject PUTs size bytes of body to a presigned URL. again, when set, supplies the body anew for a redirect.
+func putObject(ctx context.Context, ac *client.AlpaconClient, target string, body io.Reader, again func() io.Reader, size int64, headers map[string]string, triggerPath string) error {
+	storage, err := httpclient.ForTransfer(ac.HTTPClient, target, func(target *url.URL) error {
+		if target.Path == triggerPath {
+			return errors.New("unsupported upload transport: this server requires multipart uploads")
+		}
+		return nil
+	})
 	if err != nil {
-		return utils.RedactURLErrorHostOnly(err)
+		return &unsendableError{err}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, target, body)
+	if err != nil {
+		return &unsendableError{utils.RedactURLErrorHostOnly(err)}
 	}
 	req.ContentLength = size
 	for name, value := range headers {
@@ -322,9 +354,8 @@ func uploadToS3(ac *client.AlpaconClient, uploadURL string, file io.Reader, size
 			req.Header.Set(name, value)
 		}
 	}
-	// Reuse the open file even if its original path changes during a redirect.
-	if isFile {
-		req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(io.NewSectionReader(f, 0, size)), nil }
+	if again != nil {
+		req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(again()), nil }
 	}
 
 	resp, err := storage.Do(req)
@@ -336,7 +367,7 @@ func uploadToS3(ac *client.AlpaconClient, uploadURL string, file io.Reader, size
 
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
 		httpclient.DrainTransferError(resp.Body, maxDrainedErrorBody)
-		return fmt.Errorf("upload failed with status %d", resp.StatusCode)
+		return &storageError{resp.StatusCode, utils.RetryAfterFromHeader(resp.Header)}
 	}
 	return nil
 }
@@ -380,33 +411,46 @@ func snapshotBody(f io.Reader) (*os.File, int64, func(), error) {
 type bulkUploadSource func() (files []io.Reader, sizes []int64, cleanup func(), err error)
 
 func executeSingleUpload(ac *client.AlpaconClient, request *UploadRequest, file io.ReadSeeker) (TransferResult, error) {
+	size, err := file.Seek(0, io.SeekEnd)
+	if err != nil {
+		return TransferResult{}, err
+	}
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return TransferResult{}, err
 	}
-	digest := sha256.New()
-	size, err := io.Copy(digest, file)
-	if err != nil {
-		return TransferResult{}, err
+	if size > uploadSizeLimit && !request.Multipart {
+		return TransferResult{}, errUploadTooLarge
 	}
-	if _, err = file.Seek(0, io.SeekStart); err != nil {
-		return TransferResult{}, err
+	// Over the limit only an upload in parts is possible, and each part carries its own digest.
+	if size <= uploadSizeLimit {
+		digest := sha256.New()
+		if size, err = io.Copy(digest, file); err != nil {
+			return TransferResult{}, err
+		}
+		if _, err = file.Seek(0, io.SeekStart); err != nil {
+			return TransferResult{}, err
+		}
+		request.ExpectedSHA256 = fmt.Sprintf("%x", digest.Sum(nil))
 	}
 	request.DeclaredSize = size
-	request.ExpectedSHA256 = fmt.Sprintf("%x", digest.Sum(nil))
 	respBody, err := ac.SendPostRequest(uploadAPIURL, request)
 	if err != nil {
+		if size > uploadSizeLimit && utils.StructuredErrorCode(err) == utils.WebFTPFileTooLarge {
+			err = utils.Reword(err, fmt.Sprintf("the server refused a file of %d bytes. A file over 5 GiB (%d bytes) needs an Alpacon server and an Alpamon agent "+
+				"that take uploads in parts, and the server sets the largest size it takes", size, uploadSizeLimit))
+		}
 		return TransferResult{}, utils.MarkSubmission(err)
 	}
 	// The server accepted the upload; what fails after it is returned untagged,
 	// so it never uploads again.
-	return completeSingleUpload(ac, request.Server, respBody, file, size)
+	return completeSingleUpload(ac, request.Server, respBody, file, size, request.AllowUnzip)
 }
 
 // completeSingleUpload sends the file to the slot the server created, starts
 // the transfer and waits for it. Each request after the create is its own retry
 // unit (transferStep): an MFA refusal of one is retried alone. The result has
 // no FileID when the response names no usable transfer.
-func completeSingleUpload(ac *client.AlpaconClient, serverID string, respBody []byte, file io.Reader, size int64) (TransferResult, error) {
+func completeSingleUpload(ac *client.AlpaconClient, serverID string, respBody []byte, file io.Reader, size int64, unzip bool) (TransferResult, error) {
 	var response UploadResponse
 	if err := json.Unmarshal(respBody, &response); err != nil {
 		return TransferResult{}, err
@@ -415,28 +459,38 @@ func completeSingleUpload(ac *client.AlpaconClient, serverID string, respBody []
 	if err != nil {
 		return TransferResult{}, err
 	}
-	err = sendSingleUpload(ac, serverID, response, pathID, file, size)
+	err = sendSingleUpload(ac, serverID, response, pathID, file, size, unzip)
 	result := settledResult(uploadTransfer, pathID.String(), err)
 	result.serverPath, result.account = response.Path, response.Username
 	return result, utils.WithCreatedSteps(err, transferStepDone(uploadTransfer, pathID))
 }
 
-func sendSingleUpload(ac *client.AlpaconClient, serverID string, response UploadResponse, pathID api.PathID, file io.Reader, size int64) error {
-	if err := putUpload(ac, response, pathID, file, size); err != nil {
-		return err
+func sendSingleUpload(ac *client.AlpaconClient, serverID string, response UploadResponse, pathID api.PathID, file io.Reader, size int64, unzip bool) error {
+	if size > uploadSizeLimit && response.Multipart == nil {
+		return errPartsUnsupported
 	}
-
-	triggerURL := api.IDURL(uploadAPIURL, pathID, "upload", nil)
-	if err := transferStep(ac, serverID, func() error {
-		return sendTrigger(func(ctx context.Context) ([]byte, error) {
+	run := newUploadRun(ac, serverID)
+	inParts, err := run.store(response, pathID, file, size)
+	if err == nil {
+		var files []*partsFile
+		if inParts != nil {
+			files = []*partsFile{inParts}
+		}
+		triggerURL := api.IDURL(uploadAPIURL, pathID, "upload", nil)
+		err = run.trigger(func(ctx context.Context) ([]byte, error) {
 			return ac.SendGetRequestWithContext(ctx, triggerURL)
-		})
-	}); err != nil {
+		}, files)
+	}
+	if err := run.finish(err); err != nil {
 		return err
 	}
 
-	timeout := calcPollTimeout(1, size)
-	status, err := pollTransfer(ac, serverID, uploadTransfer, pathID, timeout, time.Time{}, nil)
+	var status TransferStatusResponse
+	if inParts != nil {
+		status, err = pollTransfer(ac, serverID, partsTransfer, pathID, partsPollTimeout(size, unzip), time.Time{}, nil)
+	} else {
+		status, err = pollTransfer(ac, serverID, uploadTransfer, pathID, calcPollTimeout(1, size), time.Time{}, nil)
+	}
 	if err != nil {
 		if !isUnconfirmed(err) && !isTransferPending(err) {
 			return err
@@ -463,14 +517,14 @@ func executeBulkUploadFrom(ac *client.AlpaconClient, request *BulkUploadRequest,
 	}
 	// The server accepted the uploads; what fails after it is returned untagged,
 	// so it never uploads again.
-	return completeBulkUpload(ac, request.Server, respBody, open)
+	return completeBulkUpload(ac, request.Server, respBody, open, request.AllowUnzip)
 }
 
 // completeBulkUpload sends each file to the slot the server created for it,
 // starts the transfers and waits for them. Each request after the create is its
 // own retry unit (transferStep). A transfer still pending when its wait ends
 // is a result, not a failure.
-func completeBulkUpload(ac *client.AlpaconClient, serverID string, respBody []byte, open bulkUploadSource) (_ []TransferResult, err error) {
+func completeBulkUpload(ac *client.AlpaconClient, serverID string, respBody []byte, open bulkUploadSource, unzip bool) (_ []TransferResult, err error) {
 	var responses []UploadResponse
 	if err := json.Unmarshal(respBody, &responses); err != nil {
 		return nil, err
@@ -522,48 +576,82 @@ func completeBulkUpload(ac *client.AlpaconClient, serverID string, respBody []by
 	}
 
 	ids := make([]string, len(responses))
+	anyParts := false
 	for i, resp := range responses {
 		ids[i] = resp.ID
+		if sizes[i] > uploadSizeLimit && resp.Multipart == nil { // nothing is sent for a batch that cannot finish
+			return failAll(&slotError{uploadResponseLabel(resp), errPartsUnsupported})
+		}
+		anyParts = anyParts || resp.wantsParts(sizes[i])
 	}
 
+	run := newUploadRun(ac, serverID)
+	inParts := make([]*partsFile, len(responses))
 	uploadErrs := runConcurrent(len(responses), bulkUploadConcurrency, func(i int) error {
 		resp := responses[i]
-		if err := putUpload(ac, resp, pathIDs[i], files[i], sizes[i]); err != nil {
+		var err error
+		if inParts[i], err = run.store(resp, pathIDs[i], files[i], sizes[i]); err != nil {
+			if anyParts { // an upload in parts can take hours the failed batch would waste
+				run.fail(pathIDs[i], err)
+			}
+			if errors.Is(err, errOtherFileFailed) || errors.Is(err, errUploadInterrupted) {
+				return err
+			}
 			return &slotError{uploadResponseLabel(resp), fmt.Errorf("failed to upload to storage: %w", err)}
 		}
 		return nil
 	})
+	if errors.Is(errors.Join(uploadErrs...), errUploadInterrupted) {
+		return failAll(run.finish(errUploadInterrupted))
+	}
+	for i, err := range uploadErrs {
+		if errors.Is(err, errOtherFileFailed) {
+			uploadErrs[i] = nil // listed as not started, not as a failure of its own
+		}
+	}
 	if uploadFailures := nonNil(uploadErrs); len(uploadFailures) > 0 {
 		for i, err := range uploadErrs {
 			if err == nil {
-				err = errors.New("not started: another file in the batch failed to upload")
+				err = errOtherFileFailed
 			}
 			settle(i, err)
 		}
-		return results, &utils.BatchError{Header: fmt.Sprintf("upload failed for %d file(s)", len(uploadFailures)), Failures: uploadFailures}
+		var failure error = &utils.BatchError{Header: fmt.Sprintf("upload failed for %d file(s)", len(uploadFailures)), Failures: uploadFailures}
+		// A workspace refusal of one file's parts ended the whole batch, so its code is the command's.
+		if len(uploadFailures) == 1 && utils.StructuredErrorCode(uploadFailures[0]) != "" {
+			failure = uploadFailures[0]
+		}
+		return results, run.finish(failure)
 	}
 
 	triggerRequest := &BulkUploadTriggerRequest{IDs: ids}
-	if err := transferStep(ac, serverID, func() error {
-		return sendTrigger(func(ctx context.Context) ([]byte, error) {
-			return ac.SendPostRequestWithContext(ctx, uploadBulkTriggerURL, triggerRequest)
-		})
-	}); err != nil {
+	err = run.trigger(func(ctx context.Context) ([]byte, error) {
+		return ac.SendPostRequestWithContext(ctx, uploadBulkTriggerURL, triggerRequest)
+	}, slices.DeleteFunc(slices.Clone(inParts), func(f *partsFile) bool { return f == nil }))
+	if err := run.finish(err); err != nil {
 		return failAll(err)
 	}
 
-	var totalBytes int64
-	for _, s := range sizes {
-		totalBytes += s
+	var singlePutBytes int64 // an upload in parts has its own limit
+	for i, s := range sizes {
+		if inParts[i] == nil {
+			singlePutBytes += s
+		}
 	}
-	timeout := calcPollTimeout(len(files), totalBytes)
+	timeout := calcPollTimeout(len(files), singlePutBytes)
 
 	// One start time for the whole batch: the polls queue behind the concurrency
 	// limit, and all of them belong to this command's MFA wait.
 	batchStart := time.Now()
 	pollErrs := runConcurrent(len(responses), bulkPollConcurrency, func(i int) error {
 		resp := responses[i]
-		status, err := pollTransfer(ac, serverID, uploadTransfer, pathIDs[i], timeout, batchStart, nil)
+		var status TransferStatusResponse
+		var err error
+		if inParts[i] != nil {
+			status, err = pollTransfer(ac, serverID, partsTransfer, pathIDs[i], partsPollTimeout(sizes[i], unzip), batchStart, nil)
+		} else {
+			status, err = pollTransfer(ac, serverID, uploadTransfer, pathIDs[i], timeout, batchStart, nil)
+		}
 		if err != nil {
 			return &slotError{uploadResponseLabel(resp), err}
 		}
@@ -682,6 +770,7 @@ func (p *PreparedUpload) Upload(ac *client.AlpaconClient, dest, username, groupn
 			Username:       username,
 			Groupname:      groupname,
 			AllowOverwrite: allowOverwrite,
+			Multipart:      true,
 			WorkSession:    workSessionID,
 		}
 		result, err := executeSingleUpload(ac, request, f)
@@ -725,6 +814,7 @@ func (p *PreparedUpload) Upload(ac *client.AlpaconClient, dest, username, groupn
 		Username:       username,
 		Groupname:      groupname,
 		AllowOverwrite: allowOverwrite,
+		Multipart:      true,
 		WorkSession:    workSessionID,
 	}
 
@@ -961,6 +1051,7 @@ func UploadFolder(ac *client.AlpaconClient, src []string, dest, username, groupn
 			Groupname:      groupname,
 			AllowOverwrite: allowOverwrite,
 			AllowUnzip:     true,
+			Multipart:      true,
 			WorkSession:    workSessionID,
 		}
 		zipFile, _, cleanup, err := createFolderZipTempFile(src[0])
@@ -989,6 +1080,7 @@ func UploadFolder(ac *client.AlpaconClient, src []string, dest, username, groupn
 		Groupname:      groupname,
 		AllowOverwrite: allowOverwrite,
 		AllowUnzip:     true,
+		Multipart:      true,
 		WorkSession:    workSessionID,
 	}
 

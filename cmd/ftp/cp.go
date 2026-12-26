@@ -48,6 +48,10 @@ it exits 2 before the download. If the CLI cannot parse the duration, it warns
 and uses the default of 30m. If it isn't set, a download whose command is still
 running keeps waiting past 30m. An upload doesn't use this setting.
 
+A file or folder archive over 5 GiB uploads in parts, if the server supports it.
+Ctrl+C cancels the unfinished upload on the server; press it again to quit at once.
+Once the server has accepted the upload, Ctrl+C only ends the CLI.
+
 With --output json, stdout carries each transfer's file_id and status. A pending
 transfer includes a next action to check its status. It causes exit 1 unless
 another error determines the exit code.

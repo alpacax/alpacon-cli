@@ -120,7 +120,7 @@ func TestUploadToS3(t *testing.T) {
 	defer ts.Close()
 
 	content := []byte("test file content")
-	err := uploadToS3(&client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: testutil.StubBaseURL}, ts.URL, bytes.NewReader(content), int64(len(content)), nil, "/api/webftp/uploads/id/upload/")
+	err := uploadToS3(t.Context(), &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: testutil.StubBaseURL}, ts.URL, bytes.NewReader(content), int64(len(content)), nil, "/api/webftp/uploads/id/upload/")
 
 	require.NoError(t, err)
 	assert.Equal(t, http.MethodPut, receivedMethod)
@@ -134,7 +134,7 @@ func TestUploadToS3_Failure(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	err := uploadToS3(&client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: testutil.StubBaseURL}, ts.URL, bytes.NewReader([]byte("data")), int64(len("data")), nil, "/api/webftp/uploads/id/upload/")
+	err := uploadToS3(t.Context(), &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: testutil.StubBaseURL}, ts.URL, bytes.NewReader([]byte("data")), int64(len("data")), nil, "/api/webftp/uploads/id/upload/")
 	require.ErrorContains(t, err, "403")
 }
 
@@ -1664,7 +1664,7 @@ func TestCompleteSingleUpload_RefusesAnUploadIDThatIsNotOneSegment(t *testing.T)
 	ts := testutil.NewNoRequestServer(t)
 	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 	file := strings.NewReader("unread")
-	_, err := completeSingleUpload(ac, "server-1", []byte(`{"id":"../x"}`), file, 6)
+	_, err := completeSingleUpload(ac, "server-1", []byte(`{"id":"../x"}`), file, 6, false)
 	require.ErrorIs(t, err, api.ErrUnusableID)
 	assert.Equal(t, 6, file.Len())
 }
@@ -1679,7 +1679,7 @@ func TestCompleteSingleUpload_TriggersAndPollsTheTrimmedUploadID(t *testing.T) {
 	}))
 	defer ts.Close()
 	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
-	_, err := completeSingleUpload(ac, "server-1", []byte(`{"id":" id-1 ","upload_url":"`+ts.URL+`/put"}`), strings.NewReader(""), 0)
+	_, err := completeSingleUpload(ac, "server-1", []byte(`{"id":" id-1 ","upload_url":"`+ts.URL+`/put"}`), strings.NewReader(""), 0, false)
 	require.NoError(t, err)
 	for _, path := range []string{"/api/webftp/uploads/id-1/upload/", "/api/webftp/uploads/id-1/status/"} {
 		_, sent := paths.Load(path)
@@ -1697,7 +1697,7 @@ func TestCompleteBulkUpload_RefusesAnUploadIDThatIsNotOneSegment(t *testing.T) {
 		return []io.Reader{strings.NewReader(""), strings.NewReader("")}, []int64{0, 0}, func() {}, nil
 	}
 
-	results, err := completeBulkUpload(ac, "server-1", []byte(`[{"id":"id-1"},{"id":"../x"}]`), open)
+	results, err := completeBulkUpload(ac, "server-1", []byte(`[{"id":"id-1"},{"id":"../x"}]`), open, false)
 
 	require.ErrorIs(t, err, api.ErrUnusableID)
 	assert.False(t, opened, "the files must not be read for an upload that is refused")
@@ -1728,7 +1728,7 @@ func TestCompleteBulkUpload_RefusesABadUploadIDAndNamesTheUsableOnes(t *testing.
 				return []io.Reader{strings.NewReader(""), strings.NewReader("")}, []int64{0, 0}, func() {}, nil
 			}
 
-			_, err := completeBulkUpload(ac, "server-1", []byte(tt.body), open)
+			_, err := completeBulkUpload(ac, "server-1", []byte(tt.body), open, false)
 
 			require.ErrorIs(t, err, api.ErrUnusableID)
 			assert.Equal(t, []utils.CreatedStep{{Step: "upload", ID: "id-1"}}, utils.CreatedSteps(err))
@@ -1769,7 +1769,7 @@ func TestCompleteBulkUpload_TriggersAndPollsTheTrimmedUploadIDs(t *testing.T) {
 		return []io.Reader{strings.NewReader("")}, []int64{0}, func() {}, nil
 	}
 
-	_, err := completeBulkUpload(ac, "server-1", []byte(`[{"id":" id-1 ","upload_url":"`+ts.URL+`/put"}]`), open)
+	_, err := completeBulkUpload(ac, "server-1", []byte(`[{"id":" id-1 ","upload_url":"`+ts.URL+`/put"}]`), open, false)
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"id-1"}, triggerReq.IDs)
@@ -2208,7 +2208,7 @@ func TestUploadTriggerIsPendingOnlyOnceItCouldHaveLeft(t *testing.T) {
 				t.Parallel()
 				ac := &client.AlpaconClient{HTTPClient: &http.Client{Transport: &http.Transport{TLSHandshakeTimeout: 50 * time.Millisecond}}, BaseURL: tt.url}
 
-				err := sendTrigger(func(ctx context.Context) ([]byte, error) { return send(ctx, ac) })
+				err := sendTrigger(t.Context(), func(ctx context.Context) ([]byte, error) { return send(ctx, ac) })
 
 				require.Error(t, err)
 				assert.Equal(t, tt.status, settledResult(uploadTransfer, "t-1", err).Status)
@@ -2256,7 +2256,7 @@ func TestUploadTriggerForgetsAnAttemptTheServerAnswered(t *testing.T) {
 				return err
 			}
 
-			err := sendTrigger(func(ctx context.Context) ([]byte, error) {
+			err := sendTrigger(t.Context(), func(ctx context.Context) ([]byte, error) {
 				_ = post(ctx, &http.Transport{DisableKeepAlives: true})
 				if tt.status == http.StatusUnauthorized {
 					client.NotifyRenewal(ctx) // as the client does before it replays a rejected token
@@ -2289,7 +2289,7 @@ func TestUploadTriggerStaysPendingWhenARedirectAfterItFailsToConnect(t *testing.
 		return dialer.DialContext(ctx, network, addr)
 	}}}
 
-	err := sendTrigger(func(ctx context.Context) ([]byte, error) {
+	err := sendTrigger(t.Context(), func(ctx context.Context) ([]byte, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/upload/", nil)
 		if err != nil {
 			return nil, err
@@ -2344,7 +2344,7 @@ func TestUploadTriggerStaysPendingWhenAReplayFollowsAnUnansweredAttempt(t *testi
 	_, err := get(context.Background())
 	require.NoError(t, err)
 
-	err = sendTrigger(get)
+	err = sendTrigger(t.Context(), get)
 
 	require.Equal(t, int32(3), hits.Load(), "the transport must replay the unanswered GET")
 	assert.Equal(t, TransferPending, settledResult(uploadTransfer, "t-1", err).Status)
