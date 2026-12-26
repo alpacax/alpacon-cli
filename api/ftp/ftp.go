@@ -15,6 +15,7 @@ import (
 	pathpkg "path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -851,6 +852,45 @@ func checkFolderReadable(folderPath string) error {
 	return nil
 }
 
+// The most the server extracts from one upload.
+var maxFolder = utils.FolderSize{Bytes: 50 << 30, Entries: 1_000_000}
+
+// A smaller folder skips the free space check: the archive usually fits even when the source would not.
+const minSpaceCheckBytes int64 = 100 << 20
+
+// checkFolderLimits refuses folders the server would refuse to extract, or whose archives may not
+// fit in the temp directory, before anything is archived. Every archive of a batch exists at once.
+func checkFolderLimits(folders []string, limit utils.FolderSize, freeSpace func(string) (uint64, error)) error {
+	var total int64
+	for _, folder := range folders {
+		size, err := utils.MeasureFolder(folder, func(s utils.FolderSize) bool {
+			return s.Bytes > limit.Bytes || s.Entries > limit.Entries
+		})
+		if err != nil {
+			continue // archiving reports an entry that cannot be read
+		}
+		if size.Bytes > limit.Bytes {
+			return fmt.Errorf("%s holds more than %d GiB (%d bytes) of files, the most the server extracts from one upload. Copy its subfolders separately", folder, limit.Bytes>>30, limit.Bytes)
+		}
+		if size.Entries > limit.Entries {
+			return fmt.Errorf("%s holds more than %d files and folders, the most the server extracts from one upload. Copy its subfolders separately", folder, limit.Entries)
+		}
+		total += size.Bytes
+	}
+	if total < minSpaceCheckBytes {
+		return nil
+	}
+	free, err := freeSpace(os.TempDir())
+	if err != nil || free >= uint64(total) {
+		return nil // an unreadable free space is no reason to refuse
+	}
+	setting := "TMPDIR"
+	if runtime.GOOS == "windows" {
+		setting = "TMP"
+	}
+	return fmt.Errorf("the archive may need up to %d bytes in %s, which has %d bytes free. Free some space, or set %s to a directory on another disk", total, os.TempDir(), free, setting)
+}
+
 // UploadFolder uploads local folders to a remote server.
 // Each folder is zipped before upload and extracted on the server side.
 // Uses the single upload API for one folder, or the bulk API for multiple folders.
@@ -879,6 +919,10 @@ func UploadFolder(ac *client.AlpaconClient, src []string, dest, username, groupn
 		if err := checkFolderReadable(folderPath); err != nil {
 			return nil, err
 		}
+	}
+
+	if err := checkFolderLimits(src, maxFolder, utils.FreeDiskSpace); err != nil {
+		return nil, err
 	}
 
 	// A single upload declares the final ZIP bytes. Bulk creates only need names.
