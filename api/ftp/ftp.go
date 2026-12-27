@@ -238,6 +238,9 @@ func pollTransferStatus(ac *client.AlpaconClient, kind transferKind, id api.Path
 		time.Sleep(delay)
 	}
 
+	if err := ac.AgentBlock(); err != nil { // met by another transfer
+		return TransferStatusResponse{}, fmt.Errorf("failed to check transfer status: %w", err)
+	}
 	timedOut := fmt.Sprintf("transfer status polling timed out after %v", timeout)
 	return TransferStatusResponse{}, &transferPendingError{utils.HintOnly(timedOut, lastThrottle)}
 }
@@ -1629,6 +1632,9 @@ func runTransferStep(ac *client.AlpaconClient, serverID string, refusedAt time.T
 				return err // a request that may have arrived is never sent again
 			}
 			link, linkErr := mfa.ServerIDLinkForAgent(ac, serverID)("")
+			if utils.IsAgentBlocked(linkErr) {
+				return &unconfirmedError{linkErr}
+			}
 			if link == "" || linkErr != nil {
 				return err // no link to hand: checking the transfer's status, never running cp again, comes next
 			}

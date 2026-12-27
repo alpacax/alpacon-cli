@@ -2,6 +2,7 @@ package mfa
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -608,6 +609,7 @@ func TestLinkForAgent(t *testing.T) {
 		completed     string
 		wantLink      string
 		wantNoLink    bool
+		wantBlocked   bool
 		wantErr       bool
 		wantCompleted int
 	}{
@@ -615,6 +617,7 @@ func TestLinkForAgent(t *testing.T) {
 		{name: "no link and MFA confirmed fresh", linkStatus: http.StatusOK, linkBody: `{}`, completed: `{"completed":true}`, wantCompleted: 1},
 		{name: "no link but MFA not fresh", linkStatus: http.StatusOK, linkBody: `{}`, completed: `{"completed":false}`, wantErr: true, wantNoLink: true, wantCompleted: 1},
 		{name: "no link and a failed completion probe", linkStatus: http.StatusOK, linkBody: `{}`, completed: "unavailable", wantErr: true, wantNoLink: true, wantCompleted: 1},
+		{name: "no link and the agent blocked at the probe", linkStatus: http.StatusOK, linkBody: `{}`, completed: testutil.AgentBlockedBody, wantErr: true, wantBlocked: true, wantCompleted: 1},
 		{name: "failed link fetch", linkStatus: http.StatusServiceUnavailable, linkBody: `{}`, wantErr: true},
 		{name: "non-https link", linkStatus: http.StatusOK, linkBody: `{"mfa_url":"javascript:alert(1)"}`, wantErr: true},
 		{name: "plain http link", linkStatus: http.StatusOK, linkBody: `{"mfa_url":"http://auth.example.com/mfa"}`, wantErr: true},
@@ -630,6 +633,9 @@ func TestLinkForAgent(t *testing.T) {
 				w.Header().Set("Content-Type", "application/json")
 				if r.URL.Path == mfaCompletionURL {
 					completionHits.Add(1)
+					if tt.wantBlocked {
+						w.WriteHeader(http.StatusForbidden)
+					}
 					_, _ = w.Write([]byte(tt.completed))
 					return
 				}
@@ -646,9 +652,8 @@ func TestLinkForAgent(t *testing.T) {
 			} else {
 				require.NoError(t, err)
 			}
-			if tt.wantNoLink {
-				require.ErrorIs(t, err, ErrNoMFALink)
-			}
+			assert.Equal(t, tt.wantNoLink, errors.Is(err, ErrNoMFALink), "%v", err)
+			assert.Equal(t, tt.wantBlocked, utils.IsAgentBlocked(err), "%v", err)
 			assert.Equal(t, tt.wantLink, got)
 			assert.Equal(t, int32(tt.wantCompleted), completionHits.Load())
 		})
@@ -698,6 +703,77 @@ func TestLinkForAgent_StalledRequestIsCancelledAtTheDeadline(t *testing.T) {
 					t.Error("the stalled request was left running past the deadline")
 				}
 			})
+		})
+	}
+}
+
+func TestStepUpForSudo_ABlockedAgentEndsTheWait(t *testing.T) {
+	const tick = 10 * time.Millisecond
+	for _, body := range []string{testutil.AgentBlockedBody, testutil.WorkspaceAgentsBlockedBody} {
+		var polls testutil.PollRecorder
+		ac := &client.AlpaconClient{
+			BaseURL:       testutil.StubBaseURL,
+			WorkspaceName: "pinned-ws",
+			HTTPClient: testutil.StubClient(func(r *http.Request) (int, string) {
+				switch r.URL.Path {
+				case mfaURL + "/":
+					return http.StatusOK, `{"mfa_url": "https://example.com/mfa"}`
+				case mfaCompletionURL:
+					polls.Record()
+					return http.StatusForbidden, body
+				default:
+					return http.StatusOK, `{"count": 1, "results": [{"id": "server-id"}]}`
+				}
+			}),
+		}
+
+		var err error
+		synctest.Test(t, func(*testing.T) {
+			err = stepUpForSudo(ac, "my-server", tick, 10*tick+tick/2)
+		})
+
+		assert.True(t, utils.IsAgentBlocked(err), "%v", err)
+		assert.Equal(t, 1, polls.Count())
+	}
+}
+
+// Another request meets the block while the wait sits out its last gap, so no poll of its own does.
+func TestAnMFAWaitThatTimesOutAfterABlockReportsTheBlock(t *testing.T) {
+	const timeout = time.Minute
+	for name, wait := range map[string]func(ac *client.AlpaconClient) error{
+		"step-up": func(ac *client.AlpaconClient) error {
+			go func() {
+				time.Sleep(timeout / 2)
+				_, _ = ac.SendGetRequest("/refused/")
+			}()
+			return stepUpForSudo(ac, "my-server", 2*timeout, timeout)
+		},
+		"completion": func(ac *client.AlpaconClient) error {
+			_, _ = ac.SendGetRequest("/refused/")
+			return AwaitMFACompletion(ac, 2*timeout, timeout)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ac := &client.AlpaconClient{
+				BaseURL:       testutil.StubBaseURL,
+				WorkspaceName: "pinned-ws",
+				HTTPClient: testutil.StubClient(func(r *http.Request) (int, string) {
+					switch r.URL.Path {
+					case "/refused/":
+						return http.StatusForbidden, testutil.AgentBlockedBody
+					case mfaURL + "/":
+						return http.StatusOK, `{"mfa_url": "https://example.com/mfa"}`
+					default:
+						return http.StatusOK, `{"count": 1, "results": [{"id": "server-id"}]}`
+					}
+				}),
+			}
+
+			var err error
+			synctest.Test(t, func(*testing.T) { err = wait(ac) })
+
+			assert.True(t, utils.IsAgentBlocked(err), "%v", err)
+			assert.NotErrorIs(t, err, ErrMFAWaitTimedOut)
 		})
 	}
 }

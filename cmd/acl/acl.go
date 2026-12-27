@@ -104,6 +104,15 @@ func partitionServerRefs(refs []string) (ids []string, names []string, err error
 	return ids, names, nil
 }
 
+// warnUnnamed logs a failed name lookup under ALPACON_DEBUG, or warns when the AI agent is blocked.
+func warnUnnamed(kind string, err error) {
+	if utils.IsAgentBlocked(err) {
+		utils.CliWarning("Could not resolve %s names; showing IDs instead: %s", kind, err)
+		return
+	}
+	utils.CliDebug("showing %s ids instead of names: %v", kind, err)
+}
+
 // workspaceNames maps the listed entries' ids to names and service tokens to application accounts,
 // fetching only what they need. Best effort: a failure leaves ids and logs under ALPACON_DEBUG.
 func (s *ledgerSession) workspaceNames(entries []acl.EntryResponse) (tokenNames, serverNames, tokenAccounts map[string]string) {
@@ -124,7 +133,7 @@ func (s *ledgerSession) workspaceNames(entries []acl.EntryResponse) (tokenNames,
 	if needTokens {
 		tokens, tokenErr := auth.GetServiceTokens(ac)
 		if tokenErr != nil {
-			utils.CliDebug("showing service token ids instead of names: %v", tokenErr)
+			warnUnnamed("service token", tokenErr)
 		}
 		tokenNames, tokenAccounts = map[string]string{}, map[string]string{}
 		for _, token := range tokens {
@@ -136,7 +145,7 @@ func (s *ledgerSession) workspaceNames(entries []acl.EntryResponse) (tokenNames,
 	}
 	if needServers {
 		if serverNames, err = server.GetServerNames(ac); err != nil {
-			utils.CliDebug("showing server ids instead of names: %v", err)
+			warnUnnamed("server", err)
 		}
 	}
 	return tokenNames, serverNames, tokenAccounts

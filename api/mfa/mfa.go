@@ -61,7 +61,7 @@ func HandleMFAError(ac *client.AlpaconClient, serverName string) error {
 		return err
 	}
 
-	fmt.Fprintf(os.Stderr, "\nMFA required. Please visit:\n%s\n\n", mfaURL)
+	fmt.Fprintf(utils.TrackedStderr(), "\nMFA required. Please visit:\n%s\n\n", mfaURL)
 	utils.OpenBrowser(mfaURL)
 
 	return nil
@@ -78,7 +78,7 @@ func HandleMFAErrorForServerID(ac *client.AlpaconClient, serverID string) error 
 		return err
 	}
 
-	fmt.Fprintf(os.Stderr, "\nMFA required. Please visit:\n%s\n\n", mfaURL)
+	fmt.Fprintf(utils.TrackedStderr(), "\nMFA required. Please visit:\n%s\n\n", mfaURL)
 	utils.OpenBrowser(mfaURL)
 
 	return nil
@@ -137,7 +137,7 @@ func WorkspaceErrorCallbacks(ac *client.AlpaconClient, retry func() error) utils
 				return err
 			}
 
-			fmt.Fprintf(os.Stderr, "\nMFA required. Please visit:\n%s\n\n", mfaURL)
+			fmt.Fprintf(utils.TrackedStderr(), "\nMFA required. Please visit:\n%s\n\n", mfaURL)
 			utils.OpenBrowser(mfaURL)
 			return nil
 		},
@@ -171,7 +171,7 @@ func LinkForAgent(ac *client.AlpaconClient, fetch func(context.Context) (string,
 	defer cancel()
 	link, err := linkForAgent(ctx, ac, fetch)
 	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return "", errAgentLinkTimeout
+		return "", ac.AgentBlockOr(errAgentLinkTimeout)
 	}
 	return link, err
 }
@@ -188,6 +188,9 @@ func linkForAgent(ctx context.Context, ac *client.AlpaconClient, fetch func(cont
 		return "", err
 	}
 	completed, checkErr := checkMFACompletion(ctx, ac)
+	if utils.IsAgentBlocked(checkErr) {
+		return "", checkErr
+	}
 	if checkErr != nil || !completed {
 		return "", err
 	}
@@ -238,8 +241,8 @@ func stepUpForSudo(ac *client.AlpaconClient, serverName string, pollInterval, ti
 		return fmt.Errorf("failed to get the MFA step-up link: %w", err)
 	}
 
-	fmt.Fprintf(os.Stderr, "\nsudo needs a recent MFA to proceed. Open this link to verify:\n%s\n", stepUpURL)
-	fmt.Fprintf(os.Stderr, "Press Enter to open it in your browser, or open the link manually.\n")
+	fmt.Fprintf(utils.TrackedStderr(), "\nsudo needs a recent MFA to proceed. Open this link to verify:\n%s\n", stepUpURL)
+	fmt.Fprintf(utils.TrackedStderr(), "Press Enter to open it in your browser, or open the link manually.\n")
 
 	// Open the browser on Enter without blocking the poll. The done guard makes a late
 	// Enter a no-op, EOF on stdin just skips the auto-open, and the goroutine lives
@@ -277,9 +280,13 @@ func stepUpForSudo(ac *client.AlpaconClient, serverName string, pollInterval, ti
 			timedOut := fmt.Sprintf("MFA step-up timed out after %v", timeout)
 			// Only the refusal's hint goes with the timeout: its code would read
 			// as that refusal to an MFA retry.
-			return utils.HintOnly(timedOut, lastRefusal)
+			return ac.AgentBlockOr(utils.HintOnly(timedOut, lastRefusal))
 		case <-ticker.C:
 			completed, cerr := CheckMFACompletion(ac)
+			if utils.IsAgentBlocked(cerr) {
+				spinner.Stop()
+				return cerr
+			}
 			lastRefusal = nil
 			if cerr != nil && utils.IsRefusalStatus(utils.HTTPStatusCode(cerr)) {
 				lastRefusal = cerr
@@ -338,7 +345,7 @@ func AwaitMFACompletion(ac *client.AlpaconClient, tick, timeout time.Duration) e
 	// lastRefusal is the latest refusal a poll got, so a timeout still carries its hint.
 	var lastRefusal error
 	timedOut := func() error {
-		return &mfaWaitTimeout{hinted: utils.HintOnly(fmt.Sprintf("MFA verification timed out after %v", timeout), lastRefusal)}
+		return ac.AgentBlockOr(&mfaWaitTimeout{hinted: utils.HintOnly(fmt.Sprintf("MFA verification timed out after %v", timeout), lastRefusal)})
 	}
 	for {
 		if remaining := timeout - time.Since(start); delay > remaining {

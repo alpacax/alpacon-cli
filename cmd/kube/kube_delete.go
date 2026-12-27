@@ -220,6 +220,8 @@ func deleteNotFoundError(ac *client.AlpaconClient, name, clusterID string, delet
 			name, clusterID, foundID)
 	case err == nil:
 		return utils.NewExitError("Failed to delete the cluster: %s.", deleteErr)
+	case utils.IsAgentBlocked(err):
+		return utils.NewExitError("Failed to delete the cluster: %s.", err)
 	case kubernetes.IsSurfaceOff(err):
 		return notEnabledError()
 	case errors.Is(err, api.ErrNotFound):

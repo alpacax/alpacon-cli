@@ -501,6 +501,9 @@ func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 		}
 		return utils.NewCommandRunningExitError(timeout.CommandID, timeout.CommandStatus, timeout)
 	}
+	if commandFinished(err) {
+		warnOfLaterBlock(ios, stderr, alpaconClient, err)
+	}
 	if err == nil && buf != nil {
 		utils.FprintSudoGrantNotice(stderr, out.settledGrant())
 	}

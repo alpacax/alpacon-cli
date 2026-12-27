@@ -13,6 +13,7 @@ import (
 
 	"github.com/alpacax/alpacon-cli/api/acl"
 	"github.com/alpacax/alpacon-cli/client"
+	"github.com/alpacax/alpacon-cli/pkg/testutil"
 	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -254,6 +255,24 @@ func TestWorkspaceNames_FetchesOnlyWhatTheEntriesNeed(t *testing.T) {
 
 			assert.Equal(t, tt.wantPaths, paths)
 		})
+	}
+}
+
+// Serial: it captures stderr.
+func TestWorkspaceNames_WarnsOnlyWhenTheAgentIsBlocked(t *testing.T) {
+	entries := []acl.EntryResponse{{PrincipalType: "api_token", ServerIDs: []string{"s1"}}}
+	for _, body := range []string{testutil.AgentBlockedBody, testutil.OtherForbiddenBodies["detail only"]} {
+		session := &ledgerSession{workspace: &client.AlpaconClient{BaseURL: testutil.StubBaseURL, HTTPClient: testutil.StubClient(func(*http.Request) (int, string) {
+			return http.StatusForbidden, body
+		})}, workspaceURL: testutil.StubBaseURL}
+
+		_, stderr := testutil.CaptureOutput(t, func() { session.workspaceNames(entries) })
+
+		if body == testutil.AgentBlockedBody {
+			assert.Equal(t, 1, strings.Count(stderr, testutil.AgentBlockedHint), stderr)
+		} else {
+			assert.Empty(t, stderr)
+		}
 	}
 }
 

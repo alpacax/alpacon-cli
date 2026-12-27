@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/alpacax/alpacon-cli/api/event"
@@ -721,6 +722,11 @@ func runWithApprovalWait(ios *utils.IOStreams, ac *client.AlpaconClient, run com
 	err := runAttempt()
 	var announcedID string
 	defer func() {
+		// Some steps only warn about a failed request, so the refusal of a blocked AI agent is
+		// taken from the client. A finished command keeps its outcome: RemoteExec adds the refusal.
+		if blocked := ac.AgentBlock(); blocked != nil && !commandFinished(result) && !reportsAgentBlock(result) {
+			result = blocked
+		}
 		if _, handled := errors.AsType[*utils.ExitError](result); handled {
 			return
 		}
@@ -749,7 +755,8 @@ func runWithApprovalWait(ios *utils.IOStreams, ac *client.AlpaconClient, run com
 		}
 		utils.SignalApprovalPending(current, fields)
 		announcedID = pending.CommandID
-		return settledApprovalDenial(ios, waitForHeldCommand(ac, pending, out, deadline))
+		printWaitHint(ios, pending) // before the wait, since an approved command reports only its own result
+		return settledApprovalDenial(ios, waitForHeldCommand(ios, ac, pending, out, deadline))
 	}
 
 	current := waitIfHeld(err)
@@ -763,7 +770,41 @@ func runWithApprovalWait(ios *utils.IOStreams, ac *client.AlpaconClient, run com
 	return waitIfHeld(current)
 }
 
-func waitForHeldCommand(ac *client.AlpaconClient, pending *event.PendingApprovalError, out io.Writer, deadline time.Time) error {
+// commandFinished reports whether err is the outcome of a command that ran to its end. A command whose
+// sudo a person could still clear is not finished: its guidance is to act and run it again.
+func commandFinished(err error) bool {
+	if err == nil {
+		return true
+	}
+	if ended, ok := errors.AsType[*event.RemoteCommandError](err); ok {
+		category, _ := sudoDenialCategory(ended.Output)
+		return category == ""
+	}
+	_, ended := errors.AsType[*event.CommandStatusError](err)
+	return ended
+}
+
+// warnOfLaterBlock warns when a request sent after a command finished with result was refused because
+// the AI agent is blocked. It goes ahead of the command's own report, whose JSON object ends stderr.
+func warnOfLaterBlock(ios *utils.IOStreams, stderr io.Writer, ac *client.AlpaconClient, result error) {
+	if blocked := ac.AgentBlock(); blocked != nil && !reportsAgentBlock(result) {
+		ios.FprintWarning(stderr, "The command finished, but a later request was refused, so its output may be incomplete: %s.", blocked)
+	}
+}
+
+// reportsAgentBlock reports whether err already says the AI agent is blocked.
+func reportsAgentBlock(err error) bool {
+	if utils.IsAgentBlocked(err) {
+		return true
+	}
+	if ended, ok := errors.AsType[*event.RemoteCommandError](err); ok {
+		return event.BlockTermination(ended.ErrorPhase, ended.DenialCode) != ""
+	}
+	ended, ok := errors.AsType[*event.CommandStatusError](err)
+	return ok && event.BlockTermination(ended.ErrorPhase, ended.DenialCode) != ""
+}
+
+func waitForHeldCommand(ios *utils.IOStreams, ac *client.AlpaconClient, pending *event.PendingApprovalError, out io.Writer, deadline time.Time) error {
 	waiting := "Waiting for approval in the Alpacon web console (output streams once approved)..."
 	if pending.AssigneeConfirms() {
 		waiting = "Waiting for the assignee's confirmation in the Alpacon web console (output streams once confirmed)..."
@@ -782,7 +823,9 @@ func waitForHeldCommand(ac *client.AlpaconClient, pending *event.PendingApproval
 	if remaining <= 0 {
 		return pending
 	}
+	finishHints := printHintsDuringWait(ios, pending)
 	streamErr := streamApprovedCommand(ac, pending, spinner.StopWriter(out), remaining)
+	finishHints()
 	if latest, ok := errors.AsType[*event.PendingApprovalError](streamErr); ok && latest != pending {
 		mergePendingApprovalMetadata(latest, pending)
 	}
@@ -828,6 +871,10 @@ func waitForSudoGrant(ios *utils.IOStreams, ac *client.AlpaconClient, run comman
 			ctx, cancel := context.WithDeadline(context.Background(), *deadline)
 			read, err := pollApprovalOnce(ctx, ac, denialErr.CommandID)
 			cancel()
+			if utils.IsAgentBlocked(err) {
+				spinner.Stop()
+				return err
+			}
 			if err == nil { // a read that lands past the deadline still names where the request stands
 				if read.requestID != "" {
 					lastRequestID = read.requestID
@@ -1028,6 +1075,9 @@ func pendingApprovalFailure(ios *utils.IOStreams, stderr io.Writer, err error, p
 			utils.NextAction{}, // retry: a re-run would submit it again
 			extra...,
 		)
+		if !ios.IsJSON() { // the envelope carries it under server
+			printWaitHint(ios, pendingErr)
+		}
 		return utils.NewSilentExitError(utils.ExitCodePendingApproval)
 	}
 	output, ok := approvalDenialOutput(ios, err)
@@ -1059,6 +1109,40 @@ func pendingApprovalFailure(ios *utils.IOStreams, stderr io.Writer, err error, p
 		utils.RefusalNextActions(err)...,
 	)
 	return utils.NewSilentExitError(utils.ExitCodePendingApproval)
+}
+
+// printWaitHint prints the server's hint for a held command, once per run.
+func printWaitHint(ios *utils.IOStreams, pending *event.PendingApprovalError) {
+	if pending.Hint == "" || pending.HintShown {
+		return
+	}
+	pending.HintShown = true
+	ios.Hint(pending.Hint)
+}
+
+// printHintsDuringWait prints each new hint the wait on pending reads. The returned function ends
+// that and records the last hint on pending; a read that lands later prints nothing.
+func printHintsDuringWait(ios *utils.IOStreams, pending *event.PendingApprovalError) (finish func()) {
+	var mu sync.Mutex
+	last, finished := pending.Hint, false
+	shown := map[string]bool{last: pending.HintShown}
+	pending.OnHint = func(hint string) {
+		mu.Lock()
+		show := !finished && !shown[hint]
+		if !finished {
+			shown[hint], last = true, hint
+		}
+		mu.Unlock()
+		if show { // outside the lock: a blocked stderr must not hold up the end of the wait
+			ios.Hint(hint)
+		}
+	}
+	return func() {
+		mu.Lock()
+		defer mu.Unlock()
+		finished = true
+		pending.Hint, pending.HintShown = last, shown[last]
+	}
 }
 
 // heldJobAction replaces the advice to re-run with --wait, which would submit a held command twice.
@@ -1143,6 +1227,10 @@ func mergePendingApprovalMetadata(latest, known *event.PendingApprovalError) {
 		latest.FileSuggestion = known.FileSuggestion
 		latest.ScriptBodySuggestion = known.ScriptBodySuggestion
 	}
+	if !latest.HasCommandDetails() && latest.Hint == "" {
+		latest.Hint = known.Hint
+	}
+	latest.HintShown = known.HintShown && latest.Hint == known.Hint
 }
 
 func withSessionResumeGuidance(message string, pending *event.PendingApprovalError) string {
@@ -1209,7 +1297,7 @@ func commandResultFailure(ios *utils.IOStreams, stderr io.Writer, err error, inv
 	}
 	if remoteErr, ok := errors.AsType[*event.RemoteCommandError](err); ok {
 		failure := func() utils.Failure {
-			result := remoteFailure(remoteErr.ReportedExitCode, remoteErr.ErrorPhase, remoteErr.Output, "" /* status */)
+			result := remoteFailure(remoteErr.ReportedExitCode, remoteErr.ErrorPhase, remoteErr.DenialCode, remoteErr.Output, "" /* status */)
 			result.SudoGrant = sudoGrantReport(remoteErr.SudoGrant, remoteErr.Output)
 			if link, ok := errors.AsType[*sudoPresenceLink](err); ok {
 				if link.url == "" { // MFA is fresh, so the step-up guidance no longer applies
@@ -1229,7 +1317,7 @@ func commandResultFailure(ios *utils.IOStreams, stderr io.Writer, err error, inv
 	}
 	if statusErr, ok := errors.AsType[*event.CommandStatusError](err); ok {
 		failure := func() utils.Failure {
-			return remoteFailure(statusErr.ReportedExitCode, statusErr.ErrorPhase, statusErr.Output, statusErr.Status)
+			return remoteFailure(statusErr.ReportedExitCode, statusErr.ErrorPhase, statusErr.DenialCode, statusErr.Output, statusErr.Status)
 		}
 		return utils.NewFailureExitErrorFunc(utils.ExitCodeGeneralError, failure, func(w io.Writer, s *utils.IOStreams) {
 			exitErr, _ := utils.NewExitError("%s", err).(*utils.ExitError)
@@ -1255,13 +1343,17 @@ func commandResultFailure(ios *utils.IOStreams, stderr io.Writer, err error, inv
 func commandPollFailure(ios *utils.IOStreams, stderr io.Writer, err error, failure *event.CommandPollError) error {
 	message := strings.TrimRight(utils.SanitizeTerminalText(failure.Error()), ".")
 	logs := utils.ExecLogsAction(failure.CommandID, "check the command before running it again")
+	next := []utils.NextAction{logs}
+	if utils.IsAgentBlocked(err) {
+		next = nil // the refusal says to stop
+	}
 	utils.SignalPaused(err)
 	if ios.IsJSON() {
-		ios.FprintFailureJSON(stderr, utils.Failure{ExitCode: 1, Operation: "command", Err: err, Message: message + ".", NextActions: []utils.NextAction{logs}})
+		ios.FprintFailureJSON(stderr, utils.Failure{ExitCode: 1, Operation: "command", Err: err, Message: message + ".", NextActions: next})
 		return utils.NewSilentExitError(utils.ExitCodeGeneralError)
 	}
 	_, _ = fmt.Fprintf(stderr, "%s: %s.\n", ios.Red("Error"), message)
-	if !utils.HasExecutableRefusalStep(err) {
+	if len(next) > 0 && !utils.HasExecutableRefusalStep(err) {
 		_, _ = fmt.Fprint(stderr, denialHintLine(ios, logs.PlainText()+"\n"))
 	}
 	ios.PrintRefusalHints(stderr, err)
@@ -1276,7 +1368,15 @@ func commandRejectionFailure(ios *utils.IOStreams, stderr io.Writer, err error, 
 	return codedRefusalWithExit(ios, stderr, rejected.ExitCode(), "command", err, rejected.Error(), denialHintLine(ios, actions[0].PlainText()+"\n"), actions)
 }
 
-func remoteFailure(remoteExitCode *int, errorPhase, output, status string) utils.Failure {
+func remoteFailure(remoteExitCode *int, errorPhase, denialCode, output, status string) utils.Failure {
+	if message := event.BlockTermination(errorPhase, denialCode); message != "" {
+		return utils.Failure{
+			ErrorCode:      utils.ErrorCodeRemoteCommandFailed,
+			Message:        message,
+			Operation:      "command",
+			RemoteExitCode: remoteExitCode,
+		}
+	}
 	status = utils.SanitizeTerminalText(status)
 	message := "the remote command failed"
 	switch {
@@ -1310,7 +1410,19 @@ func remoteFailure(remoteExitCode *int, errorPhase, output, status string) utils
 // remoteFailureReport is what commandResultFailure writes to stderr for a command that failed on
 // the server: the outcome line, then the sudo denial guidance when the output needs one.
 func remoteFailureReport(ios *utils.IOStreams, remoteErr *event.RemoteCommandError) string {
+	if line := blockTerminationLine(ios, remoteErr.ErrorPhase, remoteErr.DenialCode); line != "" {
+		return line
+	}
 	return remoteCommandOutcome(ios, remoteErr) + sudoDenialHint(ios, remoteErr.Output)
+}
+
+// blockTerminationLine is event.BlockTermination as a stderr line, or "".
+func blockTerminationLine(ios *utils.IOStreams, phase, denialCode string) string {
+	message := event.BlockTermination(phase, denialCode)
+	if message == "" {
+		return ""
+	}
+	return fmt.Sprintf("%s: %s\n", ios.Red("Error"), message)
 }
 
 // codedRefusal is the one way out for a server refusal the CLI has a

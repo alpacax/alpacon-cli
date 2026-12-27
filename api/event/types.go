@@ -40,6 +40,15 @@ const (
 	genericFilePhaseHint        = "Run `alpacon exec --file` again; if it keeps failing, update the CLI and contact your workspace admin."
 )
 
+// BlockTermination returns what to say of a command terminated because its AI agent was blocked,
+// or "" for any other end.
+func BlockTermination(phase, denialCode string) string {
+	if phase != "terminated" || denialCode != utils.AgentBlocked {
+		return ""
+	}
+	return "Command terminated because this AI agent was blocked. Stop and tell the person you are working for; do not retry."
+}
+
 // phaseHints gives the next step for phases with actionable guidance.
 var phaseHints = map[string]string{
 	"system_home_conflict": "Ask a server administrator to archive or clean up that directory.",
@@ -60,6 +69,7 @@ type RemoteCommandError struct {
 	Output           string
 	ReportedExitCode *int // the server's exit_code, nil when it sent none
 	ErrorPhase       string
+	DenialCode       string
 	// CommandID identifies the job this failure came from, so an approval wait
 	// has something to poll. ApprovalRequestID is filled in by that wait, not
 	// by the server response this error is built from.
@@ -89,11 +99,15 @@ func (e *RemoteCommandError) reportedExitCode() int {
 type CommandStatusError struct {
 	Status           string
 	ErrorPhase       string
+	DenialCode       string
 	Output           string
 	ReportedExitCode *int // the server's exit_code, nil when it sent none
 }
 
 func (e *CommandStatusError) Error() string {
+	if message := BlockTermination(e.ErrorPhase, e.DenialCode); message != "" {
+		return message
+	}
 	if e.ErrorPhase == "" {
 		return "command failed with status: " + e.Status
 	}
@@ -163,6 +177,13 @@ type PendingApprovalError struct {
 	VerificationStatus string `json:"-"`
 	// Approved says the last read came between approval and the run.
 	Approved bool
+	// Hint is the server's advice for the held command (EventDetails.WaitHint).
+	Hint string
+	// HintShown says this run already printed Hint.
+	HintShown bool `json:"-"`
+	// OnHint, when set, gets the hint of every read in StreamApprovedCommand's wait. It runs on
+	// the polling goroutine and can still be called shortly after the wait returned.
+	OnHint func(hint string) `json:"-"`
 }
 
 // ApprovalLaneAssignee is the approval_lane of a held command whose
@@ -278,6 +299,8 @@ type EventDetails struct {
 	// unless the command awaits approval, and absent on an older server.
 	ApprovalLane string `json:"approval_lane"`
 	ConsoleURL   string `json:"console_url,omitempty"`
+	// Hint is the server's advice, absent on an older server. Read it through WaitHint.
+	Hint string `json:"hint,omitempty"`
 	CommandRejection
 	// RejectionNote is what the approver wrote when rejecting the hold: null unless a
 	// person rejected it, sent only to the requester and the approvers, and absent on
@@ -416,6 +439,9 @@ func (r CommandRequest) MarshalJSON() ([]byte, error) {
 }
 
 func (e *RemoteCommandError) Error() string {
+	if message := BlockTermination(e.ErrorPhase, e.DenialCode); message != "" {
+		return message
+	}
 	if e.ErrorPhase != "" {
 		return fmt.Sprintf("remote command failed (%s, exit %d)", e.ErrorPhase, e.reportedExitCode())
 	}
@@ -543,10 +569,13 @@ func (e *PendingApprovalError) SessionMayBePaused() bool {
 }
 
 func (e *PendingApprovalError) ErrorFields() map[string]any {
-	if e.ConsoleURL == "" && e.WorkSessionID == "" && !e.WorkSessionPaused {
+	if e.ConsoleURL == "" && e.WorkSessionID == "" && !e.WorkSessionPaused && e.Hint == "" {
 		return nil
 	}
 	fields := make(map[string]any)
+	if e.Hint != "" {
+		fields["hint"] = e.Hint
+	}
 	if e.ConsoleURL != "" {
 		fields["console_url"] = e.ConsoleURL
 	}
@@ -576,6 +605,15 @@ func (d EventDetails) WorkSessionStatus() string {
 	return ""
 }
 
+// WaitHint returns the server's hint for a command awaiting approval, safe to print on one
+// line, or "" in any other status.
+func (d EventDetails) WaitHint() string {
+	if !IsAwaitingApprovalStatus(d.Status) {
+		return ""
+	}
+	return utils.SanitizeWaitHint(d.Hint)
+}
+
 // Failed reports whether the command ran and failed. A failed status needs no success field to say so.
 func (d EventDetails) Failed() bool {
 	if d.Success == nil {
@@ -590,7 +628,7 @@ func (d EventDetails) StatusError() *CommandStatusError {
 	if d.ErrorPhase != nil {
 		phase = *d.ErrorPhase
 	}
-	return &CommandStatusError{Status: d.Status, ErrorPhase: phase, Output: d.Result, ReportedExitCode: d.ExitCode}
+	return &CommandStatusError{Status: d.Status, ErrorPhase: phase, DenialCode: d.DenialCode.Value, Output: d.Result, ReportedExitCode: d.ExitCode}
 }
 
 // Equal reports whether both keys were sent alike with the same bytes.

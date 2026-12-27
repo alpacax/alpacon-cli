@@ -376,3 +376,14 @@ func TestCommandNameResolvesCanonicalPath(t *testing.T) {
 		})
 	}
 }
+
+func TestCobraWritesStderrThroughTheStreams(t *testing.T) {
+	t.Parallel()
+	ios, _, _ := utils.TestIOStreams()
+
+	root := newRootCmd(cmdtest.NoClient, ios)
+	watch, _, err := root.Find([]string{"websh", "watch"})
+
+	require.NoError(t, err)
+	assert.Same(t, ios.ErrOut, watch.ErrOrStderr())
+}

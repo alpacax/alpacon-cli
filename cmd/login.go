@@ -159,6 +159,9 @@ with the saved target as the default. Non-interactive login requires a HOST or
 				}
 
 				err = auth.LoginAndSaveCredentials(loginRequest, token, insecure)
+				if utils.IsAgentBlocked(err) {
+					return utils.NewExitError("Login failed: %s.", err)
+				}
 				if err != nil {
 					if token == "" && utils.HTTPStatusCode(err) == http.StatusNotFound {
 						return utils.NewExitError("Login endpoint not found. This workspace may not support username/password login")
@@ -585,7 +588,7 @@ func verifyLoginLegacy(ios *utils.IOStreams, ac *client.AlpaconClient, token str
 		return nil
 	}
 	if err := ac.LoadCurrentUser(); err != nil {
-		if shouldFailOnProfileError(token) {
+		if shouldFailOnProfileError(token) || utils.IsAgentBlocked(err) {
 			return utils.NewExitError("%s", utils.Reword(err, profileFailureMessage(err)))
 		}
 		ios.Info("Could not preload your user profile; continuing since the credential was verified.")

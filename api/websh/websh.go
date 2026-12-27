@@ -2,10 +2,12 @@ package websh
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -178,7 +180,9 @@ func SendTerminalSize(ac *client.AlpaconClient, sessionID string) error {
 		return err
 	}
 
-	_, err = ac.SendPatchRequest(
+	// An interactive terminal waits for this before it can stop, and a lost resize costs nothing.
+	_, err = ac.SendPatchRequestWithContext(
+		client.EndOnAgentBlock(context.Background()),
 		api.IDURL(sessionsBaseURL, pathID, "", nil),
 		&SessionSizeRequest{Rows: rows, Cols: cols},
 	)
@@ -186,7 +190,8 @@ func SendTerminalSize(ac *client.AlpaconClient, sessionID string) error {
 }
 
 func createUserChannel(ac *client.AlpaconClient, req *ConnectRequest) (SessionResponse, error) {
-	responseBody, err := ac.SendPostRequest(userChannelsBaseURL, req)
+	// A terminal waits for this before it can stop, and a channel nobody connects to does nothing.
+	responseBody, err := ac.SendPostRequestWithContext(client.EndOnAgentBlock(context.Background()), userChannelsBaseURL, req)
 	if err != nil {
 		return SessionResponse{}, err
 	}
@@ -331,11 +336,28 @@ func (wsClient *WebsocketClient) dial(websocketURL string) error {
 		}
 		dialURL = utils.SetQuery(websocketURL, query, "replay", "replay_from")
 	}
-	conn, resp, err := websocket.DefaultDialer.Dial(dialURL, wsClient.header)
+	ctx, cancel := wsClient.ac.UntilAgentBlocked(context.Background())
+	defer cancel()
+	// The dialer stops watching ctx once it is connected, so closing the connection is what ends a stalled handshake.
+	release := func() bool { return true }
+	dialer := websocket.Dialer{
+		Proxy:            websocket.DefaultDialer.Proxy,
+		HandshakeTimeout: websocket.DefaultDialer.HandshakeTimeout,
+		NetDialContext: func(dialCtx context.Context, network, addr string) (net.Conn, error) {
+			conn, err := new(net.Dialer).DialContext(dialCtx, network, addr)
+			if err == nil {
+				release = context.AfterFunc(ctx, func() { _ = conn.Close() })
+			}
+			return conn, err
+		},
+	}
+	conn, resp, err := dialer.DialContext(ctx, dialURL, wsClient.header)
+	release()
 	if err != nil {
 		return utils.WebsocketDialError("websocket connection failed", err, resp)
 	}
 	wsClient.conn = newConnection(conn)
+	wsClient.conn.blocked = wsClient.ac.AgentBlocked()
 	wsClient.conn.replay = &wsClient.replay
 	wsClient.conn.idleWarnings = wsClient.idleWarnings
 	if wsClient.reconnect != nil {
@@ -389,9 +411,10 @@ func (wsClient *WebsocketClient) closeConn() {
 
 // finish keeps the first outcome. err is written before done closes, so anyone who
 // saw done can read it. A deliberate close ends the session rather than failing it;
-// every other close code stays an error.
+// every other close code stays an error. A blocked AI agent outranks whatever else ended the session.
 func (wsClient *WebsocketClient) finish(err error) {
 	wsClient.finishOnce.Do(func() {
+		err = wsClient.ac.AgentBlockOr(err)
 		if endsSession(err) {
 			printCloseReason(err)
 			err = nil
@@ -424,7 +447,7 @@ func printCloseReason(err error) {
 		case "idle_detached":
 			prefix = "session disconnected "
 		}
-		_, _ = fmt.Fprintf(os.Stderr, "\r\n%s%s\r\n", prefix, message)
+		_, _ = fmt.Fprintf(utils.TrackedStderr(), "\r\n%s%s\r\n", prefix, message)
 	}
 }
 
@@ -536,10 +559,11 @@ func openInteractiveTerminal(ac *client.AlpaconClient, sessionResponse SessionRe
 	}
 
 	wsClient := newWebsocketClient(header)
+	wsClient.ac = ac
 	wsClient.reconnect = reconnect
 
 	if err := wsClient.dial(sessionResponse.WebsocketURL); err != nil {
-		return err
+		return ac.AgentBlockOr(err)
 	}
 	defer wsClient.closeConn()
 
@@ -556,7 +580,7 @@ func newReconnector(ac *client.AlpaconClient, sessionID string) *reconnector {
 			return session.WebsocketURL, nil
 		},
 		resendSize:  func() error { return SendTerminalSize(ac, sessionID) },
-		notice:      os.Stderr,
+		notice:      utils.TrackedStderr(),
 		baseDelay:   reconnectBaseDelay,
 		maxAttempts: maxReconnectAttempts,
 	}
@@ -597,6 +621,9 @@ func (wsClient *WebsocketClient) serveConnections(inputChan <-chan string) {
 
 		select {
 		case <-wsClient.done:
+			return
+		case <-wsClient.ac.AgentBlocked():
+			wsClient.finish(wsClient.ac.AgentBlock())
 			return
 		case <-conn.ended:
 		}
@@ -649,7 +676,8 @@ func (wsClient *WebsocketClient) redial() bool {
 			continue
 		}
 		// Before the pumps, so the redraw the resize provokes lands on a socket already
-		// being read. A refused size is not worth ending a working session over.
+		// being read. A refused size is not worth ending a working session over; serveConnections
+		// ends it if the refusal says the AI agent is blocked.
 		if r.resendSize != nil {
 			_ = r.resendSize()
 		}
@@ -668,6 +696,8 @@ func (wsClient *WebsocketClient) wait(delay time.Duration) bool {
 	select {
 	case <-wsClient.done:
 		return false
+	case <-wsClient.ac.AgentBlocked():
+		return true // the next request returns the refusal
 	case <-timer.C:
 		return true
 	}
@@ -730,7 +760,7 @@ func (c *connection) readFromServer() {
 				refused = true
 				notice := c.notice
 				if notice == nil {
-					notice = os.Stderr
+					notice = utils.TrackedStderr()
 				}
 				_, _ = fmt.Fprintf(notice, "[%s]\r\n", body)
 				continue
@@ -756,7 +786,7 @@ func (c *connection) readFromServer() {
 				c.idleWarnings[closesAt] = struct{}{}
 				notice := c.notice
 				if notice == nil {
-					notice = os.Stderr
+					notice = utils.TrackedStderr()
 				}
 				_, _ = fmt.Fprintf(notice, "[Idle: this session disconnects at %s without input.]\r\n", closesAt.In(c.zone).Format("15:04:05"))
 				continue
@@ -831,6 +861,11 @@ func (c *connection) writeToServer(inputChan <-chan string) {
 		case input := <-inputChan:
 			inputBuffer = append(inputBuffer, []rune(input)...)
 		case <-ticker.C:
+			select {
+			case <-c.blocked:
+				return
+			default:
+			}
 			if len(inputBuffer) > 0 {
 				err := c.ws.WriteMessage(websocket.BinaryMessage, []byte(string(inputBuffer)))
 				if err != nil {
@@ -850,16 +885,16 @@ func sharingInfo(response ShareResponse) {
 		displayPassword = "********"
 	}
 
-	fmt.Fprintf(os.Stderr, "\nSession shared. The invitee must enter the password to access the terminal.\n\n")
-	fmt.Fprintf(os.Stderr, "To join, run:\n")
-	fmt.Fprintf(os.Stderr, "  alpacon websh join --url=\"%s\" --password=\"%s\"\n\n", response.SharedURL, displayPassword)
-	fmt.Fprintf(os.Stderr, "Or open the URL in a browser.\n\n")
-	fmt.Fprintf(os.Stderr, "Share URL:   %s\n", response.SharedURL)
-	fmt.Fprintf(os.Stderr, "Password:    %s\n", displayPassword)
-	fmt.Fprintf(os.Stderr, "Read Only:   %v\n", response.ReadOnly)
-	fmt.Fprintf(os.Stderr, "Expiration:  %s\n", utils.TimeUtils(response.Expiration))
+	fmt.Fprintf(utils.TrackedStderr(), "\nSession shared. The invitee must enter the password to access the terminal.\n\n")
+	fmt.Fprintf(utils.TrackedStderr(), "To join, run:\n")
+	fmt.Fprintf(utils.TrackedStderr(), "  alpacon websh join --url=\"%s\" --password=\"%s\"\n\n", response.SharedURL, displayPassword)
+	fmt.Fprintf(utils.TrackedStderr(), "Or open the URL in a browser.\n\n")
+	fmt.Fprintf(utils.TrackedStderr(), "Share URL:   %s\n", response.SharedURL)
+	fmt.Fprintf(utils.TrackedStderr(), "Password:    %s\n", displayPassword)
+	fmt.Fprintf(utils.TrackedStderr(), "Read Only:   %v\n", response.ReadOnly)
+	fmt.Fprintf(utils.TrackedStderr(), "Expiration:  %s\n", utils.TimeUtils(response.Expiration))
 
 	if hideCredentials {
-		fmt.Fprintf(os.Stderr, "\nNote: Credentials are hidden. Set ALPACON_HIDE_CREDENTIALS=false to display.\n")
+		fmt.Fprintf(utils.TrackedStderr(), "\nNote: Credentials are hidden. Set ALPACON_HIDE_CREDENTIALS=false to display.\n")
 	}
 }

@@ -159,6 +159,9 @@ func runKubeCredentials(ios *utils.IOStreams, newClient clientFactory, stdout io
 		}
 	}
 	credential, checkErr := resolveCredential(record, time.Now(), retrieve)
+	if utils.IsAgentBlocked(checkErr) { // no login or later run clears it
+		return utils.NewExitErrorWithCode(utils.ExitCodeGeneralError, "%s.", checkErr)
+	}
 	if errors.Is(checkErr, errSessionGone) {
 		msg, msgArgs := sessionGoneMessage(cluster, checkErr)
 		return utils.NewExitErrorWithCode(utils.ExitCodeWorkSessionDenied, msg, msgArgs...)
@@ -180,10 +183,10 @@ func runKubeCredentials(ios *utils.IOStreams, newClient clientFactory, stdout io
 // resolveCredential builds what kubectl receives. The token is always the saved
 // one: the server hands a session's token out only when it is created, so only
 // the expiry can move. A failed check that leaves the token usable returns the
-// credential along with its error.
+// credential along with its error; a blocked AI agent gets no token.
 func resolveCredential(record *kubeSessionRecord, now time.Time, retrieve func() (*kubernetes.KubeSessionDetail, error)) (execCredential, error) {
 	expiry, err := credentialExpiry(record, now, retrieve)
-	if errors.Is(err, errSessionGone) {
+	if errors.Is(err, errSessionGone) || utils.IsAgentBlocked(err) {
 		return execCredential{}, err
 	}
 	return execCredential{
@@ -222,7 +225,8 @@ func pickRecord(records []kubeSessionRecord, server, workspaceURL string) *kubeS
 // and an extended one moves the expiry. So is one the server will not show
 // this login: a 404 is a session this account cannot see, such as after
 // another account logged in without a logout, and a 401 or 403 is a refused
-// check (refusedCheck). The token must not go on acting for either. Any other
+// check (refusedCheck). The token must not go on acting for either. The refusal
+// of a blocked AI agent is returned as it is. Any other
 // failed check, or a record of another workspace this login cannot check
 // (retrieve nil), falls back to the saved expiry, so a passing outage does
 // not lock kubectl out.
@@ -235,6 +239,9 @@ func credentialExpiry(record *kubeSessionRecord, now time.Time, retrieve func() 
 		return saved, nil
 	}
 	session, err := retrieve()
+	if utils.IsAgentBlocked(err) {
+		return time.Time{}, err
+	}
 	if err != nil {
 		switch utils.HTTPStatusCode(err) {
 		case http.StatusNotFound:

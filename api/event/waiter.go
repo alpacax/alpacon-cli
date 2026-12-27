@@ -134,6 +134,9 @@ func (w *Waiter) Wait() ([]byte, Outcome, error) {
 	for {
 		select {
 		case <-w.done:
+			if err := w.Err(); err != nil {
+				return nil, OutcomeError, err
+			}
 			return nil, OutcomeCanceled, nil
 		case <-timer.C:
 			return nil, OutcomeTimeout, nil
@@ -196,7 +199,7 @@ func (w *Waiter) startCatchUp() <-chan catchUpRead {
 	w.catchUps.Go(func() {
 		for attempt := 0; ; attempt++ {
 			subType, err := w.opts.CatchUp(ctx)
-			if err == nil || errors.Is(err, ErrWrongTarget) {
+			if err == nil || errors.Is(err, ErrWrongTarget) || utils.IsAgentBlocked(err) {
 				result <- catchUpRead{subType: subType, err: err}
 				return
 			}

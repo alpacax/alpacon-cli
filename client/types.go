@@ -1,8 +1,10 @@
 package client
 
 import (
+	"context"
 	"net/http"
 	"sync"
+	"sync/atomic"
 
 	"github.com/alpacax/alpacon-cli/config"
 )
@@ -39,6 +41,13 @@ type AlpaconClient struct {
 	login    *config.Config
 	loadOnce sync.Once
 	loadErr  error
+
+	// agentBlock is the first refusal of a blocked AI agent; every later request returns it unsent.
+	agentBlock atomic.Pointer[error]
+	// untilBlocked ends once agentBlock is set. Reach it through blockContext, which makes it.
+	untilBlocked     context.Context
+	endUntilBlocked  context.CancelFunc
+	untilBlockedOnce sync.Once
 }
 
 type RawResponse struct {

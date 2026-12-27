@@ -1274,6 +1274,7 @@ func newTestReconnectClient(baseURL string) *WebsocketClient {
 	ac := &client.AlpaconClient{HTTPClient: &http.Client{Transport: &http.Transport{}}, BaseURL: baseURL}
 
 	wsClient := newWebsocketClient(nil)
+	wsClient.ac = ac
 	wsClient.reconnect = newReconnector(ac, "sess-1")
 	wsClient.reconnect.baseDelay = time.Millisecond
 	wsClient.reconnect.notice = io.Discard
@@ -1752,4 +1753,17 @@ func TestGetSessionList_JSONNormalizesTimesToUTC(t *testing.T) {
 	]`, string(body))
 	assert.Equal(t, "2026-03-01T09:00:00+09:00", list[0].AddedAt.String())
 	assert.Empty(t, list[1].ClosedAt.String(), "an empty closed_at keeps the blank cell it had before")
+}
+
+// Serial: swaps os.Stderr and writes the process-wide line state.
+func TestReconnectNoticeLeftMidLineKeepsTheEnvelopeOnItsOwnLine(t *testing.T) {
+	_, stderr := testutil.CaptureOutput(t, func() {
+		_, _ = io.WriteString(newReconnector(nil, "sess-1").notice, "\r\nConnection lost")
+		utils.PrintJSONError(utils.TrackedStderr(), utils.JSONErrorEnvelope[struct{}]{ExitCode: 1, ErrorCode: utils.ErrorCodeCLI, Message: "boom"})
+	})
+
+	notice, envelope, found := strings.Cut(stderr, "Connection lost\n")
+	require.True(t, found, "stderr: %q", stderr)
+	assert.Equal(t, "\r\n", notice)
+	assert.True(t, json.Valid([]byte(envelope)), "stderr: %q", stderr)
 }

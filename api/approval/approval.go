@@ -124,7 +124,7 @@ func FindCommandApprovalRequestIDWithContext(ctx context.Context, ac *client.Alp
 		body, err := ac.SendGetRequestWithContext(ctx, pageURL)
 		if err != nil {
 			// This optional lookup may be unavailable to the viewer or on an older server.
-			if status := utils.HTTPStatusCode(err); status == http.StatusForbidden || status == http.StatusNotFound {
+			if status := utils.HTTPStatusCode(err); !utils.IsAgentBlocked(err) && (status == http.StatusForbidden || status == http.StatusNotFound) {
 				return "", nil
 			}
 			return "", fmt.Errorf("fetching approval page %d: %w", page, err)

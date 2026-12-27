@@ -202,23 +202,26 @@ func (s *IOStreams) FprintExitError(w io.Writer, e *ExitError) {
 		e.print(w, s, e)
 		return
 	}
+	guidance, next := refusalGuidance(e.cause, e.args), e.next
+	if IsAgentBlocked(guidance) {
+		next = nil // the refusal says to stop
+	}
 	if s.IsJSON() {
 		failure := envelopeFailure(e.Code, e.errorCode, e.msg, e.args)
 		switch {
 		case e.usage:
 			failure.ErrorCode, failure.Operation, failure.Err = ErrorCodeUsage, e.operation, nil
 		case e.envelope:
-			failure = Failure{ExitCode: e.Code, Operation: e.operation, WorkSessionID: e.sessionID, Err: e.cause, Message: failure.Message, NextActions: RefusalNextActions(refusalGuidance(e.cause, e.args)), FollowUps: e.next}
+			failure = Failure{ExitCode: e.Code, Operation: e.operation, WorkSessionID: e.sessionID, Err: e.cause, Message: failure.Message, NextActions: RefusalNextActions(guidance), FollowUps: next}
 		default:
-			failure.FollowUps = e.next
+			failure.FollowUps = next
 		}
 		failure.Created = e.created
 		s.FprintFailureJSON(w, failure)
 		return
 	}
-	guidance := refusalGuidance(e.cause, e.args)
 	s.printCliErrorTo(w, guidance, e.msg, e.args...)
-	s.printFollowUps(w, guidance, e.next)
+	s.printFollowUps(w, guidance, next)
 	if e.footer {
 		printIssueFooter(w, append([]any{e.cause}, e.args...)...)
 	}

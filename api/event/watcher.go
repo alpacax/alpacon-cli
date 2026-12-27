@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/alpacax/alpacon-cli/client"
+	"github.com/alpacax/alpacon-cli/utils"
 )
 
 const (
@@ -20,7 +21,7 @@ const (
 
 // Watcher streams raw event frames for one event type. Event channel tokens are
 // single-use, so every dial attempt provisions its own session and re-subscribes once
-// connected. When WaitConnected returns false, Err holds the reason if it was fatal.
+// connected. When WaitConnected returns false, or Done closes later, Err holds the reason if it was fatal.
 type Watcher struct {
 	*wsListener
 	ac              *client.AlpaconClient
@@ -76,6 +77,9 @@ func (w *Watcher) Reconnected() <-chan struct{} { return w.reconnected }
 // reconnects keep failing is distinguishable from a quiet one.
 func (w *Watcher) ReconnectFailed() <-chan error { return w.reconnectFailed }
 
+// Done closes once the Watcher stops.
+func (w *Watcher) Done() <-chan struct{} { return w.done }
+
 // Close stops the Watcher and waits for its listener to end, its own requests and dial included. A
 // best-effort close of a session whose dial failed may still be in flight, bounded by eventSessionCloseTimeout.
 // Call it only after Start, and never from a callback the listener runs.
@@ -84,7 +88,7 @@ func (w *Watcher) Close() {
 	<-w.stopped
 }
 
-// Err returns the error that stopped the Watcher before it ever subscribed.
+// Err returns the error that stopped the Watcher: one before it ever subscribed, or a blocked AI agent.
 func (w *Watcher) Err() error {
 	w.stateMu.Lock()
 	defer w.stateMu.Unlock()
@@ -182,13 +186,13 @@ func (w *Watcher) failureStopsLocked() bool { return !w.subscribed }
 
 // A failure before any successful subscribe is fatal, so a bad target or an expired
 // login surfaces the server's own message rather than a generic connect timeout.
-// Later failures are ordinary reconnect material.
+// Later failures are ordinary reconnect material, except the refusal of a blocked AI agent.
 func (w *Watcher) fail(cause error) error {
 	if w.stopping() {
 		return cause
 	}
 	w.stateMu.Lock()
-	fatal := w.failureStopsLocked()
+	fatal := w.failureStopsLocked() || utils.IsAgentBlocked(cause)
 	if fatal {
 		w.err = cause
 	}

@@ -602,7 +602,7 @@ func createKubeSession(ac *client.AlpaconClient, hold *kubeconfigHold, opts kube
 		if errors.Is(err, errInterrupted) {
 			return nil, errInterrupted
 		}
-		return nil, &sessionCreateError{err: err}
+		return nil, &sessionCreateError{err: ac.AgentBlockOr(err)} // needsUsername can meet the block
 	}
 	return session, nil
 }
