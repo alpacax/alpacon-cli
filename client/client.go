@@ -1056,7 +1056,10 @@ func (ac *AlpaconClient) rawRoundTrip(req *http.Request) (*RawResponse, *http.Re
 	if err != nil && resp.StatusCode != http.StatusTooManyRequests {
 		return nil, hop, trace.markLost(err, resp)
 	}
-	response := &RawResponse{Status: resp.Status, StatusCode: resp.StatusCode, Proto: resp.Proto, Header: resp.Header.Clone(), Body: respBody, OutcomeUnknown: trace.leftUnanswered(resp)}
+	response := &RawResponse{
+		Status: resp.Status, StatusCode: resp.StatusCode, Proto: resp.Proto, Header: resp.Header.Clone(), Body: respBody,
+		WriteRequest: trace.changesState, OutcomeUnknown: trace.leftUnanswered(resp),
+	}
 	return response, hop, withRetryAfter(withStatus(err, resp.StatusCode), resp.Header)
 }
 

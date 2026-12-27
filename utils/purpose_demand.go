@@ -108,11 +108,7 @@ func (s *IOStreams) PrintPurposeDemand(message, commandID string, expiresAt *tim
 			Context:               purposeRequiredCtx{CommandID: commandID, DeadlineSeconds: remaining},
 			NextActions:           actions,
 		}
-		if err := PrintJSONValue(s.Out, envelope); err != nil {
-			// Fall back to a minimal, still-parseable object so a machine consumer
-			// always sees the status field.
-			_, _ = fmt.Fprintf(s.Out, `{"ok":false,"status":%q}`+"\n", PurposeRequiredStatus)
-		}
+		s.PrintOpenStatus(envelope, envelope.Status, message)
 		return
 	}
 
@@ -141,6 +137,11 @@ func PrintPurposeAccepted(commandID string) { Stdio.PrintPurposeAccepted(command
 
 // PrintPurposeAccepted is the package-level PrintPurposeAccepted on s.
 func (s *IOStreams) PrintPurposeAccepted(commandID string) {
+	_ = s.WritePurposeAccepted(commandID)
+}
+
+// WritePurposeAccepted reports a failed result write after the server recorded the purpose.
+func (s *IOStreams) WritePurposeAccepted(commandID string) error {
 	next := ExecLogsAction(commandID, "Check the outcome; Alpacon is reviewing the command again")
 	commandID = SanitizeTerminalText(commandID)
 	message := "Purpose recorded. Alpacon is reviewing the command again."
@@ -153,14 +154,19 @@ func (s *IOStreams) PrintPurposeAccepted(commandID string) {
 			CommandID:   commandID,
 			NextActions: []NextAction{next},
 		}
-		if err := PrintJSONValue(s.Out, envelope); err != nil {
-			_, _ = fmt.Fprintf(s.Out, `{"ok":true,"status":"purpose_recorded"}`+"\n")
+		rendered, err := FormatJSON(envelope)
+		if err != nil {
+			rendered = `{"ok":true,"status":"purpose_recorded"}`
 		}
-		return
+		return MutationOutputError(s.writeLine(rendered), Failure{
+			Message:     "The purpose was recorded for command " + commandID,
+			NextActions: []NextAction{next},
+		})
 	}
 
 	fmt.Fprintf(s.ErrOut, "%s\n", message)
 	fmt.Fprintf(s.ErrOut, "  %s\n", next.PlainText())
+	return nil
 }
 
 // PrintPurposeRefused reports a rejected answer. The server answers a settled

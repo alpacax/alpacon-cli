@@ -816,3 +816,20 @@ func TestKubeSessionErrorHintLeavesAnUnknownOutcomeToItsWarning(t *testing.T) {
 
 	assert.Empty(t, hint)
 }
+
+func TestKubeLoginOutputFailure(t *testing.T) {
+	t.Parallel()
+	ios, _, stderr := utils.TestIOStreams()
+	require.NoError(t, ios.SetOutputFormat(utils.OutputFormatJSON))
+	ios.Out = &testutil.LimitedOutput{Remaining: 3, Err: errors.New("disk full")}
+	result := kubeLoginResult{WorkSessionCreated: true, kubeConfigResult: kubeConfigResult{Context: "my-context", WorkSessionID: "work-id", KubeSessionID: "kube-id"}}
+	err := printKubeLoginResult(ios, ios.Out, result, false, time.Now())
+	var exit *utils.ExitError
+	require.ErrorAs(t, err, &exit)
+	ios.PrintExitError(exit)
+	assert.Contains(t, stderr.String(), "work-id")
+	assert.Contains(t, stderr.String(), "kube-id")
+	assert.Contains(t, stderr.String(), "my-context")
+	assert.Contains(t, stderr.String(), "alpacon kube sessions")
+	assert.Contains(t, stderr.String(), "disk full")
+}

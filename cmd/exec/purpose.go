@@ -88,8 +88,7 @@ re-submitting it.`,
 
 			// The command re-enters judgment on the worker, so there is no verdict to
 			// report here; naming where to read it keeps the caller off a resubmit.
-			ios.PrintPurposeAccepted(jobID)
-			return nil
+			return ios.WritePurposeAccepted(jobID)
 		}),
 	}
 }

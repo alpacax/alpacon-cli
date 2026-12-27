@@ -98,13 +98,12 @@ section out.`,
 				return outputTimelineJSON(ios, rows, terminals, id, serverMap)
 			}
 
-			writer, cleanup := ios.Pager()
-			defer cleanup()
-			printTimelineTableTo(writer, rows)
+			out, flush := ios.PagedOutput()
+			printTimelineTableTo(out, rows)
 			if len(terminals) > 0 {
-				printRecordingsSectionTo(writer, terminals, id, serverMap)
+				printRecordingsSectionTo(out, terminals, id, serverMap)
 			}
-			return nil
+			return flush()
 		}),
 	}
 	cmd.Flags().BoolVar(&noRecords, "no-records", false,

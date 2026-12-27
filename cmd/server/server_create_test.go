@@ -2,13 +2,17 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -17,6 +21,7 @@ import (
 	"github.com/alpacax/alpacon-cli/api/server"
 	"github.com/alpacax/alpacon-cli/client"
 	"github.com/alpacax/alpacon-cli/pkg/cmdtest"
+	"github.com/alpacax/alpacon-cli/pkg/testutil"
 	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
@@ -140,7 +145,7 @@ func checkServerCreateRegistrationGuide(t *testing.T, method, format, tokenFlag,
 		wantNote, otherNote = otherNote, wantNote
 	}
 	if format == "json" {
-		if tokenFlag == "new-token" && responseToken == guideTestPlaceholder {
+		if tokenFlag == "new-token" {
 			keyField := map[string]string{"token-install": "token_key", "ansible": "registration_token"}[method]
 			var fields map[string]any
 			require.NoError(t, json.Unmarshal([]byte(wantJSON), &fields))
@@ -157,10 +162,10 @@ func checkServerCreateRegistrationGuide(t *testing.T, method, format, tokenFlag,
 		}
 	}
 	warning := "Warning: New token created. Save the key now—it will not be shown again: " + utils.SanitizeTerminalText(createdKey) + "\n"
-	if tokenFlag == "new-token" {
+	if tokenFlag == "new-token" && format == "plain" {
 		assert.Contains(t, stderr, warning)
 	} else {
-		assert.NotContains(t, stderr, warning)
+		assert.NotContains(t, stderr, utils.SanitizeTerminalText(createdKey))
 	}
 	assert.NotContains(t, stdout, wantNote)
 	if wantToken == guideTestPlaceholder {
@@ -528,4 +533,218 @@ func TestServerCreate_RejectsAnsibleSuseBeforeAnyRequest(t *testing.T) {
 	utils.FprintExitError(&stderr, exitErr)
 	assert.Contains(t, stderr.String(), `"suse" is not supported with the ansible method`)
 	assert.Zero(t, requests.Load())
+}
+
+func TestRegistrationTokenOutputFailure(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"json", "table", "table key", "guide", "guide stderr"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			const route = "POST /api/servers/registration-tokens/"
+			const id = "550e8400-e29b-41d4-a716-446655440000"
+			key := guideTestKey
+			if mode == "guide stderr" {
+				key = "example'key" // The escaping reminder exercises the failing stderr writer.
+			}
+			body, err := json.Marshal(server.RegistrationTokenCreatedResponse{ID: id, Name: "my-token", Key: key})
+			require.NoError(t, err)
+			guide, _ := registrationGuideFixture(t, "token-install", guideTestPlaceholder)
+			fake := cmdtest.Server(t, map[string]cmdtest.Reply{
+				route: {Status: http.StatusCreated, Body: string(body)},
+				"POST /api/servers/registration-methods/token-install/guide/": {Status: http.StatusOK, Body: guide},
+			})
+			args := []string{"--name", "my-token"}
+			isGuide := mode == "guide" || mode == "guide stderr"
+			if isGuide {
+				args = []string{"--new-token", "my-token", "--platform", "debian", "--json"}
+			}
+			dst := &testutil.LimitedOutput{Remaining: 3, Err: errors.New("disk full")}
+			stdout, stderr, code := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command {
+				if strings.HasPrefix(mode, "table") {
+					if mode == "table key" {
+						dst.Remaining += len("Success: Registration token created: my-token\n")
+					}
+					ios.ErrOut = io.MultiWriter(dst, ios.ErrOut)
+				} else {
+					require.NoError(t, ios.SetOutputFormat(utils.OutputFormatJSON))
+					if mode == "guide stderr" {
+						ios.ErrOut = io.MultiWriter(ios.ErrOut, dst)
+					} else {
+						ios.Out = dst
+					}
+				}
+				if isGuide {
+					return newServerCreateCmd(fake.Factory(), ios)
+				}
+				return newTokenCreateCmd(fake.Factory(), ios)
+			}, args...)
+			assert.Equal(t, 1, fake.Hits(route))
+			if mode == "guide stderr" {
+				assert.Zero(t, dst.Remaining)
+				assert.NotContains(t, stderr, key)
+				assert.Equal(t, guideTestEscapeNote+"\n", stderr)
+				assert.Zero(t, code, stderr)
+				var want server.RegistrationMethodGuideJSONResponse
+				require.NoError(t, json.Unmarshal([]byte(guide), &want))
+				want.TokenKey = key
+				encoded, err := json.Marshal(want)
+				require.NoError(t, err)
+				assert.JSONEq(t, string(encoded), stdout)
+				return
+			}
+			assert.Equal(t, utils.ExitCodeGeneralError, code, stderr)
+			assert.Contains(t, stderr, "my-token")
+			assert.Contains(t, stderr, "was created, but")
+			assert.Contains(t, stderr, "disk full")
+			assert.Contains(t, stderr, "alpacon server token ls")
+			assert.NotContains(t, stderr, guideTestKey)
+			if mode == "json" || mode == "guide" {
+				var envelope utils.JSONErrorEnvelope[map[string]json.RawMessage]
+				require.NoError(t, json.Unmarshal([]byte(stderr), &envelope), stderr)
+				assert.JSONEq(t, `[{"step":"registration_token","id":"`+id+`"}]`, string(envelope.Context["created"]))
+				require.Len(t, envelope.NextActions, 1)
+				assert.Equal(t, "alpacon server token ls", envelope.NextActions[0].Command)
+			}
+		})
+	}
+}
+
+type guideTransport struct {
+	http.RoundTripper
+	requestErr error
+	retryAfter int
+	requests   int
+}
+
+func (tr *guideTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if !strings.HasSuffix(r.URL.Path, "/guide/") {
+		return tr.RoundTripper.RoundTrip(r)
+	}
+	tr.requests++
+	if tr.requestErr != nil {
+		_ = r.Body.Close()
+		return nil, tr.requestErr
+	}
+	resp, err := tr.RoundTripper.RoundTrip(r)
+	if err == nil && tr.retryAfter > 0 {
+		resp.Header.Set("Retry-After", strconv.Itoa(tr.retryAfter))
+	}
+	return resp, err
+}
+
+func TestServerCreateGuideRequestFailure(t *testing.T) {
+	t.Parallel()
+	const id = "550e8400-e29b-41d4-a716-446655440000"
+	const key = "example_new_key"
+	const warning = "Warning: New token created. Save the key now—it will not be shown again: " + key
+	for _, tc := range []struct {
+		name, method             string
+		plain, textError, cancel bool
+		status, retryAfter       int
+		code, wantCode           string
+		requestErr               error
+		reason                   string
+	}{
+		{name: "plain", method: "ansible", plain: true, status: 403},
+		{name: "json guide", method: "token-install", textError: true, status: 403},
+		{name: "json", method: "ansible", status: 403, wantCode: "http_403"},
+		{name: "cancelled", method: "token-install", cancel: true, reason: "cancel", wantCode: "cli_error"},
+		{name: "login MFA", method: "ansible", status: 401, code: "auth_token_mfa_missing", wantCode: "auth_token_mfa_missing"},
+		{name: "unauthorized", method: "token-install", status: 401, wantCode: "http_401"},
+		{name: "forbidden", method: "ansible", status: 403, code: "permission_denied", wantCode: "permission_denied"},
+		{name: "MFA", method: "token-install", status: 403, code: "mfa_required", wantCode: "mfa_required"},
+		{name: "server usage error", method: "ansible", status: 403, code: "usage_error", wantCode: "usage_error"},
+		{name: "invalid code", method: "ansible", status: 403, code: "not a code", wantCode: "http_403"},
+		{name: "key in code", method: "token-install", status: 403, code: "prefix_" + key, wantCode: "http_403"},
+		{name: "not found", method: "token-install", status: 404, wantCode: "http_404"},
+		{name: "retry later", method: "ansible", status: 429, retryAfter: 23, wantCode: "http_429"},
+		{name: "server error", method: "token-install", status: 500, wantCode: "http_500"},
+		{name: "unavailable", method: "ansible", status: 503, retryAfter: 17, code: "server_busy", wantCode: "server_busy"},
+		{name: "refused", method: "token-install", requestErr: errors.New("connection refused"), reason: "connection refused", wantCode: "network_error"},
+		{name: "DNS", method: "ansible", requestErr: &net.DNSError{Err: "no such host", Name: "stub.invalid"}, reason: "no such host", wantCode: "network_error"},
+		{name: "TLS", method: "token-install", requestErr: errors.New("TLS handshake failed"), reason: "TLS handshake failed", wantCode: "network_error"},
+		{name: "timeout", method: "ansible", requestErr: context.DeadlineExceeded, reason: "context deadline exceeded", wantCode: "network_error"},
+		{name: "text timeout", method: "ansible", textError: true, requestErr: context.DeadlineExceeded, reason: "context deadline exceeded"},
+		{name: "key in reason", method: "token-install", requestErr: errors.New("connection refused " + key), wantCode: "network_error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var notices bytes.Buffer
+			ac := &client.AlpaconClient{
+				BaseURL: testutil.StubBaseURL,
+				HTTPClient: testutil.StubClient(func(r *http.Request) (int, string) {
+					switch r.URL.Path {
+					case "/api/servers/registration-tokens/":
+						return http.StatusCreated, `{"id":"` + id + `","name":"my-token","key":"` + key + `"}`
+					case "/api/servers/registration-methods/" + tc.method + "/guide/":
+						if tc.plain {
+							assert.Equal(t, warning+"\n", notices.String())
+						}
+						if tc.cancel {
+							cancel()
+							assert.ErrorIs(t, r.Context().Err(), context.Canceled)
+							return http.StatusRequestTimeout, `{}`
+						}
+						return tc.status, `{"code":"` + tc.code + `","detail":"Guide unavailable","token_key":"` + key + `"}`
+					default:
+						t.Errorf("unexpected path %s", r.URL.Path)
+						return http.StatusNotFound, ""
+					}
+				}),
+			}
+			transport := &guideTransport{RoundTripper: ac.HTTPClient.Transport, requestErr: tc.requestErr, retryAfter: tc.retryAfter}
+			ac.HTTPClient.Transport = transport
+			args := []string{"--method", tc.method, "--new-token", "my-token", "--platform", "debian"}
+			if !tc.plain {
+				args = append(args, "--json")
+			}
+			stdout, stderr, code := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command {
+				if !tc.textError && !tc.plain {
+					require.NoError(t, ios.SetOutputFormat(utils.OutputFormatJSON))
+				}
+				ios.ErrOut = io.MultiWriter(ios.ErrOut, &notices)
+				cmd := newServerCreateCmd(func() (*client.AlpaconClient, error) { return ac, nil }, ios)
+				cmd.SetContext(ctx)
+				return cmd
+			}, args...)
+			assert.Equal(t, 1, transport.requests)
+			assert.Equal(t, utils.ExitCodeGeneralError, code)
+			assert.Empty(t, stdout)
+			if tc.plain {
+				assert.Contains(t, stderr, warning)
+				assert.Contains(t, stderr, "Failed to retrieve the installation guide")
+				return
+			}
+			assert.NotContains(t, stderr, key)
+			assert.NotContains(t, stderr, "Guide unavailable")
+			if tc.reason != "" {
+				assert.Contains(t, stderr, tc.reason)
+			}
+			if tc.textError {
+				assert.Contains(t, stderr, "my-token")
+				assert.Contains(t, stderr, id)
+				assert.Contains(t, stderr, "was created, but")
+				assert.Contains(t, stderr, "alpacon server token ls")
+				return
+			}
+			var envelope utils.JSONErrorEnvelope[map[string]json.RawMessage]
+			require.NoError(t, json.Unmarshal([]byte(stderr), &envelope), stderr)
+			assert.Contains(t, envelope.Message, "my-token")
+			assert.Contains(t, envelope.Message, "was created, but")
+			assert.Contains(t, envelope.Message, "installation guide")
+			assert.Equal(t, code, envelope.ExitCode)
+			assert.Equal(t, tc.wantCode, envelope.ErrorCode)
+			assert.Equal(t, tc.status, envelope.HTTPStatus)
+			assert.Equal(t, tc.retryAfter, envelope.RetryAfter)
+			assert.Empty(t, envelope.Server)
+			if tc.status != 0 {
+				assert.Contains(t, envelope.Message, fmt.Sprintf("HTTP %d", tc.status))
+			}
+			assert.JSONEq(t, `[{"step":"registration_token","id":"`+id+`"}]`, string(envelope.Context["created"]))
+			require.Len(t, envelope.NextActions, 1)
+			assert.Equal(t, "alpacon server token ls", envelope.NextActions[0].Command)
+		})
+	}
 }

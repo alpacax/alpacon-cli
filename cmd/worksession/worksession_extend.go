@@ -116,9 +116,7 @@ func printExtendPending(ios *utils.IOStreams, id string, req *wsapi.PendingExten
 			},
 			NextActions: next,
 		}
-		if err := utils.PrintJSONValue(ios.Out, envelope); err != nil {
-			_, _ = fmt.Fprintf(ios.Out, `{"ok":false,"status":%q}`+"\n", utils.PendingApprovalStatus)
-		}
+		ios.PrintOpenStatus(envelope, envelope.Status, message)
 		return
 	}
 

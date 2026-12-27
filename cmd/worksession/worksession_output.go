@@ -2,6 +2,7 @@ package worksession
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -176,10 +177,35 @@ func activeWorkSessionSetMessage(successPrefix, id, desc string) string {
 
 func printWorkSessionMutationJSON(ios *utils.IOStreams, output workSessionMutationOutput) error {
 	if err := utils.PrintJSONValue(ios.Out, output); err != nil {
-		// Keeps stderr structured even though marshalling failed.
+		if errors.Is(err, utils.ErrOutput) {
+			return workSessionOutputError(err, output)
+		}
 		return utils.NewEnvelopeExitError(output.Operation, err, "Failed to marshal work-session result: %s", err)
 	}
 	return nil
+}
+
+func workSessionOutputError(err error, output workSessionMutationOutput) error {
+	id := output.WorkSessionID
+	result := utils.Failure{Operation: output.Operation, WorkSessionID: id, Message: strings.TrimSuffix(output.Message, ".")}
+	switch output.Operation {
+	case opCreate:
+		result.Message = "Work session " + id + " was created"
+		if output.ActiveWorksession != nil {
+			result.Message += " and set as active"
+		}
+		result.Created = []utils.CreatedStep{{Step: "work_session", ID: id}}
+		result.NextActions = []utils.NextAction{statusReadAction(id)}
+	case opUse:
+		result.Message = "Work session " + id + " was set as active"
+	case opUpdate:
+		if output.PendingApproval {
+			result.Message = "The update to work session " + id + " was submitted for approval"
+		} else {
+			result.Message = "Work session " + id + " was updated"
+		}
+	}
+	return utils.MutationOutputError(err, result)
 }
 
 func formatAdjustments(adj *wsapi.Adjustments) string {

@@ -2,6 +2,7 @@ package event
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"sync"
@@ -173,9 +174,9 @@ func runWait(ios *utils.IOStreams, cmd *cobra.Command, newClient func() (*client
 		return utils.NewSilentExitError(utils.ExitCodePendingApproval)
 	}
 
-	// A render failure must not change a settled outcome's exit code—renderEvent writes
-	// nothing to stdout on failure, so the failure itself only ever reaches stderr.
-	if renderErr := renderEvent(ios.Out, frame, ios.OutputFormat(), target, time.Now()); renderErr != nil {
+	out := utils.TrackOutput(ios.Out)
+	now := time.Now()
+	if renderErr := renderEvent(out, frame, ios.OutputFormat(), target, now); renderErr != nil && out.Err() == nil {
 		ios.Warning("%s.", renderErr)
 	}
 
@@ -186,9 +187,13 @@ func runWait(ios *utils.IOStreams, cmd *cobra.Command, newClient func() (*client
 			Message:   fmt.Sprintf("the wait ended on a %s event in its failure set", displayType),
 			Operation: opWait,
 		}
-		return utils.NewFailureExitError(failure, nil /* table: the event line on stdout carries the outcome */)
+		return out.Finish(utils.NewFailureExitError(failure, func(w io.Writer, _ *utils.IOStreams) {
+			if out.Err() != nil {
+				_ = renderEvent(w, frame, utils.OutputFormatTable, target, now)
+			}
+		}))
 	}
-	return nil
+	return out.Finish(nil)
 }
 
 // reportOutages runs until done closes, when runWait returns. Both conditions can recur: a catch-up

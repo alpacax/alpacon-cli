@@ -37,7 +37,7 @@ Modify the desired fields, save, and close the editor to apply changes.`,
 			}
 
 			ios.Success("Workspace preferences updated.")
-			return ios.PrintJSON(preferencesDetail)
+			return ios.PrintChangedJSON(preferencesDetail, "Workspace preferences were updated")
 		}),
 	}
 }

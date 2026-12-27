@@ -877,6 +877,8 @@ Also separate from the work session gate: when you authenticate with an API toke
 
 Stdout carries data. Warnings and messages go to stderr, as does help when the effective format is JSON. Run `alpacon help output` for a summary.
 
+If the CLI cannot write the complete result to stdout, for example because the disk is full, it reports the reason on stderr and exits 1. If the command already failed, it keeps its exit code and reports both problems. A reader such as `head` can close a pipe early without a diagnostic. If stdout contains incomplete JSON, read the last line of stderr. If the error says something was already created, changed or run, don't repeat the command. Use `alpacon server token ls` to find a new registration token, `alpacon work-session describe SESSION_ID` to check a new session, or `alpacon exec logs JOB_ID` to read a command's output without running it again.
+
 1. An explicit `--output table` or `--output json` selects the format.
 2. A nonempty `ALPACON_OUTPUT` selects the format when the flag is absent. Only literal lowercase `table` and `json` are accepted. An invalid value exits `2` and names the input that supplied it.
 3. A detected agent defaults to JSON. Other callers keep the usual table mode, including CI jobs and pipelines with no output preference or agent marker.
@@ -939,7 +941,9 @@ Some results are passed through to stdout in their original form, including in J
 
 Some create commands still print human success messages or installation instructions. These include `token create`, `token duplicate`, `authority create`, `webhook create`, `csr create`, `group create`, `note create`, and `revoke create`. `server token create` returns the registration token response in JSON mode.
 
-The installation guide from `server create` uses its own `--json` flag. When the command creates a registration token, it puts the new key in the printed commands, and in `token_key` (`token-install`) or `registration_token` (`ansible`) with `--json`. If a command still shows `<REGISTRATION_TOKEN>`, replace it with the key you saved when you created the token. A key that contains quotes, spaces or other characters that would break the command is left out of the commands and Ansible snippets. Escape it first: by your shell's rules in commands, and by the file's own rules, such as YAML, in Ansible files. Either reminder goes to stderr, including with `--json`.
+The installation guide from `server create` uses its own `--json` flag. With `--json`, a new token's key appears only in the JSON result. Scripts that read the key from stderr must read `token_key` (`token-install`) or `registration_token` (`ansible`) from stdout. If the guide request fails or you cancel it after the token was created, the error identifies the token by name and ID. Use `alpacon server token ls` to find it.
+
+The plain guide shows a new key as soon as the token is created. Both formats include the key in the installation commands when possible. If a command still shows `<REGISTRATION_TOKEN>`, replace it with the key you saved when you created the token. A key that contains quotes, spaces or other characters that would break the command is left out of the commands and Ansible snippets. Escape it first: by your shell's rules in commands, and by the file's own rules, such as YAML, in Ansible files. Either reminder goes to stderr, including with `--json`.
 
 In JSON mode a few outcomes print one object on stdout instead of a result or an error object:
 

@@ -1767,3 +1767,19 @@ func TestReconnectNoticeLeftMidLineKeepsTheEnvelopeOnItsOwnLine(t *testing.T) {
 	assert.Equal(t, "\r\n", notice)
 	assert.True(t, json.Valid([]byte(envelope)), "stderr: %q", stderr)
 }
+
+func TestReadFromServerStopsOnOutputFailure(t *testing.T) {
+	ws, _ := dialTestServer(t, "first", "second")
+	conn := newConnection(ws)
+	out, err := os.CreateTemp(t.TempDir(), "stdout")
+	require.NoError(t, err)
+	require.NoError(t, out.Close())
+	original := os.Stdout
+	os.Stdout = out
+	defer func() { os.Stdout = original }()
+
+	conn.readFromServer()
+
+	assertEnded(t, conn)
+	assert.ErrorIs(t, conn.err, os.ErrClosed)
+}

@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/alpacax/alpacon-cli/api/event"
 	"github.com/alpacax/alpacon-cli/client"
 	"github.com/alpacax/alpacon-cli/cmd/worksession"
+	"github.com/alpacax/alpacon-cli/pkg/testutil"
 	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -419,6 +421,66 @@ func TestExecJSONKeepsTheOutputOfADenialWhoseGrantIsAlreadySettled(t *testing.T)
 			require.ErrorAs(t, err, &exitErr)
 			assert.Equal(t, utils.ExitCodeNotApproved, exitErr.Code)
 			assert.Equal(t, output, stdout.String())
+		})
+	}
+}
+
+func TestRemoteExecOutputFailure(t *testing.T) {
+	home := t.TempDir()
+	writeExecCommandTestConfig(t, home, "https://workspace.example")
+	t.Setenv("HOME", home)
+	installExecOfferSelection(t, worksession.Command)
+	for _, tc := range []struct {
+		name, format       string
+		result             error
+		code               int
+		errorCode, message string
+	}{
+		{"completed", "json", nil, 1, "cli_error", "ran on the server"},
+		{"streamed", "table", nil, 1, "", "ran on the server"},
+		{"remote failure", "json", &event.RemoteCommandError{ReportedExitCode: new(17)}, 17, "remote_command_failed", "exited with status 17"},
+		{"timeout", "json", &event.ClientTimeoutError{CommandID: submittedCommandID, CommandStatus: "running"}, 10, "command_still_running", "still running"},
+		{"refusal", "json", &event.CommandRejectedError{CommandID: submittedCommandID}, 6, "not_approved", "rejected"},
+		{"held", "json", &event.PendingApprovalError{CommandID: submittedCommandID}, 4, "", "Approval required"},
+		{"purpose", "json", &event.AwaitingPurposeError{CommandID: submittedCommandID}, 7, "", "Purpose required"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			installSubmittingStream(t, submittedRun{id: submittedCommandID, output: "private result", err: tc.result})
+			ios, _, stderr := utils.TestIOStreams()
+			require.NoError(t, ios.SetOutputFormat(tc.format))
+			ios.Out = &testutil.LimitedOutput{Remaining: 3, Err: errors.New("disk full")}
+			parsed := ParseRemoteExecArgs(ios, []string{"prod", "hostname"})
+			require.Empty(t, parsed.Err)
+			err := RemoteExec(ios, testClientFactory("https://workspace.example"), ios.Out, stderr, parsed)
+			var exit *utils.ExitError
+			require.ErrorAs(t, err, &exit)
+			assert.Equal(t, tc.code, exit.Code)
+			ios.PrintExitError(exit)
+			report := stderr.String()
+			assert.NotContains(t, report, "private result")
+			assert.Equal(t, 1, strings.Count(report, "disk full"), report)
+			if tc.result == nil {
+				assert.Contains(t, report, "alpacon exec logs "+submittedCommandID)
+				assert.NotContains(t, report, "run the command again")
+			}
+			if ios.IsJSON() {
+				var envelope utils.JSONErrorEnvelope[map[string]any]
+				require.NoError(t, json.Unmarshal([]byte(strings.TrimPrefix(report, "Command ID: "+submittedCommandID+"\n")), &envelope), report)
+				assert.Equal(t, tc.code, envelope.ExitCode)
+				if tc.errorCode != "" {
+					assert.Equal(t, tc.errorCode, envelope.ErrorCode)
+				}
+				if tc.code == 17 {
+					assert.Equal(t, new(17), envelope.RemoteExitCode)
+				}
+				if tc.result == nil || tc.code == 10 {
+					require.NotEmpty(t, envelope.NextActions)
+					assert.Contains(t, envelope.NextActions[0].Command, submittedCommandID)
+				}
+				report = envelope.Message
+			}
+			assert.Contains(t, report, tc.message)
+			assert.Contains(t, report, "disk full")
 		})
 	}
 }

@@ -40,7 +40,7 @@ func newWebhookUpdateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.C
 			}
 
 			ios.Success("Webhook updated: %s", webhookName)
-			return ios.PrintJSON(webhookDetail)
+			return ios.PrintChangedJSON(webhookDetail, "Webhook %q was updated", webhookName)
 		}),
 	}
 }

@@ -182,11 +182,7 @@ func (s *IOStreams) printPending(message string, ctx pendingApprovalCtx, fields 
 			NextActions: actions,
 		}
 		envelope.sudoGrantFields = grant.fields()
-		if err := PrintJSONValue(s.Out, envelope); err != nil {
-			// Fall back to a minimal, still-parseable object so a machine consumer
-			// always sees the status field.
-			_, _ = fmt.Fprintf(s.Out, `{"ok":false,"status":%q}`+"\n", PendingApprovalStatus)
-		}
+		s.PrintOpenStatus(envelope, envelope.Status, message)
 		return
 	}
 

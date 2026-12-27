@@ -39,7 +39,7 @@ func newNoteUpdateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Comm
 			}
 
 			ios.Success("Note updated: %s", noteID)
-			return ios.PrintJSON(noteDetail)
+			return ios.PrintChangedJSON(noteDetail, "Note %q was updated", noteID)
 		}),
 	}
 }
