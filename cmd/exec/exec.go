@@ -319,12 +319,15 @@ This is client guidance; personal-token enforcement depends on the server versio
 // the failure as a utils.ExitError. Requires Server, Command or File, and the parsed --output applied.
 func RemoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io.Writer, parsed RemoteExecArgs) error {
 	var uploaded []utils.CreatedStep
-	err := remoteExec(ios, newClient, stdout, stderr, parsed, &uploaded)
-	return keepUploadedScript(err, uploaded)
+	out := utils.TrackOutput(stdout)
+	streams := *ios
+	streams.Out = out
+	err := remoteExec(&streams, newClient, out, stderr, parsed, &uploaded)
+	return keepUploadedScript(out.Finish(err), uploaded)
 }
 
 // remoteExec is RemoteExec, adding the upload --upload made to uploaded.
-func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io.Writer, parsed RemoteExecArgs, uploaded *[]utils.CreatedStep) error {
+func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout *utils.OutputWriter, stderr io.Writer, parsed RemoteExecArgs, uploaded *[]utils.CreatedStep) error {
 	transfersFile := parsed.File != nil && (parsed.File.Upload || parsed.File.FromServer)
 	// A detached submission only waits when it downloads a script first.
 	if !parsed.Detach || (parsed.File != nil && parsed.File.FromServer) {
@@ -427,16 +430,22 @@ func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 			if err != nil {
 				return utils.NewExitError("failed to marshal JSON: %s", err)
 			}
-			return ios.PrintJSON(data)
+			if err := ios.PrintJSON(data); err != nil {
+				return commandOutputFailure(err, resp.ID, "The command was submitted.", nil)
+			}
+			return nil
 		}
 		line1, line2 := detachResultLines(resp.ID)
 		_, _ = fmt.Fprintln(stdout, line1)
+		if stdout.Err() != nil {
+			return commandOutputFailure(stdout.Err(), resp.ID, "The command was submitted.", nil)
+		}
 		_, _ = fmt.Fprintln(stderr, line2)
 		return nil
 	}
 
 	// Buffer remote output so a pending approval or purpose demand can take its place under --output json.
-	sink := stdout
+	var sink io.Writer = stdout
 	var buf *bytes.Buffer
 	if ios.IsJSON() {
 		buf = &bytes.Buffer{}
@@ -504,8 +513,13 @@ func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout, stderr io
 	if commandFinished(err) {
 		warnOfLaterBlock(ios, stderr, alpaconClient, err)
 	}
-	if err == nil && buf != nil {
-		utils.FprintSudoGrantNotice(stderr, out.settledGrant())
+	if err == nil {
+		if stdout.Err() != nil {
+			return commandOutputFailure(stdout.Err(), out.id, "The command ran on the server.", out.settledGrant())
+		}
+		if buf != nil {
+			utils.FprintSudoGrantNotice(stderr, out.settledGrant())
+		}
 	}
 	// A file-lane refusal names the server in its guidance, which
 	// commandResultFailure does not know; it answers only its own codes.
@@ -539,7 +553,21 @@ func keepUploadedScript(err error, uploaded []utils.CreatedStep) error {
 	return marked
 }
 
+func commandOutputFailure(err error, id, outcome string, grant *utils.SudoGrant) error {
+	action := utils.ExecLogsAction(id, "Read the command output")
+	message := fmt.Sprintf("%s Alpacon %s.", outcome, err)
+	return utils.NewFailureExitErrorFunc(utils.ExitCodeGeneralError, func() utils.Failure {
+		return utils.Failure{
+			Operation: utils.OperationCommand, CommandID: utils.SanitizeTerminalText(id),
+			Message: message, NextActions: []utils.NextAction{action}, SudoGrant: grant,
+		}
+	}, func(w io.Writer, s *utils.IOStreams) {
+		_, _ = fmt.Fprintf(w, "%s: %s\n%s\n", s.Red("Error"), utils.SanitizeTerminalText(message), action.PlainText())
+	}, err)
+}
+
 type commandIDWriter struct {
+	id string
 	io.Writer
 	stderr  io.Writer
 	settled *event.EventDetails // the detail the last run finished on
@@ -551,6 +579,7 @@ var (
 )
 
 func (w *commandIDWriter) CommandSubmitted(commandID string) {
+	w.id = commandID
 	w.settled = nil
 	_, _ = fmt.Fprintf(w.stderr, "Command ID: %s\n", utils.SanitizeTerminalText(commandID))
 }

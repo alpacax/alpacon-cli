@@ -638,7 +638,7 @@ func (wsClient *WebsocketClient) serveConnections(inputChan <-chan string) {
 
 		conn.close()
 
-		if wsClient.reconnect == nil || endsSession(conn.err) {
+		if wsClient.reconnect == nil || endsSession(conn.err) || errors.Is(conn.err, utils.ErrOutput) {
 			wsClient.finish(conn.err)
 			return
 		}
@@ -813,8 +813,16 @@ func (c *connection) readFromServer() {
 				c.replay.epoch = ""
 				c.replay.offset = 0
 			}
-			n, _ := os.Stdout.Write(message)
+			n, err := os.Stdout.Write(message)
 			c.replay.outputWritten = c.replay.outputWritten || n > 0
+			if err != nil {
+				if errors.Is(err, syscall.EPIPE) {
+					c.finish(nil)
+				} else {
+					c.finish(fmt.Errorf("%w: %w", utils.ErrOutput, err))
+				}
+				return
+			}
 		}
 	}
 }

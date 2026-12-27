@@ -70,7 +70,7 @@ same keys.`,
 		Args: cobra.ExactArgs(1),
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
 			jobID := args[0]
-			stdout, stderr := ios.Out, ios.ErrOut
+			stdout, stderr := utils.TrackOutput(ios.Out), ios.ErrOut
 
 			if !utils.IsUUID(jobID) {
 				return utils.NewUsageExitError("invalid JOB_ID %q: must be a UUID (e.g. 550e8400-e29b-41d4-a716-446655440000)", jobID)
@@ -412,6 +412,9 @@ same keys.`,
 			}
 			warnOfLaterBlock(ios, stderr, alpaconClient, details.StatusError())
 			if exitCode == 0 {
+				if stdout.Err() != nil {
+					return commandOutputFailure(stdout.Err(), jobID, "The command ran on the server.", sudoGrantReport(details.SudoGrant, details.Result))
+				}
 				_, _ = fmt.Fprint(stderr, stderrLine)
 				if ios.IsJSON() {
 					utils.FprintSudoGrantNotice(stderr, sudoGrantReport(details.SudoGrant, details.Result))
@@ -419,9 +422,9 @@ same keys.`,
 				return nil
 			}
 			failure := func() utils.Failure { return logsFailure(details) }
-			return utils.NewFailureExitErrorFunc(exitCode, failure, func(w io.Writer, _ *utils.IOStreams) {
+			return stdout.Finish(utils.NewFailureExitErrorFunc(exitCode, failure, func(w io.Writer, _ *utils.IOStreams) {
 				_, _ = fmt.Fprint(w, stderrLine)
-			})
+			}))
 		}),
 	}
 	cmd.Flags().BoolVar(&wait, "wait", false, "Block while the command waits to be dispatched, verified or approved, and while it runs, then report its result")

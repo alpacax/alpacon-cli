@@ -2,6 +2,7 @@ package metric
 
 import (
 	"encoding/json"
+	"errors"
 	"maps"
 	"slices"
 	"strconv"
@@ -15,15 +16,19 @@ func printHistory(ios *utils.IOStreams, h metric.History, readErr error) error {
 	if readErr != nil && count == 0 {
 		return utils.NewExitError("Failed to read metric history: %s", readErr)
 	}
+	var printErr error
 	if ios.IsJSON() {
 		if err := utils.PrintJSONValue(ios.Out, h.Document()); err != nil {
-			return utils.NewExitError("Failed to write metric history: %s", err)
+			printErr = utils.NewExitError("Failed to write metric history: %s", err)
 		}
-	} else if err := printTable(ios, h); err != nil {
-		return err
+	} else {
+		printErr = printTable(ios, h)
 	}
-	if readErr == nil {
-		return nil
+	if readErr == nil || (printErr != nil && !errors.Is(printErr, utils.ErrOutput)) {
+		return printErr
+	}
+	if printErr != nil {
+		return utils.WithOutputError(utils.NewExitError("Failed to read metric history: %s", readErr), printErr)
 	}
 	const msg = "Partial metric history (servers loaded: %d): %s"
 	if !ios.IsJSON() {

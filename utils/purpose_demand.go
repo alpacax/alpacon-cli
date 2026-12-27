@@ -108,11 +108,7 @@ func (s *IOStreams) PrintPurposeDemand(message, commandID string, expiresAt *tim
 			Context:               purposeRequiredCtx{CommandID: commandID, DeadlineSeconds: remaining},
 			NextActions:           actions,
 		}
-		if err := PrintJSONValue(s.Out, envelope); err != nil {
-			// Fall back to a minimal, still-parseable object so a machine consumer
-			// always sees the status field.
-			_, _ = fmt.Fprintf(s.Out, `{"ok":false,"status":%q}`+"\n", PurposeRequiredStatus)
-		}
+		s.PrintOpenStatus(envelope, envelope.Status, message)
 		return
 	}
 

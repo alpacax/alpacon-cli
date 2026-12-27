@@ -163,6 +163,7 @@ func workSessionExitError(err error, operation, target, authMethod, activeWS str
 				envelope.NextActions = append(envelope.NextActions, then)
 			}
 			envelope.NextActions = append(envelope.NextActions, printed.next...)
+			envelope.Message = withOutputError(envelope.Message, printed.outputErr)
 			PrintJSONError(w, envelope)
 			return
 		}

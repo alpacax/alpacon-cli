@@ -38,6 +38,11 @@ Messages, warnings, and JSON-mode help go to stderr. Detected agents using
 JSON get no color, progress, or prompts. Use --output table or
 ALPACON_OUTPUT=table for the human interface.
 
+If the CLI cannot write the full result to stdout, it reports the reason on
+stderr and exits 1. An existing failure keeps its exit code and message.
+A reader closing a pipe early gets no warning. To recover a remote command's
+output without running it again, use 'alpacon exec logs JOB_ID'.
+
 Commands that need a person at the terminal report exit 2 in agent mode.
 See the README for commands that need interactive input.
 

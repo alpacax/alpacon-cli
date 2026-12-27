@@ -17,6 +17,7 @@ import (
 
 	"github.com/alpacax/alpacon-cli/client"
 	"github.com/alpacax/alpacon-cli/pkg/cmdtest"
+	"github.com/alpacax/alpacon-cli/pkg/testutil"
 	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/gorilla/websocket"
 	"github.com/spf13/cobra"
@@ -471,4 +472,33 @@ func TestRunWait_AWarningStillBeingWrittenFinishesBeforeTheTimeoutLine(t *testin
 	require.NotEqual(t, -1, warning, "%q", joined)
 	require.NotEqual(t, -1, timeout, "%q", joined)
 	assert.Less(t, warning, timeout, "the warning must land before the outcome: %q", joined)
+}
+
+func TestWaitReportsOutputFailure(t *testing.T) {
+	t.Parallel()
+	const id = "550e8400-e29b-41d4-a716-446655440000"
+	for _, tc := range []struct {
+		status string
+		code   int
+	}{
+		{"active", 1},
+		{"rejected", 6},
+	} {
+		t.Run(tc.status, func(t *testing.T) {
+			t.Parallel()
+			ts := newSessionDetailServer(t, id, `{"id":"`+id+`","status":"`+tc.status+`"}`, nil, nil)
+			_, stderr, code := cmdtest.RunJSON(func(ios *utils.IOStreams) *cobra.Command {
+				ios.Out = &testutil.LimitedOutput{Remaining: 2, Err: errors.New("disk full")}
+				return newWaitCommand(cmdtest.ClientFactory(ts), ios)
+			}, "--type", "work_session", "--target", id, "--timeout", "5s")
+			assert.Equal(t, tc.code, code, stderr)
+			lines := strings.Split(strings.TrimSpace(stderr), "\n")
+			var envelope utils.JSONErrorEnvelope[map[string]any]
+			require.NoError(t, json.Unmarshal([]byte(lines[len(lines)-1]), &envelope), stderr)
+			assert.Contains(t, envelope.Message, "disk full")
+			if tc.code == 6 {
+				assert.Equal(t, "not_approved", envelope.ErrorCode)
+			}
+		})
+	}
 }

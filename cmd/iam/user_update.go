@@ -1,6 +1,7 @@
 package iam
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/alpacax/alpacon-cli/api/iam"
@@ -70,13 +71,17 @@ instead.`,
 				return utils.NewExitError("Failed to update the user info: %s.", err)
 			}
 
-			if err := ios.PrintJSON(userDetail); err != nil {
-				return err
+			printErr := ios.PrintJSON(userDetail)
+			if printErr != nil && !errors.Is(printErr, utils.ErrOutput) {
+				return printErr
 			}
 
 			// Non-zero exit: a wrapper reading 0 would carry on as though the promotion had landed.
 			if len(edit.Privileges) > 0 {
-				return utils.NewExitError("The other edits were applied, but the privilege flags were not sent. Run the 'alpacon user role' command above to change them.")
+				return utils.WithOutputError(utils.NewExitError("The other edits were applied, but the privilege flags were not sent. Run the 'alpacon user role' command above to change them."), printErr)
+			}
+			if printErr != nil {
+				return printErr
 			}
 
 			ios.Success("User updated: %s", userName)

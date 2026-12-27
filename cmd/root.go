@@ -198,7 +198,13 @@ func executeInvocation(root *cobra.Command, ios *utils.IOStreams, args []string,
 	}
 	root.SetArgs(append([]string{}, args...))
 	if formatErr == nil || missing || cmd.DisableFlagParsing {
-		return root.ExecuteC()
+		originalOut := ios.Out
+		out := utils.TrackOutput(originalOut)
+		ios.Out = out
+		root.SetOut(out)
+		defer func() { ios.Out = originalOut; root.SetOut(originalOut) }()
+		executed, err := root.ExecuteC()
+		return executed, out.Finish(err)
 	}
 
 	failure := utils.NewUsageExitError("%s", formatErr)

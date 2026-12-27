@@ -689,3 +689,33 @@ func TestPrintListTo_JSONReportsPartialRowsInOneEnvelope(t *testing.T) {
 		})
 	}
 }
+
+func TestPrintersReportIncompleteOutput(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, format string
+		print        func(*IOStreams) error
+	}{
+		{"detail", "json", func(s *IOStreams) error { return s.PrintJSON([]byte(`{"id":1}`)) }},
+		{"list", "json", func(s *IOStreams) error { return s.PrintTable([]outputTestItem{{ID: 1}}) }},
+		{"table", "table", func(s *IOStreams) error { return s.PrintTable([]outputTestItem{{ID: 1}}) }},
+		{"partial", "json", func(s *IOStreams) error {
+			return PrintListTo(s, []outputTestItem{{ID: 1}}, errors.New("read failed"), "get list")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ios, _, stderr := TestIOStreams()
+			require.NoError(t, ios.SetOutputFormat(tc.format))
+			ios.Out = &testutil.LimitedOutput{Remaining: 2, Err: errors.New("disk full")}
+			var exit *ExitError
+			require.ErrorAs(t, tc.print(ios), &exit)
+			assert.Equal(t, 1, exit.Code)
+			ios.PrintExitError(exit)
+			assert.Contains(t, stderr.String(), "disk full")
+			if tc.name == "partial" {
+				assert.Contains(t, stderr.String(), "read failed")
+			}
+		})
+	}
+}

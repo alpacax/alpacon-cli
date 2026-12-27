@@ -81,6 +81,7 @@ func runWatch(ios *utils.IOStreams, cmd *cobra.Command, newClient func() (*clien
 	// Runs before watcher.Stop, so a second Ctrl+C still kills a hung teardown.
 	defer signal.Stop(sigChan)
 
+	out := utils.TrackOutput(ios.Out)
 	for {
 		select {
 		case <-sigChan:
@@ -95,7 +96,11 @@ func runWatch(ios *utils.IOStreams, cmd *cobra.Command, newClient func() (*clien
 		case failErr := <-watcher.ReconnectFailed():
 			ios.Warning("Lost the event channel and still reconnecting: %s. No events are being delivered until it recovers.", utils.Reword(failErr, strip(failErr.Error())))
 		case frame := <-watcher.Frames():
-			if err := renderEvent(ios.Out, frame, ios.OutputFormat(), target, time.Now()); err != nil {
+			err := renderEvent(out, frame, ios.OutputFormat(), target, time.Now())
+			if out.Err() != nil || out.Closed() {
+				return out.Finish(nil)
+			}
+			if err != nil {
 				ios.Warning("%s.", err)
 			}
 		}

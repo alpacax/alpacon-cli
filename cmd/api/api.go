@@ -44,7 +44,8 @@ type httpStatusError struct {
 	location   string
 	body       []byte
 	retryAfter time.Duration
-	cause      error // a response read or output error, or the MFA handling that ended on this response
+	cause      error // a response read error or the MFA handling that ended on this response
+	writeErr   error
 
 	outcomeUnknown bool
 }
@@ -112,10 +113,12 @@ func (e *httpStatusError) report(message string) error {
 }
 
 func (e *httpStatusError) exitError() error {
-	if e.outcomeUnknown && e.cause != nil {
-		return utils.NewFailureExitErrorFunc(utils.ExitCodeGeneralError, e.failure, e.printTable, e.cause)
+	var cause error
+	if e.outcomeUnknown {
+		cause = utils.MarkOutcomeUnknown(e)
 	}
-	return utils.NewFailureExitErrorFunc(utils.ExitCodeGeneralError, e.failure, e.printTable)
+	exit := utils.NewFailureExitErrorFunc(utils.ExitCodeGeneralError, e.failure, e.printTable, cause)
+	return utils.WithOutputError(exit, e.writeErr)
 }
 
 func (e *httpStatusError) errorCode() string {
@@ -391,11 +394,9 @@ func runAPI(ac *client.AlpaconClient, opts options, request preparedRequest, std
 		_, unprocessed := errors.AsType[unprocessedResponseError](handleErr)
 		_, issuedRefusal := errors.AsType[*httpStatusError](handleErr)
 		if handleErr != nil && !unprocessed && !issuedRefusal {
-			if writeErr := writeAPIResponse(opts, response, stdout); writeErr != nil {
-				return utils.ExitCodeGeneralError, writeErr
-			}
 			statusErr := newHTTPStatusError(response)
 			statusErr.cause = handleErr
+			statusErr.writeErr = writeAPIResponse(opts, response, stdout)
 			return utils.ExitCodeGeneralError, statusErr
 		}
 	}
@@ -403,16 +404,14 @@ func runAPI(ac *client.AlpaconClient, opts options, request preparedRequest, std
 	if !response.OutcomeUnknown { // the body answers a redirect hop, not the write
 		utils.SignalResponse(response.StatusCode, response.Body, ac)
 	}
-	if err := writeAPIResponse(opts, response, stdout); err != nil {
-		if response.OutcomeUnknown {
-			statusErr := newHTTPStatusError(response)
-			statusErr.cause = utils.MarkOutcomeUnknown(err)
-			return utils.ExitCodeGeneralError, statusErr
-		}
-		return utils.ExitCodeGeneralError, err
+	writeErr := writeAPIResponse(opts, response, stdout)
+	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices || (writeErr != nil && response.OutcomeUnknown) {
+		statusErr := newHTTPStatusError(response)
+		statusErr.writeErr = writeErr
+		return utils.ExitCodeGeneralError, statusErr
 	}
-	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
-		return utils.ExitCodeGeneralError, newHTTPStatusError(response)
+	if writeErr != nil {
+		return utils.ExitCodeGeneralError, writeErr
 	}
 	return 0, nil
 }
