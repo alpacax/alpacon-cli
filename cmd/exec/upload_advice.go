@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -119,33 +120,64 @@ func (u *fileUpload) keep(err error) error {
 	return marked
 }
 
-// withKeyFileAdvice replaces the advice on a refusal no approval overrides, of an install whose
-// content holds a credential. Taking the secret out of a file that is itself a key leaves nothing, so
-// that file goes through as an ordinary command, without its content.
-func withKeyFileAdvice(err error, upload *fileUpload, parsed RemoteExecArgs, line string) error {
+var (
+	privateKeyBegin = regexp.MustCompile(`^-----BEGIN ((?:[A-Z0-9][A-Z0-9-]* )*PRIVATE KEY)-----$`)
+	pemHeader       = regexp.MustCompile(`^[A-Za-z0-9-]+: [ -~]+$`)
+	pemBody         = regexp.MustCompile(`^[A-Za-z0-9+/]+={0,2}$`)
+)
+
+// isPrivateKeyFile recognizes a single PEM block, including optional headers before the base64.
+func isPrivateKeyFile(content string) bool {
+	lines := strings.Split(strings.ReplaceAll(strings.TrimSpace(content), "\r\n", "\n"), "\n")
+	begin := privateKeyBegin.FindStringSubmatch(lines[0])
+	if len(lines) < 3 || begin == nil || lines[len(lines)-1] != "-----END "+begin[1]+"-----" {
+		return false
+	}
+	body := lines[1 : len(lines)-1]
+	if split := slices.Index(body, ""); split >= 0 {
+		if split == 0 || split == len(body)-1 {
+			return false
+		}
+		for _, header := range body[:split] {
+			if !pemHeader.MatchString(header) {
+				return false
+			}
+		}
+		body = body[split+1:]
+	}
+	encoded := strings.Join(body, "")
+	return !slices.Contains(body, "") && len(encoded)%4 == 0 && pemBody.MatchString(encoded)
+}
+
+// withKeyFileAdvice explains what to do when the server cannot hide a credential in an install.
+func withKeyFileAdvice(err error, upload *fileUpload, parsed RemoteExecArgs, file event.FileExecution) error {
 	rejected, ok := errors.AsType[*event.CommandRejectedError](err)
 	if !ok || !parsed.installs() || rejected.DenialCode.Value != event.DenialCodeCredentialUnmaskable {
 		return err
 	}
-	source, server := parsed.File.Path, argvQuote(displayServer(parsed.Server))
+	source := parsed.File.Path
+	prefix := ""
+	switch {
+	case upload.existing != "":
+		prefix = fmt.Sprintf("the file already at %s was left as it is. ", source)
+	case len(upload.created) > 0:
+		prefix = fmt.Sprintf("the uploaded copy is still at %s on the server. ", source)
+	}
+	if !isPrivateKeyFile(file.Content) {
+		return &uploadError{error: err, advice: prefix + "Take the secret out of the file. Keep it in a separate file and refer to it."}
+	}
+	server := argvQuote(displayServer(parsed.Server))
 	flags := strings.Join(append(runAsFlags(parsed), ""), " ")
-	advice := fmt.Sprintf("the file is itself a key, install it with `%s %s%s -- %s`", ExecInvocation, flags, server, line)
+	advice := fmt.Sprintf("Install the key with `%s %s%s -- %s`.", ExecInvocation, flags, server, file.InstallLine)
 	local := parsed.File.From
 	if local == "" {
 		local = source
 	}
-	switch {
-	case upload.existing != "":
-		advice = fmt.Sprintf(existingFile, source) + ". If " + advice
-	case len(upload.created) > 0:
-		advice = fmt.Sprintf(uploadedSecret, source) + ". If " + advice
-	case !parsed.File.FromServer && canReadAgain(local):
+	if upload.existing == "" && len(upload.created) == 0 && !parsed.File.FromServer && canReadAgain(local) {
 		copyFile := fmt.Sprintf("alpacon cp --no-overwrite %s%s %s:%s", flags, argvQuote(utils.SanitizeTerminalText(local)), server, source)
-		advice = fmt.Sprintf("if %s. If it is not at %s yet, first copy it with `%s`, in a session with the command, webftp and sudo scopes", advice, source, copyFile)
-	default:
-		advice = "if " + advice
+		advice += fmt.Sprintf(" If it is not at %s yet, first copy it with `%s`, in a session with the command, webftp and sudo scopes.", source, copyFile)
 	}
-	return &uploadError{error: err, advice: advice + ". The approver then sees only the command and the file's SHA-256, not its content"}
+	return &uploadError{error: err, advice: prefix + advice + " The approver then sees only the command and the file's SHA-256, not its content. Once the key is installed, delete your uploaded copy."}
 }
 
 func isCommandFailure(err error) bool {

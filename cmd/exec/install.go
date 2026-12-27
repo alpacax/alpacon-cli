@@ -65,7 +65,7 @@ var installRefusals = []struct {
 	{
 		code:    "install_file_content_not_text",
 		message: "the server refused the file: it is not plain text, so an approver cannot read it",
-		hint:    "with the file on the server, run 'sudo /usr/bin/alpamon install-file' as an ordinary command; the approver then sees only the file's SHA-256",
+		hint:    "remove the control character from the text and try again",
 	},
 	{
 		code:    installUnsupportedAgent,
@@ -174,9 +174,11 @@ func readInstallContent(r io.Reader, label string, spec FileExecArgs) (string, s
 	switch {
 	case len(data) > FileContentMaxBytes:
 		return "", fmt.Sprintf("'%s' exceeds %d bytes (64 KB), the ceiling for --install-to; %s", label, FileContentMaxBytes, installTooLargeHint)
-	case !utf8.Valid(data) || strings.ContainsFunc(content, isNotText):
-		return "", fmt.Sprintf("'%s' is not plain text, so an approver cannot read it; once the file is at %s on the server, run this as an ordinary command, and the approver sees only its SHA-256: %s",
+	case !utf8.Valid(data):
+		return "", fmt.Sprintf("'%s' is not UTF-8 text. If this is a binary file already at %s on the server, run this command. The approver sees only the file's SHA-256: %s",
 			label, spec.Path, spec.Install.line(spec.Path, content))
+	case strings.ContainsFunc(content, isNotText):
+		return "", fmt.Sprintf("'%s' is not plain text. Please remove the control character and try again", label)
 	}
 	return content, ""
 }

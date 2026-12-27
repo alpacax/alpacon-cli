@@ -487,7 +487,7 @@ func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout *utils.Out
 	}
 	err = upload.mark(err)
 	if file != nil {
-		err = withKeyFileAdvice(err, upload, parsed, file.InstallLine)
+		err = withKeyFileAdvice(err, upload, parsed, *file)
 	}
 	if err != nil && parsed.File != nil && (parsed.File.Upload || parsed.File.FromServer) {
 		err = &rerunTransfersError{err}

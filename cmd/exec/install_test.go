@@ -119,7 +119,13 @@ func TestLoadFileExecution_Install(t *testing.T) {
 		t.Run("not text, "+name, func(t *testing.T) {
 			t.Parallel()
 			_, msg := load(t, content)
-			assert.Contains(t, msg, "is not plain text, so an approver cannot read it; once the file is at /home/alice/app.conf on the server, run this as an ordinary command, and the approver sees only its SHA-256: sudo /usr/bin/alpamon install-file --sha256 ")
+			if name == "invalid utf-8" {
+				assert.Contains(t, msg, "If this is a binary file already at /home/alice/app.conf on the server")
+				assert.Contains(t, msg, "sudo /usr/bin/alpamon install-file --sha256 ")
+			} else {
+				assert.Contains(t, msg, "remove the control character")
+				assert.NotContains(t, msg, "install-file")
+			}
 			assert.NotContains(t, msg, "marker")
 		})
 	}
@@ -196,7 +202,7 @@ func TestExecInstallRefusals(t *testing.T) {
 		{name: "request invalid", code: "install_file_request_invalid", message: "the server refused the install command.", next: "a path that looks like a credential is refused"},
 		{name: "content mismatch", code: "install_file_content_mismatch", message: "does not match the SHA-256 in the command", next: "run the command again"},
 		{name: "content too large", code: "install_file_content_too_large", message: "at most 65536 bytes (64 KB)", next: "'sudo install' takes a larger file"},
-		{name: "content not text", code: "install_file_content_not_text", message: "it is not plain text", next: "the approver then sees only the file's SHA-256"},
+		{name: "content not text", code: "install_file_content_not_text", message: "it is not plain text", next: "remove the control character"},
 		{name: "unsupported agent", code: "install_file_unsupported_agent", message: "does not support --install-to", next: "so check its content first"},
 		{name: "inline credential", code: utils.CommandInlineCredential, message: fileExecInlineCredentialMessage, next: "take the secret out of the file"},
 	}

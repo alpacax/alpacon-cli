@@ -242,16 +242,15 @@ func TestExecScopeHintAfterPipedScriptKeepsWebFTP(t *testing.T) {
 	assert.Contains(t, stdout+stderr, "with --from-server")
 }
 
-// No approval overrides this refusal, and a file that is itself a key has no secret to take out of
-// it, so the advice is the commands that install it without sending its content.
 func TestExecInstallOfAKeySaysHowToInstallItWithoutItsContent(t *testing.T) {
 	const (
-		install = "`alpacon exec -u alice -g app prod -- sudo /usr/bin/alpamon install-file --sha256 " + installSHA256 + " --mode 600 --owner root --group root /home/alice/tls.pem /etc/tls.pem`"
-		sees    = ". The approver then sees only the command and the file's SHA-256, not its content"
-		reason  = "This file may have a password, token or private key."
+		key      = "-----BEGIN PRIVATE KEY-----\nYWJj\n-----END PRIVATE KEY-----"
+		separate = "Take the secret out of the file. Keep it in a separate file and refer to it."
+		install  = "`alpacon exec -u alice -g app prod -- sudo /usr/bin/alpamon install-file --sha256 342033717fe061f827490e060b0682a4255c9f22f17d3eef3b29614e29485d59 --mode 600 --owner root --group root /home/alice/tls.pem /etc/tls.pem`"
+		sees     = ". The approver then sees only the command and the file's SHA-256, not its content. Once the key is installed, delete your uploaded copy."
+		reason   = "This file may have a password, token or private key."
 	)
 	local := filepath.Join(t.TempDir(), "tls.pem")
-	require.NoError(t, os.WriteFile(local, []byte(installScript), 0o600))
 	rejected := func(code string) error {
 		details := event.EventDetails{ID: "cmd-1", Status: "rejected", Result: reason}
 		details.RejectionCause = types.SentString{Value: "risk_denied", Sent: true}
@@ -260,24 +259,33 @@ func TestExecInstallOfAKeySaysHowToInstallItWithoutItsContent(t *testing.T) {
 		return details.Rejection()
 	}
 	tests := []struct {
-		name   string
-		status string // of the transfer
-		args   []string
-		run    bool // the file lane that runs the file instead of --install-to
-		code   string
-		want   string
+		name    string
+		status  string // of the transfer
+		args    []string
+		run     bool // the file lane that runs the file instead of --install-to
+		code    string
+		want    string
+		content string
 	}{
 		{
+			name: "script with a password", args: []string{"--file-from", local}, code: event.DenialCodeCredentialUnmaskable, content: "#!/bin/sh\npassword=example\n",
+			want: separate,
+		},
+		{
+			name: "uploaded script", args: []string{"--upload", "--file-from", local}, code: event.DenialCodeCredentialUnmaskable, content: installScript,
+			want: "the uploaded copy is still at /home/alice/tls.pem on the server. " + separate,
+		},
+		{
 			name: "uploaded", args: []string{"--upload", "--overwrite", "--file-from", local}, code: event.DenialCodeCredentialUnmaskable,
-			want: "the uploaded copy is still at /home/alice/tls.pem on the server: once the secret is out of the file, pass --overwrite to replace that copy, or delete it. If the file is itself a key, install it with " + install + sees,
+			want: "the uploaded copy is still at /home/alice/tls.pem on the server. Install the key with " + install + sees,
 		},
 		{
 			name: "existing source", status: `{"success":false,"message":"/home/alice/tls.pem already exists."}`, args: []string{"--upload", "--file-from", local}, code: event.DenialCodeCredentialUnmaskable,
-			want: "the file already at /home/alice/tls.pem was left as it is. If it holds other content, check whose file it is before you pass --overwrite, or choose another --file path. If the file is itself a key, install it with " + install + sees,
+			want: "the file already at /home/alice/tls.pem was left as it is. Install the key with " + install + sees,
 		},
 		{
 			name: "not uploaded", args: []string{"--file-from", local}, code: event.DenialCodeCredentialUnmaskable,
-			want: "if the file is itself a key, install it with " + install + ". If it is not at /home/alice/tls.pem yet, first copy it with `alpacon cp --no-overwrite -u alice -g app " + argvQuote(local) + " prod:/home/alice/tls.pem`, in a session with the command, webftp and sudo scopes" + sees,
+			want: "Install the key with " + install + ". If it is not at /home/alice/tls.pem yet, first copy it with `alpacon cp --no-overwrite -u alice -g app " + argvQuote(local) + " prod:/home/alice/tls.pem`, in a session with the command, webftp and sudo scopes" + sees,
 		},
 		{name: "another code", args: []string{"--file-from", local}, code: "a_code_of_a_newer_server"},
 		{name: "no code", args: []string{"--file-from", local}},
@@ -286,6 +294,11 @@ func TestExecInstallOfAKeySaysHowToInstallItWithoutItsContent(t *testing.T) {
 	for _, tt := range tests {
 		for _, format := range []string{utils.OutputFormatTable, utils.OutputFormatJSON} {
 			t.Run(tt.name+"/"+format, func(t *testing.T) {
+				content := tt.content
+				if content == "" {
+					content = key
+				}
+				require.NoError(t, os.WriteFile(local, []byte(content), 0o600))
 				status := tt.status
 				if status == "" {
 					status = `{"success":true}`
@@ -321,6 +334,8 @@ func TestExecInstallOfAKeySaysHowToInstallItWithoutItsContent(t *testing.T) {
 					assert.Equal(t, []string{tt.want}, advice)
 				}
 				assert.NotContains(t, stdout+stderr, "echo backup")
+				assert.NotContains(t, stdout+stderr, "YWJj")
+				assert.NotContains(t, stdout+stderr, "password=example")
 				if tt.code == event.DenialCodeCredentialUnmaskable {
 					assert.NotContains(t, stderr, "risk assessor")
 					assert.NotContains(t, stderr, "refused the same way")
@@ -336,9 +351,38 @@ func TestKeyFileAdviceForAFileReadFromTheServer(t *testing.T) {
 	refused := &event.CommandRejectedError{DenialCode: types.SentString{Value: event.DenialCodeCredentialUnmaskable, Sent: true}}
 	parsed := RemoteExecArgs{Server: "prod", File: &FileExecArgs{Path: "/home/alice/tls.pem", FromServer: true, Install: &InstallArgs{Target: "/etc/tls.pem"}}}
 
-	actions := uploadAdvice(withKeyFileAdvice(refused, &fileUpload{}, parsed, "sudo LINE"))
-
-	assert.Equal(t, []utils.NextAction{{Description: "if the file is itself a key, install it with `alpacon exec prod -- sudo LINE`. The approver then sees only the command and the file's SHA-256, not its content"}}, actions)
+	const key = "-----BEGIN RSA PRIVATE KEY-----\nYWJj\n-----END RSA PRIVATE KEY-----"
+	for _, tt := range []struct {
+		name, content string
+		keyOnly       bool
+	}{
+		{"key only", key, true},
+		{"trailing newline", key + "\n", true},
+		{"surrounding whitespace", " \n" + key + "\n\t", true},
+		{"headers", strings.Replace(key, "YWJj", "Proc-Type: 4,ENCRYPTED\nDEK-Info: EXAMPLE\n\nYWJj\nZGVm", 1), true},
+		{"windows lines", strings.ReplaceAll(key, "\n", "\r\n"), true},
+		{"no content", "", false},
+		{"comment", key + "\n# comment", false},
+		{"two keys", key + "\n" + key, false},
+		{"certificate and key", "-----BEGIN CERTIFICATE-----\nYWJj\n-----END CERTIFICATE-----\n" + key, false},
+		{"labels differ", strings.Replace(key, "END RSA", "END EC", 1), false},
+		{"invalid base64", strings.Replace(key, "YWJj", "invalid!", 1), false},
+		{"extra padding", strings.Replace(key, "YWJj", "YWJj====", 1), false},
+		{"empty body", strings.Replace(key, "YWJj", "", 1), false},
+		{"comment in body", strings.Replace(key, "YWJj", "YWJj\n# comment", 1), false},
+		{"header after data", strings.Replace(key, "YWJj", "YWJj\nLabel: value", 1), false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			file := event.FileExecution{InstallLine: "sudo LINE", Content: tt.content}
+			actions := uploadAdvice(withKeyFileAdvice(refused, &fileUpload{}, parsed, file))
+			want := "Take the secret out of the file. Keep it in a separate file and refer to it."
+			if tt.keyOnly {
+				want = "Install the key with `alpacon exec prod -- sudo LINE`. The approver then sees only the command and the file's SHA-256, not its content. Once the key is installed, delete your uploaded copy."
+			}
+			assert.Equal(t, []utils.NextAction{{Description: want}}, actions)
+		})
+	}
 }
 
 func TestCanReadAgain(t *testing.T) {
