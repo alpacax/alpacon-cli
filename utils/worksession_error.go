@@ -233,8 +233,8 @@ func (s *IOStreams) workSessionDiagnostic(code, operation, target, authMethod, a
 func workSessionText(operation, code string, read bool) struct{ message, reason string } {
 	if read {
 		return struct{ message, reason string }{
-			"the server refused to read this command under its WorkSession gate.",
-			"this read sends no WorkSession, so the gate answered for this credential",
+			"the server's Work Session check blocked the request to read this command.",
+			"this read request includes no Work Session, so the server evaluated it using this credential",
 		}
 	}
 	return struct{ message, reason string }{workSessionMessage(operation), workSessionReasonMap[code]}
@@ -244,7 +244,7 @@ func workSessionMessage(operation string) string {
 	if operation == OperationKube {
 		return "opening a kube session requires a WorkSession in the active state that targets the cluster with the kube scope."
 	}
-	return fmt.Sprintf("the %s operation requires an active WorkSession on this authentication.", operation)
+	return fmt.Sprintf("the %s operation requires an active WorkSession with this authentication method.", operation)
 }
 
 // agentSessionNote tells a person taken for an agent which variables made the
@@ -314,7 +314,7 @@ func workSessionGuidance(code, operation, target, activeWS, hint string) []NextA
 // readWorkSessionGuidance answers a refused read of earlier work. The read sends no session, so creating or
 // selecting one cannot change its answer; only another credential or the web console can.
 func readWorkSessionGuidance(hint string) []NextAction {
-	actions := []NextAction{{Description: "This read sends no work session, so creating or selecting one does not change its answer; read the command with a credential the server lets read it, or check it in the Alpacon web console."}}
+	actions := []NextAction{{Description: "This request doesn't include a Work Session, so creating or selecting one won't change the result. Use a credential with permission to read the command, or check it in the Alpacon web console."}}
 	if hint != "" {
 		return append([]NextAction{{Description: hint}}, actions...)
 	}

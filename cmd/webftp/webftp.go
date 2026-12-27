@@ -16,7 +16,7 @@ func NewWebFTPCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command 
 		Aliases: []string{"webftp-logs"},
 		Short:   "Retrieve and display WebFTP transfer logs",
 		Long: `
-	Retrieve and display WebFTP file transfer logs from the Alpacon, with options to filter by
+	Retrieve and display WebFTP file transfer logs from Alpacon, with options to filter by
 	server, user, and action. Use the '--tail' flag to show the newest N entries.
 	`,
 		Example: `
@@ -51,7 +51,7 @@ func runWebFTP(ios *utils.IOStreams, cmd *cobra.Command, args []string, newClien
 
 	alpaconClient, err := newClient()
 	if err != nil {
-		return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+		return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 	}
 
 	logList, err := webftp.GetWebFTPLogList(alpaconClient, tail, serverName, userName, action)

@@ -39,7 +39,7 @@ This command requires staff or superuser privileges.`,
 
 			alpaconClient, err := newClient()
 			if err != nil {
-				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 
 			if err := alpaconClient.LoadCurrentUser(); err != nil {

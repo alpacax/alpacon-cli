@@ -41,7 +41,7 @@ func TestPrintPendingApproval_JSONOutput(t *testing.T) {
 	assert.Equal(t, "alpacon exec srv -- sudo reboot", got.NextActions[0].Command)
 	last := got.NextActions[len(got.NextActions)-1]
 	assert.Empty(t, last.Command, "the console-approval pointer carries no command")
-	assert.Contains(t, last.Description, "Alpacon console")
+	assert.Contains(t, last.Description, "Alpacon web console")
 }
 
 func TestPrintPendingApproval_JSONOutput_OmitsEmptyCommand(t *testing.T) {
@@ -81,7 +81,7 @@ func TestPrintPendingApproval_JSONOutput_OmitsEmptyRetry(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(out), &got), "output: %s", out)
 	require.Len(t, got.NextActions, 1)
 	assert.Empty(t, got.NextActions[0].Command)
-	assert.Contains(t, got.NextActions[0].Description, "Alpacon console")
+	assert.Contains(t, got.NextActions[0].Description, "Alpacon web console")
 }
 
 // The extra follow-ups a caller passes, such as a refusal's hint, ride in the
@@ -91,7 +91,7 @@ func TestPrintPendingApproval_CarriesARefusalHint(t *testing.T) {
 	var out string
 	withFormat(OutputFormatJSON, func() {
 		out = testutil.CaptureStdout(t, func() {
-			PrintPendingApproval("Work session ws-1: timed out. The outcome is still open.", "",
+			PrintPendingApproval("Work session ws-1: timed out. The outcome is still unknown.", "",
 				NextAction{Command: "alpacon work-session use ws-1"},
 				RefusalNextActions(&hintedError{hint: hint})...)
 		})
@@ -116,7 +116,7 @@ func TestPrintPendingApprovalAwaiting_LeadsWithTheWaitAndDropsTheRerunAdvice(t *
 
 			ios.PrintPendingApprovalAwaiting("needs approval", "apr-1", "", wait, retry, extra)
 
-			want := []NextAction{wait, retry, {Description: "Approve it out of band in the Alpacon console (web/Slack)."}, extra}
+			want := []NextAction{wait, retry, {Description: "Approve it in the Alpacon web console or Slack."}, extra}
 			if format == OutputFormatJSON {
 				var got struct {
 					NextActions []NextAction `json:"next_actions"`
@@ -163,7 +163,7 @@ func TestPrintPendingApprovalAwaitingNamesTheSessionInContext(t *testing.T) {
 			require.NoError(t, json.Unmarshal(out.Bytes(), &got), "output: %s", out)
 			assert.JSONEq(t, tc.want, string(got.Context))
 			assert.Equal(t, "apr-1", got.RequestID)
-			assert.Equal(t, []NextAction{wait, {Description: "Approve it out of band in the Alpacon console (web/Slack)."}}, got.NextActions)
+			assert.Equal(t, []NextAction{wait, {Description: "Approve it in the Alpacon web console or Slack."}}, got.NextActions)
 		})
 	}
 }
@@ -173,7 +173,7 @@ func TestPrintPendingSessionSaysWhatTheSessionWaitsFor(t *testing.T) {
 	const id = "550e8400-e29b-41d4-a716-446655440000"
 	wait := NextAction{Command: "alpacon event wait --type work_session --target " + id + " --timeout 10m"}
 	extra := NextAction{Description: "ask the approver"}
-	console := NextAction{Description: "Approve it out of band in the Alpacon console (web/Slack)."}
+	console := NextAction{Description: "Approve it in the Alpacon web console or Slack."}
 	cases := []struct {
 		name        string
 		session     PendingSession
@@ -251,7 +251,7 @@ func TestPrintPendingOutcomeCarriesOnlyTheCallersActions(t *testing.T) {
 		assert.Empty(t, out.String())
 		assert.Contains(t, errOut.String(), "Timed out.")
 		assert.Contains(t, errOut.String(), "  run the same command again to keep waiting, or raise --timeout\n")
-		assert.NotContains(t, errOut.String(), "Alpacon console")
+		assert.NotContains(t, errOut.String(), "Alpacon web console")
 	})
 }
 
@@ -276,7 +276,7 @@ func TestHeldCommandNextActionFollowsTheApprovalLane(t *testing.T) {
 	const (
 		link     = "https://console.example/commands/1"
 		confirm  = "The work session's assignee must confirm or reject it in the Alpacon web console; an agent cannot decide it."
-		approve  = "Approve it out of band in the Alpacon console (web/Slack)."
+		approve  = "Approve it in the Alpacon web console or Slack."
 		inactive = "Check the command and work session in the Alpacon web console; the command cannot run unless its work session is active."
 	)
 	wait := NextAction{Command: "alpacon exec logs --wait 550e8400-e29b-41d4-a716-446655440000"}
@@ -294,11 +294,11 @@ func TestHeldCommandNextActionFollowsTheApprovalLane(t *testing.T) {
 		{"assignee with untrusted link", heldPendingCause{assignee: true, consoleURL: "https://evil.example/commands/1"}, NextAction{Description: confirm}, "The work session's assignee must confirm or reject it in the Alpacon web console; an agent cannot decide it."},
 		{"assignee with control characters in link", heldPendingCause{assignee: true, consoleURL: link + "\x1b[2K"}, NextAction{Description: confirm}, "The work session's assignee must confirm or reject it in the Alpacon web console; an agent cannot decide it."},
 		{"assignee paused", heldPendingCause{assignee: true, status: "paused", consoleURL: link},
-			NextAction{URL: link, Description: confirm + " An authorized person must also use Resume on the paused work session before the command can run."}, "https://console.example/commands/1  # The work session's assignee must confirm or reject it in the Alpacon web console; an agent cannot decide it. An authorized person must also use Resume on the paused work session before the command can run."},
+			NextAction{URL: link, Description: confirm + " An authorized person must also select Resume for the paused Work Session before the command can run."}, "https://console.example/commands/1  # The work session's assignee must confirm or reject it in the Alpacon web console; an agent cannot decide it. An authorized person must also select Resume for the paused Work Session before the command can run."},
 		{"assignee maybe paused", heldPendingCause{assignee: true, mayBePaused: true},
-			NextAction{Description: confirm + " If the work session is still paused, an authorized person must also use Resume before the command can run."}, "The work session's assignee must confirm or reject it in the Alpacon web console; an agent cannot decide it. If the work session is still paused, an authorized person must also use Resume before the command can run."},
+			NextAction{Description: confirm + " If the Work Session is still paused, an authorized person must also select Resume before the command can run."}, "The work session's assignee must confirm or reject it in the Alpacon web console; an agent cannot decide it. If the Work Session is still paused, an authorized person must also select Resume before the command can run."},
 		{"assignee in ended session", heldPendingCause{assignee: true, status: "expired", consoleURL: link}, NextAction{Description: inactive}, "Check the command and work session in the Alpacon web console; the command cannot run unless its work session is active."},
-		{"approver with link", heldPendingCause{consoleURL: link}, NextAction{Description: approve}, "Approve it out of band in the Alpacon console (web/Slack)."},
+		{"approver with link", heldPendingCause{consoleURL: link}, NextAction{Description: approve}, "Approve it in the Alpacon web console or Slack."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ios, out, errOut := TestIOStreams()

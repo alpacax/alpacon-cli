@@ -25,7 +25,7 @@ func printHistory(ios *utils.IOStreams, h metric.History, readErr error) error {
 	if readErr == nil {
 		return nil
 	}
-	const msg = "Partial metric history (servers read: %d): %s"
+	const msg = "Partial metric history (servers loaded: %d): %s"
 	if !ios.IsJSON() {
 		ios.Warning(msg, count, readErr)
 	}

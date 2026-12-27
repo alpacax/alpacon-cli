@@ -43,7 +43,7 @@ func newTagCmd(newClient clientFactory, ios *utils.IOStreams, token bool) *cobra
 		}
 		ac, err := newClient()
 		if err != nil {
-			return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+			return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 		}
 		target, err := lookup(ac, name)
 		if err != nil {

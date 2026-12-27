@@ -19,7 +19,7 @@ var symlinkErrnos = []error{syscall.ELOOP}
 func openSearchableDirectory(path string) (*os.File, error) {
 	file, err := os.OpenFile(path, directorySearch|unix.O_NOFOLLOW, 0)
 	if errors.Is(err, unix.EINVAL) {
-		return nil, fmt.Errorf("%w: narrowing a directory without owner read permission needs macOS 13 or later", err)
+		return nil, fmt.Errorf("%w: restricting permissions on a directory without owner read permission needs macOS 13 or later", err)
 	}
 	return file, err
 }

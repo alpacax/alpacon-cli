@@ -4,7 +4,10 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"sort"
+	"go/types"
+	"io/fs"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -35,54 +38,71 @@ var (
 	_ = config.ResolveAuthMethod
 )
 
-// TestAPILayerNeverReadsConfig keeps the api layer off the config file: a read here can name a
-// workspace the request is no longer going to. It walks the AST, so a comment naming
-// config.LoadConfig is not one and an alias is.
-func TestAPILayerNeverReadsConfig(t *testing.T) {
-	t.Parallel()
-	pkgs, err := nonTestGoFiles("./...")
-	require.NoError(t, err)
-
-	var offenders []string
-	for _, paths := range pkgs {
-		for _, path := range paths {
-			file, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
-			require.NoError(t, err)
-			local := importName(file, configPkgPath)
-			if local == "" {
-				continue
-			}
-			if local == "." {
-				// A dot import leaves config.LoadConfig a bare identifier no selector
-				// walk can attribute, so the import itself is the offense.
-				offenders = append(offenders, "api/"+path+" dot-imports config")
-				continue
-			}
-			if name, found := readsConfig(file, local); found {
-				// Repo-relative, since the walk starts in api/ and a CI log needs an openable path.
-				offenders = append(offenders, "api/"+path+" calls config."+name)
-			}
-		}
-	}
-	sort.Strings(offenders)
-
-	assert.Empty(t, offenders, "take the workspace from the client instead of reading config here")
+type configRead struct {
+	path, fn, reader string
 }
 
-// readsConfig matches the selector, not the call, so handing a config reader off
-// as a value counts too.
-func readsConfig(file *ast.File, local string) (string, bool) {
-	name := ""
-	ast.Inspect(file, func(n ast.Node) bool {
-		sel, ok := n.(*ast.SelectorExpr)
-		if !ok || !configReaders[sel.Sel.Name] {
+// TestConfigIsReadOnlyWhereAllowed protects the workspace identity pinned to the client.
+func TestConfigIsReadOnlyWhereAllowed(t *testing.T) {
+	t.Parallel()
+	allowed := []configRead{
+		{path: "client/client.go", fn: "NewAlpaconAPIClient", reader: "LoadConfig"},            // Pin the workspace to the client.
+		{path: "client/client.go", fn: "(*AlpaconClient).refreshLocked", reader: "LoadConfig"}, // Get the stored refresh token, refuse a changed login, reuse another process's renewal.
+	}
+	var found []configRead
+	var offenders []string
+	// Not go list, which leaves out files built only for another platform.
+	for _, root := range []string{".", "../client"} {
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return nil
+			}
+			file, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+			if err != nil {
+				return err
+			}
+			repoPath := filepath.ToSlash(filepath.Join("api", path))
+			switch local := importName(file, configPkgPath); local {
+			case "":
+			case ".":
+				// A dot import makes readers bare identifiers the selector walk cannot attribute.
+				offenders = append(offenders, repoPath+" dot-imports config")
+			default:
+				found = append(found, readsConfig(file, repoPath, local)...)
+			}
+			return nil
+		})
+		require.NoError(t, err)
+	}
+
+	assert.Empty(t, offenders, "import config by name so its reads can be checked")
+	assert.ElementsMatch(t, allowed, found, "take the workspace from the client instead of a new config read; drop an allowed entry whose read is gone")
+}
+
+// readsConfig also counts readers handed off as values.
+func readsConfig(file *ast.File, path, local string) []configRead {
+	var reads []configRead
+	for _, decl := range file.Decls {
+		var fn string
+		if function, ok := decl.(*ast.FuncDecl); ok {
+			fn = function.Name.Name
+			if function.Recv != nil {
+				fn = "(" + types.ExprString(function.Recv.List[0].Type) + ")." + fn
+			}
+		}
+		ast.Inspect(decl, func(n ast.Node) bool {
+			sel, ok := n.(*ast.SelectorExpr)
+			if !ok || !configReaders[sel.Sel.Name] {
+				return true
+			}
+			if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == local {
+				reads = append(reads, configRead{path: path, fn: fn, reader: sel.Sel.Name})
+			}
 			return true
-		}
-		if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == local {
-			name = sel.Sel.Name
-			return false
-		}
-		return true
-	})
-	return name, name != ""
+		})
+	}
+	return reads
 }

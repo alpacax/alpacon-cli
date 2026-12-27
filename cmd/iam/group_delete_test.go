@@ -31,7 +31,7 @@ func TestGroupDeleteDeletesOnlyWhenAllowed(t *testing.T) {
 			currentUser: `{"username": "bob"}`,
 			groups:      `{"count": 1, "results": [{"id": "550e8400-e29b-41d4-a716-446655440000", "name": "developers"}]}`,
 			wantCode:    utils.ExitCodeGeneralError,
-			wantFailure: "You do not have the permission to delete groups.",
+			wantFailure: "You do not have permission to delete groups.",
 		},
 		{
 			name:        "unknown group",

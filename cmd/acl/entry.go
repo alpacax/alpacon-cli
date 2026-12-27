@@ -14,9 +14,9 @@ func newEntryCmd(ios *utils.IOStreams) *cobra.Command {
 one command pattern for one service token, run as one user, on a set of servers
 or on every server in the workspace.
 
-An entry is issued or revoked, never edited: every field says what it
-authorizes, so a change is a new entry. Disabling one stops it matching while
-keeping it in place.`,
+An entry is issued or revoked, never edited: every field defines what it
+authorizes, so making a change means creating a new entry. Disabling one stops
+it matching while keeping it in place.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return utils.RequireSubcommand(cmd)
 		},
