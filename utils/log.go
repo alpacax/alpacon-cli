@@ -190,20 +190,28 @@ func (s *IOStreams) Progress(msg string, args ...any) {
 func CliWarning(msg string, args ...any) { Stdio.Warning(msg, args...) }
 
 // Warning writes a warning to s.ErrOut, with the server's hint for a refusal among args.
-func (s *IOStreams) Warning(msg string, args ...any) {
-	_, _ = fmt.Fprintf(s.ErrOut, "%s%s: %s\n", spinnerLineBreak(), s.Yellow("Warning"), cliMessage(msg, args...))
-	s.printRefusalNextActions(s.ErrOut, refusalErrorIn(args))
+func (s *IOStreams) Warning(msg string, args ...any) { s.FprintWarning(s.ErrOut, msg, args...) }
+
+// FprintWarning is Warning to w.
+func (s *IOStreams) FprintWarning(w io.Writer, msg string, args ...any) {
+	_, _ = fmt.Fprintf(w, "%s%s: %s\n", spinnerLineBreak(), s.Yellow("Warning"), cliMessage(msg, args...))
+	s.printRefusalNextActions(w, refusalErrorIn(args))
+}
+
+// Hint writes a line of guidance to s.ErrOut, safe under a running spinner.
+func (s *IOStreams) Hint(text string) {
+	_, _ = fmt.Fprintf(s.ErrOut, "%s%s %s\n", spinnerLineBreak(), s.Yellow("Hint:"), text)
 }
 
 // spinnerLineBreak returns the newline that moves a message off a line a spinner is animating, or
 // "" when none is. A newline, not an erase escape: stdout and stderr share a cursor, so erasing the
 // line would take unfinished streamed output with it; the last frame stays and the spinner redraws
 // below. Spinner.StopWriter is not enough: it covers only call sites that opt in, while this backs
-// every CliWarning and CliDebug site. Gated on a running spinner, not on a terminal: off a TTY the
+// every CliWarning, CliDebug and Hint site. Gated on a running spinner, not on a terminal: off a TTY the
 // static progress line already ends in a newline.
 //
-// Only CliWarning and CliDebug take it, as the helpers that print inside a call a spinner wraps
-// (SaveStreamAtomic's warning, the refresh degrade). CliInfo, CliSuccess and CliError print from
+// Only CliWarning, CliDebug and Hint take it, as the helpers that print inside a call a spinner wraps
+// (SaveStreamAtomic's warning, the refresh degrade, a held command's hint). CliInfo, CliSuccess and CliError print from
 // the cmd layer or a prompt, after the api call owning the spinner returned. If one needs it, look
 // at its new call site under a spinner first.
 func spinnerLineBreak() string {
@@ -218,5 +226,10 @@ func CliSuccess(msg string, args ...any) { Stdio.Success(msg, args...) }
 
 // Success writes a success message to s.ErrOut.
 func (s *IOStreams) Success(msg string, args ...any) {
-	_, _ = fmt.Fprintf(s.ErrOut, "%s: %s\n", s.Green("Success"), cliMessage(msg, args...))
+	_ = s.WriteSuccess(msg, args...)
+}
+
+// WriteSuccess reports failure to deliver a success message that carries a result.
+func (s *IOStreams) WriteSuccess(msg string, args ...any) error {
+	return s.WriteResultNotice(fmt.Sprintf("%s: %s\n", s.Green("Success"), cliMessage(msg, args...)))
 }

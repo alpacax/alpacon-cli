@@ -54,12 +54,12 @@ into your kubeconfig, then make it the current context so kubectl, k9s, and
 other clients use it right away.
 
 The kube session runs under a WorkSession that targets the cluster. Its scopes
-say what kubectl may do: kube reads (get, list, watch, logs) and is always
-held; kube_write adds create, update, patch and delete; kube_exec adds exec,
-attach and port-forward into pods. kube_write and kube_exec each add kube when
-it is not named. Your role mappings on the cluster also limit the session,
-though RBAC bindings made outside Alpacon can grant it more where the workspace
-policy lets the session open with a warning.
+say what kubectl may do: kube is always included and allows
+reads (get, list, watch, logs); kube_write adds create, update, patch and
+delete; kube_exec adds exec, attach and port-forward into pods. kube_write and
+kube_exec each add kube when it is not named. Your role mappings on the cluster
+also limit the session, though RBAC bindings made outside Alpacon can grant it
+more where the workspace policy lets the session open with a warning.
 
 With --work-session that session is used as given. Otherwise the command
 reuses one of yours that fits: the one ALPACON_WORK_SESSION names, the one an
@@ -69,11 +69,11 @@ scope --scope names, so a read-only session is not reused for a login that asks
 for kube_write; a login that asks only to read, as an AI agent without --scope
 does, skips a session that holds kube_write. Only when none fits does it create
 one, from --purpose, --scope and --duration, prompting for any that is missing
-in an interactive shell. A session waiting on approval is waited on for
---wait-approval (default 5m). Once active, a session it created or found must
-still hold the scopes the login asked for, and must not have gained kube_write
-when the login asks only to read. The active WorkSession is never changed, so
-exec, websh, cp and tunnel keep the session they use.
+in an interactive shell. If approval is pending, --wait-approval sets how long
+the command waits for approval (default 5m). Once active, a session it created
+or found must still hold the scopes the login asked for, and must not have
+gained kube_write when the login asks only to read. The active WorkSession is
+never changed, so exec, websh, cp and tunnel keep the session they use.
 
 An AI agent's session may hold kube_write but not kube_exec. Without --scope,
 an agent asks for kube alone; pass --scope kube,kube_write when the work
@@ -213,7 +213,7 @@ func runKubeLogin(ios *utils.IOStreams, cmd *cobra.Command, args []string, flags
 
 	ac, err := newClient()
 	if err != nil {
-		return utils.NewEnvelopeExitError(opKubeLogin, err, "Connection to Alpacon API failed: %s. Consider re-logging.", err)
+		return utils.NewEnvelopeExitError(opKubeLogin, err, "Connection to Alpacon API failed: %s. Try logging in again.", err)
 	}
 	// A kube session is opened only by a login with a person behind it; a
 	// token is refused, so it must not first create a WorkSession and an
@@ -419,6 +419,8 @@ func chooseWorkSession(ios *utils.IOStreams, ac *client.AlpaconClient, in kubeLo
 	if in.envSession != "" {
 		ws, err := wsapi.GetWorkSession(ac, in.envSession)
 		switch {
+		case utils.IsAgentBlocked(err):
+			return workSessionChoice{}, workSessionLookupError(err)
 		case err == nil && want.Usable(ws, now):
 			ios.Progress("Using WorkSession %s from %s.", utils.SanitizeTerminalText(ws.ID), worksession.WorkSessionEnvVar)
 			return chosen(ws, false), nil
@@ -433,13 +435,21 @@ func chooseWorkSession(ios *utils.IOStreams, ac *client.AlpaconClient, in kubeLo
 	// means it is not reused. The active WorkSession is not a candidate: it
 	// can only hold a server session.
 	if previous != nil && previous.WorkSessionID != "" {
-		if ws, err := wsapi.GetWorkSession(ac, previous.WorkSessionID); err == nil && want.Usable(ws, now) {
+		ws, err := wsapi.GetWorkSession(ac, previous.WorkSessionID)
+		if utils.IsAgentBlocked(err) {
+			return workSessionChoice{}, workSessionLookupError(err)
+		}
+		if err == nil && want.Usable(ws, now) {
 			ios.Progress("Using WorkSession %s.", utils.SanitizeTerminalText(ws.ID))
 			return chosen(ws, false), nil
 		}
 	}
 
-	if ws, wait := findClusterSession(ios, ac, want, now); ws != nil {
+	ws, wait, err := findClusterSession(ios, ac, want, now)
+	if err != nil {
+		return workSessionChoice{}, workSessionLookupError(err)
+	}
+	if ws != nil {
 		if !wait {
 			ios.Progress("Using WorkSession %s.", utils.SanitizeTerminalText(ws.ID))
 			return chosen(ws, false), nil
@@ -510,12 +520,18 @@ func scopeMismatchError(in kubeLoginInput, ws *wsapi.WorkSession, want worksessi
 // findClusterSession looks through the caller's own sessions for the cluster,
 // so a login cut short while its WorkSession waited on approval resumes that
 // session instead of filing a second request. A failed lookup is not fatal;
-// the command goes on to create a session.
-func findClusterSession(ios *utils.IOStreams, ac *client.AlpaconClient, want worksession.Want, now time.Time) (*wsapi.WorkSession, bool) {
+// the command goes on to create a session. Only a blocked AI agent's is.
+func findClusterSession(ios *utils.IOStreams, ac *client.AlpaconClient, want worksession.Want, now time.Time) (*wsapi.WorkSession, bool, error) {
+	failed := func(err error) (*wsapi.WorkSession, bool, error) {
+		if utils.IsAgentBlocked(err) {
+			return nil, false, err
+		}
+		ios.Warning("Could not look up your WorkSessions for the cluster: %s", err)
+		return nil, false, nil
+	}
 	me, err := iam.GetCurrentUser(ac)
 	if err != nil {
-		ios.Warning("Could not look up your WorkSessions for the cluster: %s", err)
-		return nil, false
+		return failed(err)
 	}
 	// Only a session still able to run is wanted, so the ended ones a cluster
 	// gathers with every login are left on the server.
@@ -526,10 +542,14 @@ func findClusterSession(ios *utils.IOStreams, ac *client.AlpaconClient, want wor
 		AssignedUser:  me.ID,
 	})
 	if err != nil {
-		ios.Warning("Could not look up your WorkSessions for the cluster: %s", err)
-		return nil, false
+		return failed(err)
 	}
-	return worksession.Pick(sessions, want, now)
+	ws, wait := worksession.Pick(sessions, want, now)
+	return ws, wait, nil
+}
+
+func workSessionLookupError(err error) error {
+	return utils.NewEnvelopeExitError(opKubeLogin, err, "Failed to look up your WorkSessions for the cluster: %s.", err)
 }
 
 // createClusterWorkSession files a WorkSession that targets the cluster alone
@@ -571,7 +591,7 @@ func createClusterWorkSession(ios *utils.IOStreams, ac *client.AlpaconClient, in
 	if agentDefault {
 		// Info, not Progress: the note is for the agent, which agent mode
 		// would hide it from.
-		ios.Info("Asking for the kube scope, which reads; pass --scope kube,kube_write when the work changes resources; an older server that refuses kube_write lets kube write too.")
+		ios.Info("Requesting the kube scope for reads. For writes, pass --scope kube,kube_write. On older servers that reject kube_write, kube also allows writes.")
 	}
 	session, err := wsapi.CreateWorkSession(ac, wsapi.WorkSessionCreateRequest{
 		Description:   purpose,
@@ -726,10 +746,7 @@ func printKubeLoginResult(ios *utils.IOStreams, stdout io.Writer, result kubeLog
 	printKubeConfigWarnings(ios, &result.kubeConfigResult, insecure)
 
 	if ios.IsJSON() {
-		if err := utils.PrintJSONValue(stdout, result); err != nil {
-			return utils.NewExitError("Failed to print the result: %s.", err)
-		}
-		return nil
+		return printKubeResultJSON(stdout, result, result.outputFailure(opKubeLogin, result.WorkSessionCreated))
 	}
 
 	ios.Success("Context %q ready (session expires %s)", result.Context, formatExpiry(result.TokenExpiresAt, now))

@@ -45,7 +45,7 @@ section out.`,
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
 			ac, err := newClient()
 			if err != nil {
-				return utils.NewEnvelopeExitError(opTimeline, err, "Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewEnvelopeExitError(opTimeline, err, "Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 
 			id := args[0]
@@ -54,18 +54,23 @@ section out.`,
 				items       []wsapi.TimelineItem
 				session     *wsapi.WorkSession
 				timelineErr error
+				sessionErr  error
 				wg          sync.WaitGroup
 			)
 			wg.Go(func() {
 				items, timelineErr = wsapi.GetWorkSessionTimeline(ac, id)
 			})
 			wg.Go(func() {
-				session, _ = wsapi.GetWorkSession(ac, id) // best-effort: server names degrade to IDs on failure
+				session, sessionErr = wsapi.GetWorkSession(ac, id) // best-effort: server names degrade to IDs on failure
 			})
 			wg.Wait()
 
 			if timelineErr != nil {
 				return utils.NewEnvelopeExitError(opTimeline, timelineErr, "Failed to retrieve work session timeline: %s.", timelineErr)
+			}
+
+			if utils.IsAgentBlocked(sessionErr) {
+				ios.Warning("Could not resolve server names; showing IDs instead: %s", sessionErr)
 			}
 
 			serverMap := map[string]string{}
@@ -93,13 +98,12 @@ section out.`,
 				return outputTimelineJSON(ios, rows, terminals, id, serverMap)
 			}
 
-			writer, cleanup := ios.Pager()
-			defer cleanup()
-			printTimelineTableTo(writer, rows)
+			out, flush := ios.PagedOutput()
+			printTimelineTableTo(out, rows)
 			if len(terminals) > 0 {
-				printRecordingsSectionTo(writer, terminals, id, serverMap)
+				printRecordingsSectionTo(out, terminals, id, serverMap)
 			}
-			return nil
+			return flush()
 		}),
 	}
 	cmd.Flags().BoolVar(&noRecords, "no-records", false,

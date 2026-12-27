@@ -25,7 +25,7 @@ Modify the desired fields, save, and close the editor to apply changes.`,
 
 			alpaconClient, err := newClient()
 			if err != nil {
-				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 
 			preferencesDetail, err := workspace.UpdatePreferences(alpaconClient)
@@ -37,7 +37,7 @@ Modify the desired fields, save, and close the editor to apply changes.`,
 			}
 
 			ios.Success("Workspace preferences updated.")
-			return ios.PrintJSON(preferencesDetail)
+			return ios.PrintChangedJSON(preferencesDetail, "Workspace preferences were updated")
 		}),
 	}
 }

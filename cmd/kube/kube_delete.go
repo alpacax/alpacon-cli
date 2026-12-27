@@ -84,9 +84,9 @@ token, also stays after the uninstall; it is yours to delete with
 
 Deleting a cluster changes nothing on this machine. When an earlier 'alpacon
 kube login' or 'alpacon kube config' left the cluster's context here, the
-command names 'alpacon kube logout CLUSTER', which removes it. It does not
-when that logout, which works by name, would or may also remove a login to a
-same-named cluster of another workspace, as when two kubeconfig files name the
+command names 'alpacon kube logout CLUSTER', which removes it. It skips that
+suggestion if logging out by cluster name could also remove a login to a cluster
+with the same name in another workspace, as when two kubeconfig files name the
 context with different servers.
 
 A workspace admin, or an owner or manager of a group the cluster belongs to, can
@@ -120,7 +120,7 @@ func runKubeDelete(newClient clientFactory, ios *utils.IOStreams, opts kubeDelet
 
 	ac, err := newClient()
 	if err != nil {
-		return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+		return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 	}
 
 	clusterID, err := kubernetes.GetClusterIDByName(ac, name)
@@ -220,6 +220,8 @@ func deleteNotFoundError(ac *client.AlpaconClient, name, clusterID string, delet
 			name, clusterID, foundID)
 	case err == nil:
 		return utils.NewExitError("Failed to delete the cluster: %s.", deleteErr)
+	case utils.IsAgentBlocked(err):
+		return utils.NewExitError("Failed to delete the cluster: %s.", err)
 	case kubernetes.IsSurfaceOff(err):
 		return notEnabledError()
 	case errors.Is(err, api.ErrNotFound):
@@ -233,10 +235,9 @@ func deleteNotFoundError(ac *client.AlpaconClient, name, clusterID string, delet
 
 func printKubeDeleteResult(ios *utils.IOStreams, result kubeDeleteResult) error {
 	if ios.IsJSON() {
-		if err := utils.PrintJSONValue(ios.Out, result); err != nil {
-			return utils.NewExitError("Failed to print the result: %s.", err)
-		}
-		return nil
+		return printKubeResultJSON(ios.Out, result, utils.Failure{
+			Operation: opKubeDelete, Message: fmt.Sprintf("Cluster %q was deleted", result.Cluster), NextActions: result.NextActions,
+		})
 	}
 	ios.Success("Cluster deleted: %s", result.Cluster)
 	for _, action := range result.NextActions {

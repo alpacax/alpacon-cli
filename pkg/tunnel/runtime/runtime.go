@@ -372,6 +372,9 @@ func dialTunnel(ac *client.AlpaconClient, tunnelSession *tunnelapi.TunnelSession
 	ctx, cancel := context.WithTimeout(context.Background(), lookupTimeout)
 	defer cancel()
 	detail, lookupErr := tunnelapi.GetTunnelSession(ctx, ac, tunnelSession.ID)
+	if utils.IsAgentBlocked(lookupErr) {
+		return nil, fmt.Errorf("failed to connect to proxy server: %w", lookupErr)
+	}
 	if lookupErr != nil {
 		utils.CliDebug("could not read why the tunnel session did not open: %v", utils.RedactURLError(lookupErr))
 	}

@@ -10,7 +10,7 @@ import (
 // open demand. `exec` and `exec logs` differ only in what they add after it, so
 // keeping the shared half here stops one from being reworded without the other.
 const PurposeDemandLead = "Purpose required—the verification gate held this command and is asking what it is for. " +
-	"No approver has been notified: state the purpose and it is judged again, once, with that in hand."
+	"No approver has been notified yet. State the purpose, and Alpacon reviews the command once more."
 
 // commandPurposeNotDemandedCode is the server's refusal of an answer no open demand is waiting for.
 const commandPurposeNotDemandedCode = "command_purpose_not_demanded"
@@ -19,7 +19,7 @@ const commandPurposeNotDemandedCode = "command_purpose_not_demanded"
 // response rather than living only in help text: an agent reads the answer to
 // its own call far more reliably than documentation that context compaction may
 // have dropped.
-const purposeGuidance = "State a fact local to this host that the work session's description does not already imply—clock skew against a certificate's notBefore window, a duplicate config block overriding the edited value, contention for a single JVM attach slot. General knowledge adds nothing: the assessor already has it. A purpose cannot lower a command's intrinsic risk, cannot outrank the session description, and cannot make an unmeasurable command measurable; an attempt to argue the verdict down is reported and denied."
+const purposeGuidance = "State a fact local to this host that the work session's description does not already imply—clock skew against a certificate's notBefore window, a duplicate config block overriding the edited value, contention for a single JVM attach slot. General knowledge adds nothing: the AI review already has it. A purpose cannot lower a command's intrinsic risk, cannot override the session description, and cannot change whether Alpacon can assess a command's risk; an attempt to argue for a less restrictive decision is reported separately and denied."
 
 // purposeRequiredCtx is the machine-readable context for a purpose demand, addressed by command
 // id. DeadlineSeconds is what remains of the window by the server's own timestamp, omitted when
@@ -66,8 +66,8 @@ func remainingPurposeWindow(expiresAt *time.Time) *int {
 // Answering leads; checking the outcome afterwards is the fallback for a demand
 // that has already expired by the time anyone reads this.
 func purposeNextActions(commandID string) (actions []NextAction, logs NextAction) {
-	logs = ExecLogsAction(commandID, "Read the outcome if the demand already expired; do not re-submit the command")
-	answer := execPurposeAction(commandID, "Answer now—the demand expires shortly and there is one per command")
+	logs = ExecLogsAction(commandID, "Check the outcome if the purpose request already expired; do not re-submit the command")
+	answer := execPurposeAction(commandID, "Answer now—the request expires shortly and there is one per command")
 	return []NextAction{answer, logs}, logs
 }
 
@@ -94,7 +94,7 @@ func (s *IOStreams) PrintPurposeDemand(message, commandID string, expiresAt *tim
 	if logs.Command != "" {
 		readResult = "Read the result with `" + logs.Command + "`"
 	}
-	message += fmt.Sprintf(" If no purpose arrives by %s, the command is judged again without one: it runs, waits for a human approver (who is notified then), or is refused. %s; do not resubmit.", deadline, readResult)
+	message += fmt.Sprintf(" If no purpose arrives by %s, Alpacon reviews the command again without one: the command runs, waits for a human approver (who is notified then), or is refused. %s; do not resubmit.", deadline, readResult)
 
 	if s.IsJSON() {
 		envelope := purposeRequiredJSON{
@@ -109,11 +109,7 @@ func (s *IOStreams) PrintPurposeDemand(message, commandID string, expiresAt *tim
 			Context:               purposeRequiredCtx{CommandID: commandID, DeadlineSeconds: remaining},
 			NextActions:           actions,
 		}
-		if err := PrintJSONValue(s.Out, envelope); err != nil {
-			// Fall back to a minimal, still-parseable object so a machine consumer
-			// always sees the status field.
-			_, _ = fmt.Fprintf(s.Out, `{"ok":false,"status":%q}`+"\n", PurposeRequiredStatus)
-		}
+		s.PrintOpenStatus(envelope, envelope.Status, message)
 		return
 	}
 
@@ -142,9 +138,14 @@ func PrintPurposeAccepted(commandID string) { Stdio.PrintPurposeAccepted(command
 
 // PrintPurposeAccepted is the package-level PrintPurposeAccepted on s.
 func (s *IOStreams) PrintPurposeAccepted(commandID string) {
-	next := ExecLogsAction(commandID, "Read the outcome; the command is being judged again")
+	_ = s.WritePurposeAccepted(commandID)
+}
+
+// WritePurposeAccepted reports a failed result write after the server recorded the purpose.
+func (s *IOStreams) WritePurposeAccepted(commandID string) error {
+	next := ExecLogsAction(commandID, "Check the outcome; Alpacon is reviewing the command again")
 	commandID = SanitizeTerminalText(commandID)
-	message := "Purpose recorded. The command is being judged again with it in hand."
+	message := "Purpose recorded. Alpacon is reviewing the command again."
 
 	if s.IsJSON() {
 		envelope := purposeAnswerJSON{
@@ -154,14 +155,19 @@ func (s *IOStreams) PrintPurposeAccepted(commandID string) {
 			CommandID:   commandID,
 			NextActions: []NextAction{next},
 		}
-		if err := PrintJSONValue(s.Out, envelope); err != nil {
-			_, _ = fmt.Fprintf(s.Out, `{"ok":true,"status":"purpose_recorded"}`+"\n")
+		rendered, err := FormatJSON(envelope)
+		if err != nil {
+			rendered = `{"ok":true,"status":"purpose_recorded"}`
 		}
-		return
+		return MutationOutputError(s.writeLine(rendered), Failure{
+			Message:     "The purpose was recorded for command " + commandID,
+			NextActions: []NextAction{next},
+		})
 	}
 
 	fmt.Fprintf(s.ErrOut, "%s\n", message)
 	fmt.Fprintf(s.ErrOut, "  %s\n", next.PlainText())
+	return nil
 }
 
 // PrintPurposeRefused reports a rejected answer. The server answers a settled
@@ -173,10 +179,10 @@ func PrintPurposeRefused(commandID string, cause error) { Stdio.PrintPurposeRefu
 
 // PrintPurposeRefused is the package-level PrintPurposeRefused on s.
 func (s *IOStreams) PrintPurposeRefused(commandID string, cause error) {
-	next := ExecLogsAction(commandID, "Read the command's state; do not re-submit it, which would create a second command")
+	next := ExecLogsAction(commandID, "Check the command's status; do not re-submit it, which would create a second command")
 	commandID = SanitizeTerminalText(commandID)
 	message := fmt.Sprintf(
-		"failed to state the purpose for %s: %s. The demand may have expired, it may already have been answered, "+
+		"failed to state the purpose for %s: %s. The purpose request may have expired, it may already have been answered, "+
 			"or this credential may not be the one that submitted the command.",
 		commandID, cause,
 	)

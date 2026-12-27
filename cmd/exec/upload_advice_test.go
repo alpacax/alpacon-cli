@@ -17,6 +17,7 @@ import (
 	"github.com/alpacax/alpacon-cli/api/event"
 	"github.com/alpacax/alpacon-cli/api/types"
 	"github.com/alpacax/alpacon-cli/client"
+	"github.com/alpacax/alpacon-cli/pkg/testutil"
 	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -39,6 +40,9 @@ func TestExecFailureAfterUploadSaysWhatToDoWithTheFile(t *testing.T) {
 	secret := func(code string) error {
 		return &event.CommandRejectedError{CommandID: "cmd-1", Reported: true, Cause: "risk_denied", DenialCode: types.SentString{Value: code, Sent: true}}
 	}
+	ac, _ := forbiddenClient(t, testutil.AgentBlockedBody)
+	_, blocked := ac.SendGetRequest("/api/events/commands/")
+	require.Error(t, blocked)
 	expires := time.Now().Add(time.Hour)
 	const (
 		scriptAgain  = "run it without --upload and --overwrite: the file is already on the server"
@@ -89,6 +93,10 @@ func TestExecFailureAfterUploadSaysWhatToDoWithTheFile(t *testing.T) {
 		{name: "failed read of the command", err: &event.CommandPollError{CommandID: "cmd-1", Err: errors.New("connection reset")}, run: true, want: scriptAgain},
 		{name: "timeout during the run", err: &event.ClientTimeoutError{CommandID: "cmd-1", CommandStatus: "running"}, want: "Do not run it again", without: "--upload"},
 		{name: "the script ran and failed", run: true, err: denied("backup.sh: No space left on device\n"), without: "--upload"},
+		{name: "agent blocked at submission", err: utils.MarkSubmission(blocked), submit: true, also: testutil.AgentBlockedHint, without: "run it without"},
+		{name: "agent blocked during polling", err: &event.CommandPollError{CommandID: "cmd-1", Err: blocked}, run: true, also: testutil.AgentBlockedHint, without: "run it without"},
+		{name: "agent blocked during upload", status: testutil.AgentBlockedBody, code: http.StatusForbidden, also: testutil.AgentBlockedHint, without: "check whether that copy is yours"},
+		{name: "agent blocked during install", err: &event.RemoteCommandError{CommandID: "cmd-1", ErrorPhase: "terminated", DenialCode: utils.AgentBlocked}, want: blockedTermination, without: "run it without"},
 		{name: "the install failed", err: denied("/etc/backup.sh was not changed: no space left on device.\n"), want: installAgain},
 		{name: "the install failed with an existing source", status: existsNow, err: denied("SOURCE must be a regular file with the SHA-256 in --sha256. Nothing was written.\n"), want: existing},
 		{name: "credential with an existing source", status: existsNow, err: coded(utils.CommandInlineCredential), submit: true, want: existing, without: "The uploaded copy"},

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/alpacax/alpacon-cli/client"
+	"github.com/alpacax/alpacon-cli/utils"
 )
 
 const (
@@ -96,8 +97,9 @@ func (l *CommandOutputListener) provisionSession() (*EventSessionResponse, error
 		l.stateMu.Lock()
 		l.err = err
 		// Before the first subscribe a fatal 4xx gives up, since the caller falls back to polling
-		// anyway. Once streaming, every status is retried so the run keeps its live output.
-		fatal := !l.subscribed && isFatalRequestError(err)
+		// anyway. Once streaming, every status is retried so the run keeps its live output, except
+		// the refusal of a blocked AI agent.
+		fatal := utils.IsAgentBlocked(err) || (!l.subscribed && isFatalRequestError(err))
 		l.stateMu.Unlock()
 
 		if fatal {
@@ -143,6 +145,9 @@ func (l *CommandOutputListener) subscribe() error {
 	l.stateMu.Unlock()
 
 	if err := SubscribeEvent(l.ctx, l.ac, channelID, EventTypeCommandOutput, commandID); err != nil {
+		if utils.IsAgentBlocked(err) {
+			l.Stop()
+		}
 		return err
 	}
 

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/alpacax/alpacon-cli/api/event"
@@ -40,7 +41,7 @@ const sudoPresenceGuidance = "sudo needs a recent MFA: complete a step-up, then 
 
 // commandInlineCredentialMessage is the exec-facing error line for the
 // server's inline-credential gate (utils.CommandInlineCredential).
-const commandInlineCredentialMessage = "server rejected this command—the command line carries a credential"
+const commandInlineCredentialMessage = "server rejected this command—the command line contains a credential"
 
 const execUserRequiredHint = "Specify an execution user with -u USERNAME (and optionally -g GROUP), or use USERNAME@SERVER.\n%s"
 
@@ -144,7 +145,7 @@ var sudoDenialHints = []sudoDenialEntry{
 		// cmd/worksession/worksession_update.go, which answers the same gap.
 		code:         "WORK_SESSION_SCOPE_NOT_ALLOWED",
 		personClears: true,
-		guidance: "sudo was denied: your work session does not include the 'sudo' scope, the ceiling checked before any policy.\n" +
+		guidance: "sudo was denied: your Work Session lacks the 'sudo' scope, which the server checks before evaluating any policy.\n" +
 			"Add it and re-run (--scope replaces the whole list, so name every scope you keep; omit SESSION_ID to use the active session):\n" +
 			"  alpacon work-session update [SESSION_ID] --scope command,sudo\n" +
 			"Adding a scope may require approval before it takes effect. If this scope change is already pending, wait for its approval before rerunning the command. A new session created with --sudo gets the scope on its own.\n",
@@ -153,7 +154,7 @@ var sudoDenialHints = []sudoDenialEntry{
 		// A command with no requesting user, i.e. a service-token submission, which this deployment
 		// does not elevate. Re-running it with the same token repeats the denial.
 		code: "SUDO_COMMAND_NOT_AUTHORIZED",
-		guidance: "sudo was denied: this command names no accountable user, so it cannot be elevated—a service token is not one on this deployment.\n" +
+		guidance: "sudo was denied: this command is not tied to an accountable user, so it cannot be elevated—a service token is not one on this deployment.\n" +
 			"Sign in with " + utils.LoginWithoutTokenHint + ", then re-run the command under that login.\n",
 	},
 	{
@@ -188,7 +189,7 @@ var sudoDenialHints = []sudoDenialEntry{
 		// Restating the session's purpose does not clear this: the server queues that edit for an
 		// approval of its own, so the reviewer is the only way out and the entry is not selfService.
 		code: "SUDO_INTENT_DEVIATION",
-		guidance: "sudo needs approval: this command was judged off-purpose for your work session, so an approval request was created. Re-run after a reviewer approves it.\n" +
+		guidance: "sudo needs approval: Alpacon found that the command falls outside your Work Session's stated purpose, so an approval request was created. Re-run after a reviewer approves it.\n" +
 			"If the session's stated purpose understated the work, it can be restated, but that edit is itself queued for approval and is not a way around the reviewer.\n",
 		pendingApproval: true,
 	},
@@ -416,7 +417,7 @@ func sudoDenialGuidance(output string) string {
 			return ""
 		}
 		return fmt.Sprintf(
-			"sudo was denied (%s). This build carries no guidance for that code—the server may be newer than the CLI.\n"+
+			"sudo was denied (%s). This version of the CLI has no guidance for that code—the server may be newer than the CLI.\n"+
 				"Read the denial in the Alpacon console (web), and update the CLI so a later run explains it.\n", code)
 	}
 	// No code slot to anchor on, so a command printing the same sentence in its own
@@ -427,7 +428,7 @@ func sudoDenialGuidance(output string) string {
 		if serverHintFollows(output, sudoDenialCodelessLine) {
 			return ""
 		}
-		return "sudo was denied, and the denial carried no code to explain it.\n" +
+		return "sudo was denied without an error code to explain why.\n" +
 			"Read the denial in the Alpacon console (web).\n"
 	}
 	return ""
@@ -504,7 +505,7 @@ func credentialInlineExample(invokedAs Invocation) string {
 // warning about. invokedAs picks the example; empty falls back to exec.
 func credentialInlineHint(ios *utils.IOStreams, invokedAs Invocation) string {
 	return fmt.Sprintf(
-		"%s move the secret to --env instead (its value is read from your shell, so it never lands on the command line the server stores):\n"+
+		"%s move the secret to --env instead (its value is read from your shell, so it never appears on the command line the server stores):\n"+
 			"  %s\n",
 		ios.Yellow("Hint:"), credentialInlineExample(invokedAs))
 }
@@ -725,6 +726,11 @@ func runWithApprovalWait(ios *utils.IOStreams, ac *client.AlpaconClient, run com
 	err := runAttempt()
 	var announcedID string
 	defer func() {
+		// Some steps only warn about a failed request, so the refusal of a blocked AI agent is
+		// taken from the client. A finished command keeps its outcome: RemoteExec adds the refusal.
+		if blocked := ac.AgentBlock(); blocked != nil && !commandFinished(result) && !reportsAgentBlock(result) {
+			result = blocked
+		}
 		if _, handled := errors.AsType[*utils.ExitError](result); handled {
 			return
 		}
@@ -753,7 +759,8 @@ func runWithApprovalWait(ios *utils.IOStreams, ac *client.AlpaconClient, run com
 		}
 		utils.SignalApprovalPending(current, fields)
 		announcedID = pending.CommandID
-		return settledApprovalDenial(ios, waitForHeldCommand(ac, pending, out, deadline))
+		printWaitHint(ios, pending) // before the wait, since an approved command reports only its own result
+		return settledApprovalDenial(ios, waitForHeldCommand(ios, ac, pending, out, deadline))
 	}
 
 	current := waitIfHeld(err)
@@ -767,7 +774,41 @@ func runWithApprovalWait(ios *utils.IOStreams, ac *client.AlpaconClient, run com
 	return waitIfHeld(current)
 }
 
-func waitForHeldCommand(ac *client.AlpaconClient, pending *event.PendingApprovalError, out io.Writer, deadline time.Time) error {
+// commandFinished reports whether err is the outcome of a command that ran to its end. A command whose
+// sudo a person could still clear is not finished: its guidance is to act and run it again.
+func commandFinished(err error) bool {
+	if err == nil {
+		return true
+	}
+	if ended, ok := errors.AsType[*event.RemoteCommandError](err); ok {
+		category, _ := sudoDenialCategory(ended.Output)
+		return category == ""
+	}
+	_, ended := errors.AsType[*event.CommandStatusError](err)
+	return ended
+}
+
+// warnOfLaterBlock warns when a request sent after a command finished with result was refused because
+// the AI agent is blocked. It goes ahead of the command's own report, whose JSON object ends stderr.
+func warnOfLaterBlock(ios *utils.IOStreams, stderr io.Writer, ac *client.AlpaconClient, result error) {
+	if blocked := ac.AgentBlock(); blocked != nil && !reportsAgentBlock(result) {
+		ios.FprintWarning(stderr, "The command finished, but a later request was refused, so its output may be incomplete: %s.", blocked)
+	}
+}
+
+// reportsAgentBlock reports whether err already says the AI agent is blocked.
+func reportsAgentBlock(err error) bool {
+	if utils.IsAgentBlocked(err) {
+		return true
+	}
+	if ended, ok := errors.AsType[*event.RemoteCommandError](err); ok {
+		return event.BlockTermination(ended.ErrorPhase, ended.DenialCode) != ""
+	}
+	ended, ok := errors.AsType[*event.CommandStatusError](err)
+	return ok && event.BlockTermination(ended.ErrorPhase, ended.DenialCode) != ""
+}
+
+func waitForHeldCommand(ios *utils.IOStreams, ac *client.AlpaconClient, pending *event.PendingApprovalError, out io.Writer, deadline time.Time) error {
 	waiting := "Waiting for approval in the Alpacon web console (output streams once approved)..."
 	if pending.AssigneeConfirms() {
 		waiting = "Waiting for the assignee's confirmation in the Alpacon web console (output streams once confirmed)..."
@@ -777,7 +818,7 @@ func waitForHeldCommand(ac *client.AlpaconClient, pending *event.PendingApproval
 		if pending.AssigneeConfirms() {
 			action = "the assignee's confirmation"
 		}
-		waiting = fmt.Sprintf("Waiting for %s in the Alpacon web console; an authorized person must also use Resume on the paused work session...", action)
+		waiting = fmt.Sprintf("Waiting for %s in the Alpacon web console; an authorized person must also select Resume for the paused Work Session...", action)
 	}
 	spinner := utils.NewSpinner(waiting)
 	spinner.Start()
@@ -786,7 +827,9 @@ func waitForHeldCommand(ac *client.AlpaconClient, pending *event.PendingApproval
 	if remaining <= 0 {
 		return pending
 	}
+	finishHints := printHintsDuringWait(ios, pending)
 	streamErr := streamApprovedCommand(ac, pending, spinner.StopWriter(out), remaining)
+	finishHints()
 	if latest, ok := errors.AsType[*event.PendingApprovalError](streamErr); ok && latest != pending {
 		mergePendingApprovalMetadata(latest, pending)
 	}
@@ -832,6 +875,10 @@ func waitForSudoGrant(ios *utils.IOStreams, ac *client.AlpaconClient, run comman
 			ctx, cancel := context.WithDeadline(context.Background(), *deadline)
 			read, err := pollApprovalOnce(ctx, ac, denialErr.CommandID)
 			cancel()
+			if utils.IsAgentBlocked(err) {
+				spinner.Stop()
+				return err
+			}
 			if err == nil { // a read that lands past the deadline still names where the request stands
 				if read.requestID != "" {
 					lastRequestID = read.requestID
@@ -923,7 +970,7 @@ func runAfterApproval(ios *utils.IOStreams, run commandRun, held *utils.HeldRequ
 	case isApprovalDenial(ios, err):
 		ios.Warning("The approval was granted but the command was denied again; the grant appears already used or expired. Re-run the command to request approval again.")
 	case pending:
-		ios.Warning("The approval was granted but the grant did not carry this run; the server is holding the command for a fresh approval.")
+		ios.Warning("The approval was granted, but it did not cover this run; the server is holding the command for a new approval.")
 	}
 	return err
 }
@@ -1033,6 +1080,9 @@ func pendingApprovalFailure(ios *utils.IOStreams, stderr io.Writer, err error, p
 			utils.NextAction{}, // retry: a re-run would submit it again
 			extra...,
 		)
+		if !ios.IsJSON() { // the envelope carries it under server
+			printWaitHint(ios, pendingErr)
+		}
 		return utils.NewSilentExitError(utils.ExitCodePendingApproval)
 	}
 	output, ok := approvalDenialOutput(ios, err)
@@ -1066,10 +1116,44 @@ func pendingApprovalFailure(ios *utils.IOStreams, stderr io.Writer, err error, p
 	return utils.NewSilentExitError(utils.ExitCodePendingApproval)
 }
 
+// printWaitHint prints the server's hint for a held command, once per run.
+func printWaitHint(ios *utils.IOStreams, pending *event.PendingApprovalError) {
+	if pending.Hint == "" || pending.HintShown {
+		return
+	}
+	pending.HintShown = true
+	ios.Hint(pending.Hint)
+}
+
+// printHintsDuringWait prints each new hint the wait on pending reads. The returned function ends
+// that and records the last hint on pending; a read that lands later prints nothing.
+func printHintsDuringWait(ios *utils.IOStreams, pending *event.PendingApprovalError) (finish func()) {
+	var mu sync.Mutex
+	last, finished := pending.Hint, false
+	shown := map[string]bool{last: pending.HintShown}
+	pending.OnHint = func(hint string) {
+		mu.Lock()
+		show := !finished && !shown[hint]
+		if !finished {
+			shown[hint], last = true, hint
+		}
+		mu.Unlock()
+		if show { // outside the lock: a blocked stderr must not hold up the end of the wait
+			ios.Hint(hint)
+		}
+	}
+	return func() {
+		mu.Lock()
+		defer mu.Unlock()
+		finished = true
+		pending.Hint, pending.HintShown = last, shown[last]
+	}
+}
+
 // heldJobAction replaces the advice to re-run with --wait, which would submit a held command twice.
 func heldJobAction(commandID, sessionStatus string) utils.NextAction {
 	if apiworksession.IsEndedStatus(sessionStatus) {
-		return utils.ExecLogsAction(commandID, "Read the held command's state; it cannot run in its ended work session")
+		return utils.ExecLogsAction(commandID, "Check the held command's status. It can't run because its Work Session has ended")
 	}
 	return utils.ExecLogsWaitAction(commandID, "Wait for the held command to be decided; running the command again would submit it a second time")
 }
@@ -1094,7 +1178,7 @@ func approvedNotStarted(ios *utils.IOStreams, commandID string, pending *event.P
 
 func notStarted(ios *utils.IOStreams, commandID string, pending *event.PendingApprovalError, confirmed bool, state string, extra ...utils.NextAction) error {
 	sessionStatus := pending.WorkSessionStatus
-	read := utils.ExecLogsAction(commandID, "Read the command again shortly")
+	read := utils.ExecLogsAction(commandID, "Check the command's status again shortly")
 	if confirmed {
 		read = utils.ExecLogsWaitAction(commandID, "Wait for the command to run")
 	}
@@ -1118,9 +1202,9 @@ func notStarted(ios *utils.IOStreams, commandID string, pending *event.PendingAp
 func resumeActions(pending *event.PendingApprovalError) []utils.NextAction {
 	switch {
 	case pending.WorkSessionStatus == apiworksession.StatusPaused:
-		return []utils.NextAction{{Description: "An authorized person must use Resume on the paused work session in the Alpacon web console before the command can run."}}
+		return []utils.NextAction{{Description: "An authorized person must select Resume for the paused Work Session in the Alpacon web console before the command can run."}}
 	case pending.WorkSessionStatus == "" && pending.SessionMayBePaused():
-		return []utils.NextAction{{Description: "If the work session is still paused, an authorized person must use Resume on it in the Alpacon web console before the command can run."}}
+		return []utils.NextAction{{Description: "If the Work Session is still paused, an authorized person must select Resume in the Alpacon web console before the command can run."}}
 	}
 	return nil
 }
@@ -1148,6 +1232,10 @@ func mergePendingApprovalMetadata(latest, known *event.PendingApprovalError) {
 		latest.FileSuggestion = known.FileSuggestion
 		latest.ScriptBodySuggestion = known.ScriptBodySuggestion
 	}
+	if !latest.HasCommandDetails() && latest.Hint == "" {
+		latest.Hint = known.Hint
+	}
+	latest.HintShown = known.HintShown && latest.Hint == known.Hint
 }
 
 func withSessionResumeGuidance(message string, pending *event.PendingApprovalError) string {
@@ -1164,10 +1252,10 @@ func withSessionResumeGuidance(message string, pending *event.PendingApprovalErr
 	}
 	if status == "paused" {
 		return lead + "The work session is paused. Approval or confirmation alone will not run this command; " +
-			"an authorized person must also use Resume in the Alpacon web console."
+			"an authorized person must also select Resume in the Alpacon web console."
 	}
 	return lead + "Approval or confirmation alone will not run this command while the work session is paused. " +
-		"If it is still paused, an authorized person must use Resume in the Alpacon web console."
+		"If it is still paused, an authorized person must select Resume in the Alpacon web console."
 }
 
 // RunCommandWithRetry streams a command and handles submission retries on one event stream.
@@ -1214,7 +1302,7 @@ func commandResultFailure(ios *utils.IOStreams, stderr io.Writer, err error, inv
 	}
 	if remoteErr, ok := errors.AsType[*event.RemoteCommandError](err); ok {
 		failure := func() utils.Failure {
-			result := remoteFailure(remoteErr.ReportedExitCode, remoteErr.ErrorPhase, remoteErr.Output, "" /* status */)
+			result := remoteFailure(remoteErr.ReportedExitCode, remoteErr.ErrorPhase, remoteErr.DenialCode, remoteErr.Output, "" /* status */)
 			result.SudoGrant = sudoGrantReport(remoteErr.SudoGrant, remoteErr.Output)
 			if link, ok := errors.AsType[*sudoPresenceLink](err); ok {
 				if link.url == "" { // MFA is fresh, so the step-up guidance no longer applies
@@ -1239,7 +1327,7 @@ func commandResultFailure(ios *utils.IOStreams, stderr io.Writer, err error, inv
 	}
 	if statusErr, ok := errors.AsType[*event.CommandStatusError](err); ok {
 		failure := func() utils.Failure {
-			return remoteFailure(statusErr.ReportedExitCode, statusErr.ErrorPhase, statusErr.Output, statusErr.Status)
+			return remoteFailure(statusErr.ReportedExitCode, statusErr.ErrorPhase, statusErr.DenialCode, statusErr.Output, statusErr.Status)
 		}
 		return utils.NewFailureExitErrorFunc(utils.ExitCodeGeneralError, failure, func(w io.Writer, s *utils.IOStreams) {
 			exitErr, _ := utils.NewExitError("%s", err).(*utils.ExitError)
@@ -1265,13 +1353,17 @@ func commandResultFailure(ios *utils.IOStreams, stderr io.Writer, err error, inv
 func commandPollFailure(ios *utils.IOStreams, stderr io.Writer, err error, failure *event.CommandPollError) error {
 	message := strings.TrimRight(utils.SanitizeTerminalText(failure.Error()), ".")
 	logs := utils.ExecLogsAction(failure.CommandID, "check the command before running it again")
+	next := []utils.NextAction{logs}
+	if utils.IsAgentBlocked(err) {
+		next = nil // the refusal says to stop
+	}
 	utils.SignalPaused(err)
 	if ios.IsJSON() {
-		ios.FprintFailureJSON(stderr, utils.Failure{ExitCode: 1, Operation: "command", Err: err, Message: message + ".", NextActions: []utils.NextAction{logs}, FollowUps: uploadAdvice(err)})
+		ios.FprintFailureJSON(stderr, utils.Failure{ExitCode: 1, Operation: "command", Err: err, Message: message + ".", NextActions: next, FollowUps: uploadAdvice(err)})
 		return utils.NewSilentExitError(utils.ExitCodeGeneralError)
 	}
 	_, _ = fmt.Fprintf(stderr, "%s: %s.\n", ios.Red("Error"), message)
-	if !utils.HasExecutableRefusalStep(err) {
+	if len(next) > 0 && !utils.HasExecutableRefusalStep(err) {
 		_, _ = fmt.Fprint(stderr, denialHintLine(ios, logs.PlainText()+"\n"))
 	}
 	ios.PrintRefusalHints(stderr, err)
@@ -1287,7 +1379,15 @@ func commandRejectionFailure(ios *utils.IOStreams, stderr io.Writer, err error, 
 	return codedRefusalWithExit(ios, stderr, rejected.ExitCode(), "command", err, rejected.Error(), denialHintLine(ios, actions[0].PlainText()+"\n"), actions)
 }
 
-func remoteFailure(remoteExitCode *int, errorPhase, output, status string) utils.Failure {
+func remoteFailure(remoteExitCode *int, errorPhase, denialCode, output, status string) utils.Failure {
+	if message := event.BlockTermination(errorPhase, denialCode); message != "" {
+		return utils.Failure{
+			ErrorCode:      utils.ErrorCodeRemoteCommandFailed,
+			Message:        message,
+			Operation:      "command",
+			RemoteExitCode: remoteExitCode,
+		}
+	}
 	status = utils.SanitizeTerminalText(status)
 	message := "the remote command failed"
 	switch {
@@ -1321,7 +1421,19 @@ func remoteFailure(remoteExitCode *int, errorPhase, output, status string) utils
 // remoteFailureReport is what commandResultFailure writes to stderr for a command that failed on
 // the server: the outcome line, then the sudo denial guidance when the output needs one.
 func remoteFailureReport(ios *utils.IOStreams, remoteErr *event.RemoteCommandError) string {
+	if line := blockTerminationLine(ios, remoteErr.ErrorPhase, remoteErr.DenialCode); line != "" {
+		return line
+	}
 	return remoteCommandOutcome(ios, remoteErr) + sudoDenialHint(ios, remoteErr.Output)
+}
+
+// blockTerminationLine is event.BlockTermination as a stderr line, or "".
+func blockTerminationLine(ios *utils.IOStreams, phase, denialCode string) string {
+	message := event.BlockTermination(phase, denialCode)
+	if message == "" {
+		return ""
+	}
+	return fmt.Sprintf("%s: %s\n", ios.Red("Error"), message)
 }
 
 // codedRefusal is the one way out for a server refusal the CLI has a

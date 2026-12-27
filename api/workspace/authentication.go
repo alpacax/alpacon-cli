@@ -1,8 +1,6 @@
 package workspace
 
 import (
-	"fmt"
-
 	"github.com/alpacax/alpacon-cli/client"
 	"github.com/alpacax/alpacon-cli/utils"
 )
@@ -15,28 +13,13 @@ const (
 
 // GetAuthentication retrieves the workspace authentication settings.
 func GetAuthentication(ac *client.AlpaconClient) ([]byte, error) {
-	responseBody, err := ac.SendGetRequest(authenticationURL)
-	if err != nil {
-		return nil, fmt.Errorf("failed to retrieve authentication settings: %w", err)
-	}
-
-	return responseBody, nil
+	return getSettings(ac, authenticationURL, "authentication settings")
 }
 
 // EditAuthentication retrieves current settings and opens them in an editor for editing.
 // Returns the edited data ready to be sent as a PATCH request.
 func EditAuthentication(ac *client.AlpaconClient) (any, error) {
-	responseBody, err := ac.SendGetRequest(authenticationURL)
-	if err != nil {
-		return nil, fmt.Errorf("failed to retrieve authentication settings: %w", err)
-	}
-
-	data, err := utils.ProcessEditedData(responseBody)
-	if err != nil {
-		return nil, err
-	}
-
-	return data, nil
+	return editSettings(ac, authenticationURL, "authentication settings")
 }
 
 // PatchAuthentication sends the edited authentication settings to the server. The error is only

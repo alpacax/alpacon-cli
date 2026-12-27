@@ -122,17 +122,22 @@ type readHistory struct {
 	sessionEnded                            func(status string) bool // nil follows a hold whatever its session's state
 	ended                                   *CommandWorkSession      // an ended session never becomes active again
 	holdSeen, holdOpen, approved, delivered bool
+	onHint                                  func(hint string) // PendingApprovalError.OnHint
 }
 
 func newSubmissionHistory(held *PendingApprovalError) *readHistory {
 	history := &readHistory{sessionEnded: types.IsEndedWorkSessionStatus}
 	if held != nil {
 		history.observe(EventDetails{Status: "awaiting_approval", WorkSession: &CommandWorkSession{ID: held.WorkSessionID, Status: held.WorkSessionStatus}})
+		history.onHint = held.OnHint
 	}
 	return history
 }
 
 func (h *readHistory) observe(d EventDetails) (EventDetails, bool) {
+	if hint := d.WaitHint(); hint != "" && h.onHint != nil {
+		h.onHint(hint)
+	}
 	switch status := d.WorkSessionStatus(); {
 	case h.sessionEnded == nil:
 	case status != "" && h.sessionEnded(status):
@@ -178,7 +183,7 @@ func (s pollSeams) readCommand(ac *client.AlpaconClient, id api.PathID, remainin
 		if readErr == nil {
 			detail, readErr = getCommandByPathIDWithContext(ctx, ac, id)
 		}
-		timedOut = errors.Is(ctx.Err(), context.DeadlineExceeded)
+		timedOut = errors.Is(ctx.Err(), context.DeadlineExceeded) && !utils.IsAgentBlocked(readErr)
 		if s.runRead != nil {
 			refused = utils.StructuredErrorCode(readErr) == utils.AuthMFARequired && utils.HTTPStatusCode(readErr) != http.StatusTooManyRequests
 			if utils.IsTransientRequestError(readErr) {
@@ -255,7 +260,7 @@ func (g *gapFillState) giveUpGap(lastSeq, nextSeq int, missing []Chunk, out io.W
 				_, _ = fmt.Fprint(out, c.Content)
 			}
 		}
-		utils.CliWarning("chunk seq(s) %d..%d not arrived after %d attempts; skipping (gap too large to recover); output may be incomplete",
+		utils.CliWarning("chunk seq(s) %d..%d still missing after %d attempts; skipping (gap too large to recover); output may be incomplete",
 			lastSeq+1, nextSeq-1, gapFillMaxNoProgress)
 		g.noProgress = 0
 		return nextSeq - 1
@@ -279,14 +284,14 @@ func (g *gapFillState) giveUpGap(lastSeq, nextSeq int, missing []Chunk, out io.W
 	}
 	switch {
 	case recorded == len(lost):
-		utils.CliWarning("chunk seq(s) %s not arrived after %d attempts; skipping for now (will retry at command end)",
+		utils.CliWarning("chunk seq(s) %s still missing after %d attempts; skipping for now (will retry at command end)",
 			formatSeqs(lost), gapFillMaxNoProgress)
 	case recorded > 0:
 		// Budget filled mid-gap: only the recorded prefix gets the command-end retry.
-		utils.CliWarning("chunk seq(s) %s not arrived after %d attempts; skipping (recorded %d of %d for retry at command end, skip budget exhausted); output may be incomplete",
+		utils.CliWarning("chunk seq(s) %s still missing after %d attempts; skipping (recorded %d of %d for retry at command end, skip budget exhausted); output may be incomplete",
 			formatSeqs(lost), gapFillMaxNoProgress, recorded, len(lost))
 	default:
-		utils.CliWarning("chunk seq(s) %s not arrived after %d attempts; skipping (skip budget exhausted, no retry); output may be incomplete",
+		utils.CliWarning("chunk seq(s) %s still missing after %d attempts; skipping (skip budget exhausted, no retry); output may be incomplete",
 			formatSeqs(lost), gapFillMaxNoProgress)
 	}
 	g.noProgress = 0
@@ -302,7 +307,7 @@ func (g *gapFillState) recoverSkipped(ac *client.AlpaconClient, cmdID api.PathID
 	}
 	final, err := getCommandChunks(ac, cmdID, g.skipped[0], g.skipped[len(g.skipped)-1])
 	if err != nil {
-		utils.CliWarning("failed to fetch skipped chunks (seq %s): %v; output may be incomplete", formatSeqs(g.skipped), err)
+		warnUnreadChunks(err, "failed to fetch skipped chunks (seq %s): %v; output may be incomplete", formatSeqs(g.skipped), err)
 		return
 	}
 	bySeq := chunkContent(final)
@@ -607,7 +612,7 @@ func (p CommandPoll) waitCommandObserved(known EventDetails, started time.Time, 
 }
 
 // ErrNoCommandStatus is a command detail read that named no status, which says nothing about the command.
-var ErrNoCommandStatus = errors.New("the command detail carried no status")
+var ErrNoCommandStatus = errors.New("the command details included no status")
 
 func execTimeoutValue() string {
 	return strings.TrimSpace(os.Getenv("ALPACON_EXEC_TIMEOUT"))
@@ -764,7 +769,7 @@ func pollCommandExecution(ac *client.AlpaconClient, pathID api.PathID, timeout, 
 			return response, err
 		}
 		// A failed final read leaves the last running status in effect. A gate denial still wins.
-		if finalRead && running && (err != nil || current.Status == "") && !utils.IsWorkSessionRefusal(err) {
+		if finalRead && running && (err != nil || current.Status == "") && !refusesRead(err) {
 			return response, &ClientTimeoutError{hint: cmp.Or(utils.RefusalHint(err), lastRefusalHint), run: true}
 		}
 		if err != nil && timedOut {
@@ -1024,7 +1029,7 @@ func listenerFailure(listener *CommandOutputListener) error {
 	if err := listener.Err(); err != nil {
 		return err
 	}
-	return fmt.Errorf("event websocket connect timeout")
+	return fmt.Errorf("timed out connecting to the event WebSocket")
 }
 
 // streamSubscribed subscribes to cmdID's output channel and to serverID's fin
@@ -1141,9 +1146,22 @@ func streamSubscribed(ac *client.AlpaconClient, listener *CommandOutputListener,
 			return finish(details)
 		case err := <-pollErr:
 			defer listener.Stop()
-			return streamPollError(cmdID, polledDetails, err, approval, finish)
+			return streamPollError(cmdID, polledDetails, ac.AgentBlockOr(err), approval, finish)
+		case <-ac.AgentBlocked(): // met by any read of the stream
+			select {
+			case details := <-pollResult: // already over, so its result stands
+				return finish(details)
+			default:
+			}
+			listener.Stop()
+			return commandPollError(cmdID, ac.AgentBlock())
 		}
 	}
+}
+
+// refusesRead reports a refusal that decides a wait even when it answers the wait's last read.
+func refusesRead(err error) bool {
+	return utils.IsWorkSessionRefusal(err) || utils.IsAgentBlocked(err)
 }
 
 // refreshApprovalPoll reads the latest approval state at the deadline. If the
@@ -1153,7 +1171,7 @@ func refreshApprovalPoll(ac *client.AlpaconClient, cmdID api.PathID, details Eve
 		return details, err
 	}
 	refreshed, _, _, readErr := seams.readCommand(ac, cmdID, func() time.Duration { return approvalRefreshTimeout })
-	if utils.IsWorkSessionRefusal(readErr) {
+	if refusesRead(readErr) {
 		return details, readErr // the gate's answer, which the earlier reads would have returned as well
 	}
 	if seams.strictDeadlineRead && readErr != nil {
@@ -1246,7 +1264,7 @@ func applyChunk(ac *client.AlpaconClient, cmdID api.PathID, lastSeq int, chunk C
 			// Back off but don't give up: skipping needs a successful fetch confirming the
 			// seq is absent, or a transient error would drop output that may exist.
 			g.noProgress++
-			utils.CliWarning("failed to fetch missing chunks (seq %d..%d): %v; output may be incomplete",
+			warnUnreadChunks(err, "failed to fetch missing chunks (seq %d..%d): %v; output may be incomplete",
 				lastSeq+1, chunk.Seq-1, err)
 		} else {
 			// Advance only over contiguous seqs, so a gap-fill racing ahead of persistence
@@ -1293,10 +1311,17 @@ func chunkContent(chunks []Chunk) map[int]string {
 	return m
 }
 
+// warnUnreadChunks warns that err kept output from being read. The caller reports a blocked AI agent.
+func warnUnreadChunks(err error, msg string, args ...any) {
+	if !utils.IsAgentBlocked(err) {
+		utils.CliWarning(msg, args...)
+	}
+}
+
 func drainRemainingChunks(ac *client.AlpaconClient, cmdID api.PathID, lastSeq int, out io.Writer) int {
 	final, err := getCommandChunks(ac, cmdID, lastSeq+1, noSeqBound)
 	if err != nil {
-		utils.CliWarning("failed to fetch trailing chunks (from seq %d): %v; output may be incomplete",
+		warnUnreadChunks(err, "failed to fetch trailing chunks (from seq %d): %v; output may be incomplete",
 			lastSeq+1, err)
 		return lastSeq
 	}
@@ -1323,7 +1348,7 @@ func drainRemainingChunks(ac *client.AlpaconClient, cmdID api.PathID, lastSeq in
 	}
 	switch {
 	case len(missing) > 0 && truncated:
-		utils.CliWarning("chunk seq(s) %s and further gaps never arrived; output may be incomplete", formatSeqs(missing))
+		utils.CliWarning("chunk seq(s) %s never arrived, and there are further gaps; output may be incomplete", formatSeqs(missing))
 	case len(missing) > 0:
 		utils.CliWarning("chunk seq(s) %s never arrived; output may be incomplete", formatSeqs(missing))
 	case truncated:
@@ -1338,7 +1363,7 @@ func pendingApprovalFromDetails(id api.PathID, d EventDetails) *PendingApprovalE
 		WorkSessionID: d.WorkSessionID(), ApprovalLane: d.ApprovalLane,
 		FileSuggestion: d.FileExecutionSuggestion, ScriptBodySuggestion: d.ScriptBodySuggestion,
 		WorkSessionStatus: d.WorkSessionStatus(), WorkSessionPaused: d.WorkSessionPaused,
-		CommandStatus: d.Status, VerificationStatus: d.VerificationStatus,
+		CommandStatus: d.Status, VerificationStatus: d.VerificationStatus, Hint: d.WaitHint(),
 		Approved: IsApprovedHandoff(d) || (!d.endedHold && IsHeldStatus(d) && !IsAwaitingApprovalStatus(d.Status)),
 	}
 }
@@ -1377,6 +1402,7 @@ func errorFromDetails(id api.PathID, d EventDetails) error {
 				Output:           d.Result,
 				ReportedExitCode: d.ExitCode,
 				ErrorPhase:       phase,
+				DenialCode:       d.DenialCode.Value,
 				CommandID:        id.String(),
 				Held:             d.Held,
 				SudoGrant:        d.SudoGrant,
@@ -1410,6 +1436,9 @@ func commandPollError(cmdID api.PathID, err error) error {
 
 // runCommandFallback submits the command and polls it in place of the stream.
 func runCommandFallback(ac *client.AlpaconClient, submit commandSubmitter, out io.Writer, tick time.Duration, cause error) error {
+	if utils.IsAgentBlocked(cause) {
+		return cause
+	}
 	cmdResp, err := submit()
 	if err != nil {
 		// Unwrapped: the MFA retry reads the utils.MarkSubmission tag off it as returned.
@@ -1425,6 +1454,9 @@ func runCommandFallback(ac *client.AlpaconClient, submit commandSubmitter, out i
 // resubmitting it, and writes its output to out. Approval waits read immediately since
 // connecting to the stream may have spent the remaining wait.
 func runCommandFallbackFromID(ac *client.AlpaconClient, cmdID api.PathID, out io.Writer, timeout, tick time.Duration, approval *streamApproval, cause error) error {
+	if utils.IsAgentBlocked(cause) {
+		return commandPollError(cmdID, cause)
+	}
 	if !utils.Stdio.AgentMode() {
 		utils.CliWarning("real-time output unavailable (%v); falling back to polling", cause)
 	}
@@ -1442,7 +1474,7 @@ func runCommandFallbackFromID(ac *client.AlpaconClient, cmdID api.PathID, out io
 	details, err := pollCommandExecution(ac, cmdID, ExecutionTimeout(), tick, waitApproval, seams)
 	if expiredApproval && err != nil {
 		// The immediate read was the final refresh, so a failure leaves the known hold.
-		if details.Status == "" && !utils.IsWorkSessionRefusal(err) {
+		if details.Status == "" && !refusesRead(err) {
 			err = &ClientTimeoutError{hint: utils.RefusalHint(err)}
 		}
 		return streamPollError(cmdID, details, err, approval, finish)
@@ -1473,7 +1505,7 @@ func writePolledResult(ac *client.AlpaconClient, cmdID api.PathID, out io.Writer
 	if err := errorFromDetails(cmdID, details); err != nil {
 		return err
 	}
-	if oerr != nil {
+	if oerr != nil && ac.AgentBlock() == nil { // the caller reports a block beside the outcome
 		return fmt.Errorf("failed to read command output: %w", oerr)
 	}
 	return nil

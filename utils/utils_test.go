@@ -318,7 +318,7 @@ func TestSaveStreamAtomic_WarnsWhenKeptModeIsWiderThanANewFile(t *testing.T) {
 		require.NoError(t, err)
 	})
 
-	assert.Contains(t, stderr, "already existed at 0644 and kept that mode")
+	assert.Contains(t, stderr, "already existed and retained its original mode of 0644")
 	assert.Contains(t, stderr, "at most 0600")
 }
 

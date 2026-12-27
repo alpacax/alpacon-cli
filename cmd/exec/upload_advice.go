@@ -179,7 +179,7 @@ func rerunUnsaid(err error) bool {
 // uploadAdvice is what err's uploadError says, for the report of the failure, or nil.
 func uploadAdvice(err error) []utils.NextAction {
 	upload, ok := errors.AsType[*uploadError](err)
-	if !ok || upload.applies != nil && !upload.applies(err) {
+	if !ok || reportsAgentBlock(err) || upload.applies != nil && !upload.applies(err) {
 		return nil
 	}
 	return []utils.NextAction{{Description: upload.advice}}

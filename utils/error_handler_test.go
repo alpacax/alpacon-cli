@@ -123,7 +123,7 @@ func TestHandleCommonErrors_MFA_TimesOutWhileStillRefused(t *testing.T) {
 			},
 		})
 
-		require.ErrorContains(t, result, "MFA authentication timed out")
+		require.ErrorContains(t, result, "MFA timed out")
 		assert.Equal(t, int(maxRetryDuration/retryInterval), attempts, "one attempt per interval until the deadline")
 		assert.Equal(t, maxRetryDuration, time.Since(start))
 	})
@@ -515,7 +515,7 @@ func TestHandleCommonErrors_MFA_SendsNoAttemptPastTheDeadline(t *testing.T) {
 			},
 		})
 
-		require.ErrorContains(t, result, "MFA authentication timed out")
+		require.ErrorContains(t, result, "MFA timed out")
 		assert.Equal(t, maxRetryDuration-30*time.Second, last.Sub(start))
 		assert.Equal(t, 150, attempts)
 		assert.Equal(t, last, time.Now(), "the wait ends without sitting out a gap nothing follows")

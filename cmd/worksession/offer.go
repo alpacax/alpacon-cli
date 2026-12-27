@@ -71,6 +71,9 @@ func (s *Selection) handleRefusal(serverName string, refusal error) (bool, error
 	if s.stopped(ctx) {
 		return false, nil
 	}
+	if utils.IsAgentBlocked(err) {
+		return false, err
+	}
 	if err != nil {
 		s.ios.Warning("Could not look up your WorkSessions: %s", err)
 		return false, nil
@@ -118,6 +121,9 @@ func (s *Selection) handleRefusal(serverName string, refusal error) (bool, error
 	if err != nil && ctx.Err() != nil && utils.HTTPStatusCode(err) == 0 {
 		s.ios.Warning("Stopped while creating the WorkSession; it may have been created, so check 'alpacon work-session ls --status all' before creating another.")
 		return false, nil
+	}
+	if utils.IsAgentBlocked(err) {
+		return false, err
 	}
 	if err != nil {
 		if hint := TargetErrorHint(err); hint != "" {
@@ -267,14 +273,14 @@ func declaredAccountGuidance(command, declared, requested string) string {
 	}
 	switch {
 	case requested == "" && ok:
-		return fmt.Sprintf("the session declares %s, so pass -u %s to run %s as it", shown, quoted, command)
+		return fmt.Sprintf("the session specifies %s, so pass -u %s to run %s as that account", shown, quoted, command)
 	case requested == "":
-		return fmt.Sprintf("the session declares %s, so pass -u with that account to run %s as it", shown, command)
+		return fmt.Sprintf("the session specifies %s, so use -u to run %s as that account", shown, command)
 	}
 	if asked, ok := ShellWord(requested); ok {
-		return fmt.Sprintf("the session declares %s, but %s uses %s", shown, command, asked)
+		return fmt.Sprintf("the session specifies %s, but %s uses %s", shown, command, asked)
 	}
-	return fmt.Sprintf("the session declares %s, not the account %s uses", shown, command)
+	return fmt.Sprintf("the session specifies %s, not the account %s uses", shown, command)
 }
 
 // settle selects the session for the retry. accountGuidance words the account advice for a command from
@@ -294,18 +300,21 @@ func (s *Selection) settle(ctx context.Context, session *wsapi.WorkSession, wait
 		}
 		s.ios.Info("To stop and come back later, press Ctrl+C; once the session is active, run '%s', then %s%s.", resumeAction.Command, s.resumeStep(), guidance)
 		if session.TargetAccountUsername != "" || s.need.Account != "" {
-			s.ios.Info("The approver can change the account the session declares.")
+			s.ios.Info("The approver can change the account the session specifies.")
 		}
 		final, err := waitForApproval(ctx, s.ios, s.ac, session.ID, true, ApprovalPollInterval, utils.DefaultApprovalWaitTimeout, "")
 		if err != nil {
 			resumeAction.Description = strings.TrimPrefix(resumeAction.Description, onceActive)
-			resumeAction.Description = "set this session active, then " + s.resumeStep() + resumeAction.Description
+			resumeAction.Description = "make this session active, then " + s.resumeStep() + resumeAction.Description
 			return false, WaitExitError(s.ios, opCreate, session, eventWaitAction(session.ID), resumeAction, err)
 		}
 		session = final
 		PrintSessionAdvisories(s.ios, final)
 	} else {
 		active, err := wsapi.GetWorkSessionWithContext(ctx, s.ac, session.ID)
+		if utils.IsAgentBlocked(err) {
+			return false, err
+		}
 		if err != nil && ctx.Err() == nil {
 			s.ios.Warning("Could not verify WorkSession %s: %s", id, err)
 			return false, nil

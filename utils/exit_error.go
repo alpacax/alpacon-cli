@@ -12,6 +12,7 @@ import (
 // with Code. Build it with a constructor; NewSilentExitError is the one that prints nothing.
 type ExitError struct {
 	Code      int
+	outputErr error
 	silent    bool
 	usage     bool
 	footer    bool
@@ -28,6 +29,13 @@ type ExitError struct {
 	followUps bool                                                // print renders next too
 }
 
+func withOutputError(message string, err error) string {
+	if err == nil {
+		return message
+	}
+	return message + " (" + SanitizeTerminalText(err.Error()) + ")"
+}
+
 func (e *ExitError) Error() string {
 	if e.msg == "" {
 		return fmt.Sprintf("exit status %d", e.Code)
@@ -38,6 +46,9 @@ func (e *ExitError) Error() string {
 // Unwrap returns the errors among the message's arguments, so a caller can still inspect the cause.
 func (e *ExitError) Unwrap() []error {
 	var causes []error
+	if e.outputErr != nil {
+		causes = append(causes, e.outputErr)
+	}
 	if e.cause != nil {
 		causes = append(causes, e.cause)
 	}
@@ -108,6 +119,7 @@ func NewFailureExitErrorFunc(code int, failure func() Failure, table func(w io.W
 		if s.IsJSON() {
 			f := failure()
 			f.ExitCode = code
+			f.Message = withOutputError(f.Message, printed.outputErr)
 			if len(f.Created) == 0 {
 				f.Created = printed.created
 			}
@@ -195,12 +207,22 @@ func (s *IOStreams) PrintExitError(e *ExitError) { s.FprintExitError(s.ErrOut, e
 
 // FprintExitError writes e to w in s's format.
 func (s *IOStreams) FprintExitError(w io.Writer, e *ExitError) {
+	if e.outputErr != nil && !s.IsJSON() {
+		s.printCliErrorTo(w, nil, "%s", e.outputErr)
+	}
 	if e.silent {
+		if e.outputErr != nil && s.IsJSON() {
+			s.FprintFailureJSON(w, Failure{ExitCode: e.Code, Message: e.outputErr.Error(), Created: e.created})
+		}
 		return
 	}
 	if e.print != nil {
 		e.print(w, s, e)
 		return
+	}
+	guidance, next := refusalGuidance(e.cause, e.args), e.next
+	if IsAgentBlocked(guidance) {
+		next = nil // the refusal says to stop
 	}
 	if s.IsJSON() {
 		failure := envelopeFailure(e.Code, e.errorCode, e.msg, e.args)
@@ -208,17 +230,17 @@ func (s *IOStreams) FprintExitError(w io.Writer, e *ExitError) {
 		case e.usage:
 			failure.ErrorCode, failure.Operation, failure.Err = ErrorCodeUsage, e.operation, nil
 		case e.envelope:
-			failure = Failure{ExitCode: e.Code, Operation: e.operation, WorkSessionID: e.sessionID, Err: e.cause, Message: failure.Message, NextActions: RefusalNextActions(refusalGuidance(e.cause, e.args)), FollowUps: e.next}
+			failure = Failure{ExitCode: e.Code, Operation: e.operation, WorkSessionID: e.sessionID, Err: e.cause, Message: failure.Message, NextActions: RefusalNextActions(guidance), FollowUps: next}
 		default:
-			failure.FollowUps = e.next
+			failure.FollowUps = next
 		}
+		failure.Message = withOutputError(failure.Message, e.outputErr)
 		failure.Created = e.created
 		s.FprintFailureJSON(w, failure)
 		return
 	}
-	guidance := refusalGuidance(e.cause, e.args)
 	s.printCliErrorTo(w, guidance, e.msg, e.args...)
-	s.printFollowUps(w, guidance, e.next)
+	s.printFollowUps(w, guidance, next)
 	if e.footer {
 		printIssueFooter(w, append([]any{e.cause}, e.args...)...)
 	}

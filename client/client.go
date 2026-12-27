@@ -357,13 +357,13 @@ func authStatusCodeMessage(statusCode int, code string) (string, bool) {
 	case utils.ApprovalPolicyConsoleOnly:
 		return "approval policies can only be created, changed or deleted from the web console", true
 	case utils.SudoPolicyConsoleOnly:
-		return "sudo policies are created or widened from the web console only; to run a command with sudo on a work session that an approver decides, use 'alpacon work-session update <ID> --sudo \"<command without sudo>\"'", true
+		return "sudo policies are created or widened from the web console only; to request approval to run a command with sudo in a Work Session, use 'alpacon work-session update <ID> --sudo \"<command without sudo>\"'", true
 	case utils.WorkSessionSudoBypassConsoleOnly, utils.WorkSessionSessionAuthorizedSudoConsoleOnly:
 		return "this workspace adds session-authorized sudo to a work session from the web console only; open the session in the console and add Sudo there, or use your standing sudo access", true
 	case utils.SudoVerifyCredentialCannotProveMFA:
 		return "this credential cannot complete sudo MFA—sign in with 'alpacon login' to complete sudo MFA", true
 	case utils.SudoPolicyBypassAgentSessionNeedsPresence, utils.SudoPolicySessionAuthorizedAgentSessionNeedsPresence:
-		return "an AI agent session cannot be given session-authorized sudo (--sudo) unless a person is present, which the server reads from a sign-in that completed MFA shortly before—run 'alpacon login' again from your own terminal, completing MFA, then retry right away", true
+		return "an AI agent session cannot be given session-authorized sudo (--sudo) unless a person is present, which the server infers from a recent sign-in with MFA—run 'alpacon login' again from your own terminal, completing MFA, then retry right away", true
 	case utils.SudoPolicyBypassAgentSessionNeedsApproval, utils.SudoPolicySessionAuthorizedAgentSessionNeedsApproval:
 		return "session-authorized sudo cannot be bound to an AI agent session directly—request it on the work session with 'alpacon work-session update <ID> --sudo \"<command without sudo>\"', and a person approves the change", true
 	case utils.AuthTokenMissing, utils.AuthAuthenticationFailed:
@@ -506,6 +506,34 @@ func (ac *AlpaconClient) sendRequestWithStatus(req *http.Request) ([]byte, int, 
 }
 
 func (ac *AlpaconClient) sendRequestFor(req *http.Request, workspace bool) ([]byte, int, error) {
+	if !workspace || !endsOnBlock(req) {
+		return ac.sendRenewing(req, workspace)
+	}
+	ctx, cancel := ac.UntilAgentBlocked(req.Context())
+	defer cancel()
+	body, status, err := ac.sendRenewing(req.WithContext(ctx), workspace)
+	if blocked := ac.AgentBlock(); err != nil && ctx.Err() != nil && blocked != nil {
+		return nil, http.StatusForbidden, blocked
+	}
+	return body, status, err
+}
+
+type endOnBlockKey struct{}
+
+// EndOnAgentBlock returns a context whose write ends like a read once the client's AI agent is blocked.
+// It is for a write that means nothing by then, since the write may still have reached the server.
+func EndOnAgentBlock(ctx context.Context) context.Context {
+	return context.WithValue(ctx, endOnBlockKey{}, true)
+}
+
+// endsOnBlock reports whether a block met by another request ends req in flight: a read, or a write marked
+// with EndOnAgentBlock. Any other write is waited for, since only its answer tells whether it took effect.
+func endsOnBlock(req *http.Request) bool {
+	return (isSafeMethod(req.Method) && !isKnownWrite(req)) || req.Context().Value(endOnBlockKey{}) != nil
+}
+
+// sendRenewing is sendRequestFor without the block.
+func (ac *AlpaconClient) sendRenewing(req *http.Request, workspace bool) ([]byte, int, error) {
 	body, status, rejected, err := ac.roundTripWithStatus(req, workspace)
 	retry, ok := ac.renewedRequest(rejected, err)
 	if !ok {
@@ -635,6 +663,9 @@ func replayableClone(req *http.Request) (*http.Request, bool) {
 // roundTripWithStatus returns the response body, the HTTP status, kept on a failure when a response came back,
 // and the request that response answers (see httpclient.RecordingLastHop), or req when Do failed.
 func (ac *AlpaconClient) roundTripWithStatus(req *http.Request, workspace bool) ([]byte, int, *http.Request, error) {
+	if err := ac.AgentBlock(); err != nil {
+		return nil, http.StatusForbidden, req, err
+	}
 	traced, trace := traceWrites(req)
 	hop := traced
 	resp, err := httpclient.RecordingLastHop(trace.clientFor(ac.HTTPClient), &hop).Do(traced)
@@ -649,9 +680,19 @@ func (ac *AlpaconClient) roundTripWithStatus(req *http.Request, workspace bool) 
 	}
 
 	workspaceRefusal := workspace && utils.IsRefusalStatus(resp.StatusCode) && ac.IsWorkspaceResponse(resp)
+	refused := func(err error) error {
+		err = ac.withRefusalNextFor(err, workspaceRefusal)
+		if workspaceRefusal && utils.IsAgentBlocked(err) {
+			if ac.agentBlock.CompareAndSwap(nil, &err) {
+				ac.blockContext()
+				ac.endUntilBlocked()
+			}
+		}
+		return trace.markUnanswered(err, resp)
+	}
 	respBody, err := readJSONResponse(resp, trace)
 	if err != nil && (!workspaceRefusal || !hasIssuedRefusalBody(respBody, resp.StatusCode)) {
-		return nil, resp.StatusCode, hop, trace.markUnanswered(ac.withRefusalNextFor(err, workspaceRefusal), resp)
+		return nil, resp.StatusCode, hop, refused(err)
 	}
 
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
@@ -659,10 +700,54 @@ func (ac *AlpaconClient) roundTripWithStatus(req *http.Request, workspace bool) 
 		if resp.StatusCode == http.StatusPaymentRequired {
 			apiErr = ac.rewritePlanLimitMessage(apiErr)
 		}
-		return nil, resp.StatusCode, hop, trace.markUnanswered(ac.withRefusalNextFor(apiErr, workspaceRefusal), resp)
+		return nil, resp.StatusCode, hop, refused(apiErr)
 	}
 
 	return respBody, resp.StatusCode, hop, nil
+}
+
+// AgentBlock returns the refusal that told this client its AI agent is blocked, or nil.
+func (ac *AlpaconClient) AgentBlock() error {
+	if ac == nil {
+		return nil
+	}
+	if err := ac.agentBlock.Load(); err != nil {
+		return *err
+	}
+	return nil
+}
+
+// AgentBlocked is closed once a refusal told this client its AI agent is blocked. A loop that outlives
+// one request selects on it, so a block met by any other request of the client ends the loop too.
+func (ac *AlpaconClient) AgentBlocked() <-chan struct{} {
+	if ac == nil {
+		return nil
+	}
+	return ac.blockContext().Done()
+}
+
+// UntilAgentBlocked returns a copy of ctx that also ends once AgentBlocked closes. The caller calls cancel when done.
+func (ac *AlpaconClient) UntilAgentBlocked(ctx context.Context) (_ context.Context, cancel context.CancelFunc) {
+	ctx, end := context.WithCancel(ctx)
+	if ac == nil {
+		return ctx, end
+	}
+	stop := context.AfterFunc(ac.blockContext(), end)
+	return ctx, func() { stop(); end() }
+}
+
+func (ac *AlpaconClient) blockContext() context.Context {
+	ac.untilBlockedOnce.Do(func() { ac.untilBlocked, ac.endUntilBlocked = context.WithCancel(context.Background()) })
+	return ac.untilBlocked
+}
+
+// AgentBlockOr returns the refusal that told this client its AI agent is blocked, or err. A failure
+// that sends a further request for its own wording passes through it.
+func (ac *AlpaconClient) AgentBlockOr(err error) error {
+	if blocked := ac.AgentBlock(); blocked != nil {
+		return blocked
+	}
+	return err
 }
 
 func hasIssuedRefusalBody(body []byte, status int) bool {
@@ -971,7 +1056,10 @@ func (ac *AlpaconClient) rawRoundTrip(req *http.Request) (*RawResponse, *http.Re
 	if err != nil && resp.StatusCode != http.StatusTooManyRequests {
 		return nil, hop, trace.markLost(err, resp)
 	}
-	response := &RawResponse{Status: resp.Status, StatusCode: resp.StatusCode, Proto: resp.Proto, Header: resp.Header.Clone(), Body: respBody, OutcomeUnknown: trace.leftUnanswered(resp)}
+	response := &RawResponse{
+		Status: resp.Status, StatusCode: resp.StatusCode, Proto: resp.Proto, Header: resp.Header.Clone(), Body: respBody,
+		WriteRequest: trace.changesState, OutcomeUnknown: trace.leftUnanswered(resp),
+	}
 	return response, hop, withRetryAfter(withStatus(err, resp.StatusCode), resp.Header)
 }
 
@@ -1063,12 +1151,21 @@ func (ac *AlpaconClient) SendDeleteRequestWithBody(url string, body any) ([]byte
 }
 
 func (ac *AlpaconClient) SendPatchRequest(url string, body any) ([]byte, error) {
-	response, _, err := ac.SendPatchRequestWithStatus(url, body)
+	return ac.SendPatchRequestWithContext(context.Background(), url, body)
+}
+
+// SendPatchRequestWithContext is SendPatchRequest bounded by ctx, as SendGetRequestWithContext is.
+func (ac *AlpaconClient) SendPatchRequestWithContext(ctx context.Context, url string, body any) ([]byte, error) {
+	response, _, err := ac.sendPatchRequest(ctx, url, body)
 	return response, err
 }
 
 // SendPatchRequestWithStatus exposes the difference between an applied and a queued change.
 func (ac *AlpaconClient) SendPatchRequestWithStatus(url string, body any) ([]byte, int, error) {
+	return ac.sendPatchRequest(context.Background(), url, body)
+}
+
+func (ac *AlpaconClient) sendPatchRequest(ctx context.Context, url string, body any) ([]byte, int, error) {
 	jsonValue, err := json.Marshal(body)
 	if err != nil {
 		return nil, 0, err
@@ -1078,7 +1175,7 @@ func (ac *AlpaconClient) SendPatchRequestWithStatus(url string, body any) ([]byt
 	if err != nil {
 		return nil, 0, err
 	}
-	return ac.sendRequestWithStatus(req)
+	return ac.sendRequestWithStatus(req.WithContext(ctx))
 }
 
 // SendGetRequestToURL sends a GET request to an absolute URL (e.g., an external service)
@@ -1771,11 +1868,11 @@ func codeSentence(code string) (sentence string, known bool) {
 	case utils.AuthVerificationUnavailable:
 		return "the server could not verify your credential right now—it was not rejected, so try again in a moment", true
 	case utils.APICursorExpired:
-		return "the search snapshot this page was read from expired—read the listing again from the start", true
+		return "the search snapshot for this page expired—restart the search from the beginning", true
 	case utils.APIInvalidCursor:
-		return "the server would not take this page's cursor—read the listing again from the start", true
+		return "the server rejected this page's cursor—restart the search from the beginning", true
 	case utils.APISearchUnavailable:
-		return "the search backend would not start this read right now—try again in a moment", true
+		return "the search backend can't run this query right now—try again in a moment", true
 	case utils.ServerPAMInstallUnsupported:
 		return "alpamon-pam cannot be installed on this server—its operating system or package manager has no alpamon-pam package", true
 	case utils.ServerPAMInstallRequiresSudoWithMFA:
@@ -1785,7 +1882,7 @@ func codeSentence(code string) (sentence string, known bool) {
 	case utils.WorkSessionTargetAccountAbsent:
 		return "the account does not exist on at least one target server and will not be created there—drop that server or name a different account with --account", true
 	case utils.WorkSessionTargetAccountNotReachable:
-		return "your roles cannot open that account on at least one target server—ask for a group role on that server, or name an account you can open with --account", true
+		return "on at least one target server, your roles don't allow you to use that account for this Work Session—ask for a group role on that server, or use --account to specify an account your roles allow you to use", true
 	case utils.TargetAccountOtherPerson:
 		return "that account belongs to another person on at least one target server, and no session may run as it—name your own account or a shared one with --account", true
 	case utils.WorkSessionAgentSessionRequired:

@@ -203,11 +203,11 @@ Executing a command (SERVER followed by COMMAND) runs through the same executor
 as 'alpacon exec'—identical output, exit codes, and sudo-approval handling.
 ALPACON_EXEC_TIMEOUT sets how long the CLI waits for the command to be delivered
 and, once it is, for its result (default 30m). A command that keeps running does
-not renew the wait. Use a positive duration such as 45m. Zero or a negative
+not extend the timeout. Use a positive duration such as 45m. Zero or a negative
 duration exits 2 before submission. If the CLI cannot parse the
 duration, it warns and uses 30m. If the wait ends while the command is still
 running, the CLI exits 10. Follow it with 'alpacon exec logs --wait JOB_ID'.
-With --output json, the last line of stderr carries error_code
+With --output json, the last line of stderr contains error_code
 command_still_running and the follow-up command in next_actions. A remote
 command that exits 10 itself reports remote_command_failed.
 Command execution does not accept exec-only flags such as --detach, --wait, or --wait-approval.
@@ -215,26 +215,26 @@ Command execution does not accept exec-only flags such as --detach, --wait, or -
 Exit code 3 indicates a WorkSession gate denial; run with --output json to
 parse a machine-readable diagnostic on stderr.
 Exit code 4 indicates the command is pending human approval. A held command runs
-after approval and any required WorkSession resume, and never runs in a
-WorkSession that has ended: check it with 'alpacon exec logs JOB_ID' instead
-of running it again, which would submit it a second time. A sudo command
-denied pending approval does not run on approval: approve it in the Alpacon
-console (web), then re-run. To block until it is approved, run it with
+after approval and, if the Work Session is paused, after it resumes, and never
+runs in a WorkSession that has ended: check it with 'alpacon exec logs JOB_ID'
+instead of running it again, which would submit it a second time. A sudo command
+denied pending approval does not run automatically once approved: approve it in
+the Alpacon console (web), then re-run. To block until it is approved, run it with
 'alpacon exec --wait' the first time.
 Exit code 7 indicates the verification gate held the command and is asking what
 it is for. websh command mode has no --purpose, so it cannot state one up front:
 answer with 'alpacon exec purpose JOB_ID "..."', or submit through
 'alpacon exec --purpose' when the command is expected to be held.
 When websh runs a command, the server rejects it before it runs if its command
-line carries a credential—a -p/--password flag, a KEY=VALUE secret such as
+line contains a credential—a -p/--password flag, a KEY=VALUE secret such as
 PGPASSWORD=..., or a user:pass@host connection string—with exit code 1. Pass
 the secret with --env="KEY" instead; --output json emits an error envelope on
 stderr with error_code command_inline_credential.
-A command whose line carries a script body—a heredoc, a multi-line -c or -e
+A command with a script body on its command line—a heredoc, a multi-line -c or -e
 body, or a decoded payload piped into a shell—can be refused when the
 workspace approval policy blocks script bodies, with exit code 6 and the code
 use_file_execution. Save the script to a file and run it with
-'alpacon exec --file', as the printed commands show; --output json carries them
+'alpacon exec --file', as the printed commands show; --output json lists them
 in next_actions.
 'websh SERVER COMMAND' requires an active, approved WorkSession for browser login
 and personal API tokens. Service tokens use endpoint-specific authorization.
@@ -315,6 +315,18 @@ Note: All flags must be placed before the server name.
 	return cmd
 }
 
+// agentTerminalRefusal gives watch and invite their own advice because neither accepts --work-session.
+func agentTerminalRefusal(err error) error {
+	if utils.StructuredErrorCode(err) != utils.WorkSessionAgentSessionRequired {
+		return nil
+	}
+	if utils.KeepsOwnWording(err) || utils.HasExecutableRefusalStep(err) {
+		return nil
+	}
+	err = utils.Reword(err, "An AI agent can't use a terminal opened by a person. That person can share it from the console or their own CLI.")
+	return utils.NewEnvelopeExitError("", err, "%s", err)
+}
+
 func runWebsh(ios *utils.IOStreams, cmd *cobra.Command, args []string, newClient clientFactory) error {
 	parsed, parseErr := ParseWebshArgs(ios, args)
 	if err := ios.ResolveOutput(parsed.OutputFormat, parsed.OutputGiven); err != nil && !errors.Is(parseErr, errOutputMissingValue) {
@@ -362,7 +374,7 @@ func runWebsh(ios *utils.IOStreams, cmd *cobra.Command, args []string, newClient
 
 	alpaconClient, err := newClient()
 	if err != nil {
-		return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+		return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 	}
 
 	sel, err := selectWorkSession(ios, alpaconClient, parsed.WorkSessionID, worksession.Need{Operation: worksession.Websh, Server: serverName, Account: username})
@@ -406,6 +418,8 @@ func runWebsh(ios *utils.IOStreams, cmd *cobra.Command, args []string, newClient
 			return utils.NewExitErrorWithCode(utils.ExitCodeGeneralError, "Could not reconnect to the session.")
 		case errors.Is(err, websh.ErrSessionGone):
 			return utils.NewExitErrorWithCode(utils.ExitCodeGeneralError, "The session is no longer open.")
+		case utils.IsAgentBlocked(err):
+			return utils.NewExitError("Websh session ended: %s.", err)
 		default:
 			return utils.NewExitErrorWithCode(utils.ExitCodeGeneralError, "Websh session ended with error: %s.", err)
 		}
@@ -470,7 +484,7 @@ func setupSudoListener(ios *utils.IOStreams, ac *client.AlpaconClient, serverNam
 
 	if !listener.WaitConnected(5 * time.Second) {
 		listener.Stop()
-		if warning := sudoListenerWarning(listener.Err()); warning != "" {
+		if warning := sudoListenerWarning(ac.AgentBlockOr(listener.Err())); warning != "" {
 			// Not utils.CliWarning: this runs in a goroutine racing
 			// OpenNewTerminal, so the terminal may already be in raw mode,
 			// where a bare newline leaves the cursor where it stood.
@@ -484,10 +498,11 @@ func setupSudoListener(ios *utils.IOStreams, ac *client.AlpaconClient, serverNam
 
 // sudoListenerWarning explains why the sudo MFA listener never connected, or returns ""
 // when the failure is not worth telling the user about: a 404 is an older server without
-// the events API, and the websh session runs fine without it. The server's own text is
+// the events API, and the websh session runs fine without it. A blocked AI agent's session
+// ends with the refusal, so nothing is said here either. The server's own text is
 // sanitized because this command is about to put the terminal into raw mode.
 func sudoListenerWarning(cause error) string {
-	if utils.HTTPStatusCode(cause) == http.StatusNotFound {
+	if utils.HTTPStatusCode(cause) == http.StatusNotFound || utils.IsAgentBlocked(cause) {
 		return ""
 	}
 	reason := "timed out connecting to the event channel"

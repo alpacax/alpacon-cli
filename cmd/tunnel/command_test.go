@@ -69,7 +69,7 @@ func TestTunnelCommand_ClientFailureExitsOneWithTheFooter(t *testing.T) {
 	code, stderr := runTunnelCommand(t, newClient, tunnelArgs("my-server")...)
 
 	assert.Equal(t, utils.ExitCodeGeneralError, code)
-	assert.Contains(t, stderr, "Connection to Alpacon API failed: no config. Consider re-logging.\n")
+	assert.Contains(t, stderr, "Connection to Alpacon API failed: no config. Try logging in again.\n")
 	assert.Contains(t, stderr, issueFooter)
 }
 

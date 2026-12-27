@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/alpacax/alpacon-cli/api"
@@ -12,6 +13,7 @@ import (
 	"github.com/alpacax/alpacon-cli/api/rbac"
 	"github.com/alpacax/alpacon-cli/client"
 	"github.com/alpacax/alpacon-cli/pkg/cmdtest"
+	"github.com/alpacax/alpacon-cli/pkg/testutil"
 	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
@@ -665,6 +667,27 @@ func TestResolveRoleForBinding_NamesTransposedArguments(t *testing.T) {
 			assert.Equal(t, tt.wantCode, exitErr.Code)
 			assert.Contains(t, exitErr.Error(), tt.wantMsg)
 		})
+	}
+}
+
+func TestResolveRoleForBinding_ReportsABlockTheSwapLookupMet(t *testing.T) {
+	t.Parallel()
+	for _, body := range []string{testutil.AgentBlockedBody, testutil.OtherForbiddenBodies["detail only"]} {
+		ac := &client.AlpaconClient{BaseURL: testutil.StubBaseURL, HTTPClient: testutil.StubClient(func(r *http.Request) (int, string) {
+			if r.URL.Query().Get("name") == "admin" {
+				return http.StatusForbidden, body
+			}
+			return http.StatusOK, `{"count":0,"results":[]}`
+		})}
+
+		_, err := resolveRoleForBinding(ac, "grant", "admin", "john")
+
+		exitErr, ok := errors.AsType[*utils.ExitError](err)
+		require.True(t, ok, "%v", err)
+		var failure strings.Builder
+		utils.FprintExitError(&failure, exitErr)
+		assert.Equal(t, utils.ExitCodeGeneralError, exitErr.Code)
+		assert.Equal(t, body == testutil.AgentBlockedBody, strings.Contains(failure.String(), testutil.AgentBlockedHint), failure.String())
 	}
 }
 

@@ -41,7 +41,7 @@ func runVersion(ios *utils.IOStreams) error {
 // package manager does would spawn dpkg and rpm on every 'alpacon version', so
 // the caveat stands in for the answer.
 func upgradeNotice(current, latest, htmlURL string) string {
-	action := "Run 'alpacon update' to install it—on an install another tool owns it prints how to update through that tool instead."
+	action := "Run 'alpacon update' to install it—if another tool manages the installation, 'alpacon update' prints instructions for updating with that tool instead."
 	if selfupdate.IsUnknownVersion(current) {
 		action = "Install a released build to update."
 	}

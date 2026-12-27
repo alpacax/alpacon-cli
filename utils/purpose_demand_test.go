@@ -137,7 +137,7 @@ func TestPrintPurposeDemand_TableModeIsActionableOnStderr(t *testing.T) {
 
 	assert.Empty(t, stdout, "stdout stays clean for the command's own output")
 	assert.Contains(t, stderr, "Purpose required")
-	assert.Contains(t, stderr, "the command is judged again without one")
+	assert.Contains(t, stderr, "Alpacon reviews the command again without one")
 	assert.Contains(t, stderr, "local to this host")
 	assert.Contains(t, stderr, "alpacon exec purpose "+purposeTestCommandID)
 	assert.Contains(t, stderr, "alpacon exec logs "+purposeTestCommandID)
@@ -259,7 +259,7 @@ func TestPrintPurposeDemand_StatesLocalDeadlineAndLapseOutcome(t *testing.T) {
 							if window < 0 {
 								left = "0"
 							}
-							want = "If no purpose arrives by " + expires.Local().Format("15:04:05") + " (about " + left + " s), the command is judged again without one: it runs, waits for a human approver (who is notified then), or is refused. Read the result with `alpacon exec logs " + purposeTestCommandID + "`; do not resubmit."
+							want = "If no purpose arrives by " + expires.Local().Format("15:04:05") + " (about " + left + " s), Alpacon reviews the command again without one: the command runs, waits for a human approver (who is notified then), or is refused. Read the result with `alpacon exec logs " + purposeTestCommandID + "`; do not resubmit."
 							PrintPurposeDemand(PurposeDemandLead, purposeTestCommandID, &expires)
 						})
 					})
@@ -402,7 +402,7 @@ func TestPrintPurposeDemand_MessageNamesTheLogsCommandOnlyForAUUID(t *testing.T)
 				Message string `json:"message"`
 			}
 			require.NoError(t, json.Unmarshal(out.Bytes(), &got))
-			assert.Equal(t, "held. If no purpose arrives by the deadline, the command is judged again without one: it runs, waits for a human approver (who is notified then), or is refused. "+tt.want, got.Message)
+			assert.Equal(t, "held. If no purpose arrives by the deadline, Alpacon reviews the command again without one: the command runs, waits for a human approver (who is notified then), or is refused. "+tt.want, got.Message)
 		})
 	}
 }
