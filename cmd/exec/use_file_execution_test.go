@@ -19,7 +19,7 @@ import (
 
 func TestUseFileExecutionRefusal(t *testing.T) {
 	t.Parallel()
-	const wantMessage = "the server refused command 8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f on 'prod': its command line carries a script body, which runs only as a verified file (use_file_execution)"
+	const wantMessage = "the server refused command 8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f on 'prod': its command line contains a script body, which runs only as a verified file (use_file_execution)"
 	cases := []struct {
 		name         string
 		server       string
@@ -51,7 +51,7 @@ func TestUseFileExecutionRefusal(t *testing.T) {
 			name:        "env values are warned about",
 			server:      "prod",
 			withEnv:     true,
-			wantMessage: wantMessage + ". --env values cannot ride the file lane, so the script must read them on the host",
+			wantMessage: wantMessage + ". --env doesn't work with verified file execution, so the script must read the values on the host",
 			wantCommands: []string{
 				"alpacon exec --upload --file /path/to/script.sh --file-from ./script.sh prod",
 				"alpacon exec --file /path/to/script.sh --from-server prod",
@@ -69,7 +69,7 @@ func TestUseFileExecutionRefusal(t *testing.T) {
 		{
 			name:        "server name with shell syntax is quoted",
 			server:      "prod;id",
-			wantMessage: "the server refused command 8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f on 'prod;id': its command line carries a script body, which runs only as a verified file (use_file_execution)",
+			wantMessage: "the server refused command 8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f on 'prod;id': its command line contains a script body, which runs only as a verified file (use_file_execution)",
 			wantCommands: []string{
 				"alpacon exec --upload --file /path/to/script.sh --file-from ./script.sh 'prod;id'",
 				"alpacon exec --file /path/to/script.sh --from-server 'prod;id'",
@@ -78,7 +78,7 @@ func TestUseFileExecutionRefusal(t *testing.T) {
 		{
 			name:        "missing server gets a placeholder",
 			server:      "",
-			wantMessage: "the server refused command 8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f on 'SERVER': its command line carries a script body, which runs only as a verified file (use_file_execution)",
+			wantMessage: "the server refused command 8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f on 'SERVER': its command line contains a script body, which runs only as a verified file (use_file_execution)",
 			wantCommands: []string{
 				"alpacon exec --upload --file /path/to/script.sh --file-from ./script.sh SERVER",
 				"alpacon exec --file /path/to/script.sh --from-server SERVER",
@@ -337,7 +337,7 @@ func TestApprovalRejectionCauseMessages(t *testing.T) {
 	}{
 		{name: "expired", cause: event.RejectionCauseApprovalExpired, code: event.RejectionCauseApprovalExpired, message: "its approval request expired with no decision"},
 		{name: "reviewer", cause: event.RejectionCauseApprovalRejected, code: event.RejectionCauseApprovalRejected, message: "an approver rejected it"},
-		{name: "other", cause: "risk_denied", code: "risk_denied", message: "the risk assessor refused it"},
+		{name: "other", cause: "risk_denied", code: "risk_denied", message: "Alpacon's risk review refused it"},
 		{name: "older server", code: utils.ErrorCodeNotApproved, message: "the server did not record why", grantMessage: "was rejected by a reviewer"},
 	}
 	for _, cause := range causes {
@@ -388,7 +388,7 @@ func TestLogsAccountFlags(t *testing.T) {
 			name:            "no account and a work session id no shell word keeps",
 			details:         event.EventDetails{WorkSession: &event.CommandWorkSession{ID: "a'b"}},
 			wantFlags:       []string{"-u ACCOUNT", "-g GROUP", "--work-session WORK_SESSION"},
-			wantNote:        "the command detail does not name the account the command ran as, so replace ACCOUNT with that account and GROUP with its group, or drop -g if it had none: without -u the command runs as the server's default account; replace WORK_SESSION with the work session's ID, which the command detail names but no shell word can carry",
+			wantNote:        "the command detail does not name the account the command ran as, so replace ACCOUNT with that account and GROUP with its group, or drop -g if it had none: without -u the command runs as the server's default account; replace WORK_SESSION with the work session's ID, which the command details show but the CLI can't safely quote across all supported shells",
 			wantNotRunnable: true,
 		},
 		{
@@ -410,14 +410,14 @@ func TestLogsAccountFlags(t *testing.T) {
 			name:            "a work session id no shell word keeps",
 			details:         event.EventDetails{Username: "root", WorkSession: &event.CommandWorkSession{ID: "a'b"}},
 			wantFlags:       []string{"-u root", "--work-session WORK_SESSION"},
-			wantNote:        "replace WORK_SESSION with the work session's ID, which the command detail names but no shell word can carry",
+			wantNote:        "replace WORK_SESSION with the work session's ID, which the command details show but the CLI can't safely quote across all supported shells",
 			wantNotRunnable: true,
 		},
 		{
 			name:            "a work session id with control text",
 			details:         event.EventDetails{Username: "root", WorkSession: &event.CommandWorkSession{ID: "ses-1\x1b[2K"}},
 			wantFlags:       []string{"-u root", "--work-session WORK_SESSION"},
-			wantNote:        "replace WORK_SESSION with the work session's ID, which the command detail names but no shell word can carry",
+			wantNote:        "replace WORK_SESSION with the work session's ID, which the command details show but the CLI can't safely quote across all supported shells",
 			wantNotRunnable: true,
 		},
 		{

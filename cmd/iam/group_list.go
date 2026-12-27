@@ -12,7 +12,7 @@ func newGroupListCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Comma
 		Aliases: []string{"list"},
 		Short:   "List groups",
 		Long: `
-	Display a detailed list of all groups registered in the Alpacon.
+	Display a detailed list of all groups registered in Alpacon.
 	This command provides information such as name, members, servers, and other relevant details.
 	`,
 		Example: `
@@ -22,7 +22,7 @@ func newGroupListCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Comma
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
 			alpaconClient, err := newClient()
 			if err != nil {
-				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 
 			groupList, err := iam.GetGroupList(alpaconClient)

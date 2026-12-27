@@ -165,8 +165,8 @@ func TestPrintTable_ReturnsTheFailureInsteadOfExiting(t *testing.T) {
 		rows    any
 		wantMsg string
 	}{
-		{name: "not a slice in table mode", format: OutputFormatTable, rows: outputTestItem{Name: "alpha"}, wantMsg: "Parsing data: Expected a list format."},
-		{name: "not a slice in json mode", format: OutputFormatJSON, rows: map[string]int{"alpha": 1}, wantMsg: "Parsing data: Expected a list format."},
+		{name: "not a slice in table mode", format: OutputFormatTable, rows: outputTestItem{Name: "alpha"}, wantMsg: "Expected a list of rows."},
+		{name: "not a slice in json mode", format: OutputFormatJSON, rows: map[string]int{"alpha": 1}, wantMsg: "Expected a list of rows."},
 		{name: "rows json cannot encode", format: OutputFormatJSON, rows: []unmarshalableItem{{Name: "alpha"}}, wantMsg: "Failed to marshal data to JSON: json: unsupported type: chan bool"},
 	}
 	for _, tt := range tests {
@@ -340,10 +340,10 @@ func TestPrintJSON_ReturnsTheNotJSONFailureAndPrintsNothing(t *testing.T) {
 				envelope := decodeSingleLineEnvelope(t, printed.String())
 				assert.Equal(t, ExitCodeGeneralError, envelope.ExitCode)
 				assert.Equal(t, ErrorCodeCLI, envelope.ErrorCode)
-				assert.Equal(t, "Parsing data: Expected a JSON format.", envelope.Message)
+				assert.Equal(t, "Failed to parse data: expected JSON.", envelope.Message)
 				return
 			}
-			assert.Contains(t, printed.String(), "Parsing data: Expected a JSON format.\n")
+			assert.Contains(t, printed.String(), "Failed to parse data: expected JSON.\n")
 			assert.Contains(t, printed.String(), gitIssueURL, "the failure keeps its report-an-issue footer")
 		})
 	}

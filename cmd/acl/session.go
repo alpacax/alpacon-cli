@@ -120,7 +120,7 @@ func ledgerUnavailableReason(envInfo *auth0.AuthEnvResponse) string {
 		return "this workspace does not use the command pre-approval ledger. Its command ACLs are managed with 'alpacon token acl command'"
 	}
 	if envInfo.Auth0.Method != "auth0" || envInfo.Auth0.WorkspaceID == "" {
-		return "this workspace does not offer the browser sign-in the command pre-approval ledger needs, or its server is too old to name the workspace to the ledger"
+		return "this workspace does not offer the browser sign-in the command pre-approval ledger needs, or its server is too old to provide the workspace ID the ledger needs"
 	}
 	return ""
 }
@@ -208,7 +208,7 @@ func (s *ledgerSession) dropRefusedToken(err error) {
 		return
 	}
 	if clearErr := config.ClearSignerToken(s.token); clearErr != nil {
-		utils.CliDebug("could not drop the refused signer token: %v", clearErr)
+		utils.CliDebug("could not discard the rejected signer token: %v", clearErr)
 	}
 }
 

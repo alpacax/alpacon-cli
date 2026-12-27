@@ -84,9 +84,9 @@ token, also stays after the uninstall; it is yours to delete with
 
 Deleting a cluster changes nothing on this machine. When an earlier 'alpacon
 kube login' or 'alpacon kube config' left the cluster's context here, the
-command names 'alpacon kube logout CLUSTER', which removes it. It does not
-when that logout, which works by name, would or may also remove a login to a
-same-named cluster of another workspace, as when two kubeconfig files name the
+command names 'alpacon kube logout CLUSTER', which removes it. It skips that
+suggestion if logging out by cluster name could also remove a login to a cluster
+with the same name in another workspace, as when two kubeconfig files name the
 context with different servers.
 
 A workspace admin, or an owner or manager of a group the cluster belongs to, can
@@ -120,7 +120,7 @@ func runKubeDelete(newClient clientFactory, ios *utils.IOStreams, opts kubeDelet
 
 	ac, err := newClient()
 	if err != nil {
-		return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+		return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 	}
 
 	clusterID, err := kubernetes.GetClusterIDByName(ac, name)

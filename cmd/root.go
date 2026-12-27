@@ -57,7 +57,8 @@ func newRootCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
 		SilenceUsage:  true,
 		Short:         "Use Alpacon, the AI-native PAM, from the terminal",
 		Long: `Alpacon CLI is the command-line client for Alpacon, the AI-native PAM.
-Humans, AI agents, and CI/CD run commands—each judged, recorded, and bounded.
+Humans, AI agents, and CI/CD run commands—each assessed, recorded, and subject
+to access controls.
 
 Quick start (for humans and AI agents):
 

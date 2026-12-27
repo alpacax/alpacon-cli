@@ -19,7 +19,7 @@ func newEntryRemoveCmd(ios *utils.IOStreams) *cobra.Command {
 'alpacon acl entry ls'. Several IDs are revoked together or not at all.
 
 A revoked entry stops matching at once, and the command it pre-approved is
-judged on every run again. The ledger keeps the revoked entry for its audit
+once again assessed on every run. The ledger keeps the revoked entry for its audit
 trail; to stop an entry for a while instead, disable it.`,
 		Example: `  alpacon acl entry remove 550e8400-e29b-41d4-a716-446655440000
   alpacon acl entry rm 550e8400-e29b-41d4-a716-446655440000 3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47 -y`,
@@ -70,8 +70,8 @@ trail; to stop an entry for a while instead, disable it.`,
 func newEntryDisableCmd(ios *utils.IOStreams) *cobra.Command {
 	return &cobra.Command{
 		Use:   "disable ENTRY_ID",
-		Short: "Stop a pre-approved command matching",
-		Long: `Stop a pre-approved command matching without revoking it. The entry stays
+		Short: "Disable a pre-approved command entry",
+		Long: `Stop a pre-approved command entry from matching without revoking it. The entry stays
 in the ledger and 'alpacon acl entry enable' turns it back on.`,
 		Example: `  alpacon acl entry disable 550e8400-e29b-41d4-a716-446655440000`,
 		Args:    cobra.ExactArgs(1),

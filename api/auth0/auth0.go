@@ -383,7 +383,7 @@ func refreshWithDeviceScopeFallback(ctx context.Context, envInfo *AuthEnvRespons
 		return nil, err
 	}
 
-	utils.CliDebug("The authentication server rejected the refresh carrying this installation's device scope (%s). "+
+	utils.CliDebug("The authentication server rejected the refresh request that included this installation's device scope (%s). "+
 		"Retrying without it; MFA presence falls back to the server-side fingerprint until the next 'alpacon login'.", oauthErr.Code)
 
 	return requestRefreshedToken(ctx, envInfo, httpClient, refreshToken, fallbackScope)
