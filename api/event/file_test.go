@@ -159,11 +159,11 @@ func TestCommandRequestMarshal_FileReuseDays(t *testing.T) {
 
 // TestFileLaneRequestMirrorsCommandRequest guards the hand-copied field list:
 // a field added to CommandRequest later must either be one the file lane
-// refuses (shell, line, env, data) or appear on fileLaneRequest under the same
+// refuses (shell, line, env, data, file_content) or appear on fileLaneRequest under the same
 // name and json tag, or it silently never travels on that lane.
 func TestFileLaneRequestMirrorsCommandRequest(t *testing.T) {
 	t.Parallel()
-	refused := map[string]bool{"Shell": true, "Line": true, "Env": true, "Data": true}
+	refused := map[string]bool{"Shell": true, "Line": true, "Env": true, "Data": true, "FileContent": true}
 	fileLane := reflect.TypeFor[fileLaneRequest]()
 	generic := reflect.TypeFor[CommandRequest]()
 	for f := range generic.Fields() {

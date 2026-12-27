@@ -56,6 +56,7 @@ func checkReuseDays(raw string) (int, string) {
 var valueFlags = []string{
 	"-u", "--username", "-g", "--groupname", "--work-session", "--purpose", "--output", "--file",
 	"--file-from", "--interpreter", "--reuse-days", "--wait-approval",
+	"--install-to", "--mode", "--owner", "--group",
 }
 
 // RemoteExecArgs holds parsed arguments for remote command execution.
@@ -118,6 +119,7 @@ func ParseRemoteExecArgs(ios *utils.IOStreams, args []string) RemoteExecArgs {
 		waitApproval                                             time.Duration
 	)
 	env := map[string]string{}
+	installGiven := map[string]string{}
 	var outputGiven bool
 	fail := func(msg string) RemoteExecArgs {
 		return RemoteExecArgs{Err: msg, WorkSessionID: workSessionID, OutputFormat: outputFormat, OutputGiven: outputGiven}
@@ -125,6 +127,7 @@ func ParseRemoteExecArgs(ios *utils.IOStreams, args []string) RemoteExecArgs {
 
 	for ; i < len(args); i++ {
 		arg := args[i]
+		name, _, _ := strings.Cut(arg, "=")
 
 		if arg == "--" {
 			separated = true
@@ -263,6 +266,15 @@ func ParseRemoteExecArgs(ios *utils.IOStreams, args []string) RemoteExecArgs {
 			fromServer = true
 		case strings.HasPrefix(arg, "--from-server="):
 			return fail("--from-server does not accept a value; use --from-server alone")
+		case slices.Contains(installFlags, name):
+			value, next, errMsg := extractFlagValue(args, i, name)
+			if errMsg != "" {
+				return fail(errMsg)
+			}
+			if value == "" {
+				return fail(name + " requires a value")
+			}
+			installGiven[name], i = value, next
 		case arg == "--detach":
 			detach = true
 		case strings.HasPrefix(arg, "--detach="):
@@ -343,6 +355,22 @@ func ParseRemoteExecArgs(ios *utils.IOStreams, args []string) RemoteExecArgs {
 		}
 	}
 
+	file := FileExecArgs{
+		Path:        filePath,
+		From:        fileFrom,
+		Interpreter: interpreter,
+		Args:        commandParts,
+		ReuseDays:   reuseDays,
+		Upload:      upload,
+		Overwrite:   overwrite,
+		FromServer:  fromServer,
+	}
+	install, msg := newInstallArgs(installGiven, file)
+	if msg != "" {
+		return fail(msg)
+	}
+	file.Install = install
+
 	server, username = utils.ParseServerTarget(server, username)
 
 	parsed := RemoteExecArgs{
@@ -360,16 +388,7 @@ func ParseRemoteExecArgs(ios *utils.IOStreams, args []string) RemoteExecArgs {
 		Wait:            wait,
 	}
 	if filePath != "" {
-		parsed.File = &FileExecArgs{
-			Path:        filePath,
-			From:        fileFrom,
-			Interpreter: interpreter,
-			Args:        commandParts,
-			ReuseDays:   reuseDays,
-			Upload:      upload,
-			Overwrite:   overwrite,
-			FromServer:  fromServer,
-		}
+		parsed.File = &file
 		return parsed
 	}
 	parsed.Command = ShellJoin(commandParts)

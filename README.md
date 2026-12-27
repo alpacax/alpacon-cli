@@ -501,6 +501,28 @@ Put the code that runs inside the container in the script itself, as a heredoc p
 
 An approval applies to exactly those bytes, on that server, as that account, with those arguments. It does not mean "the file is safe": environment, libraries, the interpreter's version and anything the script fetches at run time are your responsibility, and only the first entrypoint is verified. Composition (pipes, redirection, `&&`) goes inside the script, where it is reviewed and hashed with it. A reviewer can mark an approval standing, and you can reuse that approval for unchanged runs until it expires; changing even one byte sends the script back for review. `--reuse-days N` proposes how long that standing approval should last, 1 to 366 days. A proposal is not a grant: the approver decides whether reuse is granted at all, and a workspace may set a ceiling lower than N, in which case the server refuses the request with `file_exec_reuse_exceeds_max` rather than shortening it—resubmit with a shorter duration or none. A grant always expires, after the proposed days or at the workspace ceiling (1 to 366 days, default 90). Without the flag the request carries no proposal; the approver may still grant reuse up to the ceiling. A deployment with AI review turned off refuses verified files, with guidance to run the script as an ordinary command instead. So does a target whose agent does not support verified file execution: an Alpamon older than 2.8.3, which updating to 2.8.3 or newer fixes, or a platform without verified file execution, such as Windows, which updating does not fix. In both cases the guidance is to run the script as an ordinary command with an interpreter the server has.
 
+#### Install a protected file
+
+```bash
+# Write a local script to /usr/local/bin with sudo.
+$ alpacon exec --upload --file /home/alice/backup.sh --file-from ./backup.sh \
+    --install-to /usr/local/bin/backup.sh --mode 755 alice@<server>
+```
+
+`--install-to` writes the `--file` file to a path that needs root instead of running it. The CLI sends the file's content with the command, so an approver can read it before deciding. The command names the content by its SHA-256, and Alpamon writes the target only if the file at the `--file` path still matches it. The command it sends is an ordinary one, so `--wait`, `--detach`, held commands and approvals work as they do for any `sudo` command.
+
+One approval covers the command and its `sudo`, unless a workspace rule asks for more. When the session's assignee, not an approver, confirms an agent's command, that confirmation does not cover the `sudo`: it can wait for an approver separately, and the command is then run again without `--overwrite`.
+
+- `--mode` is required. `--owner` and `--group` default to `root`.
+- `--file-from`, `--upload`, `--overwrite` and `--from-server` choose where the content comes from, as they do for a script. Without `--upload` the file must already be at the `--file` path. An uploaded file stays there afterwards.
+- With `--upload`, a file already at the `--file` path is left as it is unless `--overwrite` is given, and the install goes ahead only if that file matches the local one. Follow the refusal guidance before retrying. If the agent is blocked, stop. Once the file is uploaded, leave out `--overwrite`, so the re-run does not replace a file somebody has changed since; if the content came from stdin or a pipe, use `--from-server` instead of `--upload` and `--file-from`. If it fails because the file there holds other content, check whose file it is before you pass `--overwrite`, or choose another `--file` path.
+- Save the file as UTF-8 text. An empty file is allowed. Split a larger file into files of at most 64 KB each. Both paths are absolute and use letters, digits and `. _ / @ + -`, and they must differ. The CLI refuses anything else before it sends or uploads it.
+- The server refuses a file with a password, token or private key it cannot safely hide (`command_credential_unmaskable`), and no approval can override that. Keep the value in a separate file and refer to it. If the file contains just one PEM private key, the CLI prints the command to install it. The approver then sees only the command and the file's SHA-256. Once the key is installed, delete your uploaded copy.
+- The work session needs the `command` and `sudo` scopes, and `webftp` as well with `--upload` or `--from-server`.
+- The server's agent has to support `install-file`; otherwise the server refuses the command with `install_file_unsupported_agent`. Upgrade the agent with `alpacon agent upgrade SERVER`. An Alpacon server older than this feature ignores the content, so its approver sees only the command with the SHA-256.
+
+#### Command line length limit
+
 The server refuses a command line over its length limit. `exec` then exits `1` and names the `--upload --file` command to run instead; save the command to a local file and run that. `-u`, `-g`, `--work-session`, `--purpose`, `--detach`, `--wait` and `--wait-approval` carry over, and the suggested command adds `--interpreter /bin/sh`, the shell a command line runs in, since a file otherwise runs with `/bin/bash`. Nothing is written to the server until you run it, and what you upload stays on the host at the agent's default mode, even when the file submission is then refused, so keep credentials out of the script. `--env` does not carry over: set the variables inside the script. A verified file is capped at 64 KB and must be valid UTF-8, and a command that breaks either limit says so in the same message. Under `--output json` the error envelope keeps the server's `max_length` code and `http_status` 400, with the command in `next_actions`.
 
 ### File transfer

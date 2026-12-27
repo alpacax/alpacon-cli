@@ -254,7 +254,7 @@ func TestExecFileFromServerRefusalsNeverSubmit(t *testing.T) {
 		{
 			name:    "unreadable",
 			failure: "/opt/deploy.sh: No such file or directory",
-			want:    "cannot read the script from 'prod:/opt/deploy.sh' on the server: /opt/deploy.sh: No such file or directory",
+			want:    "cannot read the file from 'prod:/opt/deploy.sh' on the server: /opt/deploy.sh: No such file or directory",
 		},
 		{
 			name:    "empty",

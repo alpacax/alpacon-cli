@@ -1271,18 +1271,18 @@ func TestAgentSudoPresenceDenialReportsOneEnvelope(t *testing.T) {
 			assert.Empty(t, stdout.String())
 			assert.Empty(t, stderr.String())
 
-			var uploaded []utils.CreatedStep
+			var upload fileUpload
 			if tc.uploaded {
-				uploaded = []utils.CreatedStep{{Step: "upload", ID: "upload-1"}}
+				upload.written(utils.CreatedStep{Step: "upload", ID: "upload-1"}, FileExecArgs{From: "run_test.go", Upload: true})
 			}
-			failure := commandResultFailure(ios, stderr, uploadedBefore(err, uploaded), ExecInvocation)
-			exitErr := ios.CommandExitError(nil, nil, keepUploadedScript(failure, uploaded))
+			failure := commandResultFailure(ios, stderr, upload.mark(err), ExecInvocation)
+			exitErr := ios.CommandExitError(nil, nil, upload.keep(failure))
 			ios.PrintExitError(exitErr)
 			assert.Equal(t, utils.ExitCodeGeneralError, exitErr.Code)
 			assert.Contains(t, stderr.String(), `"next_actions":[`)
 			switch {
 			case tc.uploaded:
-				assert.Contains(t, stderr.String(), `{"description":"MFA is already complete: `+uploadedRerun+`"}`)
+				assert.Contains(t, stderr.String(), `{"description":"MFA is already complete: re-run this command without --upload and --overwrite, since the file is already on the server"}`)
 				assert.Contains(t, stderr.String(), `"created":[{"step":"upload","id":"upload-1"}]`)
 				assert.NotContains(t, stderr.String(), "complete a step-up")
 			case tc.wantFresh:

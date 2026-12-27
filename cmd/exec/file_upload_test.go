@@ -99,6 +99,8 @@ type fileUploadServer struct {
 	// auth_mfa_required before one is accepted.
 	createRefusals int
 	submitRefusal  string // the submission's 403 body when set
+	triggerCode    int    // the trigger's HTTP status when set
+	statusCode     int    // the transfer status read's HTTP status when set
 }
 
 func (s *fileUploadServer) record(step string) {
@@ -146,7 +148,13 @@ func fileUploadHandler(s *fileUploadServer, status string) http.Handler {
 			s.record("upload-put")
 		case r.Method == http.MethodGet && r.URL.Path == "/api/webftp/uploads/upload-1/upload/":
 			s.record("upload-trigger")
+			if s.triggerCode != 0 {
+				w.WriteHeader(s.triggerCode)
+			}
 		case r.Method == http.MethodGet && r.URL.Path == "/api/webftp/uploads/upload-1/status/":
+			if s.statusCode != 0 {
+				w.WriteHeader(s.statusCode)
+			}
 			_, _ = w.Write([]byte(status))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/events/commands/":
 			body, _ := io.ReadAll(r.Body)
@@ -290,7 +298,7 @@ func TestExecFileUploadRefusedExistingFileNeverSubmits(t *testing.T) {
 		"--upload", "--file", "/opt/deploy.sh", "--file-from", script, "prod")
 	assert.Equal(t, 1, exitCode)
 	assert.Empty(t, strings.TrimSuffix(stdout, "PASS\n"))
-	assert.Contains(t, stderr, "failed to upload the script to 'prod:/opt/deploy.sh': /opt/deploy.sh already exists.")
+	assert.Contains(t, stderr, "failed to upload the file to 'prod:/opt/deploy.sh': /opt/deploy.sh already exists.")
 	assert.Contains(t, stderr, "--overwrite")
 
 	s.mu.Lock()
@@ -311,6 +319,6 @@ func TestExecFileUploadFailureSanitizesTheAgentMessage(t *testing.T) {
 	_, stderr, exitCode := runExecHelper(t, ts.URL,
 		"--upload", "--file", "/opt/deploy.sh", "--file-from", script, "prod")
 	assert.Equal(t, 1, exitCode)
-	assert.Contains(t, stderr, "failed to upload the script to 'prod:/opt/deploy.sh': disk full")
+	assert.Contains(t, stderr, "failed to upload the file to 'prod:/opt/deploy.sh': disk full")
 	assert.NotContains(t, stderr, "\x1b[2J")
 }

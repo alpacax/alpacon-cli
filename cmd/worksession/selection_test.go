@@ -12,10 +12,13 @@ func TestOperationScopes(t *testing.T) {
 	tests := []struct {
 		name      string
 		operation Operation
+		sudo      bool
 		want      []string
 	}{
 		{name: "command", operation: Command, want: []string{"command"}},
 		{name: "file command", operation: FileCommand, want: []string{"command", "webftp"}},
+		{name: "command that runs sudo", operation: Command, sudo: true, want: []string{"command", "sudo"}},
+		{name: "file command that runs sudo", operation: FileCommand, sudo: true, want: []string{"command", "webftp", "sudo"}},
 		{name: "websh", operation: Websh, want: []string{"websh"}},
 		{name: "transfer", operation: Transfer, want: []string{"webftp"}},
 		{name: "tunnel", operation: Tunnel, want: []string{"tunnel"}},
@@ -23,7 +26,7 @@ func TestOperationScopes(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, tt.want, (Need{Operation: tt.operation}).scopes())
+			assert.Equal(t, tt.want, (Need{Operation: tt.operation, Sudo: tt.sudo}).scopes())
 		})
 	}
 }

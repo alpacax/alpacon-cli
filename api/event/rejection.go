@@ -83,10 +83,18 @@ var causeTexts = map[string]rejectionText{
 // denialCodeRejectedByParser marks a command the Command ACL could not parse.
 const denialCodeRejectedByParser = "command_rejected_by_parser"
 
+// DenialCodeCredentialUnmaskable marks a command, or the file sent with one, that holds a credential
+// the server cannot hide in its records. It comes with cause risk_denied, and no approval overrides it.
+const DenialCodeCredentialUnmaskable = "command_credential_unmaskable"
+
+// DenialCodeSecretExposed marks a command, or the file sent with one, refused for a secret in plain text.
+const DenialCodeSecretExposed = "command_secret_exposed"
+
 // denialTexts answers a denial_code that says more than the cause it comes with.
 // It is read ahead of the cause, on a rejected or a denied command alike.
 var denialTexts = map[string]rejectionText{
-	denialCodeRejectedByParser: {"the Command ACL couldn't read this command's shell syntax", utils.NextAction{Description: "Rewrite the command as the reason suggests, or run it as a script a rule allows by name."}},
+	denialCodeRejectedByParser:     {"the Command ACL couldn't read this command's shell syntax", utils.NextAction{Description: "Rewrite the command as the reason suggests, or run it as a script a rule allows by name."}},
+	DenialCodeCredentialUnmaskable: {"it has a credential that Alpacon can't safely hide", utils.NextAction{Description: "No approval can allow it as written; the server's message says what to change."}},
 }
 
 // gateTexts answers a cause this CLI does not know yet from the gate that

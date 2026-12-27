@@ -75,13 +75,14 @@ func purposeNextActions(commandID string) (actions []NextAction, logs NextAction
 // {"status":"purpose_required", ...} envelope on stdout under --output json, else an actionable
 // message on stderr. A nil expiresAt reports no deadline. It never exits, so the exit-code
 // contract stays with the caller.
-func PrintPurposeDemand(message, commandID string, expiresAt *time.Time) {
-	Stdio.PrintPurposeDemand(message, commandID, expiresAt)
+func PrintPurposeDemand(message, commandID string, expiresAt *time.Time, extra ...NextAction) {
+	Stdio.PrintPurposeDemand(message, commandID, expiresAt, extra...)
 }
 
 // PrintPurposeDemand is the package-level PrintPurposeDemand on s.
-func (s *IOStreams) PrintPurposeDemand(message, commandID string, expiresAt *time.Time) {
+func (s *IOStreams) PrintPurposeDemand(message, commandID string, expiresAt *time.Time, extra ...NextAction) {
 	actions, logs := purposeNextActions(commandID) // from the raw id, so a sanitized one never names another command
+	actions = append(actions, extra...)
 	// Sanitized once: the id is server-supplied and every line below writes it to the terminal.
 	commandID = SanitizeTerminalText(commandID)
 	remaining := remainingPurposeWindow(expiresAt)
