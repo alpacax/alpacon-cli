@@ -7,11 +7,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/alpacax/alpacon-cli/api/rbac"
 	"github.com/alpacax/alpacon-cli/client"
+	"github.com/alpacax/alpacon-cli/pkg/cmdtest"
 	"github.com/alpacax/alpacon-cli/utils"
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -69,6 +72,96 @@ func historyPage(reach, rows string) string {
 	return `{"count":1,"current":1,"next":null,"last":1,"reach":` + reach + `,"results":[` + rows + `]}`
 }
 
+func TestUserRoleHistory_ByMe(t *testing.T) {
+	t.Parallel()
+	const actorID = "3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47"
+	const rows = `{"action":"revoked","role_name":"operator","scope":"global",
+		"principal":{"label":"carol"},"changed_by":{"label":"bob"},"reason":"Rotation ended","added_at":"2026-11-10T09:00:00Z"},
+		{"action":"granted","role_name":"operator","scope":"global",
+		"principal":{"label":"alice"},"changed_by":{"label":"bob"},"reason":"On call","added_at":"2026-11-09T08:00:00Z"}`
+	tests := []struct {
+		name     string
+		args     []string
+		wantUser string
+		pageSize string
+		body     string
+		wantJSON string
+	}{
+		{name: "table", args: []string{"--by-me"}, pageSize: "25", body: historyPage(`"self"`, rows)},
+		{
+			name: "export", args: []string{"--by-me", "--tail", "10000"}, pageSize: "100", body: historyPage(`"self"`, rows),
+			wantJSON: `{"reach":"self","entries":[
+				{"subject":"carol","action":"revoked","role":"operator","scope":"workspace","target_type":null,"target_id":null,
+				"targets_hidden":0,"changed_by":"bob","reason":"Rotation ended","erased":false,"at":"2026-11-10T09:00:00Z"},
+				{"subject":"alice","action":"granted","role":"operator","scope":"workspace","target_type":null,"target_id":null,
+				"targets_hidden":0,"changed_by":"bob","reason":"On call","erased":false,"at":"2026-11-09T08:00:00Z"}]}`,
+		},
+		{
+			name: "one user with no matching changes", args: []string{"carol", "--by-me", "--tail", "1"},
+			wantUser: historySubjectID, pageSize: "1",
+			body: `{"count":0,"reach":"self","results":[]}`, wantJSON: `{"reach":"self","entries":[]}`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			server := cmdtest.Server(t, map[string]cmdtest.Reply{
+				"GET /api/iam/users/-/": {Status: http.StatusOK, Body: `{"id":"` + actorID + `","username":"bob"}`},
+				"GET /api/iam/users/":   {Status: http.StatusOK, Body: `{"count":1,"results":[{"id":"` + historySubjectID + `","username":"carol"}]}`},
+				"GET /api/rbac/role-audit-logs/": {Status: http.StatusOK, Body: tt.body, Inspect: func(r *http.Request) {
+					query := r.URL.Query()
+					assert.Equal(t, actorID, query.Get("changed_by"))
+					assert.NotContains(t, query, "ordering")
+					assert.Equal(t, tt.pageSize, query.Get("page_size"))
+					if tt.wantUser != "" {
+						assert.Equal(t, tt.wantUser, query.Get("user"))
+					} else {
+						assert.NotContains(t, query, "user")
+					}
+				}},
+			})
+			build := func(ios *utils.IOStreams) *cobra.Command { return newUserRoleHistoryCmd(server.Factory(), ios) }
+			if tt.wantJSON != "" {
+				out, stderr, code := cmdtest.RunJSON(build, tt.args...)
+				require.Equal(t, 0, code, stderr)
+				assert.JSONEq(t, tt.wantJSON, out)
+				assert.Empty(t, stderr)
+				return
+			}
+			out, stderr, code := cmdtest.RunCaptured(build, tt.args...)
+			require.Equal(t, 0, code, stderr)
+			assert.Contains(t, stderr, "Reach: self")
+			lines := strings.Split(strings.TrimSpace(out), "\n")
+			require.Len(t, lines, 3)
+			assert.Equal(t, "SUBJECT ACTION ROLE SCOPE TARGET CHANGED BY REASON AT", strings.Join(strings.Fields(lines[0]), " "))
+			assert.Regexp(t, "^carol +revoked +operator +workspace +bob +Rotation ended", lines[1])
+			assert.Regexp(t, "^alice +granted +operator +workspace +bob +On call", lines[2])
+		})
+	}
+}
+
+func TestUserRoleHistory_ByMeRequiresAnAccount(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name  string
+		reply cmdtest.Reply
+	}{
+		{"no account", cmdtest.Reply{Status: http.StatusForbidden, Body: `{"detail":"denied"}`}},
+		{"missing actor ID", cmdtest.Reply{Status: http.StatusOK, Body: `{"username":"bob"}`}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			server := cmdtest.Server(t, map[string]cmdtest.Reply{"GET /api/iam/users/-/": tt.reply})
+			out, stderr, code := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command {
+				return newUserRoleHistoryCmd(server.Factory(), ios)
+			}, historySubjectID, "--by-me")
+			assert.Equal(t, 1, code)
+			assert.Empty(t, out)
+			assert.Contains(t, stderr, "Failed to identify the current user")
+		})
+	}
+}
+
 func TestUserRoleHistory_TableSaysHowFarTheListReaches(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -99,6 +192,7 @@ func TestUserRoleHistory_TableSaysHowFarTheListReaches(t *testing.T) {
 			assert.Contains(t, stderr, tt.wantStderr)
 			assert.NotContains(t, stdout, "Reach", "stdout carries only the table")
 			assert.Contains(t, stdout, "TARGET")
+			assert.NotContains(t, stdout, "SUBJECT")
 			if tt.hiddenRow {
 				assert.Contains(t, stdout, "servers.server (1 hidden)")
 				assert.Contains(t, stdout, "(withheld)")

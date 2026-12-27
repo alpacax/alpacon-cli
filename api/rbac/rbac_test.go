@@ -261,6 +261,7 @@ func TestGetRoleHistory_StopsAtTailAndSendsNoOrdering(t *testing.T) {
 	assert.Equal(t, Reach{Raw: json.RawMessage(`"bound"`), Value: ReachBound}, reach)
 
 	assert.Equal(t, userID, query.Get("user"))
+	assert.NotContains(t, query, "changed_by")
 	assert.NotContains(t, query, "ordering")
 }
 

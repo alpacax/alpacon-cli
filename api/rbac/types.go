@@ -170,6 +170,7 @@ type RoleScopeAttributes struct {
 // or a withheld or erased reason; JSON carries the fields as sent, so an empty reason stays "" and
 // a withheld target_id stays null.
 type RoleAuditAttributes struct {
+	Subject       *string         `json:"subject,omitempty" table:"-"`
 	Action        string          `json:"action"`
 	Role          string          `json:"role"`
 	Scope         string          `json:"scope"`
