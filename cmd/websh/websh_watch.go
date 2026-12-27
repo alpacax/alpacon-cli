@@ -26,6 +26,9 @@ func newWatchCommand(newClient clientFactory) *cobra.Command {
 
 			detailBytes, err := websh.GetSessionDetail(alpaconClient, sessionID)
 			if err != nil {
+				if refusal := agentTerminalRefusal(err); refusal != nil {
+					return refusal
+				}
 				return utils.NewExitError("Failed to retrieve session info: %s.", err)
 			}
 			var detail websh.SessionDetailResponse
@@ -33,9 +36,11 @@ func newWatchCommand(newClient clientFactory) *cobra.Command {
 				return utils.NewExitError("Failed to parse session info: %s.", err)
 			}
 
-			printWatchHeader(cmd.ErrOrStderr(), detail)
-
 			session, err := websh.ConnectToSession(alpaconClient, sessionID)
+			if refusal := agentTerminalRefusal(err); refusal != nil {
+				return refusal
+			}
+			printWatchHeader(cmd.ErrOrStderr(), detail)
 			if err != nil {
 				return utils.NewExitError("Failed to watch websh session: %s.", utils.InteractiveOnly(err, "watch a Websh session"))
 			}

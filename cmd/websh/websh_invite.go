@@ -32,6 +32,9 @@ An invitation email will be sent to each specified address.`,
 
 			err = websh.InviteToSession(alpaconClient, sessionID, emails, readOnly)
 			if err != nil {
+				if refusal := agentTerminalRefusal(err); refusal != nil {
+					return refusal
+				}
 				return utils.NewExitError("Failed to invite users to websh session: %s.", utils.InteractiveOnly(err, "invite users to a Websh session"))
 			}
 
