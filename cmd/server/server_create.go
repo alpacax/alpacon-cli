@@ -106,8 +106,8 @@ func newServerCreateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Co
 				return err
 			}
 
-			// The key cannot be retrieved if the guide request fails or is interrupted.
-			if err := token.warnKey(ios); err != nil {
+			// Show the key before the request can be interrupted. The JSON guide also carries it.
+			if err := token.warnKey(ios); err != nil && !createJSON {
 				return tokenOutputError(err, token.createdName, token.id)
 			}
 			switch method {

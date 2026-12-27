@@ -535,7 +535,7 @@ func TestServerCreate_RejectsAnsibleSuseBeforeAnyRequest(t *testing.T) {
 
 func TestRegistrationTokenOutputFailure(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []string{"json", "table", "table key", "guide"} {
+	for _, mode := range []string{"json", "table", "table key", "guide", "guide stderr"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			const route = "POST /api/servers/registration-tokens/"
@@ -548,11 +548,12 @@ func TestRegistrationTokenOutputFailure(t *testing.T) {
 				"POST /api/servers/registration-methods/token-install/guide/": {Status: http.StatusOK, Body: guide},
 			})
 			args := []string{"--name", "my-token"}
-			if mode == "guide" {
+			isGuide := mode == "guide" || mode == "guide stderr"
+			if isGuide {
 				args = []string{"--new-token", "my-token", "--platform", "debian", "--json"}
 			}
-			_, stderr, code := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command {
-				dst := &testutil.LimitedOutput{Remaining: 3, Err: errors.New("disk full")}
+			dst := &testutil.LimitedOutput{Remaining: 3, Err: errors.New("disk full")}
+			stdout, stderr, code := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command {
 				if strings.HasPrefix(mode, "table") {
 					if mode == "table key" {
 						dst.Remaining += len("Success: Registration token created: my-token\n")
@@ -560,14 +561,25 @@ func TestRegistrationTokenOutputFailure(t *testing.T) {
 					ios.ErrOut = io.MultiWriter(dst, ios.ErrOut)
 				} else {
 					require.NoError(t, ios.SetOutputFormat(utils.OutputFormatJSON))
-					ios.Out = dst
+					if mode == "guide stderr" {
+						ios.ErrOut = dst
+					} else {
+						ios.Out = dst
+					}
 				}
-				if mode == "guide" {
+				if isGuide {
 					return newServerCreateCmd(fake.Factory(), ios)
 				}
 				return newTokenCreateCmd(fake.Factory(), ios)
 			}, args...)
 			assert.Equal(t, 1, fake.Hits(route))
+			if mode == "guide stderr" {
+				assert.Zero(t, dst.Remaining)
+				assert.Zero(t, code, stderr)
+				want, _ := registrationGuideFixture(t, "token-install", guideTestKey)
+				assert.JSONEq(t, want, stdout)
+				return
+			}
 			assert.Equal(t, utils.ExitCodeGeneralError, code, stderr)
 			assert.Contains(t, stderr, "my-token")
 			assert.Contains(t, stderr, "was created, but")
