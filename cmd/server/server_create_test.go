@@ -28,6 +28,7 @@ import (
 const (
 	guideTestPlaceholder = "<REGISTRATION_TOKEN>"
 	guideTestKey         = "example-new-key"
+	guideTestWarning     = "Warning: New token created. Save the key now—it will not be shown again: " + guideTestKey
 	guideTestLegacyKey   = "example-legacy-key"
 	guideTestNote        = "Replace <REGISTRATION_TOKEN> with the key you saved when the token was created."
 	guideTestEscapeNote  = "Escape the new key before you replace <REGISTRATION_TOKEN> with it: use your shell's escaping rules for commands and the rules of the file format (such as YAML) for Ansible files."
@@ -572,6 +573,9 @@ func TestRegistrationTokenOutputFailure(t *testing.T) {
 			assert.Contains(t, stderr, "was created, but")
 			assert.Contains(t, stderr, "disk full")
 			assert.Contains(t, stderr, "alpacon server token ls")
+			if mode == "guide" {
+				stderr = guideErrorLine(t, stderr)
+			}
 			assert.NotContains(t, stderr, guideTestKey)
 			if mode == "json" || mode == "guide" {
 				var envelope utils.JSONErrorEnvelope[map[string]json.RawMessage]
@@ -582,4 +586,46 @@ func TestRegistrationTokenOutputFailure(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestServerCreateShowsKeyBeforeGuideRequest(t *testing.T) {
+	t.Parallel()
+	var notices bytes.Buffer
+	requested := false
+	ac := &client.AlpaconClient{
+		BaseURL: testutil.StubBaseURL,
+		HTTPClient: testutil.StubClient(func(r *http.Request) (int, string) {
+			switch r.URL.Path {
+			case "/api/servers/registration-tokens/":
+				return http.StatusCreated, `{"id":"550e8400-e29b-41d4-a716-446655440000","name":"my-token","key":"` + guideTestKey + `"}`
+			case "/api/servers/registration-methods/ansible/guide/":
+				requested = true
+				assert.Equal(t, guideTestWarning+"\n", notices.String())
+				return http.StatusForbidden, `{"detail":"Guide unavailable"}`
+			default:
+				t.Errorf("unexpected path %s", r.URL.Path)
+				return http.StatusNotFound, ""
+			}
+		}),
+	}
+	stdout, stderr, code := cmdtest.RunJSON(func(ios *utils.IOStreams) *cobra.Command {
+		ios.ErrOut = io.MultiWriter(ios.ErrOut, &notices)
+		return newServerCreateCmd(func() (*client.AlpaconClient, error) { return ac, nil }, ios)
+	}, "--method", "ansible", "--new-token", "my-token", "--platform", "debian", "--json")
+	require.True(t, requested, "guide requested: %t", requested)
+	assert.Equal(t, utils.ExitCodeGeneralError, code)
+	assert.Empty(t, stdout)
+	diagnostic := guideErrorLine(t, stderr)
+	assert.NotContains(t, diagnostic, guideTestKey)
+	var envelope utils.JSONErrorEnvelope[json.RawMessage]
+	require.NoError(t, json.Unmarshal([]byte(diagnostic), &envelope), stderr)
+	assert.Contains(t, envelope.Message, "Failed to retrieve the installation guide")
+}
+
+func guideErrorLine(t *testing.T, stderr string) string {
+	t.Helper()
+	lines := strings.Split(strings.TrimSuffix(stderr, "\n"), "\n")
+	require.Len(t, lines, 2, stderr)
+	assert.Equal(t, guideTestWarning, lines[0])
+	return lines[1]
 }

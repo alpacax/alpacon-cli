@@ -106,19 +106,14 @@ func newServerCreateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Co
 				return err
 			}
 
-			// Keep the one-time key out of a failed JSON write's diagnostic.
-			if token.createdName != "" && !createJSON {
-				if err := token.warnKey(ios); err != nil {
-					return tokenOutputError(err, token.createdName, token.id)
-				}
+			// The key cannot be retrieved if the guide request fails or is interrupted.
+			if err := token.warnKey(ios); err != nil {
+				return tokenOutputError(err, token.createdName, token.id)
 			}
 			switch method {
 			case "ansible":
 				guide, err := server.GetAnsibleRegistrationGuideJSON(alpaconClient, platform, serverName, token.id)
 				if err != nil {
-					if createJSON {
-						_ = token.warnKey(ios)
-					}
 					return utils.NewExitError("Failed to retrieve the installation guide: %s.", err)
 				}
 				note := fillGuideToken(token.key, &guide.RegistrationToken,
@@ -131,9 +126,6 @@ func newServerCreateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Co
 			case "token-install":
 				guide, err := server.GetRegistrationGuideJSON(alpaconClient, platform, serverName, token.id)
 				if err != nil {
-					if createJSON {
-						_ = token.warnKey(ios)
-					}
 					return utils.NewExitError("Failed to retrieve the installation guide: %s.", err)
 				}
 				commands := []*string{&guide.RegisterCommand}
@@ -177,7 +169,6 @@ func (token selectedRegistrationToken) writeJSONGuide(ios *utils.IOStreams, v an
 		}
 		return utils.NewExitError("Failed to encode guide as JSON: %s.", err)
 	}
-	_ = token.warnKey(ios)
 	printRegistrationTokenNote(ios, note)
 	return nil
 }
