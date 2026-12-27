@@ -66,7 +66,7 @@ func newTagCmd(newClient clientFactory, ios *utils.IOStreams, token bool) *cobra
 		if err := utils.HandleCommonErrors(submit(), name, callbacks); err != nil {
 			return tagEditError(err)
 		}
-		return ios.PrintJSON(body)
+		return ios.PrintChangedJSON(body, "Tags on %s %q were updated", resource, name)
 	})
 	group.AddCommand(&cobra.Command{
 		Use:     "set " + arg + " KEY=VALUE",

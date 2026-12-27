@@ -235,10 +235,9 @@ func deleteNotFoundError(ac *client.AlpaconClient, name, clusterID string, delet
 
 func printKubeDeleteResult(ios *utils.IOStreams, result kubeDeleteResult) error {
 	if ios.IsJSON() {
-		if err := utils.PrintJSONValue(ios.Out, result); err != nil {
-			return utils.NewExitError("Failed to print the result: %s.", err)
-		}
-		return nil
+		return printKubeResultJSON(ios.Out, result, utils.Failure{
+			Operation: opKubeDelete, Message: fmt.Sprintf("Cluster %q was deleted", result.Cluster), NextActions: result.NextActions,
+		})
 	}
 	ios.Success("Cluster deleted: %s", result.Cluster)
 	for _, action := range result.NextActions {

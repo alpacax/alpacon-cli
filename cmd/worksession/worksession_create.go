@@ -123,7 +123,7 @@ or let 'alpacon kube login CLUSTER' create the session itself.`,
   alpacon work-session create --scope kube,kube_exec --cluster prod-east --expires-in 2h --purpose "debug crashlooping api pods" --wait
   alpacon work-session create --scope kube,kube_write --cluster prod-east --expires-in 1h --purpose "roll out api v2 manifest" --wait
   alpacon kube login prod-east --work-session 550e8400-e29b-41d4-a716-446655440000`,
-		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
+		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) (result error) {
 			purpose = strings.TrimSpace(purpose)
 			if purpose == "" {
 				if ios.AgentMode() || !utils.IsInteractiveShell() {
@@ -312,7 +312,17 @@ or let 'alpacon kube login CLUSTER' create the session itself.`,
 			}
 
 			if !ios.IsJSON() {
-				ios.Success("%s", createSuccessMessage(session))
+				if err := ios.WriteSuccess("%s", createSuccessMessage(session)); err != nil {
+					// Finish --use and --wait even if the confirmation could not be printed.
+					notice := workSessionOutputError(err, newWorkSessionMutationOutput(opCreate, "", session, nil))
+					defer func() {
+						if result == nil {
+							result = notice
+						} else {
+							result = utils.WithOutputError(result, notice)
+						}
+					}()
+				}
 			}
 
 			// Cases that do not return fall through to the --wait handling below.

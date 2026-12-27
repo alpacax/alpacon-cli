@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"github.com/alpacax/alpacon-cli/api/server"
 	"github.com/alpacax/alpacon-cli/client"
 	"github.com/alpacax/alpacon-cli/pkg/cmdtest"
+	"github.com/alpacax/alpacon-cli/pkg/testutil"
 	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
@@ -528,4 +530,56 @@ func TestServerCreate_RejectsAnsibleSuseBeforeAnyRequest(t *testing.T) {
 	utils.FprintExitError(&stderr, exitErr)
 	assert.Contains(t, stderr.String(), `"suse" is not supported with the ansible method`)
 	assert.Zero(t, requests.Load())
+}
+
+func TestRegistrationTokenOutputFailure(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"json", "table", "table key", "guide"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			const route = "POST /api/servers/registration-tokens/"
+			const id = "550e8400-e29b-41d4-a716-446655440000"
+			body, err := json.Marshal(server.RegistrationTokenCreatedResponse{ID: id, Name: "my-token", Key: guideTestKey})
+			require.NoError(t, err)
+			guide, _ := registrationGuideFixture(t, "token-install", guideTestPlaceholder)
+			fake := cmdtest.Server(t, map[string]cmdtest.Reply{
+				route: {Status: http.StatusCreated, Body: string(body)},
+				"POST /api/servers/registration-methods/token-install/guide/": {Status: http.StatusOK, Body: guide},
+			})
+			args := []string{"--name", "my-token"}
+			if mode == "guide" {
+				args = []string{"--new-token", "my-token", "--platform", "debian", "--json"}
+			}
+			_, stderr, code := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command {
+				dst := &testutil.LimitedOutput{Remaining: 3, Err: errors.New("disk full")}
+				if strings.HasPrefix(mode, "table") {
+					if mode == "table key" {
+						dst.Remaining += len("Success: Registration token created: my-token\n")
+					}
+					ios.ErrOut = io.MultiWriter(dst, ios.ErrOut)
+				} else {
+					require.NoError(t, ios.SetOutputFormat(utils.OutputFormatJSON))
+					ios.Out = dst
+				}
+				if mode == "guide" {
+					return newServerCreateCmd(fake.Factory(), ios)
+				}
+				return newTokenCreateCmd(fake.Factory(), ios)
+			}, args...)
+			assert.Equal(t, 1, fake.Hits(route))
+			assert.Equal(t, utils.ExitCodeGeneralError, code, stderr)
+			assert.Contains(t, stderr, "my-token")
+			assert.Contains(t, stderr, "was created, but")
+			assert.Contains(t, stderr, "disk full")
+			assert.Contains(t, stderr, "alpacon server token ls")
+			assert.NotContains(t, stderr, guideTestKey)
+			if mode == "json" || mode == "guide" {
+				var envelope utils.JSONErrorEnvelope[map[string]json.RawMessage]
+				require.NoError(t, json.Unmarshal([]byte(stderr), &envelope), stderr)
+				assert.JSONEq(t, `[{"step":"registration_token","id":"`+id+`"}]`, string(envelope.Context["created"]))
+				require.Len(t, envelope.NextActions, 1)
+				assert.Equal(t, "alpacon server token ls", envelope.NextActions[0].Command)
+			}
+		})
+	}
 }

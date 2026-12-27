@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -77,11 +78,19 @@ The token key is displayed once at creation time and cannot be retrieved again.`
 				if err != nil {
 					return utils.NewExitError("Failed to marshal response: %s.", err)
 				}
-				return ios.PrintJSON(data)
+				err = ios.PrintJSON(data)
+				if !errors.Is(err, utils.ErrOutput) {
+					return err
+				}
+				return tokenOutputError(err, name, resp.ID)
 			}
 
-			ios.Success("Registration token created: %s", resp.Name)
-			warnTokenKey(ios, "Save this key now—it will not be shown again", resp.Key)
+			if err := ios.WriteSuccess("Registration token created: %s", resp.Name); err != nil {
+				return tokenOutputError(err, name, resp.ID)
+			}
+			if err := warnTokenKey(ios, "Save this key now—it will not be shown again", resp.Key); err != nil {
+				return tokenOutputError(err, name, resp.ID)
+			}
 			if resp.ExpiresAt != nil {
 				ios.Info("Token expires at: %s", *resp.ExpiresAt)
 			}
@@ -118,7 +127,21 @@ func resolveGroupIDs(ac *client.AlpaconClient, entries []string) ([]string, erro
 
 // warnTokenKey prints the one-time key like CliWarning, except it colors the
 // key after sanitizing—CliWarning would strip the highlight with the escapes.
-func warnTokenKey(ios *utils.IOStreams, prefix, key string) {
-	fmt.Fprintf(ios.ErrOut, "%s: %s: %s\n",
-		ios.Yellow("Warning"), prefix, ios.Green(utils.SanitizeTerminalText(key)))
+func warnTokenKey(ios *utils.IOStreams, prefix, key string) error {
+	return ios.WriteResultNotice(fmt.Sprintf("%s: %s: %s\n",
+		ios.Yellow("Warning"), prefix, ios.Green(utils.SanitizeTerminalText(key))))
+}
+
+func tokenOutputError(err error, name, id string) error {
+	result := utils.Failure{
+		Message: fmt.Sprintf("Registration token %q was created", name),
+		NextActions: []utils.NextAction{{
+			Command:     "alpacon server token ls",
+			Description: "Find the token by name. If you lost its key, delete it with alpacon server token delete TOKEN.",
+		}},
+	}
+	if id != "" {
+		result.Created = []utils.CreatedStep{{Step: "registration_token", ID: id}}
+	}
+	return utils.MutationOutputError(err, result)
 }

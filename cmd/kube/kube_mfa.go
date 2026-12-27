@@ -169,10 +169,11 @@ func kubeMFAPending(link, message string, waitErr error) error {
 // checked against that CLI's MFA, which the server does not let this one see.
 func printKubeMFAResult(ios *utils.IOStreams, result kubeMFAResult) error {
 	if ios.IsJSON() {
-		if err := utils.PrintJSONValue(ios.Out, result); err != nil {
-			return utils.NewExitError("Failed to print the result: %s.", err)
+		var outcome utils.Failure
+		if !result.AlreadyVerified {
+			outcome = utils.Failure{Operation: opKubeMFA, Message: fmt.Sprintf("MFA was verified for this CLI in workspace %q", result.Workspace)}
 		}
-		return nil
+		return printKubeResultJSON(ios.Out, result, outcome)
 	}
 	if result.AlreadyVerified {
 		ios.Success("MFA is already verified for this CLI in workspace %q.", result.Workspace)

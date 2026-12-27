@@ -64,7 +64,7 @@ Modify the desired fields, save, and close the editor to apply changes.`,
 			}
 
 			ios.Success("Authentication settings updated.")
-			return ios.PrintJSON(authenticationDetail)
+			return ios.PrintChangedJSON(authenticationDetail, "Authentication settings were updated")
 		}),
 	}
 }

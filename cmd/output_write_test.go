@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -66,6 +67,50 @@ func TestInvocationOutputFailure(t *testing.T) {
 					assert.Equal(t, "permission_denied", envelope.ErrorCode)
 					assert.Contains(t, envelope.Message, "HTTP 403")
 				}
+			}
+		})
+	}
+}
+
+func TestMutationOutputFailure(t *testing.T) {
+	t.Parallel()
+	const id = "550e8400-e29b-41d4-a716-446655440000"
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"tag", []string{"server", "tag", "set", "my-server", "team=qa"}, "Tags on server"},
+		{"api write", []string{"api", "-X", "POST", "/test"}, "HTTP 201"},
+		{"upload trigger", []string{"api", "/api/webftp/uploads/" + id + "/upload/"}, "HTTP 202"},
+		{"read", []string{"api", "/test"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			fake := cmdtest.Server(t, map[string]cmdtest.Reply{
+				"GET /api/servers/servers/":                   {Status: 200, Body: `{"results":[{"id":"` + id + `","name":"my-server","tags":{}}]}`},
+				"PATCH /api/servers/servers/" + id + "/tags/": {Status: 200, Body: `{"tags":{"team":"qa"}}`},
+				"POST /test": {Status: 201, Body: `{"result":"private value"}`},
+				"GET /api/webftp/uploads/" + id + "/upload/": {Status: 202, Body: `{"result":"private value"}`},
+				"GET /test": {Status: 200, Body: `{"result":"private value"}`},
+			})
+			ios, _, stderr := utils.TestIOStreams()
+			ios.Out = &testutil.LimitedOutput{Remaining: 2, Err: errors.New("disk full")}
+			root := newRootCmd(fake.Factory(), ios)
+			cmd, err := executeInvocation(root, ios, tc.args, func(string) string { return "json" }, false, func() bool { return true }, nil)
+			require.Error(t, err)
+			exit := ios.CommandExitError(cmd, tc.args, err)
+			assert.Equal(t, utils.ExitCodeGeneralError, exit.Code)
+			ios.PrintExitError(exit)
+			var envelope utils.JSONErrorEnvelope[map[string]any]
+			require.NoError(t, json.Unmarshal(stderr.Bytes(), &envelope), stderr.String())
+			assert.NotContains(t, stderr.String(), "private value")
+			assert.Equal(t, 1, strings.Count(envelope.Message, "disk full"), envelope.Message)
+			if tc.want == "" {
+				assert.Equal(t, "could not write output to stdout: disk full", envelope.Message)
+			} else {
+				assert.Contains(t, envelope.Message, tc.want)
+				assert.Contains(t, envelope.Message, ", but Alpacon could not write")
 			}
 		})
 	}

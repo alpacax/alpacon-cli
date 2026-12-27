@@ -877,7 +877,7 @@ Also separate from the work session gate: when you authenticate with an API toke
 
 Stdout carries data. Warnings and messages go to stderr, as does help when the effective format is JSON. Run `alpacon help output` for a summary.
 
-If the CLI cannot write the complete result to stdout, for example because the disk is full, it reports the reason on stderr and exits 1. If the command already failed, it keeps its exit code and reports both problems. A reader such as `head` can close a pipe early without a diagnostic. If a remote command ran, use `alpacon exec logs JOB_ID` to read its output without running it again.
+If the CLI cannot write the complete result to stdout, for example because the disk is full, it reports the reason on stderr and exits 1. If the command already failed, it keeps its exit code and reports both problems. A reader such as `head` can close a pipe early without a diagnostic. If stdout contains incomplete JSON, read the last line of stderr. If the error says something was already created, changed or run, don't repeat the command. Use `alpacon server token ls` to find a new registration token, `alpacon work-session describe SESSION_ID` to check a new session, or `alpacon exec logs JOB_ID` to read a command's output without running it again.
 
 1. An explicit `--output table` or `--output json` selects the format.
 2. A nonempty `ALPACON_OUTPUT` selects the format when the flag is absent. Only literal lowercase `table` and `json` are accepted. An invalid value exits `2` and names the input that supplied it.

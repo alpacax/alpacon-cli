@@ -411,6 +411,12 @@ func runAPI(ac *client.AlpaconClient, opts options, request preparedRequest, std
 		return utils.ExitCodeGeneralError, statusErr
 	}
 	if writeErr != nil {
+		if response.WriteRequest {
+			writeErr = utils.MutationOutputError(writeErr, utils.Failure{
+				Operation: "api",
+				Message:   fmt.Sprintf("The server returned HTTP %d for the %s request", response.StatusCode, request.Method),
+			})
+		}
 		return utils.ExitCodeGeneralError, writeErr
 	}
 	return 0, nil
@@ -461,6 +467,7 @@ func refusalForMFA(response *client.RawResponse) (required, issuedStep bool) {
 }
 
 func writeAPIResponse(opts options, response *client.RawResponse, stdout io.Writer) error {
+	stdout = utils.TrackOutput(stdout)
 	if opts.Include {
 		if err := printResponseHeaders(stdout, response); err != nil {
 			return err

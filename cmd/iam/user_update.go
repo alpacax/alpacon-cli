@@ -71,7 +71,7 @@ instead.`,
 				return utils.NewExitError("Failed to update the user info: %s.", err)
 			}
 
-			printErr := ios.PrintJSON(userDetail)
+			printErr := ios.PrintChangedJSON(userDetail, "User %q was updated", userName)
 			if printErr != nil && !errors.Is(printErr, utils.ErrOutput) {
 				return printErr
 			}

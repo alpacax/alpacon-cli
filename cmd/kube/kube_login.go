@@ -746,10 +746,7 @@ func printKubeLoginResult(ios *utils.IOStreams, stdout io.Writer, result kubeLog
 	printKubeConfigWarnings(ios, &result.kubeConfigResult, insecure)
 
 	if ios.IsJSON() {
-		if err := utils.PrintJSONValue(stdout, result); err != nil {
-			return utils.NewExitError("Failed to print the result: %s.", err)
-		}
-		return nil
+		return printKubeResultJSON(stdout, result, result.outputFailure(opKubeLogin, result.WorkSessionCreated))
 	}
 
 	ios.Success("Context %q ready (session expires %s)", result.Context, formatExpiry(result.TokenExpiresAt, now))

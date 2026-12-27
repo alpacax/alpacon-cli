@@ -226,5 +226,10 @@ func CliSuccess(msg string, args ...any) { Stdio.Success(msg, args...) }
 
 // Success writes a success message to s.ErrOut.
 func (s *IOStreams) Success(msg string, args ...any) {
-	_, _ = fmt.Fprintf(s.ErrOut, "%s: %s\n", s.Green("Success"), cliMessage(msg, args...))
+	_ = s.WriteSuccess(msg, args...)
+}
+
+// WriteSuccess reports failure to deliver a success message that carries a result.
+func (s *IOStreams) WriteSuccess(msg string, args ...any) error {
+	return s.WriteResultNotice(fmt.Sprintf("%s: %s\n", s.Green("Success"), cliMessage(msg, args...)))
 }

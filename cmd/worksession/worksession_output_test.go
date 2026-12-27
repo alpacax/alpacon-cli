@@ -2,6 +2,7 @@ package worksession
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,8 +14,10 @@ import (
 	"github.com/alpacax/alpacon-cli/client"
 	"github.com/alpacax/alpacon-cli/config"
 	"github.com/alpacax/alpacon-cli/pkg/aiagent"
+	"github.com/alpacax/alpacon-cli/pkg/cmdtest"
 	"github.com/alpacax/alpacon-cli/pkg/testutil"
 	"github.com/alpacax/alpacon-cli/utils"
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -538,4 +541,36 @@ func TestWorkSessionMutationOutputKeepsHiddenCounts(t *testing.T) {
 		string(got.WorkSession["pending_modification_request"]))
 	assert.JSONEq(t, `{"code": "account_bound_to_other_person", "servers": [], "servers_hidden": 1}`,
 		string(got.WorkSession["account_flag"]))
+}
+
+func TestWorkSessionCreateOutputFailure(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{utils.OutputFormatJSON, utils.OutputFormatTable} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			ts := newCreateServerAnswering(t, "active", "active")
+			_, stderr, code := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command {
+				dst := &testutil.LimitedOutput{Remaining: 3, Err: errors.New("disk full")}
+				require.NoError(t, ios.SetOutputFormat(mode))
+				if ios.IsJSON() {
+					ios.Out = dst
+				} else {
+					ios.ErrOut = dst
+				}
+				return newWorkSessionCreateCmd(cmdtest.ClientFactory(ts), ios)
+			}, createArgs()[1:]...)
+			assert.Equal(t, utils.ExitCodeGeneralError, code, stderr)
+			assert.Contains(t, stderr, "Work session ses-x was created, but")
+			assert.Contains(t, stderr, "disk full")
+			assert.Contains(t, stderr, "alpacon work-session describe ses-x")
+			if mode == utils.OutputFormatJSON {
+				var envelope utils.JSONErrorEnvelope[map[string]json.RawMessage]
+				require.NoError(t, json.Unmarshal([]byte(stderr), &envelope), stderr)
+				assert.JSONEq(t, `"ses-x"`, string(envelope.Context["work_session_id"]))
+				assert.JSONEq(t, `[{"step":"work_session","id":"ses-x"}]`, string(envelope.Context["created"]))
+				require.Len(t, envelope.NextActions, 1)
+				assert.Equal(t, "alpacon work-session describe ses-x", envelope.NextActions[0].Command)
+			}
+		})
+	}
 }
