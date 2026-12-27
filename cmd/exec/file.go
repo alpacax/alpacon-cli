@@ -297,7 +297,7 @@ func readFileContent(spec FileExecArgs) (string, string) {
 
 func (a FileExecArgs) readContent(r io.Reader, label string) (string, string) {
 	if a.Install != nil {
-		return readInstallContent(r, label, a)
+		return readInstallContent(r, label)
 	}
 	return readScriptContent(r, label)
 }

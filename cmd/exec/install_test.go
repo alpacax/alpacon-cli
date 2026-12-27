@@ -110,7 +110,7 @@ func TestLoadFileExecution_Install(t *testing.T) {
 	t.Run("over the ceiling", func(t *testing.T) {
 		t.Parallel()
 		_, msg := load(t, strings.Repeat("a", FileContentMaxBytes+1))
-		assert.Contains(t, msg, "exceeds 65536 bytes (64 KB), the ceiling for --install-to; 'sudo install' takes a larger file")
+		assert.Contains(t, msg, "exceeds 65536 bytes (64 KB), the ceiling for --install-to; split the file")
 	})
 
 	for name, content := range map[string]string{
@@ -120,8 +120,8 @@ func TestLoadFileExecution_Install(t *testing.T) {
 			t.Parallel()
 			_, msg := load(t, content)
 			if name == "invalid utf-8" {
-				assert.Contains(t, msg, "If this is a binary file already at /home/alice/app.conf on the server")
-				assert.Contains(t, msg, "sudo /usr/bin/alpamon install-file --sha256 ")
+				assert.Contains(t, msg, "save the file as UTF-8")
+				assert.NotContains(t, msg, "install-file")
 			} else {
 				assert.Contains(t, msg, "remove the control character")
 				assert.NotContains(t, msg, "install-file")
@@ -201,7 +201,7 @@ func TestExecInstallRefusals(t *testing.T) {
 	}{
 		{name: "request invalid", code: "install_file_request_invalid", message: "the server refused the install command.", next: "a path that looks like a credential is refused"},
 		{name: "content mismatch", code: "install_file_content_mismatch", message: "does not match the SHA-256 in the command", next: "run the command again"},
-		{name: "content too large", code: "install_file_content_too_large", message: "at most 65536 bytes (64 KB)", next: "'sudo install' takes a larger file"},
+		{name: "content too large", code: "install_file_content_too_large", message: "at most 65536 bytes (64 KB)", next: "split the file"},
 		{name: "content not text", code: "install_file_content_not_text", message: "it is not plain text", next: "remove the control character"},
 		{name: "unsupported agent", code: "install_file_unsupported_agent", message: "does not support --install-to", next: "so check its content first"},
 		{name: "inline credential", code: utils.CommandInlineCredential, message: fileExecInlineCredentialMessage, next: "take the secret out of the file"},
@@ -221,6 +221,7 @@ func TestExecInstallRefusals(t *testing.T) {
 
 				assert.Equal(t, 1, exitCode)
 				assert.NotContains(t, stdout+stderr, "echo backup")
+				assert.NotContains(t, stdout+stderr, "sudo install")
 				if len(mode) < 2 {
 					assert.Contains(t, stderr, tt.message)
 					assert.Contains(t, stderr, tt.next)

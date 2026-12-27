@@ -26,9 +26,9 @@ const (
 	installUnsupportedAgent = "install_file_unsupported_agent"
 	// installExistingFileHint takes the place of that refusal's hint when the file was there before
 	// the run: nothing has compared its content with the local file.
-	installExistingFileHint = "update it with 'alpacon agent upgrade SERVER'. The file at the --file path was there before this run, so check its content first if you install it any other way"
+	installExistingFileHint = "update it with 'alpacon agent upgrade SERVER'. The file at the --file path was there before this run, so check its content first"
 
-	installTooLargeHint = "'sudo install' takes a larger file already on the server, but the approver does not see its content"
+	installTooLargeHint = "split the file into files of at most 64 KB each"
 )
 
 // installFlags are the flags that make --file install the file instead of running it.
@@ -65,12 +65,12 @@ var installRefusals = []struct {
 	{
 		code:    "install_file_content_not_text",
 		message: "the server refused the file: it is not plain text, so an approver cannot read it",
-		hint:    "remove the control character from the text and try again",
+		hint:    "remove the control character and save the file as UTF-8",
 	},
 	{
 		code:    installUnsupportedAgent,
 		message: "the agent on the server does not support --install-to",
-		hint:    "update it with 'alpacon agent upgrade SERVER'. Until then 'sudo install' works, but the approver does not see the file's content",
+		hint:    "update it with 'alpacon agent upgrade SERVER'",
 	},
 }
 
@@ -165,7 +165,7 @@ func isInstallPath(p string) bool {
 
 // readInstallContent is readScriptContent for --install-to: an empty file is allowed, and content
 // an approver cannot read as text is refused.
-func readInstallContent(r io.Reader, label string, spec FileExecArgs) (string, string) {
+func readInstallContent(r io.Reader, label string) (string, string) {
 	data, err := io.ReadAll(io.LimitReader(r, FileContentMaxBytes+1))
 	if err != nil {
 		return "", fmt.Sprintf("cannot read the file from '%s': %s", label, describeOpenError(err))
@@ -175,8 +175,7 @@ func readInstallContent(r io.Reader, label string, spec FileExecArgs) (string, s
 	case len(data) > FileContentMaxBytes:
 		return "", fmt.Sprintf("'%s' exceeds %d bytes (64 KB), the ceiling for --install-to; %s", label, FileContentMaxBytes, installTooLargeHint)
 	case !utf8.Valid(data):
-		return "", fmt.Sprintf("'%s' is not UTF-8 text. If this is a binary file already at %s on the server, run this command. The approver sees only the file's SHA-256: %s",
-			label, spec.Path, spec.Install.line(spec.Path, content))
+		return "", fmt.Sprintf("'%s' is not UTF-8 text. Please save the file as UTF-8. For a binary file, ask the user how to proceed", label)
 	case strings.ContainsFunc(content, isNotText):
 		return "", fmt.Sprintf("'%s' is not plain text. Please remove the control character and try again", label)
 	}

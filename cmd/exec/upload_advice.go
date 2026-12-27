@@ -122,7 +122,7 @@ func (u *fileUpload) keep(err error) error {
 
 var (
 	privateKeyBegin = regexp.MustCompile(`^-----BEGIN ((?:[A-Z0-9][A-Z0-9-]* )*PRIVATE KEY)-----$`)
-	pemHeader       = regexp.MustCompile(`^[A-Za-z0-9-]+: [ -~]+$`)
+	pemDEKInfo      = regexp.MustCompile(`^DEK-Info: [A-Z0-9]+(?:-[A-Z0-9]+)*,(?:[A-Fa-f0-9]{2})+$`)
 	pemBody         = regexp.MustCompile(`^[A-Za-z0-9+/]+={0,2}$`)
 )
 
@@ -134,16 +134,11 @@ func isPrivateKeyFile(content string) bool {
 		return false
 	}
 	body := lines[1 : len(lines)-1]
-	if split := slices.Index(body, ""); split >= 0 {
-		if split == 0 || split == len(body)-1 {
+	if body[0] == "Proc-Type: 4,ENCRYPTED" {
+		if len(body) < 4 || !pemDEKInfo.MatchString(body[1]) || body[2] != "" {
 			return false
 		}
-		for _, header := range body[:split] {
-			if !pemHeader.MatchString(header) {
-				return false
-			}
-		}
-		body = body[split+1:]
+		body = body[3:]
 	}
 	encoded := strings.Join(body, "")
 	return !slices.Contains(body, "") && len(encoded)%4 == 0 && pemBody.MatchString(encoded)
