@@ -64,7 +64,7 @@ func refuseSymlinkTarget(targetPath string) error {
 // the CLI's call, but a binary any local account can swap is worth saying aloud.
 func warnWorldWritableInstall(targetPath string) {
 	if info, err := os.Stat(targetPath); err == nil && groupOrOtherWritable(info) {
-		utils.CliWarning("%s is writable by group or other (%04o) and the update keeps that mode; any local account can then replace the binary you run. Close it with 'chmod go-w %s'.",
+		utils.CliWarning("%s is writable by group or other (%04o) and the update keeps that mode; any local account can then replace the binary you run. Fix it with 'chmod go-w %s'.",
 			targetPath, info.Mode().Perm(), targetPath)
 	}
 
@@ -77,7 +77,7 @@ func warnWorldWritableInstall(targetPath string) {
 	if err != nil || info.Mode()&os.ModeSticky != 0 || !groupOrOtherWritable(info) {
 		return
 	}
-	utils.CliWarning("%s is writable by group or other (%04o); replacing a file there needs no permission on the file itself, so any local account can swap the binary you run. Close it with 'chmod go-w %s'.",
+	utils.CliWarning("%s is writable by group or other (%04o); replacing a file there needs no permission on the file itself, so any local account can swap the binary you run. Fix it with 'chmod go-w %s'.",
 		installDir, info.Mode().Perm(), installDir)
 }
 

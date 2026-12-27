@@ -37,7 +37,7 @@ func (selectionCodedError) ErrorSource() string { return "server" }
 func TestIneligibleSelectionKeepsDiagnosticAndSendsNoLookup(t *testing.T) {
 	t.Parallel()
 	refusal := selectionCodedError{code: utils.WorkSessionRequired}
-	const baseline = `Error: the command operation requires an active WorkSession on this authentication.
+	const baseline = `Error: the command operation requires an active WorkSession with this authentication method.
 
   auth          : Browser login (interactive)
   reason        : no WorkSession selected for this shell
@@ -170,7 +170,7 @@ func TestOfferWaitTimeoutReturnsPendingExitAndResumeAction(t *testing.T) {
 	assert.Contains(t, out, "alpacon work-session use pending-session")
 	assert.Contains(t, out, "-u root")
 	assert.Contains(t, out, "  "+eventWaitAction("pending-session").PlainText()+"\n")
-	assert.Less(t, strings.Index(out, "alpacon event wait"), strings.Index(out, "Approve it out of band"))
+	assert.Less(t, strings.Index(out, "alpacon event wait"), strings.Index(out, "Approve it in the Alpacon web console"))
 	assert.NotContains(t, out, "only when passed on the first run")
 	assert.Equal(t, "old-session", selection.ID())
 }
@@ -182,7 +182,7 @@ func noInterrupt() (context.Context, context.CancelFunc) {
 
 func noAccountGuidance(string, string) string { return "" }
 
-const approverCanChangeAccount = "The approver can change the account the session declares.\n"
+const approverCanChangeAccount = "The approver can change the account the session specifies.\n"
 
 func TestOfferWaitInterruptReturnsPendingExitWithoutResend(t *testing.T) {
 	setupTmpConfig(t)
@@ -1015,7 +1015,7 @@ func TestCreatedSessionWaitGuidanceNamesTheOperationsCommand(t *testing.T) {
 			guidance := "run " + tt.named + " with -u root, the account the session was created for"
 			assert.Contains(t, stderr, "then re-run this command ("+guidance+").\n")
 			assert.Contains(t, stderr, approverCanChangeAccount)
-			assert.Contains(t, stderr, "# set this session active, then re-run this command; "+guidance+"\n")
+			assert.Contains(t, stderr, "# make this session active, then re-run this command; "+guidance+"\n")
 		})
 	}
 }
@@ -1027,10 +1027,10 @@ func TestReusedSessionWaitGuidanceNamesTheDeclaredAccount(t *testing.T) {
 		operation                    Operation
 		command, requested, guidance string
 	}{
-		{name: "command_without_requested_account", operation: Command, guidance: "the session declares ubuntu, so pass -u ubuntu to run exec as it"},
-		{name: "command_with_another_requested_account", operation: Command, requested: "root", guidance: "the session declares ubuntu, but exec uses root"},
-		{name: "edit", operation: Transfer, command: "edit", guidance: "the session declares ubuntu, so pass -u ubuntu to run edit as it"},
-		{name: "websh_command_mode", operation: Command, command: "websh", guidance: "the session declares ubuntu, so pass -u ubuntu to run websh as it"},
+		{name: "command_without_requested_account", operation: Command, guidance: "the session specifies ubuntu, so pass -u ubuntu to run exec as that account"},
+		{name: "command_with_another_requested_account", operation: Command, requested: "root", guidance: "the session specifies ubuntu, but exec uses root"},
+		{name: "edit", operation: Transfer, command: "edit", guidance: "the session specifies ubuntu, so pass -u ubuntu to run edit as that account"},
+		{name: "websh_command_mode", operation: Command, command: "websh", guidance: "the session specifies ubuntu, so pass -u ubuntu to run websh as that account"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1040,7 +1040,7 @@ func TestReusedSessionWaitGuidanceNamesTheDeclaredAccount(t *testing.T) {
 			stderr := settleWaitOutput(t, selection, "ubuntu", selection.reusedAccountGuidance)
 
 			assert.Contains(t, stderr, "then re-run this command ("+tt.guidance+").\n")
-			assert.Contains(t, stderr, "# set this session active, then re-run this command; "+tt.guidance+"\n")
+			assert.Contains(t, stderr, "# make this session active, then re-run this command; "+tt.guidance+"\n")
 		})
 	}
 }
@@ -1062,7 +1062,7 @@ func TestReusedSessionWaitGuidanceAddsNothingWhenTheAccountMatchesOrNoneIsDeclar
 			stderr := settleWaitOutput(t, selection, tt.declared, selection.reusedAccountGuidance)
 
 			assert.Contains(t, stderr, "then re-run this command.\n")
-			assert.Contains(t, stderr, "# set this session active, then re-run this command\n")
+			assert.Contains(t, stderr, "# make this session active, then re-run this command\n")
 			if tt.declared == "" && tt.requested == "" {
 				assert.NotContains(t, stderr, approverCanChangeAccount)
 			} else {
@@ -1079,9 +1079,9 @@ func TestReusedSessionWaitGuidanceNamesTheCommandTheResumeStepRuns(t *testing.T)
 
 	stderr := settleWaitOutput(t, selection, "ubuntu", selection.reusedAccountGuidance)
 
-	guidance := "the session declares ubuntu, so pass -u ubuntu to run cp as it"
+	guidance := "the session specifies ubuntu, so pass -u ubuntu to run cp as that account"
 	assert.Contains(t, stderr, "then upload the edited copy ("+guidance+").\n")
-	assert.Contains(t, stderr, "# set this session active, then upload the edited copy; "+guidance+"\n")
+	assert.Contains(t, stderr, "# make this session active, then upload the edited copy; "+guidance+"\n")
 }
 
 func TestDeclaredAccountGuidanceNamesTheAccountOnlyWhenTheRequestDoesNot(t *testing.T) {
@@ -1089,19 +1089,19 @@ func TestDeclaredAccountGuidanceNamesTheAccountOnlyWhenTheRequestDoesNot(t *test
 	tests := []struct {
 		name, declared, requested, want string
 	}{
-		{"declared_without_requested_account", "ubuntu", "", "the session declares ubuntu, so pass -u ubuntu to run exec as it"},
-		{"declared_differs_from_requested_account", "ubuntu", "root", "the session declares ubuntu, but exec uses root"},
+		{"declared_without_requested_account", "ubuntu", "", "the session specifies ubuntu, so pass -u ubuntu to run exec as that account"},
+		{"declared_differs_from_requested_account", "ubuntu", "root", "the session specifies ubuntu, but exec uses root"},
 		{"declared_equals_requested_account", "ubuntu", "ubuntu", ""},
-		{"requested_differs_only_by_a_format_character", "root", "ro\u200bot", "the session declares root, not the account exec uses"},
-		{"requested_with_control_characters", "ubuntu", "root\nx", "the session declares ubuntu, not the account exec uses"},
+		{"requested_differs_only_by_a_format_character", "root", "ro\u200bot", "the session specifies root, not the account exec uses"},
+		{"requested_with_control_characters", "ubuntu", "root\nx", "the session specifies ubuntu, not the account exec uses"},
 		{"none_declared", "", "", ""},
 		{"none_declared_with_requested_account", "", "root", ""},
-		{"declared_needs_shell_quotes", "dep loy", "", "the session declares 'dep loy', so pass -u 'dep loy' to run exec as it"},
-		{"declared_differs_from_requested_account_by_a_trailing_space", "root ", "root", "the session declares 'root ', but exec uses root"},
-		{"declared_with_single_quote", "o'brien", "", "the session declares an account that cannot be shown, so pass -u with that account to run exec as it"},
-		{"declared_with_a_quote_powershell_closes_on", "a\u2019;Write-Output INJECTED;#", "", "the session declares an account that cannot be shown, so pass -u with that account to run exec as it"},
-		{"declared_with_control_characters", "ubuntu\n-u root", "", "the session declares an account that cannot be shown, so pass -u with that account to run exec as it"},
-		{"declared_with_control_characters_and_requested_account", "ubuntu\n-u root", "root", "the session declares an account that cannot be shown, but exec uses root"},
+		{"declared_needs_shell_quotes", "dep loy", "", "the session specifies 'dep loy', so pass -u 'dep loy' to run exec as that account"},
+		{"declared_differs_from_requested_account_by_a_trailing_space", "root ", "root", "the session specifies 'root ', but exec uses root"},
+		{"declared_with_single_quote", "o'brien", "", "the session specifies an account that cannot be shown, so use -u to run exec as that account"},
+		{"declared_with_a_quote_powershell_closes_on", "a\u2019;Write-Output INJECTED;#", "", "the session specifies an account that cannot be shown, so use -u to run exec as that account"},
+		{"declared_with_control_characters", "ubuntu\n-u root", "", "the session specifies an account that cannot be shown, so use -u to run exec as that account"},
+		{"declared_with_control_characters_and_requested_account", "ubuntu\n-u root", "root", "the session specifies an account that cannot be shown, but exec uses root"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1167,15 +1167,15 @@ func TestReusedSessionSuccessLineNamesTheDeclaredAccount(t *testing.T) {
 		command, declared, requested string
 		tail                         string // what follows the success line's workspace
 	}{
-		{name: "declared_without_requested_account", declared: "ubuntu", tail: "; the session declares ubuntu, so pass -u ubuntu to run exec as it"},
-		{name: "declared_differs_from_requested_account", declared: "ubuntu", requested: "root", tail: "; the session declares ubuntu, but exec uses root"},
+		{name: "declared_without_requested_account", declared: "ubuntu", tail: "; the session specifies ubuntu, so pass -u ubuntu to run exec as that account"},
+		{name: "declared_differs_from_requested_account", declared: "ubuntu", requested: "root", tail: "; the session specifies ubuntu, but exec uses root"},
 		{name: "declared_equals_requested_account", declared: "ubuntu", requested: "ubuntu"},
 		{name: "none_declared"},
-		{name: "websh_declared_without_requested_account", operation: Websh, declared: "ubuntu", tail: "; the session declares ubuntu, so pass -u ubuntu to run websh as it"},
-		{name: "transfer_declared_without_requested_account", operation: Transfer, declared: "ubuntu", tail: "; the session declares ubuntu, so pass -u ubuntu to run cp as it"},
-		{name: "edit_declared_without_requested_account", operation: Transfer, command: "edit", declared: "ubuntu", tail: "; the session declares ubuntu, so pass -u ubuntu to run edit as it"},
-		{name: "websh_command_mode_declared_without_requested_account", operation: Command, command: "websh", declared: "ubuntu", tail: "; the session declares ubuntu, so pass -u ubuntu to run websh as it"},
-		{name: "tunnel_declared_without_requested_account", operation: Tunnel, declared: "ubuntu", tail: "; the session declares ubuntu, so pass -u ubuntu to run tunnel as it"},
+		{name: "websh_declared_without_requested_account", operation: Websh, declared: "ubuntu", tail: "; the session specifies ubuntu, so pass -u ubuntu to run websh as that account"},
+		{name: "transfer_declared_without_requested_account", operation: Transfer, declared: "ubuntu", tail: "; the session specifies ubuntu, so pass -u ubuntu to run cp as that account"},
+		{name: "edit_declared_without_requested_account", operation: Transfer, command: "edit", declared: "ubuntu", tail: "; the session specifies ubuntu, so pass -u ubuntu to run edit as that account"},
+		{name: "websh_command_mode_declared_without_requested_account", operation: Command, command: "websh", declared: "ubuntu", tail: "; the session specifies ubuntu, so pass -u ubuntu to run websh as that account"},
+		{name: "tunnel_declared_without_requested_account", operation: Tunnel, declared: "ubuntu", tail: "; the session specifies ubuntu, so pass -u ubuntu to run tunnel as that account"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1194,7 +1194,7 @@ func TestReusedPendingSessionNamesTheDeclaredAccountBeforeAndAfterTheWait(t *tes
 
 	stderr := offerReusedSession(t, selection, "ubuntu", "ubuntu", true)
 
-	guidance := "the session declares ubuntu, so pass -u ubuntu to run exec as it"
+	guidance := "the session specifies ubuntu, so pass -u ubuntu to run exec as that account"
 	assert.Contains(t, stderr, "then re-run this command ("+guidance+").\n")
 	assert.Contains(t, stderr, approverCanChangeAccount)
 	assert.Contains(t, stderr, reusedSuccessLine+"; "+guidance+".\n")
@@ -1205,8 +1205,8 @@ func TestReusedPendingSessionSuccessLineNamesTheAccountTheApproverDeclared(t *te
 
 	stderr := offerReusedSession(t, selection, "ubuntu", "deploy", true)
 
-	assert.Contains(t, stderr, "then re-run this command (the session declares ubuntu, so pass -u ubuntu to run exec as it).\n")
-	assert.Contains(t, stderr, reusedSuccessLine+"; the session declares deploy, so pass -u deploy to run exec as it.\n")
+	assert.Contains(t, stderr, "then re-run this command (the session specifies ubuntu, so pass -u ubuntu to run exec as that account).\n")
+	assert.Contains(t, stderr, reusedSuccessLine+"; the session specifies deploy, so pass -u deploy to run exec as that account.\n")
 }
 
 func TestCreatedSessionSuccessLineNamesTheAccountTheApproverDeclared(t *testing.T) {
@@ -1214,7 +1214,7 @@ func TestCreatedSessionSuccessLineNamesTheAccountTheApproverDeclared(t *testing.
 		name, approved, tail string
 	}{
 		{name: "approved_as_requested", approved: "root", tail: "; run exec with -u root, the account the session was created for"},
-		{name: "approver_changed_the_account", approved: "deploy", tail: "; the session declares deploy, but exec uses root"},
+		{name: "approver_changed_the_account", approved: "deploy", tail: "; the session specifies deploy, but exec uses root"},
 		{name: "older_server_sends_no_account", tail: "; run exec with -u root, the account the session was created for"},
 	}
 	for _, tt := range tests {
@@ -1250,8 +1250,8 @@ func TestReusedSessionSuccessLineNamesEditWhileItsUploadResumesWithCp(t *testing
 
 	stderr := offerReusedSession(t, selection, "ubuntu", "ubuntu", true)
 
-	assert.Contains(t, stderr, "then upload the edited copy (the session declares ubuntu, so pass -u ubuntu to run cp as it).\n")
-	assert.Contains(t, stderr, reusedSuccessLine+"; the session declares ubuntu, so pass -u ubuntu to run edit as it.\n")
+	assert.Contains(t, stderr, "then upload the edited copy (the session specifies ubuntu, so pass -u ubuntu to run cp as that account).\n")
+	assert.Contains(t, stderr, reusedSuccessLine+"; the session specifies ubuntu, so pass -u ubuntu to run edit as that account.\n")
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)

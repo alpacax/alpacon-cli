@@ -15,7 +15,7 @@ var exitCodes = []exitCode{
 	{utils.ExitCodeWorkSessionDenied, "refused by the work session gate"},
 	{utils.ExitCodePendingApproval, "waiting on a human approver: check again later"},
 	{utils.ExitCodeServerBusy, "the server is busy with user work"},
-	{utils.ExitCodeNotApproved, "not approved: stop requesting approval again"},
+	{utils.ExitCodeNotApproved, "not approved: do not request approval again"},
 	{utils.ExitCodePurposeRequired, "purpose required: answer what the command is for"},
 	{utils.ExitCodeUpdateAvailable, "a newer release exists"},
 	{utils.ExitCodeMFARequired, "MFA required: finish MFA in a browser, then run the command again"},
@@ -37,6 +37,15 @@ get JSON and other callers get the usual table output.
 Messages, warnings, and JSON-mode help go to stderr. Detected agents using
 JSON get no color, progress, or prompts. Use --output table or
 ALPACON_OUTPUT=table for the human interface.
+
+If the CLI cannot write the full result to stdout, it reports the reason on
+stderr and exits 1. An existing failure keeps its exit code and message.
+A reader closing a pipe early gets no warning. To recover a remote command's
+output without running it again, use 'alpacon exec logs JOB_ID'.
+
+'server create' uses its own --json flag for the installation guide. With
+--json, a new token's key appears only in the JSON result. Read token_key
+for token-install or registration_token for ansible.
 
 Commands that need a person at the terminal report exit 2 in agent mode.
 See the README for commands that need interactive input.
@@ -68,13 +77,13 @@ context.operation, and usually command. Optional fields, only ever added:
 http_status, retry_after, reason (why a work session refused it), server,
 next_actions (its url is a page a person opens, such as an MFA link),
 partial.count (rows already on stdout), context.work_session_id (the work
-session the failed command created or waited on), context.created (the
-uploads or downloads the server had already created, so check them before
+session the failed command created or waited on), context.created (check
+these items, such as uploads, downloads or registration tokens, before
 running the command again), and outcome_unknown (true when a workspace API
 or acl write was sent but its own answer was lost, was a redirect the CLI
 did not follow, or was an error from the address it was redirected to, or
 when the CLI cannot parse the answer to an exec submission; it was not
-resent, so check whether it landed before running it again).
+resent, so check whether the server accepted the request before trying again).
 
 For exit 10, check error_code on the last line of stderr. When the CLI
 stops waiting, command_still_running includes context.command_id,

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/url"
-	"os"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -90,10 +89,6 @@ func New(w io.Writer, red func(string) string, debug func(string, ...any)) *Emit
 			return filepath.Join(dir, "state", "signals.json"), err
 		},
 	}
-}
-
-func Emit(kind Kind, fields Fields) {
-	New(os.Stderr, nil, nil).Emit(kind, fields)
 }
 
 // Emit waits only for the bounded notification attempt, including in a process about to exit.
@@ -308,9 +303,9 @@ func Format(kind Kind, f Fields, folded int) (title, body string) {
 		}
 		switch {
 		case f.Held && f.Unconfirmed:
-			body += " may be paused by a held command. If it is, an authorized person must use Resume on it in the Alpacon web console before the command can run."
+			body += " may be paused by a held command. If it is, an authorized person must select Resume in the Alpacon web console before the command can run."
 		case f.Held:
-			body += " is paused by a held command. An authorized person must use Resume on it in the Alpacon web console before the command can run."
+			body += " is paused by a held command. An authorized person must select Resume in the Alpacon web console before the command can run."
 		default:
 			body += " is paused after a critical denial. Open the web console for the available recovery actions."
 		}

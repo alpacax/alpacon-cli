@@ -25,7 +25,7 @@ type eventFrame struct {
 	} `json:"payload"`
 }
 
-// renderEvent writes nothing on failure, so stdout stays parseable. now and target are
+// renderEvent validates each frame before writing. now and target are
 // parameters because frames carry no common timestamp and target belongs to the subscription.
 func renderEvent(w io.Writer, raw []byte, format, target string, now time.Time) error {
 	if format == utils.OutputFormatJSON {
@@ -45,7 +45,7 @@ func renderEvent(w io.Writer, raw []byte, format, target string, now time.Time) 
 	// null: null unmarshals into the zero struct and would print as a row of dashes.
 	eventType := strip(frame.EventType)
 	if eventType == "" {
-		return errors.New("skipped an event frame carrying no event type")
+		return errors.New("skipped an event frame with no event type")
 	}
 
 	_, err := fmt.Fprintf(w, "%s\t%s\t%s\t%s\n",

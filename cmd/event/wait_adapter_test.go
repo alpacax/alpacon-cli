@@ -120,5 +120,5 @@ func TestResolveWaitOptions_FailFastNeedsABuiltInFailureSet(t *testing.T) {
 	_, err := resolveWaitOptions("notification", []string{"created"}, true, time.Minute)
 
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "--fail-fast needs a type with built-in failure sub types")
+	assert.Contains(t, err.Error(), "--fail-fast needs a type with built-in failure subtypes")
 }

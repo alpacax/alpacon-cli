@@ -447,7 +447,7 @@ func printCloseReason(err error) {
 		case "idle_detached":
 			prefix = "session disconnected "
 		}
-		_, _ = fmt.Fprintf(os.Stderr, "\r\n%s%s\r\n", prefix, message)
+		_, _ = fmt.Fprintf(utils.TrackedStderr(), "\r\n%s%s\r\n", prefix, message)
 	}
 }
 
@@ -580,7 +580,7 @@ func newReconnector(ac *client.AlpaconClient, sessionID string) *reconnector {
 			return session.WebsocketURL, nil
 		},
 		resendSize:  func() error { return SendTerminalSize(ac, sessionID) },
-		notice:      os.Stderr,
+		notice:      utils.TrackedStderr(),
 		baseDelay:   reconnectBaseDelay,
 		maxAttempts: maxReconnectAttempts,
 	}
@@ -638,7 +638,7 @@ func (wsClient *WebsocketClient) serveConnections(inputChan <-chan string) {
 
 		conn.close()
 
-		if wsClient.reconnect == nil || endsSession(conn.err) {
+		if wsClient.reconnect == nil || endsSession(conn.err) || errors.Is(conn.err, utils.ErrOutput) {
 			wsClient.finish(conn.err)
 			return
 		}
@@ -760,7 +760,7 @@ func (c *connection) readFromServer() {
 				refused = true
 				notice := c.notice
 				if notice == nil {
-					notice = os.Stderr
+					notice = utils.TrackedStderr()
 				}
 				_, _ = fmt.Fprintf(notice, "[%s]\r\n", body)
 				continue
@@ -786,7 +786,7 @@ func (c *connection) readFromServer() {
 				c.idleWarnings[closesAt] = struct{}{}
 				notice := c.notice
 				if notice == nil {
-					notice = os.Stderr
+					notice = utils.TrackedStderr()
 				}
 				_, _ = fmt.Fprintf(notice, "[Idle: this session disconnects at %s without input.]\r\n", closesAt.In(c.zone).Format("15:04:05"))
 				continue
@@ -798,7 +798,7 @@ func (c *connection) readFromServer() {
 			c.replay.epoch = origin.Epoch
 			c.replay.offset = origin.Offset
 			if origin.Truncated && c.reconnected && !warned {
-				_, _ = fmt.Fprint(c.notice, "[Some output from the disconnect was not kept; showing what remains.]\r\n")
+				_, _ = fmt.Fprint(c.notice, "[Some output from the time you were disconnected is unavailable. Showing what remains.]\r\n")
 				warned = true
 			}
 		case websocket.BinaryMessage:
@@ -813,8 +813,16 @@ func (c *connection) readFromServer() {
 				c.replay.epoch = ""
 				c.replay.offset = 0
 			}
-			n, _ := os.Stdout.Write(message)
+			n, err := os.Stdout.Write(message)
 			c.replay.outputWritten = c.replay.outputWritten || n > 0
+			if err != nil {
+				if errors.Is(err, syscall.EPIPE) {
+					c.finish(nil)
+				} else {
+					c.finish(fmt.Errorf("%w: %w", utils.ErrOutput, err))
+				}
+				return
+			}
 		}
 	}
 }
@@ -885,16 +893,16 @@ func sharingInfo(response ShareResponse) {
 		displayPassword = "********"
 	}
 
-	fmt.Fprintf(os.Stderr, "\nSession shared. The invitee must enter the password to access the terminal.\n\n")
-	fmt.Fprintf(os.Stderr, "To join, run:\n")
-	fmt.Fprintf(os.Stderr, "  alpacon websh join --url=\"%s\" --password=\"%s\"\n\n", response.SharedURL, displayPassword)
-	fmt.Fprintf(os.Stderr, "Or open the URL in a browser.\n\n")
-	fmt.Fprintf(os.Stderr, "Share URL:   %s\n", response.SharedURL)
-	fmt.Fprintf(os.Stderr, "Password:    %s\n", displayPassword)
-	fmt.Fprintf(os.Stderr, "Read Only:   %v\n", response.ReadOnly)
-	fmt.Fprintf(os.Stderr, "Expiration:  %s\n", utils.TimeUtils(response.Expiration))
+	fmt.Fprintf(utils.TrackedStderr(), "\nSession shared. The invitee must enter the password to access the terminal.\n\n")
+	fmt.Fprintf(utils.TrackedStderr(), "To join, run:\n")
+	fmt.Fprintf(utils.TrackedStderr(), "  alpacon websh join --url=\"%s\" --password=\"%s\"\n\n", response.SharedURL, displayPassword)
+	fmt.Fprintf(utils.TrackedStderr(), "Or open the URL in a browser.\n\n")
+	fmt.Fprintf(utils.TrackedStderr(), "Share URL:   %s\n", response.SharedURL)
+	fmt.Fprintf(utils.TrackedStderr(), "Password:    %s\n", displayPassword)
+	fmt.Fprintf(utils.TrackedStderr(), "Read Only:   %v\n", response.ReadOnly)
+	fmt.Fprintf(utils.TrackedStderr(), "Expiration:  %s\n", utils.TimeUtils(response.Expiration))
 
 	if hideCredentials {
-		fmt.Fprintf(os.Stderr, "\nNote: Credentials are hidden. Set ALPACON_HIDE_CREDENTIALS=false to display.\n")
+		fmt.Fprintf(utils.TrackedStderr(), "\nNote: Credentials are hidden. Set ALPACON_HIDE_CREDENTIALS=false to display.\n")
 	}
 }

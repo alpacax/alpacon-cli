@@ -1496,7 +1496,7 @@ func TestReplay_TruncationWarnsOncePerReconnect(t *testing.T) {
 	)
 	assert.Len(t, queries, 3)
 	assert.Equal(t, "retainedtail", stdout)
-	assert.Equal(t, strings.Repeat("\r\nConnection lost, reconnecting...\r\n[Some output from the disconnect was not kept; showing what remains.]\r\n", 2), notices)
+	assert.Equal(t, strings.Repeat("\r\nConnection lost, reconnecting...\r\n[Some output from the time you were disconnected is unavailable. Showing what remains.]\r\n", 2), notices)
 }
 
 func TestReplay_StaleEpochReplaysBacklogAndResetsOffset(t *testing.T) {
@@ -1753,4 +1753,33 @@ func TestGetSessionList_JSONNormalizesTimesToUTC(t *testing.T) {
 	]`, string(body))
 	assert.Equal(t, "2026-03-01T09:00:00+09:00", list[0].AddedAt.String())
 	assert.Empty(t, list[1].ClosedAt.String(), "an empty closed_at keeps the blank cell it had before")
+}
+
+// Serial: swaps os.Stderr and writes the process-wide line state.
+func TestReconnectNoticeLeftMidLineKeepsTheEnvelopeOnItsOwnLine(t *testing.T) {
+	_, stderr := testutil.CaptureOutput(t, func() {
+		_, _ = io.WriteString(newReconnector(nil, "sess-1").notice, "\r\nConnection lost")
+		utils.PrintJSONError(utils.TrackedStderr(), utils.JSONErrorEnvelope[struct{}]{ExitCode: 1, ErrorCode: utils.ErrorCodeCLI, Message: "boom"})
+	})
+
+	notice, envelope, found := strings.Cut(stderr, "Connection lost\n")
+	require.True(t, found, "stderr: %q", stderr)
+	assert.Equal(t, "\r\n", notice)
+	assert.True(t, json.Valid([]byte(envelope)), "stderr: %q", stderr)
+}
+
+func TestReadFromServerStopsOnOutputFailure(t *testing.T) {
+	ws, _ := dialTestServer(t, "first", "second")
+	conn := newConnection(ws)
+	out, err := os.CreateTemp(t.TempDir(), "stdout")
+	require.NoError(t, err)
+	require.NoError(t, out.Close())
+	original := os.Stdout
+	os.Stdout = out
+	defer func() { os.Stdout = original }()
+
+	conn.readFromServer()
+
+	assertEnded(t, conn)
+	assert.ErrorIs(t, conn.err, os.ErrClosed)
 }

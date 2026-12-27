@@ -59,9 +59,9 @@ included, is the finished command's output—unless that output is itself such
 an object. A failed command with a remote exit status exits with it. A command
 that ends in error, is cancelled or reports no exit status exits 1.
 Either way stderr ends with an error envelope, which carries remote_exit_code
-whenever the server reported an exit status. After a sudo denial a person can
-clear it also carries sudo_denial.category, and sudo_grant_status and held as
-the command detail sends them, null included; both are left out when no
+whenever the server reported an exit status. If a person can resolve a sudo denial,
+the error envelope also includes sudo_denial.category, and sudo_grant_status and
+held as the command detail sends them, null included; both are left out when no
 denial filed an approval and each is null or missing. A command that exits 0
 after such a denial ends stderr with one {"ok":true, ...} line carrying the
 same keys.`,
@@ -70,7 +70,7 @@ same keys.`,
 		Args: cobra.ExactArgs(1),
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
 			jobID := args[0]
-			stdout, stderr := ios.Out, ios.ErrOut
+			stdout, stderr := utils.TrackOutput(ios.Out), ios.ErrOut
 
 			if !utils.IsUUID(jobID) {
 				return utils.NewUsageExitError("invalid JOB_ID %q: must be a UUID (e.g. 550e8400-e29b-41d4-a716-446655440000)", jobID)
@@ -91,12 +91,12 @@ same keys.`,
 
 			alpaconClient, err := newClient()
 			if err != nil {
-				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 
-			resume := utils.ExecLogsAction(jobID, "Read this command again with a credential the server lets read it")
+			resume := utils.ExecLogsAction(jobID, "Check the command's status again with a credential that permits you to read the command")
 			if wait {
-				resume = utils.ExecLogsWaitAction(jobID, "Wait on this command again with a credential the server lets read it; it was not cancelled")
+				resume = utils.ExecLogsWaitAction(jobID, "The command wasn't canceled. Resume waiting with a credential that permits you to read the command")
 			}
 			readStarted := time.Now()
 			readCtx, cancelRead := context.Background(), context.CancelFunc(func() {})
@@ -138,6 +138,13 @@ same keys.`,
 					pauseSignaled = true
 				}
 			}
+			hintShown := ""
+			noteHint := func(d event.EventDetails) { // each hint is shown once
+				if hint := d.WaitHint(); hint != "" && hint != hintShown {
+					ios.Hint(hint)
+					hintShown = hint
+				}
+			}
 			held := (event.IsAwaitingApprovalStatus(details.Status) || event.IsApprovedHandoff(details)) && !apiworksession.IsEndedStatus(details.WorkSessionStatus())
 			if wait && (held || (event.IsRunningStatus(details.Status) && !event.IsApprovedHandoff(details))) { // an approval cannot run it in an ended session
 				lateResultShown := false
@@ -162,6 +169,7 @@ same keys.`,
 				if event.IsAwaitingApprovalStatus(details.Status) {
 					emitApprovalPending(details, alpaconClient)
 					bannerShown = true
+					noteHint(details)
 				}
 				if event.IsAwaitingApprovalStatus(details.Status) || event.IsApprovedHandoff(details) || awaitsResume(details) {
 					signalPause(details)
@@ -221,6 +229,7 @@ same keys.`,
 							emitApprovalPending(d, alpaconClient) // the caller can act on the hold while the wait goes on
 							bannerShown = true
 						}
+						noteHint(d)
 						if event.IsAwaitingApprovalStatus(d.Status) || event.IsApprovedHandoff(d) {
 							signalPause(d)
 						}
@@ -333,6 +342,9 @@ same keys.`,
 				message = withSessionResumeGuidance(message, pending)
 				cause := utils.WithSignalFields(pending, localsignal.Fields{}, alpaconClient) // the client's console origin
 				ios.PrintPendingApprovalAwaitingWithError(message, requestID, cause, heldJobAction(jobID, pending.WorkSessionStatus), utils.NextAction{} /* retry: a re-run would submit it again */)
+				if !ios.IsJSON() { // the envelope carries it under server
+					noteHint(details)
+				}
 				return utils.NewSilentExitError(utils.ExitCodePendingApproval)
 			}
 
@@ -400,6 +412,9 @@ same keys.`,
 			}
 			warnOfLaterBlock(ios, stderr, alpaconClient, details.StatusError())
 			if exitCode == 0 {
+				if stdout.Err() != nil {
+					return commandOutputFailure(stdout.Err(), jobID, "The command ran on the server.", sudoGrantReport(details.SudoGrant, details.Result))
+				}
 				_, _ = fmt.Fprint(stderr, stderrLine)
 				if ios.IsJSON() {
 					utils.FprintSudoGrantNotice(stderr, sudoGrantReport(details.SudoGrant, details.Result))
@@ -407,9 +422,9 @@ same keys.`,
 				return nil
 			}
 			failure := func() utils.Failure { return logsFailure(details) }
-			return utils.NewFailureExitErrorFunc(exitCode, failure, func(w io.Writer, _ *utils.IOStreams) {
+			return stdout.Finish(utils.NewFailureExitErrorFunc(exitCode, failure, func(w io.Writer, _ *utils.IOStreams) {
 				_, _ = fmt.Fprint(w, stderrLine)
-			})
+			}))
 		}),
 	}
 	cmd.Flags().BoolVar(&wait, "wait", false, "Block while the command waits to be dispatched, verified or approved, and while it runs, then report its result")
@@ -449,10 +464,10 @@ func logsWaitMessage(details event.EventDetails, resumeShown, pausedEarlier bool
 func logsWaitResumeGuidance(details event.EventDetails, pausedEarlier bool) string {
 	switch details.WorkSessionStatus() {
 	case apiworksession.StatusPaused:
-		return "; an authorized person must also use Resume on the paused work session"
+		return "; an authorized person must also select Resume for the paused Work Session"
 	case "":
 		if details.WorkSessionPaused || pausedEarlier { // an earlier read's pause, when this one names no session
-			return "; if the work session is still paused, an authorized person must also use Resume on it"
+			return "; if the work session is still paused, an authorized person must also select Resume"
 		}
 	}
 	return ""
@@ -526,6 +541,7 @@ func pendingFromDetails(details event.EventDetails, pausedEarlier bool) *event.P
 		WorkSessionStatus:    details.WorkSessionStatus(),
 		ConsoleURL:           details.ConsoleURL,
 		ApprovalLane:         details.ApprovalLane,
+		Hint:                 details.WaitHint(),
 	}
 }
 
@@ -560,7 +576,7 @@ func logsAccountFlags(details event.EventDetails) (flags []string, note string, 
 		quoted, ok := utils.ShellWord(details.WorkSessionID())
 		if !ok {
 			quoted, runnable = "WORK_SESSION", false
-			note = "replace WORK_SESSION with the work session's ID, which the command detail names but no shell word can carry"
+			note = "replace WORK_SESSION with the work session's ID, which the command details show but the CLI can't safely quote across all supported shells"
 		}
 		flags = append(flags, "--work-session "+quoted)
 	}

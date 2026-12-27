@@ -64,6 +64,14 @@ func TestSanitizeServerHint(t *testing.T) {
 	}
 }
 
+func TestSanitizeWaitHint(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("x", MaxServerHintBytes) + " Run the command on its own line first."
+	assert.Equal(t, long, SanitizeWaitHint(" "+long+"\n"), "advice past a refusal hint's limit is kept")
+	assert.Equal(t, "Open a session.", SanitizeWaitHint("Open\x1b[2K a\n session."))
+	assert.Equal(t, strings.Repeat("x", MaxWaitHintBytes-1), SanitizeWaitHint(strings.Repeat("x", MaxWaitHintBytes-1)+"é"))
+}
+
 func TestRefusalNextActions(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

@@ -27,7 +27,7 @@ func newWorkSessionCurrentCmd(newClient clientFactory, ios *utils.IOStreams) *co
 			}
 			ac, err := newClient()
 			if err != nil {
-				err = fmt.Errorf("connection to Alpacon API failed: %w (consider re-logging)", err)
+				err = fmt.Errorf("connection to Alpacon API failed: %w (try logging in again)", err)
 				return utils.NewEnvelopeExitError(opCurrent, err, "%s", err)
 			}
 			if err := printCurrent(ios, ac); err != nil {

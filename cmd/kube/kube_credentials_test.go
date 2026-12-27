@@ -85,7 +85,7 @@ func TestSessionGoneMessage(t *testing.T) {
 		{name: "login rejected", err: &refusedCheck{err: statusError{401}},
 			want: "The server no longer accepts this login, so the kube session for prod-east cannot be checked; run 'alpacon login', then run 'alpacon kube login prod-east'."},
 		{name: "check forbidden", err: &refusedCheck{err: statusError{403}},
-			want: "The server refused to check the kube session for prod-east, so the saved token is not used: status. Resolve that refusal, then run 'alpacon kube login prod-east'."},
+			want: "The server refused to check the kube session for prod-east, so the saved token is not used: status. Fix that problem, then run 'alpacon kube login prod-east'."},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

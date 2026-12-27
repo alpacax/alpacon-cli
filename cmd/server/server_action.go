@@ -19,7 +19,7 @@ func AddConfirmFlag(cmd *cobra.Command) {
 // AddDisruptiveActionFlags registers the shared -y/--force flags.
 func AddDisruptiveActionFlags(cmd *cobra.Command) {
 	AddConfirmFlag(cmd)
-	cmd.Flags().Bool("force", false, "Override the busy guard even when the server has active user work")
+	cmd.Flags().Bool("force", false, "Override the busy guard even with open Websh or WebFTP sessions or commands in progress")
 }
 
 // RunDisruptiveServerAction runs the action with confirmation, MFA retry, and busy-guard handling.
@@ -32,7 +32,7 @@ func RunDisruptiveServerAction(ios *utils.IOStreams, newClient clientFactory, se
 
 	alpaconClient, err := newClient()
 	if err != nil {
-		return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+		return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 	}
 
 	if err := requestServerActionWithMFA(alpaconClient, serverName, action, force); err != nil {
@@ -61,7 +61,7 @@ func RunServerAction(ios *utils.IOStreams, newClient clientFactory, serverName, 
 
 	alpaconClient, err := newClient()
 	if err != nil {
-		return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+		return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 	}
 
 	if err := requestServerActionWithMFA(alpaconClient, serverName, action, false); err != nil {
@@ -97,11 +97,11 @@ func requestServerActionWithMFA(alpaconClient *client.AlpaconClient, serverName,
 
 func busyGuardMessage(serverName string, force bool) string {
 	if force {
-		return fmt.Sprintf("Server '%s' is still busy with active user work "+
+		return fmt.Sprintf("Server '%s' is still busy with user activity "+
 			"(open Websh/WebFTP session or in-flight command) despite --force. "+
 			"Retry when idle", serverName)
 	}
-	return fmt.Sprintf("Server '%s' is busy with active user work "+
+	return fmt.Sprintf("Server '%s' is busy with user activity "+
 		"(open Websh/WebFTP session or in-flight command). "+
 		"Retry when idle, or pass --force to override", serverName)
 }

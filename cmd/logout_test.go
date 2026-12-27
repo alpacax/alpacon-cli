@@ -58,12 +58,12 @@ func TestBlacklistFailure(t *testing.T) {
 	const hint = "This account or credential does not have permission for this action."
 
 	hinted := blacklistFailure(blacklistRefusal{hint: hint})
-	assert.Equal(t, "Failed to set black list: permission denied (HTTP 403, code: permission_denied).", hinted.Error())
+	assert.Equal(t, "Failed to add the token to the blocklist: permission denied (HTTP 403, code: permission_denied).", hinted.Error())
 	assert.Equal(t, hint, utils.RefusalHint(hinted))
 
 	// Without a hint the retry advice stays.
 	plain := blacklistFailure(errors.New("request failed"))
-	assert.Equal(t, "Failed to set black list. Please try again later.", plain.Error())
+	assert.Equal(t, "Failed to add the token to the blocklist. Please try again later.", plain.Error())
 	assert.Empty(t, utils.RefusalHint(plain))
 }
 
@@ -83,8 +83,8 @@ func TestRunLogout_RemovesCredentialsWhenTheSessionIsUnusable(t *testing.T) {
 		{name: "api key and unreachable workspace", unreachable: true, token: "fake-api-key", wantWarning: "Failed to fetch authentication environment"},
 		{name: "expired access token and unreachable workspace", unreachable: true, accessToken: "expired", refreshToken: "refresh", wantWarning: "Failed to create Alpacon API client"},
 		{name: "expired access token without refresh token", accessToken: "expired", wantNoPath: []string{blacklistURL, "/api/auth/logout/"}, wantWarning: "Failed to create Alpacon API client"},
-		{name: "valid access token and failing blacklist", accessToken: "access", refreshToken: "refresh", expiresIn: 3600, wantPath: blacklistURL, wantNoPath: []string{"/api/auth/logout/"}, wantWarning: "Failed to set black list"},
-		{name: "api key and failing logout request", token: "fake-api-key", wantPath: "/api/auth/logout/", wantNoPath: []string{blacklistURL}, wantWarning: "Log out from Alpacon failed"},
+		{name: "valid access token and failing blacklist", accessToken: "access", refreshToken: "refresh", expiresIn: 3600, wantPath: blacklistURL, wantNoPath: []string{"/api/auth/logout/"}, wantWarning: "Failed to add the token to the blocklist"},
+		{name: "api key and failing logout request", token: "fake-api-key", wantPath: "/api/auth/logout/", wantNoPath: []string{blacklistURL}, wantWarning: "Failed to log out of Alpacon"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -148,7 +148,7 @@ func TestRunLogout_RemovesCredentialsWhenTheAuthServerRefuses(t *testing.T) {
 			expiresIn:    3600,
 			wantPaths:    []string{strings.TrimSuffix(blacklistURL, "/"), "/oauth/revoke"},
 			wantNoPaths:  []string{"/oauth/token"},
-			wantWarnings: []string{"Failed to set black list", "Failed to revoke token"},
+			wantWarnings: []string{"Failed to add the token to the blocklist", "Failed to revoke token"},
 		},
 	}
 	for _, tt := range tests {

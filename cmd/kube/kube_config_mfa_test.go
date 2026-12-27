@@ -269,7 +269,7 @@ func TestOpenKubeConfigReportsAFailedMFALink(t *testing.T) {
 	var exitErr *utils.ExitError
 	require.ErrorAs(t, kubeSessionError(err, "prod-east", "", opKubeLogin), &exitErr)
 	assert.Equal(t, utils.ExitCodeGeneralError, exitErr.Code)
-	assert.Contains(t, exitErr.Error(), "Failed to open a kube session: MFA authentication failed")
+	assert.Contains(t, exitErr.Error(), "Failed to open a kube session: MFA failed")
 }
 
 // MFA never finished: the wait ends at its timeout with nothing opened, and
@@ -299,7 +299,7 @@ func TestOpenKubeConfigEndsTheMFAWaitAtItsTimeout(t *testing.T) {
 	var exitErr *utils.ExitError
 	require.ErrorAs(t, kubeConfigError(err, "prod-east", ""), &exitErr)
 	assert.Equal(t, utils.ExitCodeGeneralError, exitErr.Code)
-	assert.Contains(t, exitErr.Error(), "Failed to open a kube session: MFA authentication timed out")
+	assert.Contains(t, exitErr.Error(), "Failed to open a kube session: MFA timed out")
 }
 
 // A refusal other than MFA keeps the lock and asks for no step-up.

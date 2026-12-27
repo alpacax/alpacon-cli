@@ -210,6 +210,18 @@ func TestCliDebug_BreaksTheLineOnlyWhileASpinnerRuns(t *testing.T) {
 	})
 }
 
+// Serial: arms the process-wide spinner count.
+func TestHint_BreaksTheLineOnlyWhileASpinnerRuns(t *testing.T) {
+	ios, out, stderr := TestIOStreams()
+	ios.Hint("Run it first.")
+	activeSpinners.Add(1)
+	t.Cleanup(func() { activeSpinners.Add(-1) })
+	ios.Hint("Run it again.")
+
+	assert.Equal(t, "Hint: Run it first.\n\nHint: Run it again.\n", stderr.String())
+	assert.Empty(t, out.String())
+}
+
 func TestWarnTerminalTextAltered(t *testing.T) {
 	pinColor(t, false)
 

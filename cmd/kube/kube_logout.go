@@ -41,9 +41,10 @@ session. Without CLUSTER, the current context is logged out if alpacon wrote it.
 Everything on this machine is removed first. When the server cannot close the
 session, because it cannot be reached or the session belongs to a workspace you
 are not logged in to, the command warns and still succeeds; the session stays
-open until its WorkSession ends. When the answer to the close does not arrive,
-the warning names the command that shows whether the session closed. The
-WorkSession itself is not ended, and other contexts are left as they were.
+open until its WorkSession ends. If the CLI doesn't receive a response to the
+close request, the warning names the command that shows whether the session
+closed. The WorkSession itself is not ended, and other contexts are left as they
+were.
 
 Without --kubeconfig, every file kubectl reads is cleaned: each one in
 KUBECONFIG, else ~/.kube/config. A current-context that named the removed context
@@ -249,15 +250,14 @@ func runKubeLogoutCommand(ios *utils.IOStreams, newClient clientFactory, stdout 
 	}
 	// What was done before the failure is still reported: the files edited and
 	// the sessions closed are gone either way.
+	var printErr error
 	if result.Found {
-		if err := printKubeLogoutResult(ios, stdout, result, false); err != nil {
-			return err
-		}
+		printErr = printKubeLogoutResult(ios, stdout, result, false)
 	}
 	if expectedLogoutFailure(logoutErr) {
-		return utils.NewEnvelopeExitErrorWithCode(utils.ExitCodeGeneralError, opKubeLogout, logoutErr, "Logout of %s did not finish: %s.", cluster, logoutErr)
+		return utils.WithOutputError(utils.NewEnvelopeExitErrorWithCode(utils.ExitCodeGeneralError, opKubeLogout, logoutErr, "Logout of %s did not finish: %s.", cluster, logoutErr), printErr)
 	}
-	return utils.NewEnvelopeExitError(opKubeLogout, logoutErr, "Logout of %s did not finish: %s.", cluster, logoutErr)
+	return utils.WithOutputError(utils.NewEnvelopeExitError(opKubeLogout, logoutErr, "Logout of %s did not finish: %s.", cluster, logoutErr), printErr)
 }
 
 // expectedLogoutFailure is a refusal the user can act on, which leaves out the
@@ -702,10 +702,11 @@ func closeLoggedOutSession(result *kubeLogoutResult, in kubeLogoutInput, record 
 // failed partway and an error follows.
 func printKubeLogoutResult(ios *utils.IOStreams, stdout io.Writer, result *kubeLogoutResult, complete bool) error {
 	if ios.IsJSON() {
-		if err := utils.PrintJSONValue(stdout, result); err != nil {
-			return utils.NewExitError("Failed to print the result: %s.", err)
+		var outcome utils.Failure
+		if complete && result.Found {
+			outcome = utils.Failure{Operation: opKubeLogout, Message: fmt.Sprintf("You logged out of %q", result.Cluster)}
 		}
-		return nil
+		return printKubeResultJSON(stdout, result, outcome)
 	}
 	if !result.Found {
 		for _, line := range notFoundLines(result) {

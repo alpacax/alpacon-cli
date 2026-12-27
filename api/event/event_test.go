@@ -429,7 +429,7 @@ func TestErrorFromDetails_UseFileExecutionCarriesCause(t *testing.T) {
 	assert.Equal(t, "approval", rejected.Gate)
 	assert.Equal(t, "https://console.example/commands/cmd-9", rejected.ConsoleURL)
 	assert.Equal(t, "ses-1", rejected.WorkSessionID)
-	assert.Equal(t, "command cmd-9 was refused because its command line carries a script body (use_file_execution)", err.Error())
+	assert.Equal(t, "command cmd-9 was refused because its command line contains a script body (use_file_execution)", err.Error())
 	code, _ := utils.ParseErrorResponse(err)
 	assert.Equal(t, RejectionCauseUseFileExecution, code)
 	assert.Nil(t, rejected.NextActions())
@@ -4733,6 +4733,17 @@ func TestStreamWaitsForResultAfterAcknowledgementTimeout(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, "done", out.String())
 			})
+		})
+	}
+}
+
+func TestWaitHintIsReadOnlyWhileTheCommandAwaitsApproval(t *testing.T) {
+	t.Parallel()
+	const hint = "Run the command on its own line first."
+	for status, want := range map[string]string{"awaiting_approval": hint, "queued": "", "completed": "", "rejected": ""} {
+		t.Run(status, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, want, EventDetails{Status: status, Hint: hint}.WaitHint())
 		})
 	}
 }
