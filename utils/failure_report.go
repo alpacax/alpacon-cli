@@ -2,7 +2,6 @@ package utils
 
 import (
 	"io"
-	"os"
 	"time"
 )
 
@@ -64,7 +63,7 @@ func ExitWithFailureJSON(f Failure) {
 		return
 	}
 	SignalPaused(f.Err)
-	FprintFailureJSON(os.Stderr, f)
+	FprintFailureJSON(TrackedStderr(), f)
 	Exit(f.ExitCode)
 }
 

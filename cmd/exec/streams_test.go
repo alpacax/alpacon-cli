@@ -81,7 +81,7 @@ func TestExecDetachPrintsIntoTheStreamsItWasBuiltWith(t *testing.T) {
 			require.ErrorAs(t, err, &exitErr)
 			ios.FprintExitError(errOut, exitErr)
 			assert.Empty(t, out.String())
-			assert.Contains(t, errOut.String(), "does not offer the file lane")
+			assert.Contains(t, errOut.String(), "does not support verified file execution")
 		})
 	}
 }

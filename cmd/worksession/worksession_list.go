@@ -79,7 +79,7 @@ func newWorkSessionListCmd(newClient clientFactory, ios *utils.IOStreams) *cobra
 
 			ac, err := newClient()
 			if err != nil {
-				return utils.NewEnvelopeExitError(opList, err, "Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewEnvelopeExitError(opList, err, "Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 
 			status := resolveStatusFilter(statusFilter)

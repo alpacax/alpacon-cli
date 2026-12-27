@@ -24,13 +24,13 @@ func newWatchCommand(newClient func() (*client.AlpaconClient, error), ios *utils
 One line is written to stdout per event; everything else goes to stderr, so the
 stream stays machine-readable when piped. With --output json each line is the
 server frame compacted to a single line (NDJSON)—whitespace is dropped, but
-every field and the server's key order survive, including fields this CLI does
+every field and the server's key order are preserved, including fields this CLI does
 not know. The default table format prints four fixed fields: receive time,
 event type, sub type, and the target given by --target.
 
 The connection is re-established automatically. Events published while
 disconnected are lost—the event channel has no history to replay—and both
-reconnects and failing reconnects are reported on stderr.
+successful and failed reconnects are reported on stderr.
 
 Run 'alpacon work-session ls' or the Alpacon console to find a target ID.`,
 		Example: `  alpacon event watch --type work_session --target 550e8400-e29b-41d4-a716-446655440000
@@ -58,7 +58,7 @@ func runWatch(ios *utils.IOStreams, cmd *cobra.Command, newClient func() (*clien
 
 	alpaconClient, err := newClient()
 	if err != nil {
-		return utils.NewEnvelopeExitError(opWatch, err, "Connection to Alpacon API failed: %s. Consider re-logging.", err)
+		return utils.NewEnvelopeExitError(opWatch, err, "Connection to Alpacon API failed: %s. Try logging in again.", err)
 	}
 
 	watcher := eventapi.NewWatcher(alpaconClient, eventapi.EventType(eventType), target)

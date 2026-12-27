@@ -380,7 +380,7 @@ func TestKubeLoginRefusesBadInputBeforeAnyRequest(t *testing.T) {
 		args    []string
 		message string
 	}{
-		{name: "unknown scope", args: []string{"--scope", "kube_read,exec"}, message: "holds only kube_read, kube_write and kube_exec, not exec"},
+		{name: "unknown scope", args: []string{"--scope", "kube_read,exec"}, message: "supports only kube_read, kube_write and kube_exec, not exec"},
 		{name: "the read scope's former name", args: []string{"--scope", "kube"}, message: "the kube scope is now kube_read; use kube_read instead."},
 		{name: "the former name beside kube_write", args: []string{"--scope", "kube,kube_write"}, message: "the kube scope is now kube_read; use kube_read instead."},
 		{name: "bad duration", args: []string{"--duration", "soon"}, message: "invalid --duration value"},
@@ -516,7 +516,7 @@ func TestKubeLoginWaitsOnANamedPendingSession(t *testing.T) {
 // Without --scope an agent asks for kube_read alone, and it may ask for kube_write.
 func TestKubeLoginAgentScopes(t *testing.T) {
 	t.Parallel()
-	const note = "pass --scope kube_read,kube_write when the work changes resources"
+	const note = "For writes, pass --scope kube_read,kube_write"
 	tests := []struct {
 		name     string
 		args     []string

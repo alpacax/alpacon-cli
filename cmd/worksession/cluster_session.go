@@ -58,7 +58,7 @@ func NormalizeClusterScopes(scopes []string) ([]string, error) {
 		}
 	}
 	if len(others) > 0 {
-		return nil, fmt.Errorf("a cluster session holds only kube_read, kube_write and kube_exec, not %s; %s", joinOrNone(others), clusterScopeUsage)
+		return nil, fmt.Errorf("a cluster session supports only kube_read, kube_write and kube_exec, not %s; %s", joinOrNone(others), clusterScopeUsage)
 	}
 	if len(scopes) == 0 {
 		return nil, errors.New("a cluster session needs the kube_read scope; " + clusterScopeUsage)
@@ -92,7 +92,7 @@ type clusterSessionFlags struct {
 // cluster.
 func validateClusterSession(scopes []string, flags clusterSessionFlags) ([]string, error) {
 	if flags.accountSet {
-		return nil, errors.New("--account cannot be combined with --cluster; a kube session acts as your own user name")
+		return nil, errors.New("--account cannot be combined with --cluster; a kube session uses your own username")
 	}
 	if flags.sudoSet {
 		return nil, errors.New("--sudo cannot be combined with --cluster")
@@ -119,7 +119,7 @@ func TargetErrorHint(err error) string {
 	case utils.ClusterNotFound:
 		return "no cluster you can reach has that name; check 'alpacon kube ls'"
 	case utils.WorkSessionTargetAccountNotApplicable:
-		return "a cluster session acts as your own user name, so it takes no account"
+		return "a cluster session uses your own username, so you can't specify an account"
 	case utils.WorkSessionExpiresExceedsMaxTTL:
 		return "the requested lifetime is longer than this workspace allows; ask for a shorter one"
 	case utils.SudoPolicyPatternHasSudoPrefix:
@@ -129,7 +129,7 @@ func TargetErrorHint(err error) string {
 }
 
 // scopeTargetHint words a scope list that does not fit the session's target.
-const scopeTargetHint = "the scopes do not fit the target: a cluster session holds kube_read and optionally kube_write and kube_exec, and a server session holds none of them"
+const scopeTargetHint = "the scopes do not match the target: a cluster session always includes kube_read and may also include kube_write and kube_exec. A server session supports none of these scopes"
 
 // olderServerScopeHint says what to do when a server that predates kube_read
 // refused it. Such a server names the read scope kube, which the CLI no longer

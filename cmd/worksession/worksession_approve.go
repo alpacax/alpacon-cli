@@ -9,7 +9,7 @@ import (
 // approval happens in the Alpacon console, and the server refuses it (403) from the CLI. The
 // subcommands stay so existing scripts get an actionable exit instead of "unknown command".
 const approveRejectExcludedMessage = "Approvals must be done in the Alpacon console (web), not the CLI. " +
-	"The CLI is an execution and request surface only; approval and rejection happen out of band. " +
+	"You can run commands and submit requests in the CLI, but approval and rejection happen out of band. " +
 	"Use 'alpacon work-session ls' to track a session's status."
 
 func newWorkSessionApproveCmd() *cobra.Command {
@@ -18,9 +18,10 @@ func newWorkSessionApproveCmd() *cobra.Command {
 		Short: "Approve a session (moved to the Alpacon console)",
 		Long: `Approving work sessions has moved to the Alpacon console (web).
 
-The CLI is an execution and request surface only; a human approves or rejects
-out of band in the web console or Slack. The server rejects approve/reject from
-the CLI credential channel. Use 'alpacon work-session ls' to track status.`,
+You can run commands and submit requests in the CLI. A person approves
+or rejects Work Session requests in the web console or Slack. The server rejects
+approve/reject requests made with CLI credentials. Use 'alpacon work-session ls'
+to track status.`,
 		Args: cobra.ArbitraryArgs,
 		Example: `  # Approve in the Alpacon console (web), then track status here:
   alpacon work-session ls --status active`,

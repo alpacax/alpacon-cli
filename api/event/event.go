@@ -122,17 +122,22 @@ type readHistory struct {
 	sessionEnded                            func(status string) bool // nil follows a hold whatever its session's state
 	ended                                   *CommandWorkSession      // an ended session never becomes active again
 	holdSeen, holdOpen, approved, delivered bool
+	onHint                                  func(hint string) // PendingApprovalError.OnHint
 }
 
 func newSubmissionHistory(held *PendingApprovalError) *readHistory {
 	history := &readHistory{sessionEnded: types.IsEndedWorkSessionStatus}
 	if held != nil {
 		history.observe(EventDetails{Status: "awaiting_approval", WorkSession: &CommandWorkSession{ID: held.WorkSessionID, Status: held.WorkSessionStatus}})
+		history.onHint = held.OnHint
 	}
 	return history
 }
 
 func (h *readHistory) observe(d EventDetails) (EventDetails, bool) {
+	if hint := d.WaitHint(); hint != "" && h.onHint != nil {
+		h.onHint(hint)
+	}
 	switch status := d.WorkSessionStatus(); {
 	case h.sessionEnded == nil:
 	case status != "" && h.sessionEnded(status):
@@ -255,7 +260,7 @@ func (g *gapFillState) giveUpGap(lastSeq, nextSeq int, missing []Chunk, out io.W
 				_, _ = fmt.Fprint(out, c.Content)
 			}
 		}
-		utils.CliWarning("chunk seq(s) %d..%d not arrived after %d attempts; skipping (gap too large to recover); output may be incomplete",
+		utils.CliWarning("chunk seq(s) %d..%d still missing after %d attempts; skipping (gap too large to recover); output may be incomplete",
 			lastSeq+1, nextSeq-1, gapFillMaxNoProgress)
 		g.noProgress = 0
 		return nextSeq - 1
@@ -279,14 +284,14 @@ func (g *gapFillState) giveUpGap(lastSeq, nextSeq int, missing []Chunk, out io.W
 	}
 	switch {
 	case recorded == len(lost):
-		utils.CliWarning("chunk seq(s) %s not arrived after %d attempts; skipping for now (will retry at command end)",
+		utils.CliWarning("chunk seq(s) %s still missing after %d attempts; skipping for now (will retry at command end)",
 			formatSeqs(lost), gapFillMaxNoProgress)
 	case recorded > 0:
 		// Budget filled mid-gap: only the recorded prefix gets the command-end retry.
-		utils.CliWarning("chunk seq(s) %s not arrived after %d attempts; skipping (recorded %d of %d for retry at command end, skip budget exhausted); output may be incomplete",
+		utils.CliWarning("chunk seq(s) %s still missing after %d attempts; skipping (recorded %d of %d for retry at command end, skip budget exhausted); output may be incomplete",
 			formatSeqs(lost), gapFillMaxNoProgress, recorded, len(lost))
 	default:
-		utils.CliWarning("chunk seq(s) %s not arrived after %d attempts; skipping (skip budget exhausted, no retry); output may be incomplete",
+		utils.CliWarning("chunk seq(s) %s still missing after %d attempts; skipping (skip budget exhausted, no retry); output may be incomplete",
 			formatSeqs(lost), gapFillMaxNoProgress)
 	}
 	g.noProgress = 0
@@ -600,7 +605,7 @@ func (p CommandPoll) waitCommandObserved(known EventDetails, started time.Time, 
 }
 
 // ErrNoCommandStatus is a command detail read that named no status, which says nothing about the command.
-var ErrNoCommandStatus = errors.New("the command detail carried no status")
+var ErrNoCommandStatus = errors.New("the command details included no status")
 
 func execTimeoutValue() string {
 	return strings.TrimSpace(os.Getenv("ALPACON_EXEC_TIMEOUT"))
@@ -1017,7 +1022,7 @@ func listenerFailure(listener *CommandOutputListener) error {
 	if err := listener.Err(); err != nil {
 		return err
 	}
-	return fmt.Errorf("event websocket connect timeout")
+	return fmt.Errorf("timed out connecting to the event WebSocket")
 }
 
 // streamSubscribed subscribes to cmdID's output channel and to serverID's fin
@@ -1336,7 +1341,7 @@ func drainRemainingChunks(ac *client.AlpaconClient, cmdID api.PathID, lastSeq in
 	}
 	switch {
 	case len(missing) > 0 && truncated:
-		utils.CliWarning("chunk seq(s) %s and further gaps never arrived; output may be incomplete", formatSeqs(missing))
+		utils.CliWarning("chunk seq(s) %s never arrived, and there are further gaps; output may be incomplete", formatSeqs(missing))
 	case len(missing) > 0:
 		utils.CliWarning("chunk seq(s) %s never arrived; output may be incomplete", formatSeqs(missing))
 	case truncated:
@@ -1351,7 +1356,7 @@ func pendingApprovalFromDetails(id api.PathID, d EventDetails) *PendingApprovalE
 		WorkSessionID: d.WorkSessionID(), ApprovalLane: d.ApprovalLane,
 		FileSuggestion: d.FileExecutionSuggestion, ScriptBodySuggestion: d.ScriptBodySuggestion,
 		WorkSessionStatus: d.WorkSessionStatus(), WorkSessionPaused: d.WorkSessionPaused,
-		CommandStatus: d.Status, VerificationStatus: d.VerificationStatus,
+		CommandStatus: d.Status, VerificationStatus: d.VerificationStatus, Hint: d.WaitHint(),
 		Approved: IsApprovedHandoff(d) || (!d.endedHold && IsHeldStatus(d) && !IsAwaitingApprovalStatus(d.Status)),
 	}
 }

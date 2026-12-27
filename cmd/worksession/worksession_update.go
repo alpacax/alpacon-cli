@@ -44,8 +44,8 @@ before the request. To change the expiry of an approved or active session, use
 
 --scope and --server replace the whole list (not append). On a session that
 targets a cluster, --scope takes kube_read, kube_write and kube_exec, and
-kube_write or kube_exec alone also sends kube_read, which such a session always
-holds. --sudo adds session-authorized sudo command patterns to a session that
+kube_write or kube_exec alone also sends kube_read, which every cluster session
+includes. --sudo adds session-authorized sudo command patterns to a session that
 holds the 'sudo' scope, or gets it from --scope in the same update; this is the
 recovery path when an 'exec' sudo was denied. The additions may require approval
 before they take effect. Write each pattern without the leading sudo:
@@ -145,7 +145,7 @@ ALPACON_WORK_SESSION environment variable, then the workspace's active session
 
 			ac, err := newClient()
 			if err != nil {
-				return utils.NewEnvelopeExitError(opUpdate, err, "Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewEnvelopeExitError(opUpdate, err, "Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 
 			sessionID := updateTargetSession(ac, args)
@@ -207,7 +207,7 @@ func updateKubeReadHint(ac *client.AlpaconClient, sessionID string) string {
 	session, err := wsapi.GetWorkSession(ac, sessionID)
 	switch {
 	case err != nil:
-		return "the kube scopes fit only a session that targets a cluster; if this one does, " + olderServerScopeHint
+		return "the kube scopes apply only to a session that targets a cluster; if this one does, " + olderServerScopeHint
 	case !wsapi.IsClusterSession(session):
 		return scopeTargetHint
 	}

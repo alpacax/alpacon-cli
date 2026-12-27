@@ -76,6 +76,23 @@ func TestSpinner_AnimatingBranchPairsTheActiveCount(t *testing.T) {
 	})
 }
 
+// Serial: swaps os.Stderr and reads the process-wide line state.
+func TestSpinner_EnvelopeAfterStopStartsOnItsOwnLine(t *testing.T) {
+	stderrMidLine.Store(false)
+	t.Cleanup(func() { stderrMidLine.Store(false) })
+
+	stderr := captureStderr(t, func() {
+		s := NewSpinner("Waiting for approval...")
+		s.enabled = true
+		s.Start()
+		s.Stop()
+		PrintJSONError(TrackedStderr(), JSONErrorEnvelope[cliErrorCtx]{ExitCode: 1, ErrorCode: ErrorCodeCLI, Message: "boom"})
+	})
+
+	assert.Contains(t, stderr, "\r\033[K\n{", "the erase writes no newline of its own")
+	lastLineIsEnvelope(t, stderr)
+}
+
 // Stop closes stopCh and doneCh; a Start that reuses them launches a goroutine
 // whose select falls straight through the closed stopCh and then closes doneCh a
 // second time. Off a TTY Start never reaches the goroutine, so enabled is

@@ -20,7 +20,7 @@ Tokens are used by Alpamon to self-register servers without manual intervention.
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
 			alpaconClient, err := newClient()
 			if err != nil {
-				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 
 			tokens, err := serverAPI.GetRegistrationTokenAttributes(alpaconClient)

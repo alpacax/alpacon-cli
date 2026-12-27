@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"sync"
 	"time"
 
@@ -165,7 +164,7 @@ func (sl *SudoListener) fail(cause error) error {
 		case <-sl.done:
 			// Stop can land after the check above, and a stopped listener is not retrying.
 		default:
-			_, _ = fmt.Fprintf(os.Stderr, "\r\n%s\r\n", utils.Yellow(sudoOutageWarning))
+			_, _ = fmt.Fprintf(utils.TrackedStderr(), "\r\n%s\r\n", utils.Yellow(sudoOutageWarning))
 		}
 	}
 
@@ -211,7 +210,7 @@ func (sl *SudoListener) handleSudoMFA(event sudoMFAEvent) {
 
 	grantID := event.Payload.SudoGrantID
 	if grantID == "" {
-		fmt.Fprintf(os.Stderr, "\r\n\033[31mSudo MFA event is missing a grant ID; cannot verify. This likely indicates a server/CLI version mismatch.\033[0m\r\n")
+		fmt.Fprintf(utils.TrackedStderr(), "\r\n\033[31mSudo MFA event is missing a grant ID; cannot verify. This likely indicates a server/CLI version mismatch.\033[0m\r\n")
 		return
 	}
 
@@ -253,17 +252,17 @@ func (sl *SudoListener) handleSudoMFA(event sudoMFAEvent) {
 		if sl.reportCredentialCannotProveMFA(err) {
 			return
 		}
-		fmt.Fprintf(os.Stderr, "\r\n\033[31mFailed to get MFA link: %s\033[0m\r\n%s", err, utils.RawTerminalHintLines(err))
+		fmt.Fprintf(utils.TrackedStderr(), "\r\n\033[31mFailed to get MFA link: %s\033[0m\r\n%s", err, utils.RawTerminalHintLines(err))
 		return
 	}
 
-	fmt.Fprintf(os.Stderr, "\r\n\033[33mSudo MFA required. Opening browser...\033[0m\r\n")
-	fmt.Fprintf(os.Stderr, "%s\r\n", mfaURL)
+	fmt.Fprintf(utils.TrackedStderr(), "\r\n\033[33mSudo MFA required. Opening browser...\033[0m\r\n")
+	fmt.Fprintf(utils.TrackedStderr(), "%s\r\n", mfaURL)
 	utils.OpenBrowser(mfaURL)
 
 	if err := sl.retryVerifyUntilMFA(grantID); err != nil && !sl.stopIfBlocked() {
 		if errors.Is(err, errMFAWaitEnded) {
-			fmt.Fprintf(os.Stderr, "\r\n\033[31mMFA verification timed out. Please re-run the sudo command.\033[0m\r\n")
+			fmt.Fprintf(utils.TrackedStderr(), "\r\n\033[31mMFA verification timed out. Please re-run the sudo command.\033[0m\r\n")
 			return
 		}
 		if !utils.HasIssuedRefusalStep(err) && !utils.IsOutcomeUnknown(err) && sl.reportCredentialCannotProveMFA(err) {
@@ -285,17 +284,17 @@ func (sl *SudoListener) stopIfBlocked() bool {
 }
 
 func printSudoVerificationFailure(err error) {
-	fmt.Fprintf(os.Stderr, "\r\n\033[31mSudo verification failed: %s\033[0m\r\n", utils.SanitizeTerminalOneLine(err.Error()))
+	fmt.Fprintf(utils.TrackedStderr(), "\r\n\033[31mSudo verification failed: %s\033[0m\r\n", utils.SanitizeTerminalOneLine(err.Error()))
 	throttled := utils.HTTPStatusCode(err) == http.StatusTooManyRequests && !utils.IsOutcomeUnknown(err) // a wait would invite a second verification
 	if throttled || utils.HasRefusalOutcome(err) {
-		fmt.Fprint(os.Stderr, utils.RawTerminalHintLines(err))
+		_, _ = fmt.Fprint(utils.TrackedStderr(), utils.RawTerminalHintLines(err))
 	}
 	if throttled && !utils.HasExecutableRefusalStep(err) {
 		gate, _ := utils.ParseErrorGateAndMissing(err)
 		if wait := utils.RetryAfter(err); gate == "" && wait > 0 {
 			retry := fmt.Sprintf("Retry after %ds", wait/time.Second)
 			if retry != utils.RefusalHint(err) {
-				fmt.Fprintf(os.Stderr, "Hint: %s\r\n", retry)
+				fmt.Fprintf(utils.TrackedStderr(), "Hint: %s\r\n", retry)
 			}
 		}
 	}
@@ -309,7 +308,7 @@ func (sl *SudoListener) reportCredentialCannotProveMFA(err error) bool {
 	if code, _ := utils.ParseErrorResponse(err); code != utils.SudoVerifyCredentialCannotProveMFA {
 		return false
 	}
-	fmt.Fprint(os.Stderr, credentialCannotProveMFAText(utils.RefusalHint(err)))
+	_, _ = fmt.Fprint(utils.TrackedStderr(), credentialCannotProveMFAText(utils.RefusalHint(err)))
 	return true
 }
 

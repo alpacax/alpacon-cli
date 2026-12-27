@@ -54,13 +54,13 @@ func consoleGuidance(sessionStatus string, mayBePaused, noWait, assignee bool, c
 	}
 	switch {
 	case sessionStatus == "paused":
-		return NextAction{URL: url, Description: lead + " An authorized person must also use Resume on the paused work session before the command can run."}
+		return NextAction{URL: url, Description: lead + " An authorized person must also select Resume for the paused Work Session before the command can run."}
 	case sessionStatus == "" && mayBePaused:
-		return NextAction{URL: url, Description: lead + " If the work session is still paused, an authorized person must also use Resume before the command can run."}
+		return NextAction{URL: url, Description: lead + " If the Work Session is still paused, an authorized person must also select Resume before the command can run."}
 	case assignee:
 		return NextAction{URL: url, Description: lead}
 	}
-	guidance := "Approve it out of band in the Alpacon console (web/Slack)."
+	guidance := "Approve it in the Alpacon web console or Slack."
 	if noWait {
 		guidance += " Where supported, --wait (or --wait-approval DURATION for a longer timeout) blocks until approval only when passed on the first run."
 	}

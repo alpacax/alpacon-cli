@@ -84,7 +84,7 @@ func extractFromZip(archivePath, binaryName, destPath string) error {
 }
 
 func errNoSuchEntry(archivePath, binaryName string) error {
-	return fmt.Errorf("archive %s carries no entry named %s", filepath.Base(archivePath), binaryName)
+	return fmt.Errorf("archive %s has no entry named %s", filepath.Base(archivePath), binaryName)
 }
 
 func writeExtracted(destPath string, src io.Reader) error {

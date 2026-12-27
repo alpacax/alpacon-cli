@@ -54,12 +54,12 @@ into your kubeconfig, then make it the current context so kubectl, k9s, and
 other clients use it right away.
 
 The kube session runs under a WorkSession that targets the cluster. Its scopes
-say what kubectl may do: kube_read reads (get, list, watch, logs) and is always
-held; kube_write adds create, update, patch and delete; kube_exec adds exec,
-attach and port-forward into pods. kube_write and kube_exec each add kube_read
-when it is not named. Your role mappings on the cluster also limit the session,
-though RBAC bindings made outside Alpacon can grant it more where the workspace
-policy lets the session open with a warning.
+say what kubectl may do: kube_read is always included and allows
+reads (get, list, watch, logs); kube_write adds create, update, patch and
+delete; kube_exec adds exec, attach and port-forward into pods. kube_write and
+kube_exec each add kube_read when it is not named. Your role mappings on the
+cluster also limit the session, though RBAC bindings made outside Alpacon can
+grant it more where the workspace policy lets the session open with a warning.
 
 With --work-session that session is used as given. Otherwise the command
 reuses one of yours that fits: the one ALPACON_WORK_SESSION names, the one an
@@ -69,13 +69,14 @@ scope --scope names, so a read-only session is not reused for a login that asks
 for kube_write; a login that asks only to read, as an AI agent without --scope
 does, skips a session that holds kube_write. Only when none fits does it create
 one, from --purpose, --scope and --duration, prompting for any that is missing
-in an interactive shell. A session waiting on approval is waited on for
---wait-approval (default 5m). Once active, a session it created or found must
-still hold the scopes the login asked for, and must not have gained kube_write
-when the login asks only to read. The one exception is kube_write: when the
-session lacks that scope and otherwise holds exactly what the login asked for,
-the command opens it without writes and prints a warning. The active WorkSession
-is never changed, so exec, websh, cp and tunnel keep the session they use.
+in an interactive shell. If approval is pending, --wait-approval sets how long
+the command waits for approval (default 5m). Once active, a session it created
+or found must still hold the scopes the login asked for, and must not have
+gained kube_write when the login asks only to read. The one exception is
+kube_write: when the session lacks that scope and otherwise holds exactly what
+the login asked for, the command opens it without writes and prints a warning.
+The active WorkSession is never changed, so exec, websh, cp and tunnel keep the
+session they use.
 
 An AI agent's session may hold kube_write but not kube_exec. Without --scope,
 an agent asks for kube_read alone; pass --scope kube_read,kube_write when the work
@@ -215,7 +216,7 @@ func runKubeLogin(ios *utils.IOStreams, cmd *cobra.Command, args []string, flags
 
 	ac, err := newClient()
 	if err != nil {
-		return utils.NewEnvelopeExitError(opKubeLogin, err, "Connection to Alpacon API failed: %s. Consider re-logging.", err)
+		return utils.NewEnvelopeExitError(opKubeLogin, err, "Connection to Alpacon API failed: %s. Try logging in again.", err)
 	}
 	// A kube session is opened only by a login with a person behind it; a
 	// token is refused, so it must not first create a WorkSession and an
@@ -623,7 +624,7 @@ func createClusterWorkSession(ios *utils.IOStreams, ac *client.AlpaconClient, in
 	if agentDefault {
 		// Info, not Progress: the note is for the agent, which agent mode
 		// would hide it from.
-		ios.Info("Asking for the kube_read scope, which reads; pass --scope kube_read,kube_write when the work changes resources.")
+		ios.Info("Requesting the kube_read scope for reads. For writes, pass --scope kube_read,kube_write.")
 	}
 	session, err := wsapi.CreateWorkSession(ac, wsapi.WorkSessionCreateRequest{
 		Description:   purpose,

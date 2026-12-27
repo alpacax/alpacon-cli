@@ -15,7 +15,7 @@ var exitCodes = []exitCode{
 	{utils.ExitCodeWorkSessionDenied, "refused by the work session gate"},
 	{utils.ExitCodePendingApproval, "waiting on a human approver: check again later"},
 	{utils.ExitCodeServerBusy, "the server is busy with user work"},
-	{utils.ExitCodeNotApproved, "not approved: stop requesting approval again"},
+	{utils.ExitCodeNotApproved, "not approved: do not request approval again"},
 	{utils.ExitCodePurposeRequired, "purpose required: answer what the command is for"},
 	{utils.ExitCodeUpdateAvailable, "a newer release exists"},
 	{utils.ExitCodeMFARequired, "MFA required: finish MFA in a browser, then run the command again"},
@@ -74,7 +74,7 @@ running the command again), and outcome_unknown (true when a workspace API
 or acl write was sent but its own answer was lost, was a redirect the CLI
 did not follow, or was an error from the address it was redirected to, or
 when the CLI cannot parse the answer to an exec submission; it was not
-resent, so check whether it landed before running it again).
+resent, so check whether the server accepted the request before trying again).
 
 For exit 10, check error_code on the last line of stderr. When the CLI
 stops waiting, command_still_running includes context.command_id,

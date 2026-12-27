@@ -111,7 +111,7 @@ func TestRunUse_RejectsAgentSession(t *testing.T) {
 
 	_, err := RunUse(ac, "ses-agent")
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "not workspace-attachable")
+	assert.Contains(t, err.Error(), "can't be set as the workspace's active session")
 
 	got, _ := config.GetActiveWorkSession()
 	assert.Empty(t, got, "config must not be updated for an agent session")

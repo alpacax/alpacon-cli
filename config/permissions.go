@@ -334,7 +334,7 @@ func warnUnrestricted(what string, err error) {
 	if err == nil {
 		return
 	}
-	warnOnce(what, err, "could not restrict %s permissions: %v. Another local account may be able to read your credentials while that stands.", what, err)
+	warnOnce(what, err, "could not restrict %s permissions: %v. Until this is fixed, another local account may be able to read your credentials.", what, err)
 }
 
 // warnOnce speaks the first time a subject fails for a given reason and stays

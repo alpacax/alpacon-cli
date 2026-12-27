@@ -88,9 +88,9 @@ func TestTargetErrorHint(t *testing.T) {
 		{utils.WorkSessionMixedTargets, "never both"},
 		{utils.WorkSessionNoServers, "pass --server or --cluster"},
 		{utils.WorkSessionTooManyClusters, "one cluster at most"},
-		{utils.WorkSessionInvalidScope, "a cluster session holds kube_read and optionally kube_write and kube_exec"},
+		{utils.WorkSessionInvalidScope, "a cluster session always includes kube_read and may also include kube_write and kube_exec"},
 		{utils.ClusterNotFound, "'alpacon kube ls'"},
-		{utils.WorkSessionTargetAccountNotApplicable, "takes no account"},
+		{utils.WorkSessionTargetAccountNotApplicable, "can't specify an account"},
 		{utils.WorkSessionExpiresExceedsMaxTTL, "shorter"},
 		{utils.SudoPolicyPatternHasSudoPrefix, "remove the leading sudo from each pattern and run it again"},
 		{utils.WorkSessionScopeNotAllowed, ""},
@@ -124,11 +124,11 @@ func TestClusterTargetErrorHint(t *testing.T) {
 		{name: "invalid scope with kube_write", status: http.StatusBadRequest, body: invalidScope, scopes: []string{"kube_read", "kube_write"}, want: olderServerScopeHint},
 		{name: "unknown choice under scopes", status: http.StatusBadRequest, body: `{"code":"invalid_choice","field_errors":{"scopes.0":[{"code":"invalid_choice","message":"Invalid input."}]}}`, scopes: []string{"kube_read", "kube_write", "kube_exec"}, want: olderServerScopeHint},
 		{name: "invalid scope with kube_read alone", status: http.StatusBadRequest, body: invalidScope, scopes: []string{"kube_read"}, want: olderServerScopeHint},
-		{name: "invalid scope for server scopes", status: http.StatusBadRequest, body: invalidScope, scopes: []string{"command"}, want: "the scopes do not fit the target"},
+		{name: "invalid scope for server scopes", status: http.StatusBadRequest, body: invalidScope, scopes: []string{"command"}, want: "the scopes do not match the target"},
 		{name: "another field error under scopes", status: http.StatusBadRequest, body: `{"code":"required","field_errors":{"scopes":[{"code":"required","message":"Invalid input."}]}}`, scopes: []string{"kube_read", "kube_write"}},
 		{name: "same code on another field", status: http.StatusBadRequest, body: `{"code":"invalid_choice","field_errors":{"requester_type":[{"code":"invalid_choice","message":"Invalid input."}]}}`, scopes: []string{"kube_read", "kube_write"}},
 		{name: "another target refusal", status: http.StatusBadRequest, body: `{"code":"cluster_not_found"}`, scopes: []string{"kube_read", "kube_write"}, want: "'alpacon kube ls'"},
-		{name: "not a 400", status: http.StatusForbidden, body: `{"code":"work_session_invalid_scope"}`, scopes: []string{"kube_read", "kube_write"}, want: "the scopes do not fit the target"},
+		{name: "not a 400", status: http.StatusForbidden, body: `{"code":"work_session_invalid_scope"}`, scopes: []string{"kube_read", "kube_write"}, want: "the scopes do not match the target"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -381,7 +381,7 @@ func TestWorkSessionCreateClusterRefusesFlagsBeforeAnyRequest(t *testing.T) {
 		{
 			name:    "server scope on a cluster",
 			args:    []string{"--scope", "kube_read,command", "--cluster", "prod-east"},
-			message: "a cluster session holds only kube_read, kube_write and kube_exec",
+			message: "a cluster session supports only kube_read, kube_write and kube_exec",
 		},
 		{
 			name:    "the read scope's former name",
@@ -495,7 +495,7 @@ func TestWorkSessionUpdateNormalizesKubeScopes(t *testing.T) {
 		{name: "kube_exec and kube_write", scope: "kube_exec,kube_write", want: []any{"kube_read", "kube_write", "kube_exec"}},
 		{name: "server scopes untouched", scope: "websh,command", want: []any{"websh", "command"}},
 		{name: "the read scope's former name", scope: "kube", wantCode: utils.ExitCodeUsageError, wantText: "Invalid --scope: the kube scope is now kube_read; use kube_read instead"},
-		{name: "mixed", scope: "kube_write,command", wantCode: utils.ExitCodeUsageError, wantText: "a cluster session holds only kube_read, kube_write and kube_exec, not command; pass --scope kube_read to read, kube_read,kube_write to also change resources, and add kube_exec to exec into pods; a session that targets servers takes no kube scope."},
+		{name: "mixed", scope: "kube_write,command", wantCode: utils.ExitCodeUsageError, wantText: "a cluster session supports only kube_read, kube_write and kube_exec, not command; pass --scope kube_read to read, kube_read,kube_write to also change resources, and add kube_exec to exec into pods; a session that targets servers takes no kube scope."},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -544,13 +544,13 @@ func TestWorkSessionUpdateWordsARefusedKubeRead(t *testing.T) {
 		wantRead bool
 	}{
 		{name: "cluster session", scope: "kube_read,kube_write", refusal: cmdtest.Reply{Status: http.StatusBadRequest, Body: invalidScope}, session: cmdtest.Reply{Status: http.StatusOK, Body: clusterSession}, want: "Failed to update work session: " + olderServerScopeHint + ".", wantRead: true},
-		{name: "server session", scope: "kube_read,kube_write", refusal: cmdtest.Reply{Status: http.StatusBadRequest, Body: invalidScope}, session: cmdtest.Reply{Status: http.StatusOK, Body: `{"id":"550e8400-e29b-41d4-a716-446655440000","status":"active","scopes":["command"],"servers":[{"id":"0b5d7e9a-0000-4000-8000-000000000002","name":"web-01"}]}`}, want: "Failed to update work session: the scopes do not fit the target", wantRead: true},
+		{name: "server session", scope: "kube_read,kube_write", refusal: cmdtest.Reply{Status: http.StatusBadRequest, Body: invalidScope}, session: cmdtest.Reply{Status: http.StatusOK, Body: `{"id":"550e8400-e29b-41d4-a716-446655440000","status":"active","scopes":["command"],"servers":[{"id":"0b5d7e9a-0000-4000-8000-000000000002","name":"web-01"}]}`}, want: "Failed to update work session: the scopes do not match the target", wantRead: true},
 		{name: "server session refusing an unknown choice", scope: "kube_read,kube_write", refusal: cmdtest.Reply{Status: http.StatusBadRequest, Body: `{"code":"validation_error","field_errors":{"scopes.0":[{"code":"invalid_choice"}]}}`}, session: cmdtest.Reply{Status: http.StatusOK, Body: `{"id":"550e8400-e29b-41d4-a716-446655440000","status":"active","scopes":["command"],"servers":[{"id":"0b5d7e9a-0000-4000-8000-000000000002","name":"web-01"}]}`}, want: "Failed to update work session: " + scopeTargetHint + ".", wantRead: true},
-		{name: "unreadable session", scope: "kube_read,kube_write", refusal: cmdtest.Reply{Status: http.StatusBadRequest, Body: invalidScope}, session: cmdtest.Reply{Status: http.StatusInternalServerError, Body: `{"detail":"boom"}`}, want: "Failed to update work session: the kube scopes fit only a session that targets a cluster; if this one does, " + olderServerScopeHint + ".", wantRead: true},
+		{name: "unreadable session", scope: "kube_read,kube_write", refusal: cmdtest.Reply{Status: http.StatusBadRequest, Body: invalidScope}, session: cmdtest.Reply{Status: http.StatusInternalServerError, Body: `{"detail":"boom"}`}, want: "Failed to update work session: the kube scopes apply only to a session that targets a cluster; if this one does, " + olderServerScopeHint + ".", wantRead: true},
 		{name: "agent cluster session with kube_exec", scope: "kube_write,kube_exec", refusal: cmdtest.Reply{Status: http.StatusBadRequest, Body: `{"code":"work_session_scope_not_allowed"}`}, session: cmdtest.Reply{Status: http.StatusOK, Body: agentClusterSession}, want: "Failed to update work session: " + agentKubeExecHint + "."},
 		{name: "agent cluster session with kube_exec on an older server", scope: "kube_write,kube_exec", refusal: cmdtest.Reply{Status: http.StatusBadRequest, Body: `{"code":"validation_error","field_errors":{"scopes.0":[{"code":"invalid_choice"}]}}`}, session: cmdtest.Reply{Status: http.StatusOK, Body: agentClusterSession}, want: "Failed to update work session: " + olderServerScopeHint + ".", wantRead: true},
 		{name: "cluster session with kube_exec", scope: "kube_exec", refusal: cmdtest.Reply{Status: http.StatusBadRequest, Body: invalidScope}, session: cmdtest.Reply{Status: http.StatusOK, Body: clusterSession}, want: "Failed to update work session: " + olderServerScopeHint + ".", wantRead: true},
-		{name: "refusal of server scopes", scope: "command,websh", refusal: cmdtest.Reply{Status: http.StatusBadRequest, Body: invalidScope}, session: cmdtest.Reply{Status: http.StatusOK, Body: clusterSession}, want: "Failed to update work session: the scopes do not fit the target"},
+		{name: "refusal of server scopes", scope: "command,websh", refusal: cmdtest.Reply{Status: http.StatusBadRequest, Body: invalidScope}, session: cmdtest.Reply{Status: http.StatusOK, Body: clusterSession}, want: "Failed to update work session: the scopes do not match the target"},
 		{name: "server scope an agent cannot hold", scope: "websh", refusal: cmdtest.Reply{Status: http.StatusBadRequest, Body: `{"code":"work_session_scope_not_allowed"}`}, session: cmdtest.Reply{Status: http.StatusOK, Body: agentClusterSession}, want: "work_session_scope_not_allowed"},
 		{name: "refusal that is not a 400", scope: "kube_read,kube_write", refusal: cmdtest.Reply{Status: http.StatusForbidden, Body: `{"code":"permission_denied","detail":"Denied."}`}, session: cmdtest.Reply{Status: http.StatusOK, Body: clusterSession}, want: "Denied."},
 	}
