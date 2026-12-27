@@ -2,6 +2,7 @@ package event
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"sync"
@@ -174,7 +175,8 @@ func runWait(ios *utils.IOStreams, cmd *cobra.Command, newClient func() (*client
 	}
 
 	out := utils.TrackOutput(ios.Out)
-	if renderErr := renderEvent(out, frame, ios.OutputFormat(), target, time.Now()); renderErr != nil && out.Err() == nil {
+	now := time.Now()
+	if renderErr := renderEvent(out, frame, ios.OutputFormat(), target, now); renderErr != nil && out.Err() == nil {
 		ios.Warning("%s.", renderErr)
 	}
 
@@ -185,7 +187,11 @@ func runWait(ios *utils.IOStreams, cmd *cobra.Command, newClient func() (*client
 			Message:   fmt.Sprintf("the wait ended on a %s event in its failure set", displayType),
 			Operation: opWait,
 		}
-		return out.Finish(utils.NewFailureExitError(failure, nil /* table: the event line on stdout carries the outcome */))
+		return out.Finish(utils.NewFailureExitError(failure, func(w io.Writer, _ *utils.IOStreams) {
+			if out.Err() != nil {
+				_ = renderEvent(w, frame, utils.OutputFormatTable, target, now)
+			}
+		}))
 	}
 	return out.Finish(nil)
 }

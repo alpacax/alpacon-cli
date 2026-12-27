@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -472,6 +473,42 @@ func TestRunWait_AWarningStillBeingWrittenFinishesBeforeTheTimeoutLine(t *testin
 	require.NotEqual(t, -1, warning, "%q", joined)
 	require.NotEqual(t, -1, timeout, "%q", joined)
 	assert.Less(t, warning, timeout, "the warning must land before the outcome: %q", joined)
+}
+
+func TestWaitReportsRejectedEventInTableMode(t *testing.T) {
+	t.Parallel()
+	const id = "550e8400-e29b-41d4-a716-446655440000"
+	const row = "\twork_session\trejected\t" + id + "\n"
+	for _, tc := range []struct {
+		name     string
+		writeErr error
+	}{
+		{"written", nil},
+		{"partial write", errors.New("disk full")},
+		{"closed pipe", syscall.EPIPE},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ts := newSessionDetailServer(t, id, `{"id":"`+id+`","status":"rejected"}`, nil, nil)
+			stdout, stderr, code := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command {
+				if tc.writeErr != nil {
+					ios.Out = &testutil.LimitedOutput{Remaining: 2, Err: tc.writeErr}
+				}
+				return newWaitCommand(cmdtest.ClientFactory(ts), ios)
+			}, "--type", "work_session", "--target", id, "--timeout", "5s")
+			assert.Equal(t, utils.ExitCodeNotApproved, code, stderr)
+			if tc.writeErr == nil {
+				assert.Contains(t, stdout, row)
+			}
+			if tc.writeErr != nil && tc.writeErr != syscall.EPIPE {
+				assert.Contains(t, stderr, "disk full")
+				assert.Contains(t, stderr, row)
+			} else {
+				assert.NotContains(t, stderr, "rejected")
+				assert.NotContains(t, stderr, "could not write")
+			}
+		})
+	}
 }
 
 func TestWaitReportsOutputFailure(t *testing.T) {
