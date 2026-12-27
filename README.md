@@ -669,8 +669,19 @@ $ alpacon user role describe <role>                 # what it grants, and who ho
 $ alpacon user role grant  <username> <role> --reason "<why>"
 $ alpacon user role revoke <username> superuser --cascade
 $ alpacon user role history <username>              # who changed what, and why
+$ alpacon user role history --by-me                 # role changes you made
 $ alpacon user permission ls <username>             # what those roles let them do
 $ alpacon user permission can-i <username> server:update
+```
+
+With no arguments, `alpacon user role history` shows changes to your roles. Use `--by-me` to see changes you made, newest first. Add a username to limit the list to changes you made to that user's roles.
+
+With `--by-me`, the Subject column shows who gained or lost a role, or which permission you added to or removed from a role. Each JSON entry includes `record_class`, `subject` and `permission_name`. A `role_binding` entry names the recipient in `subject` and leaves `permission_name` empty. A `role_definition` entry names the permission in `permission_name` and leaves `subject` empty.
+
+The default is 25 entries. To save all your changes, set `--tail` high enough to cover them. This example saves up to 10,000 entries.
+
+```bash
+alpacon user role history --by-me --tail 10000 --output json > role-changes.json
 ```
 
 `alpacon user role history` says how far you may read on a stderr line above the table, in the server's own word: `org` is the whole workspace within the plan's audit window, which takes the `role_audit_log:read` scope and the `admin` role bound to you directly on a paid plan; `bound` is, within the same window, the changes recorded while their subject was in a group you hold `auditor` on through a binding on that group itself (membership alone does not count)—holding `application:maintainer` directly on an Application also gives `bound`, but adds nothing to this per-user list, since those changes name the Application; `self` is only the changes that name you. Each of the three also includes the changes that name you. A value this build does not recognize is printed as sent, with a note that the list may not be complete. A change whose binding names an object you do not reach shows the object's kind and a hidden count under Target, and its reason as `(withheld)`; an erased row's reason shows as `(erased)`. Under `--output json` the command prints an object, `{"reach": ..., "entries": [...]}`, not a bare array: `reach` is the value the server sent (`null` when it sent none), each entry carries `target_type`, `target_id`, `targets_hidden` and `erased` beside `reason` as sent, so an empty `reason` can be told apart as withheld, erased, or never given, and `reach_changed` appears when the pages of a long read disagreed.

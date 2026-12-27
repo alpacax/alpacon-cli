@@ -261,7 +261,34 @@ func TestGetRoleHistory_StopsAtTailAndSendsNoOrdering(t *testing.T) {
 	assert.Equal(t, Reach{Raw: json.RawMessage(`"bound"`), Value: ReachBound}, reach)
 
 	assert.Equal(t, userID, query.Get("user"))
+	assert.NotContains(t, query, "changed_by")
 	assert.NotContains(t, query, "ordering")
+}
+
+func TestGetFilteredRoleHistory_KeepsActorAcrossPages(t *testing.T) {
+	t.Parallel()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query()
+		assert.Equal(t, userID, query.Get("changed_by"))
+		assert.NotContains(t, query, "user")
+		w.Header().Set("Content-Type", "application/json")
+		switch query.Get("page") {
+		case "1":
+			_, _ = w.Write([]byte(`{"next":2,"results":[{"id":"newer"}]}`))
+		case "2":
+			_, _ = w.Write([]byte(`{"next":null,"results":[{"id":"older"}]}`))
+		default:
+			t.Errorf("unexpected page %q", query.Get("page"))
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}))
+	defer ts.Close()
+
+	entries, _, err := GetFilteredRoleHistory(newTestClient(ts), "", userID, 10000)
+	require.NoError(t, err)
+	require.Len(t, entries, 2)
+	assert.Equal(t, "newer", entries[0].ID)
+	assert.Equal(t, "older", entries[1].ID)
 }
 
 // changed_by is null when the actor was a token or an application.

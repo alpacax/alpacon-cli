@@ -119,10 +119,20 @@ func GetRoleHolders(ac *client.AlpaconClient, roleID string) ([]UserRoleResponse
 	return api.FetchAllPages[UserRoleResponse](ac, userRolesURL, map[string]string{"role": roleID})
 }
 
-// GetRoleHistory returns the rows whose subject is the user, and the reach the server read them
-// at. The filter keeps only that user's rows; the reach decides which of them come back.
+// GetRoleHistory returns changes to the user's roles and the reader's reach.
 func GetRoleHistory(ac *client.AlpaconClient, userID string, limit int) ([]RoleAuditLogResponse, Reach, error) {
-	params := map[string]string{"user": userID}
+	return GetFilteredRoleHistory(ac, userID, "", limit)
+}
+
+// GetFilteredRoleHistory returns role changes and the reader's reach. Empty filters are omitted.
+func GetFilteredRoleHistory(ac *client.AlpaconClient, userID, actorID string, limit int) ([]RoleAuditLogResponse, Reach, error) {
+	params := make(map[string]string)
+	if userID != "" {
+		params["user"] = userID
+	}
+	if actorID != "" {
+		params["changed_by"] = actorID
+	}
 
 	// The newest rows come first, tie-broken by id so a paged walk cannot repeat or skip one,
 	// and any ordering parameter would be dropped.
