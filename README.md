@@ -674,7 +674,9 @@ $ alpacon user permission ls <username>             # what those roles let them 
 $ alpacon user permission can-i <username> server:update
 ```
 
-With no arguments, `alpacon user role history` shows changes to your roles. Use `--by-me` to see changes you made, newest first. Add a username to limit the list to changes you made to that user's roles. With `--by-me`, the Subject column and the `subject` field in each JSON entry identify who received the change.
+With no arguments, `alpacon user role history` shows changes to your roles. Use `--by-me` to see changes you made, newest first. Add a username to limit the list to changes you made to that user's roles.
+
+With `--by-me`, the Subject column shows who gained or lost a role, or which permission you added to or removed from a role. Each JSON entry includes `record_class`, `subject` and `permission_name`. A `role_binding` entry names the recipient in `subject` and leaves `permission_name` empty. A `role_definition` entry names the permission in `permission_name` and leaves `subject` empty.
 
 The default is 25 entries. To save all your changes, set `--tail` high enough to cover them. This example saves up to 10,000 entries.
 

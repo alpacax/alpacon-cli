@@ -24,6 +24,11 @@ that user's roles. Use --by-me to see changes you made across all subjects,
 including grants to other people. With USER and --by-me, you see only changes
 you made to USER's roles.
 
+With --by-me, Subject shows who gained or lost a role, or which permission
+you added to or removed from a role. In JSON, record_class tells you the kind
+of change. A role_definition entry has an empty subject and names the
+permission in permission_name.
+
 To save your changes, set --tail high enough to include them all. The export
 example below saves up to 10,000 entries.
 
@@ -79,6 +84,12 @@ fails earlier without USER or with --by-me, since it has no account of its own.`
 			}
 
 			var subj subject
+			if !byMe || len(args) > 0 {
+				subj, err = resolveSubject(alpaconClient, args)
+				if err != nil {
+					return err
+				}
+			}
 			var actorID string
 			if byMe {
 				me, err := resolveSubject(alpaconClient, nil)
@@ -89,12 +100,8 @@ fails earlier without USER or with --by-me, since it has no account of its own.`
 					return utils.NewExitError("Failed to identify the current user: the server returned an unusable user ID.")
 				}
 				actorID = me.ID
-				subj.Label = me.Label
-			}
-			if !byMe || len(args) > 0 {
-				subj, err = resolveSubject(alpaconClient, args)
-				if err != nil {
-					return err
+				if len(args) == 0 {
+					subj.Label = me.Label
 				}
 			}
 
@@ -119,7 +126,11 @@ fails earlier without USER or with --by-me, since it has no account of its own.`
 					if p := entry.Principal; p != nil {
 						label = cmp.Or(p.Label, p.ID)
 					}
-					rows[i].Subject = &label
+					rows[i].RoleAuditSubject = &rbac.RoleAuditSubject{
+						Subject:        label,
+						RecordClass:    entry.RecordClass,
+						PermissionName: entry.PermissionName,
+					}
 				}
 			}
 			if ios.IsJSON() {
@@ -158,7 +169,11 @@ func printRoleHistoryTable(ios *utils.IOStreams, rows []rbac.RoleAuditAttributes
 	}
 	table := make([]byMeAttributes, len(rows))
 	for i, row := range rows {
-		table[i] = byMeAttributes{*row.Subject, row.Action, row.Role, row.Scope, row.Target, row.ChangedBy, row.ReasonCell, row.At}
+		subject := row.Subject
+		if row.RecordClass == "role_definition" {
+			subject = row.PermissionName
+		}
+		table[i] = byMeAttributes{subject, row.Action, row.Role, row.Scope, row.Target, row.ChangedBy, row.ReasonCell, row.At}
 	}
 	return ios.PrintTable(table)
 }

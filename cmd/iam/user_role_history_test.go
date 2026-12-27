@@ -75,10 +75,11 @@ func historyPage(reach, rows string) string {
 func TestUserRoleHistory_ByMe(t *testing.T) {
 	t.Parallel()
 	const actorID = "3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47"
-	const rows = `{"action":"revoked","role_name":"operator","scope":"global",
-		"principal":{"label":"carol"},"changed_by":{"label":"bob"},"reason":"Rotation ended","added_at":"2026-11-10T09:00:00Z"},
-		{"action":"granted","role_name":"operator","scope":"global",
-		"principal":{"label":"alice"},"changed_by":{"label":"bob"},"reason":"On call","added_at":"2026-11-09T08:00:00Z"}`
+	const page = `{"count":2,"reach":"self","results":[
+		{"record_class":"role_definition","action":"revoked","role_name":"operator","scope":"global",
+		"principal":null,"permission_name":"server:update","changed_by":{"label":"bob"},"reason":"Read only","added_at":"2026-11-10T09:00:00Z"},
+		{"record_class":"role_binding","action":"granted","role_name":"operator","scope":"global",
+		"principal":{"label":"alice"},"permission_name":"","changed_by":{"label":"bob"},"reason":"On call","added_at":"2026-11-09T08:00:00Z"}]}`
 	tests := []struct {
 		name     string
 		args     []string
@@ -87,13 +88,15 @@ func TestUserRoleHistory_ByMe(t *testing.T) {
 		body     string
 		wantJSON string
 	}{
-		{name: "table", args: []string{"--by-me"}, pageSize: "25", body: historyPage(`"self"`, rows)},
+		{name: "table", args: []string{"--by-me"}, pageSize: "25", body: page},
 		{
-			name: "export", args: []string{"--by-me", "--tail", "10000"}, pageSize: "100", body: historyPage(`"self"`, rows),
+			name: "export", args: []string{"--by-me", "--tail", "10000"}, pageSize: "100", body: page,
 			wantJSON: `{"reach":"self","entries":[
-				{"subject":"carol","action":"revoked","role":"operator","scope":"workspace","target_type":null,"target_id":null,
-				"targets_hidden":0,"changed_by":"bob","reason":"Rotation ended","erased":false,"at":"2026-11-10T09:00:00Z"},
-				{"subject":"alice","action":"granted","role":"operator","scope":"workspace","target_type":null,"target_id":null,
+				{"subject":"","record_class":"role_definition","permission_name":"server:update",
+				"action":"revoked","role":"operator","scope":"workspace","target_type":null,"target_id":null,
+				"targets_hidden":0,"changed_by":"bob","reason":"Read only","erased":false,"at":"2026-11-10T09:00:00Z"},
+				{"subject":"alice","record_class":"role_binding","permission_name":"",
+				"action":"granted","role":"operator","scope":"workspace","target_type":null,"target_id":null,
 				"targets_hidden":0,"changed_by":"bob","reason":"On call","erased":false,"at":"2026-11-09T08:00:00Z"}]}`,
 		},
 		{
@@ -134,10 +137,25 @@ func TestUserRoleHistory_ByMe(t *testing.T) {
 			lines := strings.Split(strings.TrimSpace(out), "\n")
 			require.Len(t, lines, 3)
 			assert.Equal(t, "SUBJECT ACTION ROLE SCOPE TARGET CHANGED BY REASON AT", strings.Join(strings.Fields(lines[0]), " "))
-			assert.Regexp(t, "^carol +revoked +operator +workspace +bob +Rotation ended", lines[1])
+			assert.Regexp(t, "^server:update +revoked +operator +workspace +bob +Read only", lines[1])
 			assert.Regexp(t, "^alice +granted +operator +workspace +bob +On call", lines[2])
 		})
 	}
+}
+
+func TestUserRoleHistory_ByMeRejectsBlankUserLocally(t *testing.T) {
+	t.Parallel()
+	const self = "GET /api/iam/users/-/"
+	server := cmdtest.Server(t, map[string]cmdtest.Reply{
+		self: {Status: http.StatusForbidden, Body: `{"detail":"denied"}`},
+	})
+	out, stderr, code := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command {
+		return newUserRoleHistoryCmd(server.Factory(), ios)
+	}, "", "--by-me")
+	assert.Equal(t, 2, code)
+	assert.Empty(t, out)
+	assert.Contains(t, stderr, "username is required")
+	assert.Zero(t, server.Hits(self))
 }
 
 func TestUserRoleHistory_ByMeRequiresAnAccount(t *testing.T) {
@@ -192,7 +210,8 @@ func TestUserRoleHistory_TableSaysHowFarTheListReaches(t *testing.T) {
 			assert.Contains(t, stderr, tt.wantStderr)
 			assert.NotContains(t, stdout, "Reach", "stdout carries only the table")
 			assert.Contains(t, stdout, "TARGET")
-			assert.NotContains(t, stdout, "SUBJECT")
+			header, _, _ := strings.Cut(stdout, "\n")
+			assert.Equal(t, "ACTION ROLE SCOPE TARGET CHANGED BY REASON AT", strings.Join(strings.Fields(header), " "))
 			if tt.hiddenRow {
 				assert.Contains(t, stdout, "servers.server (1 hidden)")
 				assert.Contains(t, stdout, "(withheld)")
