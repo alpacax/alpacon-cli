@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 	"unicode"
 
 	"github.com/alpacax/alpacon-cli/api/server"
@@ -173,24 +174,47 @@ func (token selectedRegistrationToken) warnKey(ios *utils.IOStreams) error {
 	return warnTokenKey(ios, "New token created. Save the key now—it will not be shown again", token.key)
 }
 
+// guideFailure carries the fields scripts read without wrapping the guide response.
+type guideFailure struct {
+	message    string
+	code       string
+	status     int
+	retryAfter time.Duration
+}
+
+func (e guideFailure) Error() string             { return e.message }
+func (e guideFailure) ErrorCode() string         { return e.code }
+func (e guideFailure) ErrorSource() string       { return "" }
+func (e guideFailure) HTTPStatusCode() int       { return e.status }
+func (e guideFailure) RetryAfter() time.Duration { return e.retryAfter }
+
 func (token selectedRegistrationToken) guideRequestError(ctx context.Context, createJSON bool, err error) error {
 	if !createJSON || token.createdName == "" {
 		return utils.NewExitError("Failed to retrieve the installation guide: %s.", err)
 	}
 
-	// Only the JSON guide may contain the key. Keep the status without the response body.
-	message := fmt.Sprintf("could not retrieve the installation guide for token %s", token.id)
-	cause := errors.New(message)
-	status := utils.HTTPStatusCode(err)
-	switch {
-	case errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, context.Canceled):
-		cause = fmt.Errorf("%s: request canceled", message)
-	case errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded):
-		cause = fmt.Errorf("%s: request timed out", message)
-	case status != 0:
-		cause = utils.WithHTTPStatus(fmt.Errorf("%s (HTTP %d)", message, status), status)
+	failure := guideFailure{message: fmt.Sprintf("could not retrieve the installation guide for token %s", token.id)}
+	if errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, context.Canceled) {
+		failure.message += ": request canceled"
+		return tokenOutputError(failure, token.createdName, token.id)
 	}
-	return tokenOutputError(cause, token.createdName, token.id)
+
+	failure.status = utils.HTTPStatusCode(err)
+	failure.retryAfter = utils.RetryAfter(err)
+	code := utils.StructuredErrorCode(err)
+	if utils.IsServerErrorCode(code) && (token.key == "" || !strings.Contains(code, token.key)) {
+		failure.code = code
+	}
+	if failure.status != 0 {
+		failure.message += fmt.Sprintf(" (HTTP %d)", failure.status)
+	} else if utils.ClassifyError(err) == utils.ErrorCodeNetwork {
+		failure.code = utils.ErrorCodeNetwork
+		reason := utils.SanitizeTerminalOneLine(err.Error())
+		if token.key == "" || !strings.Contains(reason, token.key) && !strings.Contains(err.Error(), token.key) {
+			failure.message += ": " + reason
+		}
+	}
+	return tokenOutputError(failure, token.createdName, token.id)
 }
 
 func (token selectedRegistrationToken) writeJSONGuide(ios *utils.IOStreams, v any, note string) error {
