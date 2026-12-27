@@ -941,7 +941,9 @@ Some results are passed through to stdout in their original form, including in J
 
 Some create commands still print human success messages or installation instructions. These include `token create`, `token duplicate`, `authority create`, `webhook create`, `csr create`, `group create`, `note create`, and `revoke create`. `server token create` returns the registration token response in JSON mode.
 
-The installation guide from `server create` uses its own `--json` flag. When the command creates a registration token, it puts the new key in the printed commands, and in `token_key` (`token-install`) or `registration_token` (`ansible`) with `--json`. If a command still shows `<REGISTRATION_TOKEN>`, replace it with the key you saved when you created the token. A key that contains quotes, spaces or other characters that would break the command is left out of the commands and Ansible snippets. Escape it first: by your shell's rules in commands, and by the file's own rules, such as YAML, in Ansible files. Either reminder goes to stderr, including with `--json`.
+The installation guide from `server create` uses its own `--json` flag. With `--json`, a new token's key appears only in the JSON result. Scripts that read the key from stderr must read `token_key` (`token-install`) or `registration_token` (`ansible`) from stdout. If the guide request fails or you cancel it after the token was created, the error identifies the token by name and ID. Use `alpacon server token ls` to find it.
+
+The plain guide shows a new key as soon as the token is created. Both formats include the key in the installation commands when possible. If a command still shows `<REGISTRATION_TOKEN>`, replace it with the key you saved when you created the token. A key that contains quotes, spaces or other characters that would break the command is left out of the commands and Ansible snippets. Escape it first: by your shell's rules in commands, and by the file's own rules, such as YAML, in Ansible files. Either reminder goes to stderr, including with `--json`.
 
 In JSON mode a few outcomes print one object on stdout instead of a result or an error object:
 

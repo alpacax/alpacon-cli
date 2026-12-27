@@ -43,6 +43,10 @@ stderr and exits 1. An existing failure keeps its exit code and message.
 A reader closing a pipe early gets no warning. To recover a remote command's
 output without running it again, use 'alpacon exec logs JOB_ID'.
 
+'server create' uses its own --json flag for the installation guide. With
+--json, a new token's key appears only in the JSON result. Read token_key
+for token-install or registration_token for ansible.
+
 Commands that need a person at the terminal report exit 2 in agent mode.
 See the README for commands that need interactive input.
 
@@ -73,8 +77,8 @@ context.operation, and usually command. Optional fields, only ever added:
 http_status, retry_after, reason (why a work session refused it), server,
 next_actions (its url is a page a person opens, such as an MFA link),
 partial.count (rows already on stdout), context.work_session_id (the work
-session the failed command created or waited on), context.created (the
-uploads or downloads the server had already created, so check them before
+session the failed command created or waited on), context.created (check
+these items, such as uploads, downloads or registration tokens, before
 running the command again), and outcome_unknown (true when a workspace API
 or acl write was sent but its own answer was lost, was a redirect the CLI
 did not follow, or was an error from the address it was redirected to, or

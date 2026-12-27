@@ -1,13 +1,17 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"os/signal"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"unicode"
 
 	"github.com/alpacax/alpacon-cli/api/server"
@@ -58,10 +62,12 @@ func newServerCreateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Co
 	The ansible method does not support suse.
 
 	When --platform and either --token or --new-token are provided, the command runs non-interactively.
+	With --json, a new token's key appears only in the JSON result.
 	`,
 		Example: `
 	alpacon server create
 	alpacon server create --platform debian --token prod-token
+	alpacon server create --platform debian --new-token my-token --json
 	alpacon server create --platform rhel --token prod-token --name my-server
 	alpacon server create --platform suse --token prod-token
 	alpacon server create --platform darwin --token prod-token
@@ -106,15 +112,22 @@ func newServerCreateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Co
 				return err
 			}
 
-			// Show the key before the request can be interrupted. The JSON guide also carries it.
-			if err := token.warnKey(ios); err != nil && !createJSON {
-				return tokenOutputError(err, token.createdName, token.id)
+			ctx := cmd.Context()
+			if !createJSON {
+				if err := token.warnKey(ios); err != nil {
+					return tokenOutputError(err, token.createdName, token.id)
+				}
+			} else if token.createdName != "" {
+				// An interrupted guide request still needs to report the created token.
+				var stop context.CancelFunc
+				ctx, stop = signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+				defer stop()
 			}
 			switch method {
 			case "ansible":
-				guide, err := server.GetAnsibleRegistrationGuideJSON(alpaconClient, platform, serverName, token.id)
+				guide, err := server.GetAnsibleRegistrationGuideJSONWithContext(ctx, alpaconClient, platform, serverName, token.id)
 				if err != nil {
-					return utils.NewExitError("Failed to retrieve the installation guide: %s.", err)
+					return token.guideRequestError(ctx, createJSON, err)
 				}
 				note := fillGuideToken(token.key, &guide.RegistrationToken,
 					&guide.CollectionInstall, &guide.RunCommandQuick, &guide.InventorySnippet,
@@ -124,9 +137,9 @@ func newServerCreateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Co
 				}
 				displayAnsibleGuideFromJSON(ios, guide, note)
 			case "token-install":
-				guide, err := server.GetRegistrationGuideJSON(alpaconClient, platform, serverName, token.id)
+				guide, err := server.GetRegistrationGuideJSONWithContext(ctx, alpaconClient, platform, serverName, token.id)
 				if err != nil {
-					return utils.NewExitError("Failed to retrieve the installation guide: %s.", err)
+					return token.guideRequestError(ctx, createJSON, err)
 				}
 				commands := []*string{&guide.RegisterCommand}
 				for i := range guide.InstallCommands {
@@ -160,6 +173,26 @@ func (token selectedRegistrationToken) warnKey(ios *utils.IOStreams) error {
 	return warnTokenKey(ios, "New token created. Save the key now—it will not be shown again", token.key)
 }
 
+func (token selectedRegistrationToken) guideRequestError(ctx context.Context, createJSON bool, err error) error {
+	if !createJSON || token.createdName == "" {
+		return utils.NewExitError("Failed to retrieve the installation guide: %s.", err)
+	}
+
+	// Only the JSON guide may contain the key. Keep the status without the response body.
+	message := fmt.Sprintf("could not retrieve the installation guide for token %s", token.id)
+	cause := errors.New(message)
+	status := utils.HTTPStatusCode(err)
+	switch {
+	case errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, context.Canceled):
+		cause = fmt.Errorf("%s: request canceled", message)
+	case errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded):
+		cause = fmt.Errorf("%s: request timed out", message)
+	case status != 0:
+		cause = utils.WithHTTPStatus(fmt.Errorf("%s (HTTP %d)", message, status), status)
+	}
+	return tokenOutputError(cause, token.createdName, token.id)
+}
+
 func (token selectedRegistrationToken) writeJSONGuide(ios *utils.IOStreams, v any, note string) error {
 	enc := json.NewEncoder(utils.TrackOutput(ios.Out))
 	enc.SetIndent("", "  ")
@@ -176,7 +209,7 @@ func (token selectedRegistrationToken) writeJSONGuide(ios *utils.IOStreams, v an
 // fillGuideToken puts a newly created key into the guide and returns the note to
 // print when a command still shows the placeholder.
 func fillGuideToken(key string, keyField *string, commands ...*string) string {
-	if key != "" && (*keyField == "" || *keyField == registrationTokenPlaceholder) {
+	if key != "" {
 		*keyField = key
 	}
 	// The commands quote the placeholder. PowerShell also treats typographic

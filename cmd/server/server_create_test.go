@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -143,7 +144,7 @@ func checkServerCreateRegistrationGuide(t *testing.T, method, format, tokenFlag,
 		wantNote, otherNote = otherNote, wantNote
 	}
 	if format == "json" {
-		if tokenFlag == "new-token" && responseToken == guideTestPlaceholder {
+		if tokenFlag == "new-token" {
 			keyField := map[string]string{"token-install": "token_key", "ansible": "registration_token"}[method]
 			var fields map[string]any
 			require.NoError(t, json.Unmarshal([]byte(wantJSON), &fields))
@@ -160,10 +161,10 @@ func checkServerCreateRegistrationGuide(t *testing.T, method, format, tokenFlag,
 		}
 	}
 	warning := "Warning: New token created. Save the key now—it will not be shown again: " + utils.SanitizeTerminalText(createdKey) + "\n"
-	if tokenFlag == "new-token" {
+	if tokenFlag == "new-token" && format == "plain" {
 		assert.Contains(t, stderr, warning)
 	} else {
-		assert.NotContains(t, stderr, warning)
+		assert.NotContains(t, stderr, utils.SanitizeTerminalText(createdKey))
 	}
 	assert.NotContains(t, stdout, wantNote)
 	if wantToken == guideTestPlaceholder {
@@ -540,7 +541,11 @@ func TestRegistrationTokenOutputFailure(t *testing.T) {
 			t.Parallel()
 			const route = "POST /api/servers/registration-tokens/"
 			const id = "550e8400-e29b-41d4-a716-446655440000"
-			body, err := json.Marshal(server.RegistrationTokenCreatedResponse{ID: id, Name: "my-token", Key: guideTestKey})
+			key := guideTestKey
+			if mode == "guide stderr" {
+				key = "example'key" // The escaping reminder exercises the failing stderr writer.
+			}
+			body, err := json.Marshal(server.RegistrationTokenCreatedResponse{ID: id, Name: "my-token", Key: key})
 			require.NoError(t, err)
 			guide, _ := registrationGuideFixture(t, "token-install", guideTestPlaceholder)
 			fake := cmdtest.Server(t, map[string]cmdtest.Reply{
@@ -562,7 +567,7 @@ func TestRegistrationTokenOutputFailure(t *testing.T) {
 				} else {
 					require.NoError(t, ios.SetOutputFormat(utils.OutputFormatJSON))
 					if mode == "guide stderr" {
-						ios.ErrOut = dst
+						ios.ErrOut = io.MultiWriter(ios.ErrOut, dst)
 					} else {
 						ios.Out = dst
 					}
@@ -575,9 +580,15 @@ func TestRegistrationTokenOutputFailure(t *testing.T) {
 			assert.Equal(t, 1, fake.Hits(route))
 			if mode == "guide stderr" {
 				assert.Zero(t, dst.Remaining)
+				assert.NotContains(t, stderr, key)
+				assert.Equal(t, guideTestEscapeNote+"\n", stderr)
 				assert.Zero(t, code, stderr)
-				want, _ := registrationGuideFixture(t, "token-install", guideTestKey)
-				assert.JSONEq(t, want, stdout)
+				var want server.RegistrationMethodGuideJSONResponse
+				require.NoError(t, json.Unmarshal([]byte(guide), &want))
+				want.TokenKey = key
+				encoded, err := json.Marshal(want)
+				require.NoError(t, err)
+				assert.JSONEq(t, string(encoded), stdout)
 				return
 			}
 			assert.Equal(t, utils.ExitCodeGeneralError, code, stderr)
@@ -585,9 +596,6 @@ func TestRegistrationTokenOutputFailure(t *testing.T) {
 			assert.Contains(t, stderr, "was created, but")
 			assert.Contains(t, stderr, "disk full")
 			assert.Contains(t, stderr, "alpacon server token ls")
-			if mode == "guide" {
-				stderr = guideErrorLine(t, stderr)
-			}
 			assert.NotContains(t, stderr, guideTestKey)
 			if mode == "json" || mode == "guide" {
 				var envelope utils.JSONErrorEnvelope[map[string]json.RawMessage]
@@ -600,44 +608,89 @@ func TestRegistrationTokenOutputFailure(t *testing.T) {
 	}
 }
 
-func TestServerCreateShowsKeyBeforeGuideRequest(t *testing.T) {
+func TestServerCreateGuideRequestFailure(t *testing.T) {
 	t.Parallel()
-	var notices bytes.Buffer
-	requested := false
-	ac := &client.AlpaconClient{
-		BaseURL: testutil.StubBaseURL,
-		HTTPClient: testutil.StubClient(func(r *http.Request) (int, string) {
-			switch r.URL.Path {
-			case "/api/servers/registration-tokens/":
-				return http.StatusCreated, `{"id":"550e8400-e29b-41d4-a716-446655440000","name":"my-token","key":"` + guideTestKey + `"}`
-			case "/api/servers/registration-methods/ansible/guide/":
-				requested = true
-				assert.Equal(t, guideTestWarning+"\n", notices.String())
-				return http.StatusForbidden, `{"detail":"Guide unavailable"}`
-			default:
-				t.Errorf("unexpected path %s", r.URL.Path)
-				return http.StatusNotFound, ""
+	const id = "550e8400-e29b-41d4-a716-446655440000"
+	for _, tc := range []struct {
+		name, method                 string
+		guideJSON, errorJSON, cancel bool
+	}{
+		{"plain", "ansible", false, false, false},
+		{"json guide", "token-install", true, false, false},
+		{"json", "ansible", true, true, false},
+		{"cancelled", "token-install", true, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var notices bytes.Buffer
+			requested := false
+			ac := &client.AlpaconClient{
+				BaseURL: testutil.StubBaseURL,
+				HTTPClient: testutil.StubClient(func(r *http.Request) (int, string) {
+					switch r.URL.Path {
+					case "/api/servers/registration-tokens/":
+						return http.StatusCreated, `{"id":"` + id + `","name":"my-token","key":"` + guideTestKey + `"}`
+					case "/api/servers/registration-methods/" + tc.method + "/guide/":
+						requested = true
+						if !tc.guideJSON {
+							assert.Equal(t, guideTestWarning+"\n", notices.String())
+						}
+						if tc.cancel {
+							cancel()
+							assert.ErrorIs(t, r.Context().Err(), context.Canceled)
+							return http.StatusRequestTimeout, `{}`
+						}
+						return http.StatusForbidden, `{"detail":"Guide unavailable","token_key":"` + guideTestKey + `"}`
+					default:
+						t.Errorf("unexpected path %s", r.URL.Path)
+						return http.StatusNotFound, ""
+					}
+				}),
 			}
-		}),
+			args := []string{"--method", tc.method, "--new-token", "my-token", "--platform", "debian"}
+			if tc.guideJSON {
+				args = append(args, "--json")
+			}
+			stdout, stderr, code := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command {
+				if tc.errorJSON {
+					require.NoError(t, ios.SetOutputFormat(utils.OutputFormatJSON))
+				}
+				ios.ErrOut = io.MultiWriter(ios.ErrOut, &notices)
+				cmd := newServerCreateCmd(func() (*client.AlpaconClient, error) { return ac, nil }, ios)
+				cmd.SetContext(ctx)
+				return cmd
+			}, args...)
+			require.True(t, requested, "guide requested: %t", requested)
+			assert.Equal(t, utils.ExitCodeGeneralError, code)
+			assert.Empty(t, stdout)
+			if !tc.guideJSON {
+				assert.Contains(t, stderr, guideTestWarning)
+				assert.Contains(t, stderr, "Failed to retrieve the installation guide")
+				return
+			}
+			assert.NotContains(t, stderr, guideTestKey)
+			if !tc.errorJSON {
+				assert.Contains(t, stderr, "my-token")
+				assert.Contains(t, stderr, id)
+				assert.Contains(t, stderr, "was created, but")
+				assert.Contains(t, stderr, "alpacon server token ls")
+				return
+			}
+			var envelope utils.JSONErrorEnvelope[map[string]json.RawMessage]
+			require.NoError(t, json.Unmarshal([]byte(stderr), &envelope), stderr)
+			assert.Contains(t, envelope.Message, "my-token")
+			assert.Contains(t, envelope.Message, "was created, but")
+			assert.Contains(t, envelope.Message, "installation guide")
+			if tc.cancel {
+				assert.Contains(t, envelope.Message, "cancel")
+			} else {
+				assert.Contains(t, envelope.Message, "HTTP 403")
+			}
+			assert.JSONEq(t, `[{"step":"registration_token","id":"`+id+`"}]`, string(envelope.Context["created"]))
+			require.Len(t, envelope.NextActions, 1)
+			assert.Equal(t, "alpacon server token ls", envelope.NextActions[0].Command)
+		})
 	}
-	stdout, stderr, code := cmdtest.RunJSON(func(ios *utils.IOStreams) *cobra.Command {
-		ios.ErrOut = io.MultiWriter(ios.ErrOut, &notices)
-		return newServerCreateCmd(func() (*client.AlpaconClient, error) { return ac, nil }, ios)
-	}, "--method", "ansible", "--new-token", "my-token", "--platform", "debian", "--json")
-	require.True(t, requested, "guide requested: %t", requested)
-	assert.Equal(t, utils.ExitCodeGeneralError, code)
-	assert.Empty(t, stdout)
-	diagnostic := guideErrorLine(t, stderr)
-	assert.NotContains(t, diagnostic, guideTestKey)
-	var envelope utils.JSONErrorEnvelope[json.RawMessage]
-	require.NoError(t, json.Unmarshal([]byte(diagnostic), &envelope), stderr)
-	assert.Contains(t, envelope.Message, "Failed to retrieve the installation guide")
-}
-
-func guideErrorLine(t *testing.T, stderr string) string {
-	t.Helper()
-	lines := strings.Split(strings.TrimSuffix(stderr, "\n"), "\n")
-	require.Len(t, lines, 2, stderr)
-	assert.Equal(t, guideTestWarning, lines[0])
-	return lines[1]
 }
