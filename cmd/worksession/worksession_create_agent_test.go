@@ -265,7 +265,7 @@ func TestWorkSessionCreate_PendingFollowUpMatchesRequesterType(t *testing.T) {
 					guidance = string(raw)
 				} else {
 					assert.Contains(t, stderr, "  alpacon work-session update ses-x --server <server,...>  # add servers to this session; include every server to keep (--server replaces the whole list); an added server may need approval\n")
-					assert.Less(t, strings.Index(stderr, "Approve it out of band"), strings.Index(stderr, "alpacon work-session update"))
+					assert.Less(t, strings.Index(stderr, "Approve it in the Alpacon web console"), strings.Index(stderr, "alpacon work-session update"))
 				}
 				assert.Contains(t, guidance, tt.want)
 				assert.NotContains(t, guidance, tt.notWant)

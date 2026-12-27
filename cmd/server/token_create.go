@@ -51,7 +51,7 @@ The token key is displayed once at creation time and cannot be retrieved again.`
 
 			alpaconClient, err := newClient()
 			if err != nil {
-				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 
 			groupIDs, err := resolveGroupIDs(alpaconClient, groups)

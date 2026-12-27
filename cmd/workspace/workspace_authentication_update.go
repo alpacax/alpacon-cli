@@ -37,7 +37,7 @@ Modify the desired fields, save, and close the editor to apply changes.`,
 
 			alpaconClient, err := newClient()
 			if err != nil {
-				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 
 			data, err := workspace.EditAuthentication(alpaconClient)

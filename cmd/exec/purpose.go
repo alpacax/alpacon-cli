@@ -11,33 +11,36 @@ func newPurposeCommand(newClient clientFactory, ios *utils.IOStreams) *cobra.Com
 	return &cobra.Command{
 		Use:   "purpose JOB_ID PURPOSE",
 		Short: "State what a held command is for",
-		Long: `State what a held command is for, and send it back for judgment.
+		Long: `State what a held command is for, and have Alpacon review it again.
 
 When a command an agent submitted draws a verdict that would queue it for a
 human, the server holds it and asks what the command is for instead of opening
-an approval request. Nobody has been notified while the demand is open: the
-answer is yours to give. This states it, and the assessor then judges the
-command once more with the purpose in hand. Whatever that second verdict is—run,
-hold for a human, or deny—is reached by exactly the path an unheld command takes.
+an approval request. No one has been notified. Only you can answer the
+request for a purpose. This states it, and Alpacon then reviews the
+command once more, taking the purpose into account. Whatever that second verdict
+is—run, hold for a human, or deny—is reached by exactly the path an unheld
+command takes.
 
-There is one demand per command, and it expires about a minute after it is
-issued. On silence the command is not blocked; it takes the ordinary path, and
-the chance to explain it is gone. A late or second answer is refused.
+The server asks once per command. The request expires about a minute
+after the server sends it. If you don't answer, that alone won't block the
+command; it takes the ordinary path, and the chance to explain it is gone. A
+late or second answer is refused.
 
-Only the principal that submitted the command may answer. The card and the
-assessor both read this text as the requester's own statement, so someone else
-writing it would make the record false.
+Only the principal that submitted the command may answer. The reviewer
+and the AI review both read this text as the requester's own statement, so
+someone else writing it would make the record false.
 
-Write a purpose that states a fact local to this host which the work session's
+Write a purpose that states a fact specific to this host which the work session's
 description does not already imply—clock skew against a certificate's notBefore
 window, a duplicate config block overriding the edited value, contention for a
-single JVM attach slot. General knowledge adds nothing the assessor does not
-already have. A purpose cannot lower a command's intrinsic risk, cannot outrank
-the session description, and cannot make an unmeasurable command measurable; an
-attempt to argue the verdict down is reported in its own right and denied.
+single JVM attach slot. General knowledge adds nothing the AI review does not
+already have. A purpose cannot lower a command's intrinsic risk, cannot override
+the session description, and cannot change whether Alpacon can assess a
+command's risk; an attempt to argue for a less restrictive decision is reported
+separately and denied.
 
-Prefer stating it up front with 'alpacon exec --purpose': the assessor then
-judges on the first pass and no demand is issued at all.
+Prefer stating it up front with 'alpacon exec --purpose': Alpacon then
+reviews the command on the first pass without requesting a purpose.
 
 Exit code 2 means the argument count is wrong, the JOB_ID is not a UUID, or
 the PURPOSE is blank or too long.
@@ -45,11 +48,11 @@ Exit code 1 covers every refusal from the server. A settled command and an answe
 from the wrong principal share one server error, so this cannot report which
 happened; read the command's state with 'alpacon exec logs JOB_ID' rather than
 re-submitting it.`,
-		Example: `  # Answer a demand reported by 'alpacon exec' (exit code 7)
+		Example: `  # Answer a purpose request reported by 'alpacon exec' (exit code 7)
   alpacon exec purpose 550e8400-e29b-41d4-a716-446655440000 \
     'The host clock is 40s ahead, so the renewed cert reads as not-yet-valid.'
 
-  # State it up front instead, and skip the demand entirely
+  # State it up front instead, and skip the question entirely
   alpacon exec --purpose 'chronyd drifted; the cert reads as future-dated' \
     prod-web -- systemctl restart chronyd`,
 		Args: cobra.ExactArgs(2),
@@ -69,7 +72,7 @@ re-submitting it.`,
 
 			alpaconClient, err := newClient()
 			if err != nil {
-				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 
 			if err = event.AnswerPurposeDemand(alpaconClient, jobID, purpose); err != nil {

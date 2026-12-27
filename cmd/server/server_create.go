@@ -19,7 +19,7 @@ import (
 const (
 	registrationTokenPlaceholder = "<REGISTRATION_TOKEN>"
 	registrationTokenNote        = "Replace <REGISTRATION_TOKEN> with the key you saved when the token was created."
-	registrationTokenEscapeNote  = "Escape the new key before you replace <REGISTRATION_TOKEN> with it: by your shell's rules in commands, and by the file's own rules (such as YAML) in Ansible files."
+	registrationTokenEscapeNote  = "Escape the new key before you replace <REGISTRATION_TOKEN> with it: use your shell's escaping rules for commands and the rules of the file format (such as YAML) for Ansible files."
 )
 
 var (
@@ -85,7 +85,7 @@ func newServerCreateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Co
 
 			alpaconClient, err := newClient()
 			if err != nil {
-				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 
 			method, err := resolveMethod(ios, cmd)

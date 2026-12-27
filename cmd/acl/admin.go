@@ -57,7 +57,7 @@ func newAdminGrantCmd(ios *utils.IOStreams) *cobra.Command {
 
 SUBJECT is the person's sign-in identifier (such as auth0|65f0c1d2e3b4a5c6d7e8f901),
 the value 'alpacon acl admin ls' prints for the admins already granted. The
-email is recorded for people to read; the subject is what grants the role. A
+email is recorded for reference; the subject is what grants the role. A
 machine identity cannot hold it.`,
 		Example: `  alpacon acl admin grant 'auth0|65f0c1d2e3b4a5c6d7e8f901' --email alice@example.com`,
 		Args:    cobra.ExactArgs(1),

@@ -373,7 +373,7 @@ func TestKubeLoginRefusesBadInputBeforeAnyRequest(t *testing.T) {
 		args    []string
 		message string
 	}{
-		{name: "unknown scope", args: []string{"--scope", "kube,exec"}, message: "holds only kube, kube_write and kube_exec, not exec"},
+		{name: "unknown scope", args: []string{"--scope", "kube,exec"}, message: "supports only kube, kube_write and kube_exec, not exec"},
 		{name: "bad duration", args: []string{"--duration", "soon"}, message: "invalid --duration value"},
 		{name: "zero wait", args: []string{"--wait-approval", "0s"}, message: "invalid --wait-approval value"},
 		{name: "bad port", args: []string{"--proxy-port", "70000"}, message: "--proxy-port must be a port number"},
@@ -507,7 +507,7 @@ func TestKubeLoginWaitsOnANamedPendingSession(t *testing.T) {
 // Without --scope an agent asks for kube alone, and it may ask for kube_write.
 func TestKubeLoginAgentScopes(t *testing.T) {
 	t.Parallel()
-	const note = "pass --scope kube,kube_write when the work changes resources"
+	const note = "For writes, pass --scope kube,kube_write"
 	tests := []struct {
 		name     string
 		args     []string

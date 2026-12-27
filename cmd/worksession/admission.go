@@ -143,9 +143,9 @@ func openWaitMessage(session *wsapi.WorkSession, err error) string {
 		return message
 	}
 	if state := admissionText(session.AdmissionState); state != "" {
-		return fmt.Sprintf("%s The outcome is still open: it is %s.", message, state)
+		return fmt.Sprintf("%s The outcome is still unknown. At the last check, the session was %s.", message, state)
 	}
-	return message + " The outcome is still open."
+	return message + " The outcome is still unknown."
 }
 
 // settledSession is settledNegatively for a session in hand, adding how admission was decided: the

@@ -337,7 +337,7 @@ func TestExitError_KeepCreatedStepsReachesTheEnvelope(t *testing.T) {
 	t.Parallel()
 	upload := CreatedStep{Step: "upload", ID: "550e8400-e29b-41d4-a716-446655440000"}
 	var inner *ExitError
-	require.ErrorAs(t, NewExitError("MFA authentication failed: %s", errors.New("link unavailable")), &inner)
+	require.ErrorAs(t, NewExitError("MFA failed: %s", errors.New("link unavailable")), &inner)
 	err := WithCreatedSteps(inner, upload)
 	ios, _, errOut := TestIOStreams()
 	require.NoError(t, ios.SetOutputFormat(OutputFormatJSON))

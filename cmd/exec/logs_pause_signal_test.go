@@ -12,8 +12,8 @@ import (
 
 const (
 	pausedBannerTitle    = "==== ALPACON: SESSION PAUSED ===="
-	definiteHoldPause    = "is paused by a held command. An authorized person must use Resume on it"
-	conditionalHoldPause = "may be paused by a held command. If it is, an authorized person must use Resume on it"
+	definiteHoldPause    = "is paused by a held command. An authorized person must select Resume"
+	conditionalHoldPause = "may be paused by a held command. If it is, an authorized person must select Resume"
 )
 
 // TestHeldCommandPauseBannerFollowsTheCurrentSessionState pins when a hold's pause marker raises the banner.
@@ -216,14 +216,14 @@ func TestExecLogsWaitNamesResumeForACommandVerifiedInAPausedSession(t *testing.T
 	_, stderr, exitCode, _ := runExecCommandInBubble(t, handler, "logs", utils.OutputFormatTable, "--wait", "--timeout", "10s", logsWaitJobID)
 
 	assert.Equal(t, utils.ExitCodePendingApproval, exitCode, "stderr: %s", stderr)
-	assert.Contains(t, stderr, "Waiting for the command to be verified; an authorized person must also use Resume on the paused work session")
-	assert.Contains(t, stderr, "An authorized person must use Resume on the paused work session")
+	assert.Contains(t, stderr, "Waiting for the command to be verified; an authorized person must also select Resume for the paused Work Session")
+	assert.Contains(t, stderr, "An authorized person must select Resume for the paused Work Session")
 }
 
 func TestExecLogsWaitNamesResumeForEachPauseItReads(t *testing.T) {
 	const (
 		session = `,"work_session":{"id":"550e8400-e29b-41d4-a716-446655440000","status":`
-		resume  = "an authorized person must also use Resume on the paused work session"
+		resume  = "an authorized person must also select Resume for the paused Work Session"
 	)
 	read := func(fields string) jobRead { return ok(`{"id":"` + logsWaitJobID + `",` + fields + `}`) }
 	tests := []struct {

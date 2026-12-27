@@ -136,7 +136,7 @@ func TestBuildWorkSessionErrorEnvelope(t *testing.T) {
 			assert.False(t, envelope.OK)
 			assert.Equal(t, ExitCodeWorkSessionDenied, envelope.ExitCode)
 			assert.Equal(t, code, envelope.ErrorCode)
-			assert.Equal(t, "the command operation requires an active WorkSession on this authentication.", envelope.Message)
+			assert.Equal(t, "the command operation requires an active WorkSession with this authentication method.", envelope.Message)
 			assert.Equal(t, workSessionReasonMap[code], envelope.Reason)
 			assert.Equal(t, "command", envelope.Context.RequiredScope)
 			assert.Equal(t, []string{"srv-1"}, envelope.Context.TargetServers)

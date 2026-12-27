@@ -64,7 +64,7 @@ func extendPendingMessage(id string, req *wsapi.PendingExtensionRequest) (messag
 	requestedExpiresAt = formatMutationExpiresAt(req.RequestedExpiresAt)
 	deadline = formatMutationExpiresAt(req.ExpiresAt)
 	message = fmt.Sprintf(
-		"Work session %s: extension to %s is pending approval (request %s). Undecided, the request lapses at %s and the session's current expiry is unchanged.",
+		"Work session %s: extension to %s is pending approval (request %s). If no one decides, the request expires at %s and the session's current expiry is unchanged.",
 		id, requestedExpiresAt, req.ID, deadline,
 	)
 	return message, req.ID, requestedExpiresAt, deadline
