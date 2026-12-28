@@ -6,8 +6,8 @@ import (
 )
 
 // parseKubeScopes reads --scope for a cluster session, refusing anything but
-// kube, kube_write and kube_exec before any request so a typo costs no round
-// trip.
+// kube_read, kube_write and kube_exec before any request so a typo costs no
+// round trip.
 func parseKubeScopes(raw []string) ([]string, error) {
 	return worksession.NormalizeClusterScopes(utils.CompactStrings(raw))
 }

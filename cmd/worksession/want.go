@@ -14,7 +14,7 @@ type Want struct {
 	ClusterID     string
 	AssignedUser  string
 	RequesterType string
-	Scopes        []string
+	Scopes        []string // scopes the session must hold; empty accepts any, even without kube_read
 	Without       []string // scopes the session must not hold
 	Exclude       string
 }
@@ -29,7 +29,7 @@ func (w Want) fits(ws *wsapi.WorkSession, now time.Time) bool {
 		return false
 	}
 	if w.ClusterID != "" {
-		if !wsapi.TargetsCluster(ws, w.ClusterID) || !slices.Contains(ws.Scopes, ScopeKube) {
+		if !wsapi.TargetsCluster(ws, w.ClusterID) {
 			return false
 		}
 	} else {

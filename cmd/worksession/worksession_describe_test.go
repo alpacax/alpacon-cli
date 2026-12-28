@@ -50,7 +50,7 @@ func TestWorkSessionDescribeShowsAClusterSession(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.Method == http.MethodGet && r.URL.Path == "/api/work-sessions/sessions/ses-k/" {
 			_, _ = w.Write([]byte(`{
-				"id":"ses-k","status":"pending","scopes":["kube","kube_exec"],"servers":[],
+				"id":"ses-k","status":"pending","scopes":["kube_read","kube_exec"],"servers":[],
 				"clusters":[{"id":"c-1","name":"prod-east"}],"added_at":"2026-05-30T00:00:00Z"
 			}`))
 			return
@@ -122,7 +122,7 @@ func TestWorkSessionDescribeShowsAHiddenCluster(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.Method == http.MethodGet && r.URL.Path == "/api/work-sessions/sessions/550e8400-e29b-41d4-a716-446655440000/" {
 			_, _ = w.Write([]byte(`{
-				"id":"550e8400-e29b-41d4-a716-446655440000","status":"active","scopes":["kube"],"added_at":"2026-05-30T00:00:00Z",
+				"id":"550e8400-e29b-41d4-a716-446655440000","status":"active","scopes":["kube_read"],"added_at":"2026-05-30T00:00:00Z",
 				"servers":[],"servers_hidden":0,"clusters":[],"clusters_hidden":1
 			}`))
 			return

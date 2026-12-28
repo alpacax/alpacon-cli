@@ -38,14 +38,15 @@ func TestPromptKubeScopesOffersReadAndWrite(t *testing.T) {
 		name        string
 		input       string
 		want        []string
-		wantWarning bool
+		wantWarning string
 	}{
-		{name: "read only", input: "1\n", want: []string{"kube"}},
-		{name: "read and write", input: "2\n", want: []string{"kube", "kube_write"}},
-		{name: "read and pod access", input: "3\n", want: []string{"kube", "kube_exec"}},
-		{name: "read write and pod access", input: "4\n", want: []string{"kube", "kube_write", "kube_exec"}},
-		{name: "typed kube_write", input: "kube_write\n", want: []string{"kube", "kube_write"}},
-		{name: "out of range then a choice", input: "5\n2\n", want: []string{"kube", "kube_write"}, wantWarning: true},
+		{name: "read only", input: "1\n", want: []string{"kube_read"}},
+		{name: "read and write", input: "2\n", want: []string{"kube_read", "kube_write"}},
+		{name: "read and pod access", input: "3\n", want: []string{"kube_read", "kube_exec"}},
+		{name: "read write and pod access", input: "4\n", want: []string{"kube_read", "kube_write", "kube_exec"}},
+		{name: "typed kube_write", input: "kube_write\n", want: []string{"kube_read", "kube_write"}},
+		{name: "out of range then a choice", input: "5\n2\n", want: []string{"kube_read", "kube_write"}, wantWarning: "Enter a number from 1 to 4, or scopes such as kube_read,kube_write."},
+		{name: "the read scope's former name then a choice", input: "kube\n1\n", want: []string{"kube_read"}, wantWarning: "the kube scope is now kube_read; use kube_read instead."},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -62,9 +63,9 @@ func TestPromptKubeScopesOffersReadAndWrite(t *testing.T) {
 
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, got)
-			assert.Contains(t, errOut.String(), "kube,kube_write,kube_exec   Kubernetes read, write and Pod access")
-			if tt.wantWarning {
-				assert.Contains(t, errOut.String(), "Enter a number from 1 to 4, or scopes such as kube,kube_write.")
+			assert.Contains(t, errOut.String(), "kube_read,kube_write,kube_exec   Kubernetes read, write and Pod access")
+			if tt.wantWarning != "" {
+				assert.Contains(t, errOut.String(), tt.wantWarning)
 			}
 		})
 	}
