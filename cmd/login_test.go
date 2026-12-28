@@ -29,6 +29,16 @@ type promptCall struct {
 	required     bool
 }
 
+func TestLoginHelpShowsPasswordPrompt(t *testing.T) {
+	t.Parallel()
+	ios, _, _ := utils.TestIOStreams()
+	cmd := newLoginCmd(cmdtest.NoClient, ios)
+
+	assert.Contains(t, cmd.Example, "alpacon login alpacon.example.com -u admin\n")
+	assert.Contains(t, cmd.Example, "asks for your password")
+	assert.Contains(t, cmd.Flags().Lookup("password").Usage, "shell history")
+}
+
 func TestFormatHostURL(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

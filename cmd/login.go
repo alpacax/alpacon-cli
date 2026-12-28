@@ -71,8 +71,8 @@ with the saved target as the default. Non-interactive login requires a HOST or
   # Self-hosted with an API token
   alpacon login alpacon.example.com -t <api-token>
 
-  # Self-hosted with username and password
-  alpacon login alpacon.example.com -u admin -p mypassword
+  # Self-hosted login (the CLI asks for your password)
+  alpacon login alpacon.example.com -u admin
 
   # Self-signed certificates
   alpacon login alpacon.example.com --insecure
@@ -198,7 +198,7 @@ with the saved target as the default. Non-interactive login requires a HOST or
 	}
 	var username, password, token string
 	cmd.Flags().StringVarP(&username, "username", "u", "", "Username for login")
-	cmd.Flags().StringVarP(&password, "password", "p", "", "Password for login")
+	cmd.Flags().StringVarP(&password, "password", "p", "", "Password for login. Omit -p to enter it at the prompt and keep it out of your shell history")
 	cmd.Flags().StringVarP(&token, "token", "t", "", "API token for login")
 	cmd.Flags().BoolVar(&insecure, "insecure", false, "Skip TLS certificate verification")
 	cmd.Flags().BoolVar(&noBrowser, "no-browser", false, "Do not open the browser automatically")
