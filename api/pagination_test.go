@@ -804,43 +804,49 @@ func TestFetchAllPages_FollowsNextWhenTheCountIsWrong(t *testing.T) {
 	}
 }
 
-func TestFetchAllPages_KeepsEveryItemWhenTheListGrowsBetweenConcurrentPages(t *testing.T) {
+func TestFetchAllPages_KeepsEveryItemWhenTheListShiftsBetweenConcurrentPages(t *testing.T) {
 	t.Parallel()
-	// Page 3 is served before the insert and page 2 after it, so the item with ID 1 is on neither.
-	page3Served := make(chan struct{})
-	var page3Read atomic.Bool
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
-		ids := sequentialIDs(5)
-		inserted := append([]string{"new"}, ids...)
-		switch page {
-		case 1:
-		case 3:
-			if page3Read.CompareAndSwap(false, true) {
-				defer close(page3Served)
-			} else {
-				ids = inserted
-			}
-		default:
-			<-page3Served
-			ids = inserted
-		}
-		w.Header().Set("Content-Type", "application/json")
-		if page > len(ids) {
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		next := (page + 1) % (len(ids) + 1)
-		_ = json.NewEncoder(w).Encode(ListResponse[pageItem]{Count: len(ids), Next: next, Results: []pageItem{{ID: ids[page-1]}}})
-	}))
-	defer ts.Close()
-	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+	tests := []struct {
+		name    string
+		shifted []string
+		want    []string // what a one-by-one walk returns, the item shifted onto page 2 repeated
+	}{
+		{name: "a new item changes the count", shifted: []string{"new", "0", "1", "2", "3", "4"}, want: []string{"0", "0", "1", "2", "3", "4"}},
+		{name: "an item moved to the front keeps the count", shifted: []string{"4", "0", "1", "2", "3"}, want: []string{"0", "0", "1", "2", "3"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				// Page 3 is served before the shift and page 2 after it, so the item with ID 1 is on neither.
+				page3Served := make(chan struct{})
+				var page3Read atomic.Bool
+				server := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+					ids := sequentialIDs(5)
+					if page == 3 && page3Read.CompareAndSwap(false, true) {
+						defer close(page3Served)
+					} else if page > 1 {
+						<-page3Served
+						ids = tt.shifted
+					}
+					w.Header().Set("Content-Type", "application/json")
+					if page > len(ids) {
+						w.WriteHeader(http.StatusNotFound)
+						return
+					}
+					next := (page + 1) % (len(ids) + 1)
+					_ = json.NewEncoder(w).Encode(ListResponse[pageItem]{Count: len(ids), Next: next, Results: []pageItem{{ID: ids[page-1]}}})
+				}))
+				ac := &client.AlpaconClient{HTTPClient: server.Client(), BaseURL: server.URL}
 
-	items, err := FetchAllPages[pageItem](ac, "/api/servers/notes/", nil)
+				items, err := FetchAllPages[pageItem](ac, "/api/servers/notes/", nil)
 
-	require.NoError(t, err)
-	// The repeated first item is what a one-by-one walk returns too.
-	assert.Equal(t, append([]string{"0"}, sequentialIDs(5)...), servedIDs(items))
+				require.NoError(t, err)
+				assert.Equal(t, tt.want, servedIDs(items))
+			})
+		})
+	}
 }
 
 func TestFetchAllPages_CancelsThePagesReadAheadOnceTheListChanges(t *testing.T) {
@@ -930,6 +936,37 @@ func TestFetchAllPages_RereadsAThrottledConcurrentPage(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestFetchAllPages_StopsWaitingOnAThrottledPageOnceTheAgentIsBlocked(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		server := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Query().Get("page") {
+			case "":
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`{"code":"agent_blocked","detail":"This AI agent is blocked."}`))
+			case "1":
+				_, _ = w.Write([]byte(`{"count":2,"next":2,"results":[{"id":"0"}]}`))
+			default:
+				w.Header().Set("Retry-After", "60")
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = w.Write([]byte(`{"detail":"Request was throttled."}`))
+			}
+		}))
+		ac := &client.AlpaconClient{HTTPClient: server.Client(), BaseURL: server.URL}
+		start := time.Now()
+		go func() {
+			time.Sleep(time.Second)
+			_, _ = ac.SendGetRequest("/api/other/")
+		}()
+
+		_, err := FetchAllPages[pageItem](ac, "/api/servers/notes/", nil)
+
+		assert.True(t, utils.IsAgentBlocked(err), "error: %v", err)
+		assert.Equal(t, time.Second, time.Since(start))
+	})
 }
 
 // reachPageServer answers page N with pages[N-1], so a test can vary the envelope per page.

@@ -132,6 +132,9 @@ func TestGetNoteList_PassesTailAsTheLimit(t *testing.T) {
 		mu.Unlock()
 
 		results := make([]NoteResponse, size)
+		for i := range results {
+			results[i].ID = strconv.Itoa((page-1)*size + i)
+		}
 		_ = json.NewEncoder(w).Encode(api.ListResponse[NoteResponse]{Count: 1000, Next: page + 1, Results: results})
 	}))
 	defer ts.Close()

@@ -7,6 +7,8 @@ import (
 	"maps"
 	"math"
 	"net/http"
+	"reflect"
+	"slices"
 	"strconv"
 	"time"
 
@@ -81,12 +83,13 @@ func walkPageNumberPages[T any](ctx context.Context, ac *client.AlpaconClient, e
 
 	pages := pageReader[T]{fetch: func(ctx context.Context, page int) (pageEnvelope[T], error) {
 		return fetchPage[T](ctx, ac, endpoint, params, page)
-	}}
+	}, blocked: ac.AgentBlocked()}
 	pages.ahead, pages.cancelAhead = context.WithCancel(ctx)
 	defer pages.cancelAhead()
 	result := make([]T, 0, min(limit, maxPageSize))
 	var reach Reach
 	var count int
+	var previous []T
 	for page := 1; len(result) < limit; page++ {
 		response, err := pages.read(ctx, page)
 		if err != nil {
@@ -106,16 +109,22 @@ func walkPageNumberPages[T any](ctx context.Context, ac *client.AlpaconClient, e
 			count = response.Count
 			// The served length, not page_size, since a server may cap a page lower.
 			pages.last = (min(count, limit) + len(response.Results) - 1) / len(response.Results)
-		} else if response.Count != count {
-			// A page served before an insert and an earlier page served after it lose the item between them.
+		} else if response.Count != count || holds(previous, response.Results[0]) {
+			// The list shifted: a page served before that and an earlier page served after it lose the item
+			// between them. An item moved to the front keeps the count, but repeats an item here.
 			pages.stopReadingAhead()
 		}
+		previous = response.Results
 	}
 
 	if len(result) > limit {
 		result = result[:limit]
 	}
 	return result, reach, nil
+}
+
+func holds[T any](items []T, item T) bool {
+	return slices.ContainsFunc(items, func(other T) bool { return reflect.DeepEqual(other, item) })
 }
 
 func fetchPage[T any](ctx context.Context, ac *client.AlpaconClient, endpoint string, params map[string]string, page int) (pageEnvelope[T], error) {
@@ -145,6 +154,7 @@ type pageReader[T any] struct {
 	pending     []chan pageResult[T] // the pages after the one read last, in order
 	ahead       context.Context      // carries only the pages requested before they are read
 	cancelAhead context.CancelFunc
+	blocked     <-chan struct{} // closed once the client's AI agent is blocked
 }
 
 type pageResult[T any] struct {
@@ -186,10 +196,10 @@ func (r *pageReader[T]) read(ctx context.Context, page int) (pageEnvelope[T], er
 	utils.NewThrottleBudget(delay).WarnThrottled(delay)
 	select {
 	case <-time.After(delay):
-		return r.fetch(ctx, page)
+	case <-r.blocked: // the client then answers the fetch with the block, unsent
 	case <-ctx.Done():
-		return result.response, ctx.Err()
 	}
+	return r.fetch(ctx, page)
 }
 
 // FetchAllCursorPages walks every cursor page. It is FetchCursorPages with no bound.
