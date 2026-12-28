@@ -37,7 +37,7 @@ func TestUpgradeNoticeSaysWhatAManagedInstallWillGetInstead(t *testing.T) {
 	t.Parallel()
 	notice := upgradeNotice("1.3.0", "1.4.0", "https://example.test/notes")
 
-	assert.Contains(t, notice, "an install another tool owns")
+	assert.Contains(t, notice, "another tool manages the installation")
 }
 
 func TestNewVersionOutputReportsTheLatestReleaseAndWhetherItIsNewer(t *testing.T) {

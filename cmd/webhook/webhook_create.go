@@ -99,7 +99,7 @@ Webhook creation requires an Alpacon API that accepts requests without an owner 
 
 			alpaconClient, err := newClient()
 			if err != nil {
-				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 
 			request := webhook.WebhookCreateRequest{

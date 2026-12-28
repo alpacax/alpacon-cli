@@ -135,7 +135,7 @@ func TestPollForApproval_GivingUpIsPending(t *testing.T) {
 	require.ErrorAs(t, err, &pending)
 	assert.Equal(t, utils.MaxConsecutivePollFailures, requests, "the bound must stop the wait, not the deadline")
 	// The transport detail rides the warning line rather than the exit code.
-	assert.Contains(t, stderr, "gave up after 5 failed polls (server returned an empty error response)")
+	assert.Contains(t, stderr, "Stopped waiting after 5 failed polls (server returned an empty error response)")
 }
 
 func TestPollForApproval_RidesThroughATransientFailure(t *testing.T) {
@@ -1091,7 +1091,7 @@ func TestWorkSessionCreateUseOnAnUnknownStatusExitsGeneralError(t *testing.T) {
 			assert.Empty(t, stdout)
 			const message = "--use requires the session to be active, but work session ses-x is paused."
 			if outputFormat == utils.OutputFormatTable {
-				assert.Contains(t, stderr, message+"\nNext:\n  alpacon work-session describe ses-x  # the session exists; read its status instead of creating another\n")
+				assert.Contains(t, stderr, message+"\nNext:\n  alpacon work-session describe ses-x  # the session exists; check its status instead of creating another\n")
 				return
 			}
 			assert.JSONEq(t, `{
@@ -1100,7 +1100,7 @@ func TestWorkSessionCreateUseOnAnUnknownStatusExitsGeneralError(t *testing.T) {
 				"error_code": "cli_error",
 				"message": "`+message+`",
 				"context": {"operation": "create", "work_session_id": "ses-x"},
-				"next_actions": [{"command": "alpacon work-session describe ses-x", "description": "the session exists; read its status instead of creating another"}]
+				"next_actions": [{"command": "alpacon work-session describe ses-x", "description": "the session exists; check its status instead of creating another"}]
 			}`, stderr)
 		})
 	}
@@ -1116,7 +1116,7 @@ func TestWaitExitErrorReturnsTheExitInsteadOfTakingIt(t *testing.T) {
 		wantText string
 	}{
 		{name: "settled", err: &terminalWaitError{message: "work session was rejected", sessionID: session.ID}, wantCode: utils.ExitCodeNotApproved, wantText: "work session was rejected"},
-		{name: "still_pending", err: &pendingWaitError{message: "timed out waiting for approval after 1s"}, wantCode: utils.ExitCodePendingApproval, wantText: "The outcome is still open.\n  alpacon event wait"},
+		{name: "still_pending", err: &pendingWaitError{message: "timed out waiting for approval after 1s"}, wantCode: utils.ExitCodePendingApproval, wantText: "The outcome is still unknown.\n  alpacon event wait"},
 		{name: "polling_failed", err: fmt.Errorf("polling failed: %w", os.ErrDeadlineExceeded), wantCode: utils.ExitCodeGeneralError, wantText: "polling failed"},
 	}
 	for _, tc := range cases {
@@ -1341,7 +1341,7 @@ func TestFollowUpsForAnIDShellWordCannotRenderNameTheStepWithoutACommand(t *test
 		assert.Equal(t, "alpacon work-session describe "+id, statusReadAction(id).Command)
 		action := statusReadAction(unquotable)
 		assert.Empty(t, action.Command)
-		assert.Equal(t, "with alpacon work-session describe and this session's ID, the session exists; read its status instead of creating another", action.Description)
+		assert.Equal(t, "with alpacon work-session describe and this session's ID, the session exists; check its status instead of creating another", action.Description)
 	})
 	t.Run("event wait", func(t *testing.T) {
 		t.Parallel()
@@ -1382,12 +1382,12 @@ func TestWorkSessionCreateWaitNamesTheCreatedSessionWhenItsStatusCannotBeRead(t 
 				"error_code": "cli_error",
 				"message": "`+message+`",
 				"context": {"operation": "create", "work_session_id": "`+sessionID+`"},
-				"next_actions": [{"command": "alpacon work-session describe `+sessionID+`", "description": "the session exists; read its status instead of creating another"}]
+				"next_actions": [{"command": "alpacon work-session describe `+sessionID+`", "description": "the session exists; check its status instead of creating another"}]
 			}`, stderr)
 		}},
 		{name: "table", run: cmdtest.RunCaptured, want: func(t *testing.T, stderr string) {
 			t.Helper()
-			assert.Contains(t, stderr, "Error: "+message+"\nNext:\n  alpacon work-session describe "+sessionID+"  # the session exists; read its status instead of creating another\n")
+			assert.Contains(t, stderr, "Error: "+message+"\nNext:\n  alpacon work-session describe "+sessionID+"  # the session exists; check its status instead of creating another\n")
 		}},
 	}
 	for _, tc := range cases {
@@ -1418,7 +1418,7 @@ func TestWorkSessionCreatePendingEnvelopeNamesTheCreatedSession(t *testing.T) {
 	}{
 		{name: "without_wait", wantMessage: "Approval required—work session ses-x is pending."},
 		{name: "use_on_a_pending_session", extra: []string{"--use"}, wantMessage: "--use requires the session to be active"},
-		{name: "wait_timed_out", extra: []string{"--wait-approval", "1ms"}, wantMessage: "The outcome is still open."},
+		{name: "wait_timed_out", extra: []string{"--wait-approval", "1ms"}, wantMessage: "The outcome is still unknown."},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

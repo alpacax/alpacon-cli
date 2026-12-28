@@ -47,7 +47,7 @@ func TestRefusalNextActions_Held(t *testing.T) {
 		{
 			name: "reference then deadline then where to wait",
 			err:  &heldError{held: heldAt(&future, heldStatusPath)},
-			want: []NextAction{reference, {Description: "The approval must be decided by 2999-11-06T17:20:00+09:00"}, wait},
+			want: []NextAction{reference, {Description: "The request must be approved or rejected by 2999-11-06T17:20:00+09:00"}, wait},
 		},
 		{
 			name: "a past deadline asks for a new approval without waiting on the expired request",

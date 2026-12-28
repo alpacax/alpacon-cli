@@ -547,7 +547,7 @@ func TestCliErrorEnvelopeWithExit_NilErrorStillShowsTheHint(t *testing.T) {
 			var exitErr *exec.ExitError
 			require.ErrorAs(t, err, &exitErr)
 			assert.Equal(t, 1, exitErr.ExitCode())
-			const message = "Work session created (ws-1) but failed to set as active: permission denied. Run 'alpacon work-session use ws-1' to retry."
+			const message = "Work session created (ws-1) but the CLI couldn't make it the active session: permission denied. Run 'alpacon work-session use ws-1' to retry."
 			if format == OutputFormatTable {
 				assert.Contains(t, stderr.String(), message+"\nHint: "+sampleHint+"\n")
 				return
@@ -569,5 +569,5 @@ func TestCliErrorEnvelopeWithExitNilErrorHelperProcess(t *testing.T) {
 	OutputFormat = format
 	Stdio.ColorEnabled = false
 	useErr := &hintedError{code: "permission_denied", hint: sampleHint}
-	CliErrorEnvelopeWithExit("create", nil, "Work session created (%s) but failed to set as active: %s. Run 'alpacon work-session use %s' to retry.", "ws-1", useErr, "ws-1")
+	CliErrorEnvelopeWithExit("create", nil, "Work session created (%s) but the CLI couldn't make it the active session: %s. Run 'alpacon work-session use %s' to retry.", "ws-1", useErr, "ws-1")
 }

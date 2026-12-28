@@ -49,7 +49,7 @@ func TestRuleChangedRejectionSaysSendingItAgainAppliesTheCurrentRule(t *testing.
 	var rejected *CommandRejectedError
 	require.ErrorAs(t, err, &rejected)
 	assert.Equal(t, "command cmd-9 was rejected: the approval rule changed while it waited (rejection_cause: approval_rule_changed, rejection_gate: approval)", err.Error())
-	assert.Equal(t, []utils.NextAction{{Description: "Sending the command again applies the rule that holds now."}}, rejected.NextActions())
+	assert.Equal(t, []utils.NextAction{{Description: "Sending the command again applies the current rule."}}, rejected.NextActions())
 	assert.Equal(t, utils.ExitCodeNotApproved, rejected.ExitCode())
 	code, _ := utils.ParseErrorResponse(err)
 	assert.Equal(t, RejectionCauseApprovalRuleChanged, code)

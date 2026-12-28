@@ -3,6 +3,7 @@ package utils
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"reflect"
@@ -203,7 +204,7 @@ func PrintJSONValue(w io.Writer, value any) error {
 	if err != nil {
 		return err
 	}
-	_, err = fmt.Fprintln(w, rendered)
+	_, err = fmt.Fprintln(TrackOutput(w), rendered)
 	return err
 }
 
@@ -230,36 +231,30 @@ func PrintJSONError[T any](w io.Writer, envelope JSONErrorEnvelope[T]) {
 	_, _ = w.Write(line)
 }
 
-// PrintTable prints a slice of row structs as a table, or as JSON under --output json. It returns the
-// exit-1 failure when slice is not a slice or does not marshal.
+// PrintTable writes rows as a table or JSON and returns exit 1 on a rendering or write failure.
 func PrintTable(slice any) error { return Stdio.PrintTable(slice) }
 
-// PrintTable prints a slice of row structs to s.Out as a table, or as JSON under --output json. It
-// returns the exit-1 failure when slice is not a slice or does not marshal.
+// PrintTable writes rows to s.Out as a table or JSON and returns exit 1 on a rendering or write failure.
 func (s *IOStreams) PrintTable(slice any) error {
 	v := reflect.ValueOf(slice)
 
 	if v.Kind() != reflect.Slice {
-		return NewExitError("Parsing data: Expected a list format.")
+		return NewExitError("Expected a list of rows.")
 	}
 
 	if s.IsJSON() {
 		if v.IsNil() || v.Len() == 0 {
-			_, _ = fmt.Fprintln(s.Out, "[]")
-			return nil
+			return s.writeLine("[]")
 		}
 		data, err := json.MarshalIndent(slice, "", "  ")
 		if err != nil {
 			return NewExitError("Failed to marshal data to JSON: %s", err)
 		}
-		_, _ = fmt.Fprintln(s.Out, string(escapeJSONControls(data)))
-		return nil
+		return s.writeLine(string(escapeJSONControls(data)))
 	}
 
-	writer, cleanup := s.Pager()
-	defer cleanup()
-
-	tw := tabwriter.NewWriter(writer, 0, 0, 3, ' ', 0)
+	out, flush := s.PagedOutput()
+	tw := tabwriter.NewWriter(out, 0, 0, 3, ' ', 0)
 
 	var fields []int
 	var headers []string
@@ -288,8 +283,8 @@ func (s *IOStreams) PrintTable(slice any) error {
 		_, _ = fmt.Fprintln(tw, strings.Join(row, "\t"))
 	}
 
-	_ = tw.Flush()
-	return nil
+	_ = tw.Flush() // out retains errors from both buffered and immediate writes.
+	return flush()
 }
 
 // PartialTableExitError prints rows to stdout and the reason to stderr (an envelope under --output json),
@@ -304,7 +299,13 @@ func (s *IOStreams) PartialTableExitError(rows any, msg string, args ...any) err
 		s.Warning(msg, args...)
 	}
 	if err := s.PrintTable(rows); err != nil {
-		return err
+		if !errors.Is(err, ErrOutput) {
+			return err
+		}
+		// The count describes printed rows, which a failed write cannot guarantee.
+		failure := envelopeFailure(ExitCodeGeneralError, "", msg, args)
+		failure.Message = SanitizeTerminalText(failure.Message)
+		return WithOutputError(NewFailureExitError(failure, nil), err)
 	}
 	return NewPartialExitError(reflect.ValueOf(rows).Len(), msg, args...)
 }
@@ -335,18 +336,17 @@ func PrintListTo[T any](s *IOStreams, rows []T, err error, failMsg string) error
 	return s.PrintTable(rows)
 }
 
-// PrintJSON prints body to stdout as indented JSON, or returns the exit-1 failure when body is not JSON.
+// PrintJSON prints body to stdout as indented JSON, or returns the exit-1 failure when body is invalid or the write fails.
 func PrintJSON(body []byte) error { return Stdio.PrintJSON(body) }
 
-// PrintJSON prints body to s.Out as indented JSON, or returns the exit-1 failure when body is not JSON.
+// PrintJSON prints body to s.Out as indented JSON, or returns the exit-1 failure when body is invalid or the write fails.
 func (s *IOStreams) PrintJSON(body []byte) error {
 	if s.IsJSON() {
 		var buf bytes.Buffer
 		if err := json.Indent(&buf, body, "", "  "); err != nil {
 			return notJSONError()
 		}
-		_, _ = fmt.Fprintln(s.Out, string(escapeJSONControls(buf.Bytes())))
-		return nil
+		return s.writeLine(string(escapeJSONControls(buf.Bytes())))
 	}
 
 	var prettyJSON bytes.Buffer
@@ -358,12 +358,17 @@ func (s *IOStreams) PrintJSON(body []byte) error {
 	formattedJSON := strings.ReplaceAll(string(escapeJSONControls(prettyJSON.Bytes())), "\\n", "\n")
 	formattedJSON = strings.ReplaceAll(formattedJSON, "\\t", "\t")
 
-	_, _ = fmt.Fprintln(s.Out, formattedJSON)
-	return nil
+	return s.writeLine(formattedJSON)
+}
+
+func (s *IOStreams) writeLine(line string) error {
+	out := TrackOutput(s.Out)
+	_, _ = fmt.Fprintln(out, line)
+	return out.Finish(nil)
 }
 
 func notJSONError() error {
-	return NewExitError("Parsing data: Expected a JSON format.")
+	return NewExitError("Failed to parse data: expected JSON.")
 }
 
 func PrintHeader(header string) { Stdio.PrintHeader(header) }

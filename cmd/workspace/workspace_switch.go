@@ -34,7 +34,7 @@ func newWorkspaceSwitchCmd(newClient clientFactory, ios *utils.IOStreams) *cobra
 			}
 
 			if !cfg.IsMultiWorkspaceMode() {
-				return utils.NewExitError("Workspace switching is available for Auth0-based logins only. Re-login with 'alpacon login <workspace_url>' to enable multi-workspace mode.")
+				return utils.NewExitError("Workspace switching is available for Auth0-based logins only. Log in again with 'alpacon login <workspace_url>' to enable multi-workspace mode.")
 			}
 
 			if cfg.WorkspaceIdentity() == targetName {
@@ -123,7 +123,7 @@ func commitSwitch(orig config.Config, newURL, newName string, kubernetesSurface 
 	if err := verify(); err != nil {
 		revertErr := config.RestoreWorkspace(newURL, orig)
 		if errors.Is(revertErr, config.ErrWorkspaceChanged) || errors.Is(revertErr, config.ErrLoginChanged) {
-			return fmt.Errorf("failed to connect to %q: %w; left the config as another login or switch set it since: %w", newName, err, revertErr)
+			return fmt.Errorf("failed to connect to %q: %w; didn't revert the config because another login or workspace switch had already changed it: %w", newName, err, revertErr)
 		}
 		if revertErr != nil {
 			return fmt.Errorf("failed to connect to %q and could not revert config: %w (original error: %s)", newName, revertErr, err)

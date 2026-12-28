@@ -57,6 +57,6 @@ func TestABlockMetWhileStartingMFAIsNotAnMFAFailure(t *testing.T) {
 		})
 
 		assert.Equal(t, tt.blocked, IsAgentBlocked(err), name)
-		assert.Equal(t, !tt.blocked, strings.Contains(err.Error(), "MFA authentication failed"), "%s: %s", name, err)
+		assert.Equal(t, !tt.blocked, strings.Contains(err.Error(), "MFA failed"), "%s: %s", name, err)
 	}
 }

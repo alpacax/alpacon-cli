@@ -106,7 +106,7 @@ redirections, or '&&' will not work.`,
 
 			alpaconClient, err := newClient()
 			if err != nil {
-				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 			srv, err := lookupEditServer(alpaconClient, target.Server)
 			if err != nil {
@@ -142,7 +142,7 @@ redirections, or '&&' will not work.`,
 				if exitErr, ok := errors.AsType[*utils.ExitError](err); ok {
 					return exitErr.KeepCreatedSteps(err)
 				}
-				if exitErr := utils.WorkSessionExitError(err, utils.OperationWebFTP, target.Server, authMethod, sel.ID()); exitErr != nil {
+				if exitErr := sel.WorkSessionExitError(err, utils.OperationWebFTP, target.Server, authMethod); exitErr != nil {
 					return exitErr
 				}
 				var rejected *event.CommandRejectedError

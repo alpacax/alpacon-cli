@@ -75,6 +75,11 @@ func FprintFailureJSON(w io.Writer, f Failure) {
 
 // FprintFailureJSON writes the failure and preserves an explicit JSON output flag in its action.
 func (s *IOStreams) FprintFailureJSON(w io.Writer, f Failure) {
+	// Some refusals print here before returning a silent exit.
+	if out, ok := s.Out.(*OutputWriter); ok && out.err != nil && !out.reported {
+		f.Message = withOutputError(f.Message, out.err)
+		out.reported = true
+	}
 	envelope := f.envelope()
 	if s.outputFlag && s.IsJSON() {
 		if outcome := refusalOutcome(f.Err); outcome.executable() {

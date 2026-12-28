@@ -133,6 +133,6 @@ func TestAgentRestartOnABusyServerExitsWithServerBusy(t *testing.T) {
 	assert.Equal(t, utils.ExitCodeServerBusy, exitErr.Code)
 	var stderr bytes.Buffer
 	utils.FprintExitError(&stderr, exitErr)
-	assert.Contains(t, stderr.String(), "Server 'my-server' is busy with active user work")
+	assert.Contains(t, stderr.String(), "Server 'my-server' is busy with user activity")
 	assert.NotContains(t, stderr.String(), "For issues", "a busy refusal carries no report footer")
 }

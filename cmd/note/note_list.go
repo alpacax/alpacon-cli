@@ -28,7 +28,7 @@ and --pinned to show only pinned notes.`,
 		}),
 	}
 	cmd.Flags().IntP("tail", "t", 25, "Number of notes to show, newest first")
-	cmd.Flags().StringP("server", "s", "", "Specify server for notes")
+	cmd.Flags().StringP("server", "s", "", "Show only notes for this server")
 	cmd.Flags().Bool("pinned", false, "Show only pinned notes")
 	return cmd
 }
@@ -40,7 +40,7 @@ func runNoteList(ios *utils.IOStreams, newClient clientFactory, tail int, server
 
 	alpaconClient, err := newClient()
 	if err != nil {
-		return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+		return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 	}
 
 	noteList, err := note.GetNoteList(alpaconClient, serverName, tail, pinnedOnly)

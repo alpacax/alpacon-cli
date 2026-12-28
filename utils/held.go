@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-const heldStatusPathDescription = "Where to read the command's sudo_grant_status while waiting; once it reads authorized, re-run the command"
+const heldStatusPathDescription = "Where to check the command's sudo_grant_status while waiting; once it shows authorized, re-run the command"
 
 // HeldRequest is the command detail's open sudo approval. Null or an absent
 // key on an older server decodes to nil.
@@ -48,7 +48,7 @@ func heldNextActions(err error) []NextAction {
 			actions = append(actions, NextAction{Description: fmt.Sprintf("The approval deadline (%s) has passed; an approval given now cannot be used, so re-run the command to request a new one", deadline)})
 			return actions
 		}
-		actions = append(actions, NextAction{Description: fmt.Sprintf("The approval must be decided by %s", deadline)})
+		actions = append(actions, NextAction{Description: fmt.Sprintf("The request must be approved or rejected by %s", deadline)})
 	}
 	// This credential already read the command detail, so unlike refusal "next",
 	// the held path remains a command under an API token.

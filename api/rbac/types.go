@@ -62,8 +62,9 @@ type RoleAuditLogResponse struct {
 	Context     AuditContext    `json:"context"`
 	// TargetsHidden counts the binding targets withheld from this reader, whose id is then left
 	// out of Context and whose Reason is sent empty; a server that predates it decodes as 0.
-	TargetsHidden int       `json:"targets_hidden"`
-	AddedAt       time.Time `json:"added_at"`
+	TargetsHidden  int       `json:"targets_hidden"`
+	AddedAt        time.Time `json:"added_at"`
+	PermissionName string    `json:"permission_name"`
 }
 
 // AuditContext is the part of a row's context the CLI reads; the server may send more keys. It
@@ -166,10 +167,19 @@ type RoleScopeAttributes struct {
 	ACL     string `json:"acl" table:"ACL"`
 }
 
+// RoleAuditSubject adds the fields that distinguish each kind of change under --by-me.
+type RoleAuditSubject struct {
+	Subject        string `json:"subject"`
+	RecordClass    string `json:"record_class"`
+	PermissionName string `json:"permission_name"`
+}
+
 // RoleAuditAttributes keeps Target and ReasonCell for the table alone, which word a hidden target
 // or a withheld or erased reason; JSON carries the fields as sent, so an empty reason stays "" and
 // a withheld target_id stays null.
 type RoleAuditAttributes struct {
+	*RoleAuditSubject `table:"-"`
+
 	Action        string          `json:"action"`
 	Role          string          `json:"role"`
 	Scope         string          `json:"scope"`

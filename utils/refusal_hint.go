@@ -16,6 +16,10 @@ import (
 // the server and this process is trusted to have kept it.
 const MaxServerHintBytes = 256
 
+// MaxWaitHintBytes bounds the hint of a command that waits for approval, which can join
+// general guidance and specific advice and so runs longer than a refusal's.
+const MaxWaitHintBytes = 1024
+
 // hintCarrier is implemented by an error that carries the "hint" a coded
 // 402/403/405/429 refusal sent beside "code": one sentence or two from the
 // server saying what the caller can do next.
@@ -37,11 +41,21 @@ func SanitizeServerHint(hint string) string {
 
 // SanitizeServerHintWithTruncation sanitizes a hint and reports whether the byte limit shortened it.
 func SanitizeServerHintWithTruncation(hint string) (string, bool) {
+	return sanitizeHint(hint, MaxServerHintBytes)
+}
+
+// SanitizeWaitHint is SanitizeServerHint for a command that waits for approval, cut to MaxWaitHintBytes.
+func SanitizeWaitHint(hint string) string {
+	clean, _ := sanitizeHint(hint, MaxWaitHintBytes)
+	return clean
+}
+
+func sanitizeHint(hint string, limit int) (string, bool) {
 	clean := strings.TrimSpace(SanitizeTerminalText(strings.ToValidUTF8(hint, "")))
-	if len(clean) <= MaxServerHintBytes {
+	if len(clean) <= limit {
 		return clean, false
 	}
-	cut := MaxServerHintBytes
+	cut := limit
 	for cut > 0 && !utf8.RuneStart(clean[cut]) {
 		cut--
 	}

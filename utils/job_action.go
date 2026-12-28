@@ -21,7 +21,7 @@ func ExecLogsWaitAction(commandID, description string) NextAction {
 // or says the CLI cannot answer it when the ID is not a UUID.
 func execPurposeAction(commandID, description string) NextAction {
 	if !IsUUID(commandID) {
-		return NextAction{Description: "alpacon exec purpose refuses the ID the server returned, so this demand cannot be answered from the CLI"}
+		return NextAction{Description: "alpacon exec purpose refuses the ID the server returned, so this purpose request cannot be answered from the CLI"}
 	}
 	return NextAction{Command: "alpacon exec purpose " + commandID + " 'WHAT THIS COMMAND IS FOR'", Description: description}
 }

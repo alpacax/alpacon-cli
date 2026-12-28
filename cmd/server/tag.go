@@ -43,7 +43,7 @@ func newTagCmd(newClient clientFactory, ios *utils.IOStreams, token bool) *cobra
 		}
 		ac, err := newClient()
 		if err != nil {
-			return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+			return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 		}
 		target, err := lookup(ac, name)
 		if err != nil {
@@ -66,7 +66,7 @@ func newTagCmd(newClient clientFactory, ios *utils.IOStreams, token bool) *cobra
 		if err := utils.HandleCommonErrors(submit(), name, callbacks); err != nil {
 			return tagEditError(err)
 		}
-		return ios.PrintJSON(body)
+		return ios.PrintChangedJSON(body, "Tags on %s %q were updated", resource, name)
 	})
 	group.AddCommand(&cobra.Command{
 		Use:     "set " + arg + " KEY=VALUE",

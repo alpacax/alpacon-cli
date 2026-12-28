@@ -90,8 +90,7 @@ func (s *IOStreams) ResolveOutput(value string, given bool) error {
 
 // OutIsTerminal reports whether Out writes to a terminal.
 func (s *IOStreams) OutIsTerminal() bool {
-	_, ok := s.Out.(stdoutWriter)
-	return ok && term.IsTerminal(int(os.Stdout.Fd()))
+	return s.processStdout() && term.IsTerminal(int(os.Stdout.Fd()))
 }
 
 // SetOutputFormat applies an --output value, refusing anything but table or json as a usage error.
@@ -138,7 +137,7 @@ func (s *IOStreams) reportPagerFailure(err error) {
 
 // PagerWithError is Pager with a flush function that reports stdout write errors and unsuccessful pager exits.
 func (s *IOStreams) PagerWithError() (io.Writer, func() error) {
-	if _, ok := s.Out.(stdoutWriter); ok {
+	if s.processStdout() {
 		return writeToStdoutPager()
 	}
 	return s.Out, func() error { return nil }

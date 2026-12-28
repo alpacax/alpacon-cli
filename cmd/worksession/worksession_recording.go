@@ -29,7 +29,7 @@ The [N] beside each terminal in 'alpacon work-session timeline' is its --index.`
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
 			ac, err := newClient()
 			if err != nil {
-				return utils.NewEnvelopeExitError(opRecording, err, "Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewEnvelopeExitError(opRecording, err, "Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 
 			sessionID := args[0]

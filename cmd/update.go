@@ -22,10 +22,10 @@ func newUpdateCmd(ios *utils.IOStreams) *cobra.Command {
 
 A binary a package manager or a version manager installed is left to that tool:
 the command prints how to update through it instead of replacing the file. A
-binary built from source carries the version 'dev', which matches no release,
+binary built from source has the version 'dev', which matches no release,
 and is refused.
 
---check installs nothing and carries its answer in the exit code, so a script
+--check installs nothing and reports the result through its exit code, so a script
 never has to parse prose:
 
   0  already on the latest release
