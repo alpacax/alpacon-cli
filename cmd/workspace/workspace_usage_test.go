@@ -159,7 +159,7 @@ func TestWorkspaceUsageRefusals(t *testing.T) {
 		body, errorCode, message string
 	}{
 		{"forbidden", http.StatusForbidden, `{"code":"permission_denied"}`, "permission_denied", "You don't have permission to view billing for this workspace."},
-		{"missing route", http.StatusNotFound, "", "http_404", "This server doesn't provide usage estimates yet."},
+		{"missing route", http.StatusNotFound, "", "http_404", "This server doesn't provide usage estimates."},
 		{"unavailable", http.StatusServiceUnavailable, `{"code":"workspace_estimate_unavailable"}`, "workspace_estimate_unavailable", "The usage estimate is unavailable right now. Try again later."},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

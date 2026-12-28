@@ -118,7 +118,7 @@ func usageEstimateError(err error) error {
 		}
 		message = "You don't have permission to view billing for this workspace."
 	case http.StatusNotFound:
-		message = "This server doesn't provide usage estimates yet."
+		message = "This server doesn't provide usage estimates."
 	case http.StatusServiceUnavailable:
 		message = "The usage estimate is unavailable right now. Try again later."
 	default:
