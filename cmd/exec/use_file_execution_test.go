@@ -296,7 +296,7 @@ func TestApprovalRejectionCauseMessages(t *testing.T) {
 			format:      utils.OutputFormatTable,
 			run: func(t *testing.T, serverURL, _ string) (string, int) {
 				t.Helper()
-				_, stderr, exitCode := runExecWaitHelper(t, serverURL, "--wait", "--wait-approval", "300ms", "prod", "--", "uptime")
+				_, stderr, exitCode := runExecWaitHelper(t, serverURL, "--wait", "--wait-approval", "30s", "prod", "--", "uptime")
 				return stderr, exitCode
 			},
 		},
@@ -307,7 +307,7 @@ func TestApprovalRejectionCauseMessages(t *testing.T) {
 			format:      utils.OutputFormatJSON,
 			run: func(t *testing.T, serverURL, _ string) (string, int) {
 				t.Helper()
-				_, stderr, exitCode := runExecWaitHelper(t, serverURL, "--output", "json", "--wait", "--wait-approval", "300ms", "prod", "--", "uptime")
+				_, stderr, exitCode := runExecWaitHelper(t, serverURL, "--output", "json", "--wait", "--wait-approval", "30s", "prod", "--", "uptime")
 				return stderr, exitCode
 			},
 		},
