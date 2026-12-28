@@ -182,15 +182,12 @@ const (
 	// update whose --sudo pattern begins with sudo, which a pattern leaves out.
 	SudoPolicyPatternHasSudoPrefix = "sudo_policy_pattern_has_sudo_prefix"
 
-	// Refusals of a kube session the server names itself. The cluster's agent
-	// is not connected; the agent did not accept the session, which the server
-	// then closed; the caller's username cannot be the session's identity,
-	// unset on an older server or one the server refuses; and
-	// the cluster's RBAC bindings made outside Alpacon grant sessions more than
-	// Alpacon does, under a workspace policy that refuses rather than warns.
+	// Kube session refusals. NotSupported also covers an unset username on an older server;
+	// Held means a deleted user's cluster bindings may remain under the username.
 	ClusterNotConnected              = "cluster_not_connected"
 	KubeSessionChannelOpenFailed     = "kube_session_channel_open_failed"
 	KubeSessionPrincipalNotSupported = "kube_session_principal_not_supported"
+	KubeSessionPrincipalHeld         = "kube_session_principal_held"
 	ClusterRBACDrift                 = "cluster_rbac_drift"
 
 	// WorkSession extension refusals: every 'work-session extend' needs a reason and follows the

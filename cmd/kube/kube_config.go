@@ -407,6 +407,8 @@ func kubeSessionErrorHint(err error, clusterName string) string {
 		return "the cluster's agent did not accept the session, so it was closed; try again"
 	case utils.KubeSessionPrincipalNotSupported:
 		return "this account's username cannot be used as a kube session's identity: it is unset, or it is one the server refuses, such as a name starting with 'system:'"
+	case utils.KubeSessionPrincipalHeld:
+		return "this account's username is held, because it belonged to a deleted user whose cluster bindings may remain; ask an administrator to release the username, then try again"
 	case utils.ClusterRBACDrift:
 		return fmt.Sprintf("cluster %s has RBAC bindings outside Alpacon that grant sessions more than Alpacon does, and the workspace policy refuses new sessions on it until a cluster admin removes them. The cluster's agent logs an external_grant line for each such binding so the cluster admin can find them there", clusterName)
 	}
