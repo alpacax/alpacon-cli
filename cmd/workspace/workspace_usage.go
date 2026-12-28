@@ -31,6 +31,7 @@ type renderedUsageEstimate struct {
 	Subscription  workspace.Subscription          `json:"subscription"`
 	Services      map[string]renderedServiceUsage `json:"services"`
 	Metadata      *workspace.UsageMetadata        `json:"metadata"`
+	Summary       json.RawMessage                 `json:"summary,omitempty"`
 }
 
 func renderUsageEstimate(estimate *workspace.UsageEstimate, jsonOutput bool) renderedUsageEstimate {
@@ -53,13 +54,17 @@ func renderUsageEstimate(estimate *workspace.UsageEstimate, jsonOutput bool) ren
 			OverageCost:  overage,
 		}
 	}
-	return renderedUsageEstimate{
+	rendered := renderedUsageEstimate{
 		BillingPeriod: estimate.BillingPeriod,
 		Currency:      estimate.Currency,
 		Subscription:  estimate.Subscription,
 		Services:      services,
 		Metadata:      estimate.Metadata,
 	}
+	if jsonOutput {
+		rendered.Summary = estimate.Summary
+	}
+	return rendered
 }
 
 func newWorkspaceUsageCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
@@ -88,13 +93,8 @@ func newWorkspaceUsageCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.
 			if err != nil {
 				return usageEstimateError(err)
 			}
-			// A missing summary, unlike null, still allows a paid estimate.
-			if string(estimate.Summary) == "null" {
-				if ios.IsJSON() {
-					return ios.PrintJSON([]byte(`{"summary":null}`))
-				}
-				_, _ = fmt.Fprintln(ios.ErrOut, "This plan has no usage estimate.")
-				return nil
+			if !ios.IsJSON() && string(estimate.Summary) == "null" {
+				_, _ = fmt.Fprintln(ios.ErrOut, "There is no cost estimate for this plan.")
 			}
 
 			data, err := json.Marshal(renderUsageEstimate(estimate, ios.IsJSON()))

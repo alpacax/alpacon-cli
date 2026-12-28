@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -76,36 +77,79 @@ func TestWorkspaceUsageOverageCost(t *testing.T) {
 	for _, tt := range []struct {
 		name, overage, text, summary string
 	}{
-		{"charge", `{"baseline":2,"unit_price":"1.00","arrears_basis":"count","reserved_server_days":60,"used_server_days":65,"total":"5.00","details":[]}`, `"5.00"`, `,"summary":{"total":"65.00"}`},
-		{"zero", `{"baseline":2,"unit_price":"1.00","arrears_basis":null,"reserved_server_days":null,"used_server_days":null,"total":"0.00","details":[]}`, `"0.00"`, `,"summary":{"total":"0.00"}`},
+		{"charge", `{"baseline":2,"unit_price":"1.00","arrears_basis":"count","reserved_server_days":60,"used_server_days":65,"total":"5.00","details":[]}`, `"5.00"`, `{"total":"65.00","sub_total":"60.00","details":{"units":9007199254740993,"rate":1.2300}}`},
+		{"zero", `{"baseline":2,"unit_price":"1.00","arrears_basis":null,"reserved_server_days":null,"used_server_days":null,"total":"0.00","details":[]}`, `"0.00"`, `{"total":"0.00"}`},
 		{"null", "null", "null", ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			build := usageCommand(t, http.StatusOK, fmt.Sprintf(estimate, tt.overage, tt.summary))
+			var field string
+			if tt.summary != "" {
+				field = `,"summary":` + tt.summary
+			}
+			body := fmt.Sprintf(estimate, tt.overage, field)
+			build := usageCommand(t, http.StatusOK, body)
 
 			out, stderr, code := cmdtest.RunJSON(build)
 			require.Zero(t, code, stderr)
-			assert.JSONEq(t, fmt.Sprintf(estimate, tt.overage, ""), out)
+			assert.Empty(t, stderr)
+			assert.JSONEq(t, body, out)
+			if tt.summary != "" {
+				var result struct {
+					Summary json.RawMessage `json:"summary"`
+				}
+				require.NoError(t, json.Unmarshal([]byte(out), &result))
+				var raw bytes.Buffer
+				require.NoError(t, json.Compact(&raw, result.Summary))
+				assert.Equal(t, tt.summary, raw.String())
+			}
 
 			out, stderr, code = cmdtest.RunCaptured(build)
 			require.Zero(t, code, stderr)
+			assert.Empty(t, stderr)
 			assert.JSONEq(t, fmt.Sprintf(estimate, tt.text, ""), out)
 		})
 	}
 }
 
 func TestWorkspaceUsageNoEstimate(t *testing.T) {
-	build := usageCommand(t, http.StatusOK, `{"summary":null,"services":{},"subscription":null}`)
+	const usage = `{
+		"billing_period":{"start":"2026-04-01","end":"2026-04-30","total_days":30},
+		"currency":"USD",
+		"subscription":{"product_name":"Alpacon Core","plan_name":"Essentials","product_code":"core","plan_code":"essentials",
+			"base_quantity":2,"unit_price":"30.00","sub_total":"60.00","period":{"start":"2026-04-01","end":"2026-04-30"}},
+		"services":%s,
+		"metadata":%s%s
+	}`
+	for _, tt := range []struct {
+		name, services, rendered, metadata string
+	}{
+		{
+			name:     "Free",
+			services: `{"server":{"name":"Alpacon Core","unit":"EA","limit":3,"current_usage":2,"current_cost":"0.00"}}`,
+			rendered: `{"server":{"name":"Alpacon Core","unit":"EA","limit":3,"current_usage":2,"current_cost":"0.00","overage_cost":null}}`,
+			metadata: `{"plan":"Free","is_subscribed":false,"is_trialing":false,"is_paid":false,"available_credit":"12.50"}`,
+		},
+		{
+			name:     "prepaid",
+			services: `{"websh":{"name":"Websh","unit":"minutes","limit":null,"current_usage":42,"current_cost":"0.00"}}`,
+			rendered: `{"websh":{"name":"Websh","unit":"minutes","limit":"fair use / no cap","current_usage":42,"current_cost":"0.00","overage_cost":null}}`,
+			metadata: `{"plan":"Essentials","is_subscribed":true,"is_trialing":false,"is_paid":true,"available_credit":"7.25"}`,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			build := usageCommand(t, http.StatusOK, fmt.Sprintf(usage, tt.services, tt.metadata, `,"summary":null`))
 
-	out, stderr, code := cmdtest.RunCaptured(build)
-	require.Zero(t, code, stderr)
-	assert.Empty(t, out)
-	assert.Equal(t, "This plan has no usage estimate.\n", stderr)
+			out, stderr, code := cmdtest.RunCaptured(build)
+			require.Zero(t, code, stderr)
+			assert.JSONEq(t, fmt.Sprintf(usage, tt.rendered, tt.metadata, ""), out)
+			assert.Equal(t, "There is no cost estimate for this plan.\n", stderr)
 
-	out, stderr, code = cmdtest.RunJSON(build)
-	require.Zero(t, code, stderr)
-	assert.Empty(t, stderr)
-	assert.JSONEq(t, `{"summary":null}`, out)
+			out, stderr, code = cmdtest.RunJSON(build)
+			require.Zero(t, code, stderr)
+			assert.Empty(t, stderr)
+			assert.JSONEq(t, fmt.Sprintf(usage, tt.rendered, tt.metadata, `,"summary":null`), out)
+		})
+	}
 }
 
 func TestWorkspaceUsageRefusals(t *testing.T) {
