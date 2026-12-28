@@ -467,6 +467,7 @@ func TestKubeSessionErrorHint(t *testing.T) {
 	}{
 		{name: "cluster not connected", code: utils.ClusterNotConnected, expected: "'alpacon kube describe prod-east'"},
 		{name: "channel open failed", code: utils.KubeSessionChannelOpenFailed, expected: "try again"},
+		{name: "username held after its user was deleted", code: utils.KubeSessionPrincipalHeld, expected: "ask an administrator to release the username"},
 		{name: "username the session cannot carry", code: utils.KubeSessionPrincipalNotSupported, expected: "this account's username cannot be used as a kube session's identity"},
 		{name: "cluster rbac drift", code: utils.ClusterRBACDrift, expected: "cluster prod-east has RBAC bindings outside Alpacon that grant sessions more than Alpacon does, and the workspace policy refuses new sessions on it until a cluster admin removes them. The cluster's agent logs an external_grant line for each such binding"},
 		{name: "other code", code: utils.APITokenACLNotAllowed},
