@@ -299,6 +299,39 @@ func TestPrintJSON_JSONOutput_EscapesFormatChars(t *testing.T) {
 	}
 }
 
+func TestEscapeJSONControls(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{"plain ASCII", `{"name":"alpha"}`, `{"name":"alpha"}`},
+		{"Korean text", `{"name":"서버"}`, `{"name":"서버"}`},
+		{"only a control", "\x7f", `\u007f`},
+		{"control at each end", "\u009babc\x7f", `\u009babc\u007f`},
+		{"text between controls", "a\u202e서버\x9bb", `a\u202e서버\u009bb`},
+		{"adjacent controls", "a\x7f\u200bb", `a\u007f\u200bb`},
+		{"past the BMP", "a\U000E0001b", `a\udb40\udc01b`},
+		{"bare byte with the value of a Cf rune", "a\xadb", "a\xadb"}, // malformed UTF-8, not U+00AD
+		{"soft hyphen", "a\u00adb", `a\u00adb`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, string(escapeJSONControls([]byte(tt.input))))
+		})
+	}
+}
+
+func TestEscapeJSONControlsDoesNotAllocateWithoutControls(t *testing.T) { // AllocsPerRun refuses a parallel test
+	body := []byte(strings.Repeat(`{"name":"서버 alpha"}`, 100))
+
+	allocs := testing.AllocsPerRun(10, func() { _ = escapeJSONControls(body) })
+
+	assert.Zero(t, allocs)
+}
+
 func TestPrintJSON_TableOutput(t *testing.T) {
 	compact := []byte(`{"name":"alpha","id":1}`)
 	var got string
