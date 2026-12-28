@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/alpacax/alpacon-cli/api/types"
@@ -23,7 +24,8 @@ type WebsocketClient struct {
 	done       chan struct{} // closed once the first outcome is recorded
 	err        error
 	finishOnce sync.Once
-	redials    int // tries since a connection last held
+	redials    int           // tries since a connection last held
+	generation atomic.Uint64 // the current connection's, for the stdin reader, which must not touch conn
 	// reconnect carries a dropped session to a new connection. nil on a client
 	// that ends the session on the first drop, which is every non-interactive one.
 	reconnect *reconnector
@@ -44,7 +46,7 @@ type replayState struct {
 // records its own ending and the session decides what that ending means.
 type connection struct {
 	ws           *websocket.Conn
-	opened       time.Time
+	generation   uint64          // the writer sends only the input read under it
 	blocked      <-chan struct{} // closed once the AI agent is blocked, after which no input is sent
 	ended        chan struct{}   // closed once the first ending is recorded
 	err          error
@@ -70,8 +72,17 @@ type reconnector struct {
 	notice io.Writer
 	// baseDelay is the first backoff step, lowered by tests so a reconnect
 	// assertion does not have to sit through the production delay.
-	baseDelay   time.Duration
+	baseDelay time.Duration
+	// stableAge is how long a connection must last to restore the attempts.
+	stableAge   time.Duration
 	maxAttempts int
+}
+
+// typedInput carries the connection it was read under, since a paste can outlast a reconnect in
+// the channel and in the reader's buffer.
+type typedInput struct {
+	text       string
+	generation uint64
 }
 
 type SessionRequest struct {

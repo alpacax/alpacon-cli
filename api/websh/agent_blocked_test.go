@@ -54,7 +54,7 @@ func TestRedial_KeepsTheRefusalOfABlockedAgent(t *testing.T) {
 // startRefusedSession serves a session whose terminal size requests are refused with body, and runs it with a
 // connected terminal. received gets what the terminal sends, resized each size request, input feeds its
 // keyboard and ended closes once the session is over.
-func startRefusedSession(t *testing.T, body string) (wsClient *WebsocketClient, input chan<- string, received <-chan string, resized <-chan struct{}, drop chan<- struct{}, ended <-chan struct{}) {
+func startRefusedSession(t *testing.T, body string) (wsClient *WebsocketClient, input chan<- typedInput, received <-chan string, resized <-chan struct{}, drop chan<- struct{}, ended <-chan struct{}) {
 	t.Helper()
 	got, sizes, dropped := make(chan string, receivedBufferSize), make(chan struct{}, 1), make(chan struct{}, 1)
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
@@ -96,7 +96,7 @@ func startRefusedSession(t *testing.T, body string) (wsClient *WebsocketClient, 
 
 	wsClient = newTestReconnectClient(ts.URL)
 	require.NoError(t, wsClient.dial(context.Background(), "ws"+strings.TrimPrefix(ts.URL, "http")+"/ws/"))
-	keys, served := make(chan string), make(chan struct{})
+	keys, served := make(chan typedInput), make(chan struct{})
 	go func() {
 		defer close(served)
 		wsClient.serveConnections(keys)
@@ -132,7 +132,10 @@ func TestServeConnections_ABlockEndsTheTerminal(t *testing.T) {
 						require.Fail(t, "the input never arrived", want)
 					}
 				}
-				input <- "a"
+				typed := func(text string) typedInput {
+					return typedInput{text: text, generation: wsClient.generation.Load()}
+				}
+				input <- typed("a")
 				await("a")
 
 				refused(wsClient, drop)
@@ -143,12 +146,12 @@ func TestServeConnections_ABlockEndsTheTerminal(t *testing.T) {
 				}
 
 				if !strings.Contains(name, "blocked") {
-					input <- "b"
+					input <- typed("b")
 					await("b")
 					return
 				}
 				select {
-				case input <- "b": // the writer may take it, and must not send it
+				case input <- typed("b"): // the writer may take it, and must not send it
 				case <-ended:
 				}
 				select {
@@ -172,8 +175,8 @@ func TestWriteToServer_SendsNothingOnceTheAgentIsBlocked(t *testing.T) {
 	blocked := make(chan struct{})
 	close(blocked)
 	conn.blocked = blocked
-	input := make(chan string, 1)
-	input <- "rm -rf build\n"
+	input := make(chan typedInput, 1)
+	input <- typedInput{text: "rm -rf build\n"}
 
 	awaitReturn(t, "writeToServer kept waiting for input", func() { conn.writeToServer(input) })
 
@@ -243,7 +246,7 @@ func TestServeConnections_ABlockEndsAStalledReconnect(t *testing.T) {
 			ended := make(chan struct{})
 			go func() {
 				defer close(ended)
-				wsClient.serveConnections(make(chan string))
+				wsClient.serveConnections(make(chan typedInput))
 			}()
 			close(dropped)
 			select {

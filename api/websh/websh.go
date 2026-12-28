@@ -41,7 +41,7 @@ const (
 	reconnectBaseDelay     = 1 * time.Second
 	reconnectMaxDelay      = 15 * time.Second
 	reconnectBackoffFactor = 2
-	stableConnectionAge    = 15 * time.Second // a connection that lasted this long restores the attempts
+	stableConnectionAge    = 15 * time.Second
 )
 
 var (
@@ -371,7 +371,7 @@ func (wsClient *WebsocketClient) dial(ctx context.Context, websocketURL string) 
 }
 
 func newConnection(ws *websocket.Conn) *connection {
-	return &connection{ws: ws, opened: time.Now(), ended: make(chan struct{}), replay: &replayState{}, zone: time.Local}
+	return &connection{ws: ws, ended: make(chan struct{}), replay: &replayState{}, zone: time.Local}
 }
 
 // finish keeps the first ending. err is written before ended closes, so anyone
@@ -399,7 +399,7 @@ func (c *connection) startReader() {
 // startWriter forwards user input for as long as the connection lasts. The input
 // channel outlives the connection: one stdin reader feeds every connection of the
 // session, since a goroutine parked in a terminal read cannot be released.
-func (c *connection) startWriter(inputChan <-chan string) {
+func (c *connection) startWriter(inputChan <-chan typedInput) {
 	c.pumps.Go(func() {
 		c.writeToServer(inputChan)
 	})
@@ -584,6 +584,7 @@ func newReconnector(ac *client.AlpaconClient, sessionID string) *reconnector {
 		resendSize:  func(ctx context.Context) error { return SendTerminalSize(ctx, ac, sessionID) },
 		notice:      utils.TrackedStderr(),
 		baseDelay:   reconnectBaseDelay,
+		stableAge:   stableConnectionAge,
 		maxAttempts: maxReconnectAttempts,
 	}
 }
@@ -602,7 +603,7 @@ func (wsClient *WebsocketClient) runWsClient() error {
 	}
 	defer restore()
 
-	inputChan := make(chan string, 1)
+	inputChan := make(chan typedInput, 1)
 
 	go wsClient.watchInterrupt(sigChan)
 	go wsClient.readUserInput(inputChan)
@@ -615,9 +616,10 @@ func (wsClient *WebsocketClient) runWsClient() error {
 // serveConnections runs the current connection until it ends, then either records
 // the session's outcome or replaces the connection. It returns once the session
 // has an outcome, which is always recorded by the time it does.
-func (wsClient *WebsocketClient) serveConnections(inputChan <-chan string) {
+func (wsClient *WebsocketClient) serveConnections(inputChan <-chan typedInput) {
 	for {
 		conn := wsClient.conn
+		started := time.Now() // not the dial: a slow resize in between would age a connection already dropped
 		conn.startReader()
 		conn.startWriter(inputChan)
 
@@ -645,7 +647,7 @@ func (wsClient *WebsocketClient) serveConnections(inputChan <-chan string) {
 			return
 		}
 		// Reset only after a connection that held, or a proxy that drops each one never exhausts the budget.
-		if time.Since(conn.opened) >= stableConnectionAge {
+		if time.Since(started) >= wsClient.reconnect.stableAge {
 			wsClient.redials = 0
 		}
 		if !wsClient.redial(inputChan) {
@@ -655,7 +657,7 @@ func (wsClient *WebsocketClient) serveConnections(inputChan <-chan string) {
 }
 
 // redial moves a dropped session to a new connection and reports whether it did; on false the outcome is recorded.
-func (wsClient *WebsocketClient) redial(inputChan <-chan string) bool {
+func (wsClient *WebsocketClient) redial(inputChan <-chan typedInput) bool {
 	stopDiscarding := sync.OnceFunc(discardInput(inputChan))
 	defer stopDiscarding()
 	r := wsClient.reconnect
@@ -698,6 +700,7 @@ func (wsClient *WebsocketClient) redial(inputChan <-chan string) bool {
 			continue
 		}
 		stopDiscarding() // connected again, so from here on input waits for the writer
+		wsClient.conn.generation = wsClient.generation.Add(1)
 		// Before the pumps, so the redraw the resize provokes lands on a socket already
 		// being read. A refused size is not worth ending a working session over; serveConnections
 		// ends it if the refusal says the AI agent is blocked.
@@ -712,7 +715,7 @@ func (wsClient *WebsocketClient) redial(inputChan <-chan string) bool {
 }
 
 // discardInput drops what the user types while no connection can show it, until the returned stop is called.
-func discardInput(inputChan <-chan string) (stop func()) {
+func discardInput(inputChan <-chan typedInput) (stop func()) {
 	quit := make(chan struct{})
 	var discarding sync.WaitGroup
 	discarding.Go(func() {
@@ -878,9 +881,11 @@ func (c *connection) readFromServer() {
 // readUserInput cannot be released mid-read: a goroutine parked in ReadRune stays
 // there until the next keystroke. So one reader serves the whole session; one left
 // from a dropped connection would race the next for the user's keystrokes.
-func (wsClient *WebsocketClient) readUserInput(inputChan chan<- string) {
+func (wsClient *WebsocketClient) readUserInput(inputChan chan<- typedInput) {
 	reader := bufio.NewReader(os.Stdin)
+	var generation uint64
 	for {
+		buffered := reader.Buffered() > 0
 		char, _, err := reader.ReadRune()
 		if err != nil {
 			if errors.Is(err, io.EOF) {
@@ -889,16 +894,19 @@ func (wsClient *WebsocketClient) readUserInput(inputChan chan<- string) {
 			wsClient.finish(err)
 			return
 		}
+		if !buffered { // a buffered rune belongs to the connection its read arrived under
+			generation = wsClient.generation.Load()
+		}
 		// After teardown writeToServer is gone, so an unguarded send would park here.
 		select {
-		case inputChan <- string(char):
+		case inputChan <- typedInput{text: string(char), generation: generation}:
 		case <-wsClient.done:
 			return
 		}
 	}
 }
 
-func (c *connection) writeToServer(inputChan <-chan string) {
+func (c *connection) writeToServer(inputChan <-chan typedInput) {
 	// A ticker rather than time.After, which restarts on every arriving rune and
 	// so defers the flush for as long as input keeps coming.
 	ticker := time.NewTicker(writeFlushInterval)
@@ -912,7 +920,10 @@ func (c *connection) writeToServer(inputChan <-chan string) {
 			// shell the user could no longer see.
 			return
 		case input := <-inputChan:
-			inputBuffer = append(inputBuffer, []rune(input)...)
+			if input.generation != c.generation {
+				continue // typed before this connection, for a screen the user could no longer see
+			}
+			inputBuffer = append(inputBuffer, []rune(input.text)...)
 		case <-ticker.C:
 			select {
 			case <-c.blocked:

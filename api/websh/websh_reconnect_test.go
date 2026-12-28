@@ -17,48 +17,42 @@ import (
 )
 
 // The terminal stays in raw mode until redial returns, so a request the server never answers
-// must end with the session.
+// must end with the session. Serial: the terminal size lookup is package state.
 func TestRedial_EndsAnUnansweredRequestWithTheSession(t *testing.T) {
-	t.Parallel()
-	hang := func(reached chan<- struct{}) func(context.Context) error {
-		return func(ctx context.Context) error {
-			close(reached)
-			<-ctx.Done()
-			return ctx.Err()
-		}
-	}
-	upgrader := websocket.Upgrader{}
-	ts := testutil.NewWebSocketServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if ws, err := upgrader.Upgrade(w, r, nil); assert.NoError(t, err) {
-			_, _, _ = ws.ReadMessage()
-			_ = ws.Close()
-		}
-	}))
-	url := "ws" + strings.TrimPrefix(ts.URL, "http")
-
-	tests := []struct {
-		name  string
-		setup func(r *reconnector, reached chan<- struct{})
-	}{
-		{name: "new channel", setup: func(r *reconnector, reached chan<- struct{}) {
-			wait := hang(reached)
-			r.provision = func(ctx context.Context) (string, error) { return "", wait(ctx) }
-		}},
-		{name: "terminal size", setup: func(r *reconnector, reached chan<- struct{}) {
-			r.provision = func(context.Context) (string, error) { return url, nil }
-			r.resendSize = hang(reached)
-		}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			reached := make(chan struct{})
-			wsClient := newWebsocketClient(nil)
+	pinTerminalSize(t, 40, 120)
+	for name, stalled := range map[string]string{
+		"new channel":   userChannelsBaseURL,
+		"handshake":     "/ws/",
+		"terminal size": sessionsBaseURL + "sess-1/",
+	} {
+		t.Run(name, func(t *testing.T) {
+			reached, release := make(chan struct{}, 1), make(chan struct{})
+			upgrader := websocket.Upgrader{}
+			ts := testutil.NewWebSocketServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == stalled {
+					reached <- struct{}{}
+					<-release
+					return
+				}
+				if r.URL.Path == userChannelsBaseURL {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{"id":"channel-2","websocket_url":"ws://` + r.Host + `/ws/"}`))
+					return
+				}
+				if ws, err := upgrader.Upgrade(w, r, nil); assert.NoError(t, err) {
+					_, _, _ = ws.ReadMessage()
+					_ = ws.Close()
+				}
+			}))
+			t.Cleanup(func() { close(release) })
+			wsClient := newTestReconnectClient(ts.URL)
 			t.Cleanup(wsClient.closeConn)
-			wsClient.reconnect = &reconnector{notice: io.Discard, baseDelay: time.Millisecond, maxAttempts: 1}
-			tt.setup(wsClient.reconnect, reached)
 			go func() {
-				<-reached
+				select {
+				case <-reached:
+				case <-time.After(teardownWait):
+					t.Errorf("the client never sent the request to %s", stalled)
+				}
 				wsClient.finish(nil) // what a SIGTERM does
 			}()
 
@@ -84,13 +78,13 @@ func TestServeConnections_StopsOnAProxyThatDropsEveryConnection(t *testing.T) {
 	wsClient := newWebsocketClient(nil)
 	wsClient.reconnect = &reconnector{
 		provision: func(context.Context) (string, error) { return url, nil },
-		notice:    io.Discard, baseDelay: time.Millisecond, maxAttempts: 3,
+		notice:    io.Discard, baseDelay: time.Millisecond, stableAge: stableConnectionAge, maxAttempts: 3,
 	}
 	require.NoError(t, wsClient.dial(context.Background(), url))
 	t.Cleanup(wsClient.closeConn)
 	t.Cleanup(func() { wsClient.finish(nil) })
 
-	awaitReturn(t, "the terminal kept reconnecting", func() { wsClient.serveConnections(make(chan string)) })
+	awaitReturn(t, "the terminal kept reconnecting", func() { wsClient.serveConnections(make(chan typedInput)) })
 
 	require.ErrorIs(t, wsClient.err, ErrReconnectFailed)
 	assert.Equal(t, int32(4), dials.Load(), "the first dial and three tries")
@@ -111,7 +105,7 @@ func TestServeConnections_AConnectionThatHeldRestoresTheBudget(t *testing.T) {
 	wsClient := newWebsocketClient(nil)
 	wsClient.reconnect = &reconnector{
 		provision: func(context.Context) (string, error) { return url, nil },
-		notice:    io.Discard, baseDelay: time.Millisecond, maxAttempts: 1,
+		notice:    io.Discard, baseDelay: time.Millisecond, stableAge: time.Nanosecond, maxAttempts: 1,
 	}
 	wsClient.reconnect.resendSize = func(context.Context) error {
 		wsClient.finish(nil) // reconnected, which is all this test asks
@@ -120,13 +114,40 @@ func TestServeConnections_AConnectionThatHeldRestoresTheBudget(t *testing.T) {
 	require.NoError(t, wsClient.dial(context.Background(), url))
 	t.Cleanup(func() { wsClient.closeConn() })
 	wsClient.redials = 1
-	wsClient.conn.opened = time.Now().Add(-stableConnectionAge)
 	wsClient.conn.finish(io.ErrUnexpectedEOF)
 
-	awaitReturn(t, "the session did not reconnect", func() { wsClient.serveConnections(make(chan string)) })
+	awaitReturn(t, "the session did not reconnect", func() { wsClient.serveConnections(make(chan typedInput)) })
 
 	require.NoError(t, wsClient.err)
 	assert.Equal(t, int32(2), dials.Load())
+}
+
+func TestServeConnections_ASlowResizeDoesNotRestoreTheBudget(t *testing.T) {
+	t.Parallel()
+	upgrader := websocket.Upgrader{}
+	var dials atomic.Int32
+	ts := testutil.NewWebSocketServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		dials.Add(1)
+		if ws, err := upgrader.Upgrade(w, r, nil); assert.NoError(t, err) {
+			_ = ws.Close()
+		}
+	}))
+	url := "ws" + strings.TrimPrefix(ts.URL, "http")
+	const stableAge = 500 * time.Millisecond
+	wsClient := newWebsocketClient(nil)
+	wsClient.reconnect = &reconnector{
+		provision:  func(context.Context) (string, error) { return url, nil },
+		resendSize: func(context.Context) error { time.Sleep(stableAge); return nil },
+		notice:     io.Discard, baseDelay: time.Millisecond, stableAge: stableAge, maxAttempts: 1,
+	}
+	require.NoError(t, wsClient.dial(context.Background(), url))
+	t.Cleanup(wsClient.closeConn)
+	t.Cleanup(func() { wsClient.finish(nil) })
+
+	awaitReturn(t, "the terminal kept reconnecting", func() { wsClient.serveConnections(make(chan typedInput)) })
+
+	require.ErrorIs(t, wsClient.err, ErrReconnectFailed)
+	assert.Equal(t, int32(2), dials.Load(), "the first dial and one try")
 }
 
 func TestServeConnections_DropsWhatIsTypedWhileDisconnected(t *testing.T) {
@@ -152,14 +173,24 @@ func TestServeConnections_DropsWhatIsTypedWhileDisconnected(t *testing.T) {
 		}
 	}))
 	url := "ws" + strings.TrimPrefix(ts.URL, "http")
-	input := make(chan string, 1) // the capacity runWsClient gives it
+	input := make(chan typedInput, 1) // the capacity runWsClient gives it
+	reconnected := make(chan struct{})
 	wsClient := newWebsocketClient(nil)
 	wsClient.reconnect = &reconnector{
 		provision: func(context.Context) (string, error) {
 			for _, typed := range []string{"r", "m", "\r"} {
-				input <- typed
+				select {
+				case input <- typedInput{text: typed}:
+				case <-time.After(teardownWait):
+					t.Errorf("nothing read %q while disconnected", typed)
+				}
 			}
 			return url, nil
+		},
+		resendSize: func(context.Context) error {
+			input <- typedInput{text: "\r"} // left over when the discarding stopped
+			close(reconnected)
+			return nil
 		},
 		notice: io.Discard, baseDelay: time.Millisecond, maxAttempts: 1,
 	}
@@ -174,10 +205,13 @@ func TestServeConnections_DropsWhatIsTypedWhileDisconnected(t *testing.T) {
 		<-served
 		wsClient.closeConn()
 	})
-	require.Eventually(t, func() bool { return dials.Load() == 2 }, teardownWait, time.Millisecond)
+	select {
+	case <-reconnected:
+	case <-time.After(teardownWait):
+		require.Fail(t, "the session did not reconnect")
+	}
 
-	time.Sleep(20 * writeFlushInterval) // past redial, which returns right after the dial
-	input <- "x"
+	input <- typedInput{text: "x", generation: 1}
 
 	select {
 	case got := <-received:
@@ -220,7 +254,7 @@ func TestServeConnections_EndsWhenTheOutputIsClosed(t *testing.T) {
 		_ = write.Close()
 	})
 
-	awaitReturn(t, "the session outlived its output", func() { wsClient.serveConnections(make(chan string)) })
+	awaitReturn(t, "the session outlived its output", func() { wsClient.serveConnections(make(chan typedInput)) })
 
 	require.NoError(t, wsClient.err)
 	assert.Equal(t, int32(1), dials.Load(), "a new connection has the same closed output")
