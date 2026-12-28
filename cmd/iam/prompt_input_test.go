@@ -56,7 +56,7 @@ func TestPromptPaths_ReturnTheNoInputFailureOnClosedStdin(t *testing.T) {
 func TestSelectServerIDsTakesTheIDsFromTheListShown(t *testing.T) {
 	savedStdin := os.Stdin
 	t.Cleanup(func() { os.Stdin = savedStdin })
-	servers := []server.ServerAttributes{{ID: "id-web", Name: "web-01"}, {ID: "id-db", Name: "db-01"}}
+	servers := []server.ServerAttributes{{ID: "id-web", Name: "web-01"}, {ID: "id-db", Name: "db-01"}, {Name: "no-id"}}
 	tests := []struct {
 		name    string
 		input   string
@@ -64,7 +64,8 @@ func TestSelectServerIDsTakesTheIDsFromTheListShown(t *testing.T) {
 		wantErr string
 	}{
 		{name: "chosen order", input: "2,1\n", want: []string{"id-db", "id-web"}},
-		{name: "past the list", input: "3\n", wantErr: "Invalid server index: 3"},
+		{name: "past the list", input: "4\n", wantErr: "Invalid server index: 4"},
+		{name: "listed without an ID", input: "1,3\n", wantErr: `Failed to select server "no-id": the server returned an unusable server ID`},
 		{name: "zero", input: "0\n", wantErr: "Invalid server index: 0"},
 	}
 	for _, tt := range tests {

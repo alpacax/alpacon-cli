@@ -3,6 +3,7 @@ package iam
 import (
 	"fmt"
 
+	"github.com/alpacax/alpacon-cli/api"
 	"github.com/alpacax/alpacon-cli/api/iam"
 	"github.com/alpacax/alpacon-cli/api/server"
 	"github.com/alpacax/alpacon-cli/utils"
@@ -112,7 +113,12 @@ func selectServerIDs(serverList []server.ServerAttributes) ([]string, error) {
 			return nil, utils.NewExitError("Invalid server index: %d", serverIndex)
 		}
 
-		serverIDs = append(serverIDs, serverList[serverIndex-1].ID)
+		chosen := serverList[serverIndex-1]
+		serverID, err := api.RequireResponseID(chosen.ID, "server")
+		if err != nil {
+			return nil, utils.NewExitError("Failed to select server %q: %s", chosen.Name, err)
+		}
+		serverIDs = append(serverIDs, serverID.String())
 	}
 
 	return serverIDs, nil
