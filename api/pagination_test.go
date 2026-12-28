@@ -963,6 +963,7 @@ func TestFetchAllPages_WaitsOutAThrottleAfterItStopsReadingAhead(t *testing.T) {
 		{name: "page 3 was refused before page 2 shows a changed count", page2Count: pages + 1, refusals: map[int][]string{3: {"7"}}, wantWait: 7 * time.Second},
 		{name: "pages 2 and 3 are refused together", page2Count: pages, refusals: map[int][]string{2: {"1"}, 3: {"7"}}, wantWait: 7 * time.Second},
 		{name: "page 3 is refused only when read again", page2Count: pages, refusals: map[int][]string{2: {"1"}, 3: {"", "7"}}, wantWait: 8 * time.Second},
+		{name: "page 2 is refused for the first time after the wait page 3 asked for", page2Count: pages + 1, refusals: map[int][]string{2: {"", "1"}, 3: {"7"}}, wantWait: 8 * time.Second},
 		{name: "page 3 was refused for over a minute", page2Count: pages + 1, refusals: map[int][]string{3: {"61"}}, wantErr: true},
 	}
 	for _, tt := range tests {
@@ -1006,6 +1007,49 @@ func TestFetchAllPages_WaitsOutAThrottleAfterItStopsReadingAhead(t *testing.T) {
 			})
 		})
 	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestFetchAllPages_WaitsOutAThrottleThatArrivesAsItStopsReadingAhead(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var requested atomic.Int32
+		server := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+			count := 3
+			if page == 2 {
+				time.Sleep(time.Millisecond) // page 3 is requested first
+				count++
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(ListResponse[pageItem]{Count: count, Next: (page + 1) % 4, Results: []pageItem{{ID: strconv.Itoa(page - 1)}}})
+		}))
+		httpClient := server.Client()
+		served := httpClient.Transport
+		httpClient.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Query().Get("page") != "3" || requested.Add(1) > 1 {
+				return served.RoundTrip(r)
+			}
+			<-r.Context().Done() // the refusal is in hand just as the read-ahead is canceled
+			refusal := httptest.NewRecorder()
+			refusal.Header().Set("Content-Type", "application/json")
+			refusal.Header().Set("Retry-After", "7")
+			refusal.WriteHeader(http.StatusTooManyRequests)
+			_, _ = refusal.WriteString(`{"detail":"Request was throttled."}`)
+			return refusal.Result(), nil
+		})
+		ac := &client.AlpaconClient{HTTPClient: httpClient, BaseURL: server.URL}
+		start := time.Now()
+
+		items, err := FetchAllPages[pageItem](ac, "/api/servers/notes/", nil)
+
+		require.NoError(t, err)
+		assert.Equal(t, sequentialIDs(3), servedIDs(items))
+		assert.Equal(t, 7*time.Second+2*time.Millisecond, time.Since(start))
+	})
 }
 
 func TestFetchAllPages_StopsWaitingOnAThrottledPageOnceTheAgentIsBlocked(t *testing.T) {

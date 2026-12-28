@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -87,7 +88,7 @@ func walkPageNumberPages[T any](ctx context.Context, ac *client.AlpaconClient, e
 	result := make([]T, 0, min(limit, maxPageSize))
 	var reach, firstReach Reach
 	var count, firstLen int
-	seen := make(map[string]bool)
+	seen := make(map[itemKey]bool)
 	watching := false // for a shift, while the result may hold pages read out of order
 	for page := 1; len(result) < limit; {
 		response, err := pages.read(ctx, page)
@@ -138,13 +139,16 @@ func walkPageNumberPages[T any](ctx context.Context, ac *client.AlpaconClient, e
 	return result, reach, nil
 }
 
-// repeats reports whether an item is already in seen, then adds them all. Items are keyed by their JSON.
-func repeats[T any](seen map[string]bool, items []T) bool {
+// itemKey is the hash of an item's JSON, so that a long list is not held in memory twice.
+type itemKey [sha256.Size]byte
+
+// repeats reports whether an item is already in seen, then adds them all.
+func repeats[T any](seen map[itemKey]bool, items []T) bool {
 	known := len(seen)
-	keys := make(map[string]bool, len(items))
+	keys := make(map[itemKey]bool, len(items))
 	for _, item := range items {
-		if key, err := json.Marshal(item); err == nil {
-			keys[string(key)] = true
+		if encoded, err := json.Marshal(item); err == nil {
+			keys[sha256.Sum256(encoded)] = true
 		}
 	}
 	maps.Copy(seen, keys)
@@ -191,11 +195,7 @@ type pageResult[T any] struct {
 func (r *pageReader[T]) stopReadingAhead() {
 	r.cancelAhead()
 	for _, pending := range r.pending {
-		select {
-		case result := <-pending:
-			r.refuse(result.err)
-		default:
-		}
+		r.refuse((<-pending).err) // canceled above, so it ends without waiting for the server
 	}
 	r.last, r.pending = 0, nil
 }
@@ -222,7 +222,10 @@ func (r *pageReader[T]) read(ctx context.Context, page int) (pageEnvelope[T], er
 			result <- pageResult[T]{response, err}
 		}()
 	}
-	if r.refused == nil {
+	for reread := false; ; reread = true {
+		if err := r.waitOutRefusal(ctx); err != nil {
+			return pageEnvelope[T]{}, err
+		}
 		var result pageResult[T]
 		if len(r.pending) == 0 {
 			result.response, result.err = r.fetch(ctx, page)
@@ -230,26 +233,32 @@ func (r *pageReader[T]) read(ctx context.Context, page int) (pageEnvelope[T], er
 			result = <-r.pending[0]
 			r.pending = r.pending[1:]
 		}
-		if page == 1 || !r.refuse(result.err) {
+		if page == 1 || reread || !r.refuse(result.err) {
 			return result.response, result.err
 		}
 		r.stopReadingAhead()
 	}
+}
 
+// waitOutRefusal waits as long as the 429 kept in refused asks, or returns it when that is too long.
+func (r *pageReader[T]) waitOutRefusal(ctx context.Context) error {
 	refused := r.refused
+	if refused == nil {
+		return nil
+	}
 	r.refused = nil
 	asked := utils.RetryAfter(refused)
 	delay := utils.NextPollBackoff(pageThrottleTick, 0, asked)
 	if asked > delay {
-		return pageEnvelope[T]{}, refused // too long to wait in silence, and a shorter wait is refused again
+		return refused // too long to wait in silence, and a shorter wait is refused again
 	}
 	utils.NewThrottleBudget(delay).WarnThrottled(delay)
 	select {
 	case <-time.After(delay):
-	case <-r.blocked: // the client then answers the fetch with the block, unsent
+	case <-r.blocked: // the client then answers the next fetch with the block, unsent
 	case <-ctx.Done():
 	}
-	return r.fetch(ctx, page)
+	return nil
 }
 
 // FetchAllCursorPages walks every cursor page. It is FetchCursorPages with no bound.
