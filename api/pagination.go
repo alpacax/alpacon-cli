@@ -79,12 +79,11 @@ func walkPageNumberPages[T any](ctx context.Context, ac *client.AlpaconClient, e
 	// walk. Shrinking it on the last request would move that page back over an earlier offset.
 	params["page_size"] = strconv.Itoa(min(maxPageSize, limit))
 
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel() // ends the pages read ahead of one that stopped the walk
-
-	pages := pageReader[T]{fetch: func(page int) (pageEnvelope[T], error) {
+	pages := pageReader[T]{fetch: func(ctx context.Context, page int) (pageEnvelope[T], error) {
 		return fetchPage[T](ctx, ac, endpoint, params, page)
 	}}
+	pages.ahead, pages.cancelAhead = context.WithCancel(ctx)
+	defer pages.cancelAhead()
 	result := make([]T, 0, min(limit, maxPageSize))
 	var reach Reach
 	var count int
@@ -141,9 +140,11 @@ func fetchPage[T any](ctx context.Context, ac *client.AlpaconClient, endpoint st
 // pageReader hands out pages in order, requesting up to maxConcurrentPages at once as far as last.
 // Past last, or while it is zero, each page is requested only when read.
 type pageReader[T any] struct {
-	fetch   func(page int) (pageEnvelope[T], error)
-	last    int
-	pending []chan pageResult[T] // the pages after the one read last, in order
+	fetch       func(ctx context.Context, page int) (pageEnvelope[T], error)
+	last        int
+	pending     []chan pageResult[T] // the pages after the one read last, in order
+	ahead       context.Context      // carries only the pages requested before they are read
+	cancelAhead context.CancelFunc
 }
 
 type pageResult[T any] struct {
@@ -152,6 +153,7 @@ type pageResult[T any] struct {
 }
 
 func (r *pageReader[T]) stopReadingAhead() {
+	r.cancelAhead()
 	r.last, r.pending = 0, nil
 }
 
@@ -162,12 +164,12 @@ func (r *pageReader[T]) read(ctx context.Context, page int) (pageEnvelope[T], er
 		result := make(chan pageResult[T], 1)
 		r.pending = append(r.pending, result)
 		go func() {
-			response, err := r.fetch(next)
+			response, err := r.fetch(r.ahead, next)
 			result <- pageResult[T]{response, err}
 		}()
 	}
 	if len(r.pending) == 0 {
-		return r.fetch(page)
+		return r.fetch(ctx, page)
 	}
 	result := <-r.pending[0]
 	r.pending = r.pending[1:]
@@ -184,7 +186,7 @@ func (r *pageReader[T]) read(ctx context.Context, page int) (pageEnvelope[T], er
 	utils.NewThrottleBudget(delay).WarnThrottled(delay)
 	select {
 	case <-time.After(delay):
-		return r.fetch(page)
+		return r.fetch(ctx, page)
 	case <-ctx.Done():
 		return result.response, ctx.Err()
 	}

@@ -843,6 +843,44 @@ func TestFetchAllPages_KeepsEveryItemWhenTheListGrowsBetweenConcurrentPages(t *t
 	assert.Equal(t, append([]string{"0"}, sequentialIDs(5)...), servedIDs(items))
 }
 
+func TestFetchAllPages_CancelsThePagesReadAheadOnceTheListChanges(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const pages = 6
+		var requested [pages + 1]atomic.Int32
+		var canceled, canceledBeforeFallback atomic.Int32
+		server := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+			count := pages
+			switch first := requested[page].Add(1) == 1; {
+			case page == 2:
+				time.Sleep(time.Millisecond) // lets the pages read ahead arrive first
+				count++
+			case page > 2 && page <= 1+maxConcurrentPages && first:
+				select {
+				case <-r.Context().Done():
+					canceled.Add(1)
+				case <-time.After(time.Minute):
+				}
+				return
+			case page == 3:
+				time.Sleep(time.Millisecond) // lets the cancellation reach the server
+				canceledBeforeFallback.Store(canceled.Load())
+			}
+			w.Header().Set("Content-Type", "application/json")
+			next := (page + 1) % (pages + 1)
+			_ = json.NewEncoder(w).Encode(ListResponse[pageItem]{Count: count, Next: next, Results: []pageItem{{ID: strconv.Itoa(page - 1)}}})
+		}))
+		ac := &client.AlpaconClient{HTTPClient: server.Client(), BaseURL: server.URL}
+
+		items, err := FetchAllPages[pageItem](ac, "/api/servers/notes/", nil)
+
+		require.NoError(t, err)
+		assert.Equal(t, sequentialIDs(pages), servedIDs(items))
+		assert.Equal(t, int32(maxConcurrentPages-1), canceledBeforeFallback.Load())
+	})
+}
+
 func TestFetchAllPages_RereadsAThrottledConcurrentPage(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
