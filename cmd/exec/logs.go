@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/alpacax/alpacon-cli/api/approval"
@@ -478,6 +479,10 @@ func logsWaitResumeGuidance(details event.EventDetails, pausedEarlier bool) stri
 func logsFailure(details event.EventDetails) utils.Failure {
 	failure := logsFailureOutcome(details)
 	failure.SudoGrant = sudoGrantReport(details.SudoGrant, details.Result)
+	switch approvalOutcomeOf(details.SudoGrantStatus) {
+	case outcomeRejected, outcomeExpired, outcomeUsed: // no reviewer can approve this request anymore
+		failure.NextActions = slices.DeleteFunc(failure.NextActions, isPendingApprovalAdvice)
+	}
 	return failure
 }
 

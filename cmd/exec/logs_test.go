@@ -636,6 +636,42 @@ func TestExecLogsReportsTheWholeEnvelopeWithTheSudoGrant(t *testing.T) {
 		"sudo_grant_status":"pending_approval","held":null,"sudo_denial":{"category":"SUDO_APPROVAL_REQUIRED"}}`, stderr)
 }
 
+func TestExecLogsDropsTheApprovalAdviceOfAClosedRequest(t *testing.T) {
+	t.Parallel()
+	const jobID = "550e8400-e29b-41d4-a716-446655440000"
+	for _, code := range []string{"SUDO_APPROVAL_REQUIRED", "SUDO_INTENT_DEVIATION"} {
+		for _, grant := range []string{
+			`"sudo_grant_status":"expired","sudo_grant_reason":"approval_cancelled","held":null`,
+			`"sudo_grant_status":"rejected","sudo_grant_reason":null,"held":null`,
+			`"sudo_grant_status":"used","sudo_grant_reason":null,"held":null`,
+		} {
+			t.Run(code+grant, func(t *testing.T) {
+				t.Parallel()
+				body := `{"id":"` + jobID + `","status":"completed","success":false,"exit_code":3,"error_phase":"system_home_conflict","result":"Alpacon denied this sudo command (` + code + `).\n",` + grant + `}`
+
+				_, stderr, exitCode := runLogsJSONOnDetail(t, jobID, body)
+
+				assert.Equal(t, 3, exitCode)
+				assert.JSONEq(t, `{"ok":false,"exit_code":3,"error_code":"remote_command_failed","message":"[system_home_conflict] the account could not be created because its home directory already belongs to another account","context":{"operation":"command"},"remote_exit_code":3,
+					"next_actions":[{"description":"Ask a server administrator to archive or clean up that directory."}],
+					`+grant+`,"sudo_denial":{"category":"`+code+`"}}`, stderr)
+			})
+		}
+	}
+}
+
+func TestExecLogsKeepsOtherSudoAdviceBesideAClosedRequest(t *testing.T) {
+	t.Parallel()
+	const jobID = "550e8400-e29b-41d4-a716-446655440000"
+	result, err := json.Marshal(denialLine("SUDO_SESSION_MISSING") + denialLine("SUDO_APPROVAL_REQUIRED"))
+	require.NoError(t, err)
+	body := `{"id":"` + jobID + `","status":"completed","success":false,"exit_code":1,"result":` + string(result) + `,"sudo_grant_status":"expired","sudo_grant_reason":"approval_cancelled","held":null}`
+
+	_, stderr, _ := runLogsJSONOnDetail(t, jobID, body)
+
+	assert.Contains(t, stderr, "could not match this sudo call")
+}
+
 func TestExecLogsReportsTheSudoGrantOfACommandThatExitedZero(t *testing.T) {
 	t.Parallel()
 	const jobID = "550e8400-e29b-41d4-a716-446655440000"

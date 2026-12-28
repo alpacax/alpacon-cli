@@ -402,6 +402,18 @@ func sudoDenialHint(ios *utils.IOStreams, output string) string {
 	return ""
 }
 
+// sudoDenialAction is guidance as one next_actions entry.
+func sudoDenialAction(guidance string) utils.NextAction {
+	return utils.NextAction{Description: strings.Join(strings.Fields(guidance), " ")}
+}
+
+// isPendingApprovalAdvice reports whether action tells the caller to wait for a reviewer.
+func isPendingApprovalAdvice(action utils.NextAction) bool {
+	return slices.ContainsFunc(sudoDenialHints, func(h sudoDenialEntry) bool {
+		return h.pendingApproval && action.Description == sudoDenialAction(h.guidance).Description
+	})
+}
+
 func sudoDenialGuidance(output string) string {
 	for _, h := range sudoDenialHints {
 		if denialCodePresent(output, h.code) {
@@ -1398,7 +1410,7 @@ func remoteFailure(remoteExitCode *int, errorPhase, denialCode, output, status s
 		actions = append(actions, utils.NextAction{Description: hint})
 	}
 	if guidance := sudoDenialGuidance(output); guidance != "" {
-		actions = append(actions, utils.NextAction{Description: strings.Join(strings.Fields(guidance), " ")})
+		actions = append(actions, sudoDenialAction(guidance))
 	}
 	return utils.Failure{
 		ErrorCode:      utils.ErrorCodeRemoteCommandFailed,
