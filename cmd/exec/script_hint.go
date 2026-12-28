@@ -25,7 +25,8 @@ var (
 
 	// A shell's -n or -o noexec, which reads a script without running it.
 	syntaxCheckPattern  = regexp.MustCompile(`(?:^|[\s;&|(/'"])(?:ba|z|da|k)?sh\s+(?:-\w*o\s+\w+\s+|-\w+\s+)*(?:-\w*n\w*(?:\s|$)|-\w*o\s+noexec\b)`)
-	heredocStartPattern = regexp.MustCompile(`(?:^|[^<])<<-?[ \t]*\\?['"]?([A-Za-z_]\w*)`)
+	heredocStartPattern = regexp.MustCompile(`(?:^|[^<])<<-?[ \t]*\\?['"]?([A-Za-z_][\w.-]*)`)
+	shellHeredocPattern = regexp.MustCompile(`(?:^|[\s;&|(/])(?:ba|z|da|k)?sh\b[^|;&<]*<<`)
 
 	interpreterNamePattern = regexp.MustCompile(`^` + scriptInterpreters + `$`)
 )
@@ -40,20 +41,22 @@ func carriesScriptBody(command string) bool {
 }
 
 // onlyChecksSyntax reports whether a command line checks a script instead of running it. A check
-// inside a heredoc is a step of the script, or only text in it, so the bodies are left out.
+// inside a heredoc counts only when a shell runs that body, and a comment there never does.
 func onlyChecksSyntax(command string) bool {
 	var kept []string
-	delimiter := ""
+	delimiter, runs := "", false
 	for line := range strings.SplitSeq(command, "\n") {
 		if delimiter != "" {
 			if strings.TrimSpace(line) == delimiter {
 				delimiter = ""
+			} else if runs && !strings.HasPrefix(strings.TrimSpace(line), "#") {
+				kept = append(kept, line)
 			}
 			continue
 		}
 		kept = append(kept, line)
 		if start := heredocStartPattern.FindStringSubmatch(line); start != nil {
-			delimiter = start[1]
+			delimiter, runs = start[1], shellHeredocPattern.MatchString(line)
 		}
 	}
 	return syntaxCheckPattern.MatchString(strings.Join(kept, "\n"))

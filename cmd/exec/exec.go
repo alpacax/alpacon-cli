@@ -95,13 +95,13 @@ version and anything the script fetches at run time are your responsibility;
 only the first entrypoint is verified. Composition (pipes, redirection, &&) goes
 inside the script, where it is reviewed and hashed with it; a one-off
 composition around a script stays on the ordinary command line. A command line
-that carries a script, or only runs one by its path with an interpreter and plain
-arguments, gets a hint on stderr naming the --file command to use next time. A
-reviewer can
-mark an approval standing, and you can reuse that approval for unchanged runs
-until it expires. Changing even one byte sends the script back for review. The
-approver decides whether to grant reuse, and a grant always expires: after the
-days --reuse-days proposed, or at the workspace ceiling (1 to 366 days, default 90).
+that carries a script, or only runs one by its path with an interpreter and
+plain arguments, gets a hint on stderr naming the --file command to use next
+time. A reviewer can mark an approval standing, and you can reuse that approval
+for unchanged runs until it expires. Changing even one byte sends the script
+back for review. The approver decides whether to grant reuse, and a grant always
+expires: after the days --reuse-days proposed, or at the workspace ceiling (1 to
+366 days, default 90).
 
 --file runs the verified file on the host, so it cannot reach into a container
 or pod. For code that runs inside one (docker, podman, nerdctl or kubectl

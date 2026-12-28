@@ -127,15 +127,18 @@ func TestScriptHintAsksForTheDecodedScript(t *testing.T) {
 func TestOnlyChecksSyntax(t *testing.T) {
 	t.Parallel()
 	for command, want := range map[string]bool{
-		"bash -n /srv/x.sh":                                       true,
-		"bash -n <<'EOF'\necho hi\nEOF":                           true,
-		"bash -o noexec -s <<'EOF'\necho hi\nEOF":                 true,
-		"bash -o pipefail -o noexec /srv/x.sh":                    true,
-		"bash -eo noexec /srv/x.sh":                               true,
-		"cat > /tmp/x.sh <<EOF\necho hi\nEOF\nbash -n /tmp/x.sh":  true,
-		"bash -s <<'EOF'\n# check with bash -n first\ndf -h\nEOF": false,
-		"bash -o pipefail /srv/x.sh":                              false,
-		"bash -o nounset /srv/x.sh":                               false,
+		"bash -n /srv/x.sh":                                                           true,
+		"bash -n <<'EOF'\necho hi\nEOF":                                               true,
+		"bash -o noexec -s <<'EOF'\necho hi\nEOF":                                     true,
+		"bash -o pipefail -o noexec /srv/x.sh":                                        true,
+		"bash -eo noexec /srv/x.sh":                                                   true,
+		"cat > /tmp/x.sh <<EOF\necho hi\nEOF\nbash -n /tmp/x.sh":                      true,
+		"bash -s <<'EOF'\n# check with bash -n first\ndf -h\nEOF":                     false,
+		"bash <<'EOF'\necho ZWNobw== | base64 -d > /tmp/x.sh\nbash -n /tmp/x.sh\nEOF": true,
+		"cat > /tmp/x.sh <<END-OF\necho hi\nEND-OF\nbash -n /tmp/x.sh":                true,
+		"cat > /tmp/x.sh <<EOF\nbash -n /srv/y.sh\nEOF\nbash /tmp/x.sh":               false,
+		"bash -o pipefail /srv/x.sh":                                                  false,
+		"bash -o nounset /srv/x.sh":                                                   false,
 	} {
 		t.Run(command, func(t *testing.T) {
 			t.Parallel()
