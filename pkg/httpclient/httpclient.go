@@ -32,6 +32,9 @@ const (
 	dialTimeout         = 30 * time.Second
 	tlsHandshakeTimeout = 10 * time.Second
 
+	// maxIdleConnsPerHost covers the most requests a command sends at once; Go keeps only 2 by default.
+	maxIdleConnsPerHost = 8
+
 	schemeHTTP  = "http"
 	schemeHTTPS = "https"
 )
@@ -46,6 +49,7 @@ func New(insecure bool) *http.Client {
 			Proxy:               http.ProxyFromEnvironment,
 			DialContext:         dialer.DialContext,
 			TLSHandshakeTimeout: tlsHandshakeTimeout,
+			MaxIdleConnsPerHost: maxIdleConnsPerHost,
 			TLSClientConfig: &tls.Config{
 				MinVersion:         tls.VersionTLS12,
 				InsecureSkipVerify: insecure, //nolint:gosec
