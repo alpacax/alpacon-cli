@@ -1496,7 +1496,7 @@ func TestReplay_TruncationWarnsOncePerReconnect(t *testing.T) {
 	)
 	assert.Len(t, queries, 3)
 	assert.Equal(t, "retainedtail", stdout)
-	assert.Equal(t, strings.Repeat("\r\nConnection lost, reconnecting...\r\n[Some output from the disconnect was not kept; showing what remains.]\r\n", 2), notices)
+	assert.Equal(t, strings.Repeat("\r\nConnection lost, reconnecting...\r\n[Some output from the time you were disconnected is unavailable. Showing what remains.]\r\n", 2), notices)
 }
 
 func TestReplay_StaleEpochReplaysBacklogAndResetsOffset(t *testing.T) {
@@ -1766,4 +1766,20 @@ func TestReconnectNoticeLeftMidLineKeepsTheEnvelopeOnItsOwnLine(t *testing.T) {
 	require.True(t, found, "stderr: %q", stderr)
 	assert.Equal(t, "\r\n", notice)
 	assert.True(t, json.Valid([]byte(envelope)), "stderr: %q", stderr)
+}
+
+func TestReadFromServerStopsOnOutputFailure(t *testing.T) {
+	ws, _ := dialTestServer(t, "first", "second")
+	conn := newConnection(ws)
+	out, err := os.CreateTemp(t.TempDir(), "stdout")
+	require.NoError(t, err)
+	require.NoError(t, out.Close())
+	original := os.Stdout
+	os.Stdout = out
+	defer func() { os.Stdout = original }()
+
+	conn.readFromServer()
+
+	assertEnded(t, conn)
+	assert.ErrorIs(t, conn.err, os.ErrClosed)
 }

@@ -22,8 +22,8 @@ conflicts, and service token issuance all generate requests that
 a human must approve or reject before the action proceeds.
 
 Approving and rejecting happen out of band in the Alpacon console
-(web) or Slack, not the CLI. The CLI is an execution and request
-surface only; use it to create requests and track their status.
+(web) or Slack, not the CLI. You can run commands in the CLI
+and use it to create requests and track their status.
 
 Subcommands for tracking:
   ls        List approval requests (--my for your own)

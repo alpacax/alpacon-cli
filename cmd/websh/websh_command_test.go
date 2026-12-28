@@ -9,6 +9,7 @@ import (
 
 	"github.com/alpacax/alpacon-cli/api/websh"
 	"github.com/alpacax/alpacon-cli/client"
+	"github.com/alpacax/alpacon-cli/pkg/cmdtest"
 	"github.com/alpacax/alpacon-cli/pkg/testutil"
 	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/spf13/cobra"
@@ -110,8 +111,103 @@ func TestWebshSubcommandsReportAClientThatCannotBeBuilt(t *testing.T) {
 			stderr, code := executeWebsh(noClient, tt.args...)
 
 			assert.Equal(t, utils.ExitCodeGeneralError, code)
-			assert.Contains(t, stderr, "Connection to Alpacon API failed: no client in this test. Consider re-logging.\n")
+			assert.Contains(t, stderr, "Connection to Alpacon API failed: no client in this test. Try logging in again.\n")
 			assert.Contains(t, stderr, "For issues, check the latest version or report on")
+		})
+	}
+}
+
+func TestWebshAgentTerminalAdvice(t *testing.T) {
+	t.Parallel()
+	const (
+		id      = "550e8400-e29b-41d4-a716-446655440000"
+		detail  = "GET /api/websh/sessions/" + id + "/"
+		connect = "POST /api/websh/user-channels/"
+		invite  = "POST /api/websh/sessions/" + id + "/invite/"
+		advice  = "An AI agent can't use a terminal opened by a person. That person can share it from the console or their own CLI."
+	)
+	tests := []struct {
+		name  string
+		args  []string
+		route string
+	}{
+		{"watch session details", []string{"watch", id}, detail},
+		{"watch connection", []string{"watch", id}, connect},
+		{"invite", []string{"invite", id, "--email", "alice@example.com"}, invite},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			for _, status := range []int{http.StatusBadRequest, http.StatusForbidden} {
+				t.Run(http.StatusText(status), func(t *testing.T) {
+					t.Parallel()
+					routes := map[string]cmdtest.Reply{
+						tt.route: {Status: status, Body: `{"code":"work_session_agent_session_required"}`},
+					}
+					if tt.route == connect {
+						routes[detail] = cmdtest.Reply{Status: http.StatusOK, Body: `{}`}
+					}
+					server := cmdtest.Server(t, routes)
+					build := func(ios *utils.IOStreams) *cobra.Command { return NewWebshCmd(server.Factory(), ios) }
+
+					stdout, stderr, code := cmdtest.RunCaptured(build, tt.args...)
+					assert.Equal(t, utils.ExitCodeGeneralError, code)
+					assert.Empty(t, stdout)
+					assert.Equal(t, "Error: "+advice+"\n", stderr)
+
+					stdout, stderr, code = cmdtest.RunJSON(build, tt.args...)
+					assert.Equal(t, utils.ExitCodeGeneralError, code)
+					assert.Empty(t, stdout)
+					assert.Equal(t, 1, strings.Count(stderr, "\n"))
+					var envelope utils.JSONErrorEnvelope[map[string]any]
+					require.NoError(t, json.Unmarshal([]byte(stderr), &envelope))
+					assert.Equal(t, code, envelope.ExitCode)
+					assert.Equal(t, utils.WorkSessionAgentSessionRequired, envelope.ErrorCode)
+					assert.Equal(t, status, envelope.HTTPStatus)
+					assert.Equal(t, advice, envelope.Message)
+					assert.Empty(t, envelope.NextActions)
+				})
+			}
+		})
+	}
+}
+
+func TestWebshKeepsOtherRefusalAdvice(t *testing.T) {
+	t.Parallel()
+	const (
+		id     = "550e8400-e29b-41d4-a716-446655440000"
+		token  = `{"code":"auth_interactive_channel_requires_presence"}`
+		footer = "\nFor issues, check the latest version or report on https://github.com/alpacax/alpacon-cli/issues"
+	)
+	tests := []struct {
+		name   string
+		args   []string
+		status int
+		body   string
+		want   string
+	}{
+		{"watch", []string{"watch", id}, http.StatusForbidden, token,
+			"Failed to watch websh session: a token cannot watch a Websh session; run " + utils.LoginWithoutTokenHint + " and try again." + footer},
+		{"invite", []string{"invite", id, "--email", "alice@example.com"}, http.StatusForbidden, token,
+			"Failed to invite users to websh session: a token cannot invite users to a Websh session; run " + utils.LoginWithoutTokenHint + " and try again." + footer},
+		{"invite with a hint", []string{"invite", id, "--email", "alice@example.com"}, http.StatusForbidden,
+			`{"code":"work_session_agent_session_required","hint":"Share the terminal from the console."}`,
+			"Failed to invite users to websh session: permission denied (HTTP 403, code: work_session_agent_session_required).\nHint: Share the terminal from the console."},
+		{"describe", []string{"describe", id}, http.StatusBadRequest, `{"code":"work_session_agent_session_required"}`,
+			"Failed to retrieve websh session details: this CLI runs under an AI agent, and the work session is a user session—create an agent session with 'alpacon work-session create' and pass its ID with --work-session."},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			newClient := stubClient(func(r *http.Request) (int, string) {
+				if tt.args[0] == "watch" && r.Method == http.MethodGet {
+					return http.StatusOK, `{}`
+				}
+				return tt.status, tt.body
+			})
+			_, _, failure, code := executeWebshCaptured(newClient, tt.args...)
+			assert.Equal(t, utils.ExitCodeGeneralError, code)
+			assert.Equal(t, "Error: "+tt.want+"\n", failure)
 		})
 	}
 }
@@ -134,7 +230,7 @@ func TestWebshSessionRefusedByTheWorkSessionGateExits3WithTheDiagnostic(t *testi
 		"--work-session", "550e8400-e29b-41d4-a716-446655440000", "my-server")
 
 	assert.Equal(t, utils.ExitCodeWorkSessionDenied, code)
-	assert.Contains(t, stderr, "the websh operation requires an active WorkSession on this authentication.")
+	assert.Contains(t, stderr, "the websh operation requires an active WorkSession with this authentication method.")
 	assert.Contains(t, stderr, "  target server : my-server\n")
 }
 

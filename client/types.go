@@ -51,6 +51,9 @@ type AlpaconClient struct {
 }
 
 type RawResponse struct {
+	// WriteRequest includes the GET that starts an upload.
+	WriteRequest bool `json:"-"`
+
 	Status     string
 	StatusCode int
 	Proto      string

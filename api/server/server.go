@@ -335,14 +335,24 @@ func GetRegistrationTokenAttributes(ac *client.AlpaconClient) ([]RegistrationTok
 }
 
 func GetRegistrationGuideJSON(ac *client.AlpaconClient, platform, serverName, tokenID string) (RegistrationMethodGuideJSONResponse, error) {
-	return fetchRegistrationGuide[RegistrationMethodGuideJSONResponse](ac, tokenInstallGuideURL, platform, serverName, tokenID)
+	return GetRegistrationGuideJSONWithContext(context.Background(), ac, platform, serverName, tokenID)
+}
+
+// GetRegistrationGuideJSONWithContext fetches the token-install guide until ctx is canceled.
+func GetRegistrationGuideJSONWithContext(ctx context.Context, ac *client.AlpaconClient, platform, serverName, tokenID string) (RegistrationMethodGuideJSONResponse, error) {
+	return fetchRegistrationGuide[RegistrationMethodGuideJSONResponse](ctx, ac, tokenInstallGuideURL, platform, serverName, tokenID)
 }
 
 func GetAnsibleRegistrationGuideJSON(ac *client.AlpaconClient, platform, serverName, tokenID string) (AnsibleGuideJSONResponse, error) {
-	return fetchRegistrationGuide[AnsibleGuideJSONResponse](ac, ansibleGuideURL, platform, serverName, tokenID)
+	return GetAnsibleRegistrationGuideJSONWithContext(context.Background(), ac, platform, serverName, tokenID)
 }
 
-func fetchRegistrationGuide[T any](ac *client.AlpaconClient, guideURL, platform, serverName, tokenID string) (T, error) {
+// GetAnsibleRegistrationGuideJSONWithContext fetches the Ansible guide until ctx is canceled.
+func GetAnsibleRegistrationGuideJSONWithContext(ctx context.Context, ac *client.AlpaconClient, platform, serverName, tokenID string) (AnsibleGuideJSONResponse, error) {
+	return fetchRegistrationGuide[AnsibleGuideJSONResponse](ctx, ac, ansibleGuideURL, platform, serverName, tokenID)
+}
+
+func fetchRegistrationGuide[T any](ctx context.Context, ac *client.AlpaconClient, guideURL, platform, serverName, tokenID string) (T, error) {
 	var response T
 	req := RegistrationMethodGuideRequest{
 		Platform:          platform,
@@ -354,7 +364,7 @@ func fetchRegistrationGuide[T any](ac *client.AlpaconClient, guideURL, platform,
 	if err != nil {
 		return response, err
 	}
-	body, err := ac.SendPostRequest(url, req)
+	body, err := ac.SendPostRequestWithContext(ctx, url, req)
 	if err != nil {
 		return response, err
 	}

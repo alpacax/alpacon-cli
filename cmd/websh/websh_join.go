@@ -27,7 +27,7 @@ unquoted & as a command separator, and zsh reads ? as a filename pattern.`,
 
 			alpaconClient, err := newClient()
 			if err != nil {
-				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 
 			session, err := websh.JoinWebshSession(alpaconClient, url, password)

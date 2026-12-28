@@ -33,7 +33,7 @@ names and status and tags as the server stores them.`,
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
 			ac, err := newClient()
 			if err != nil {
-				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 
 			clusterID, err := kubernetes.GetClusterIDByName(ac, args[0])

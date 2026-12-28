@@ -638,7 +638,7 @@ func (wsClient *WebsocketClient) serveConnections(inputChan <-chan string) {
 
 		conn.close()
 
-		if wsClient.reconnect == nil || endsSession(conn.err) {
+		if wsClient.reconnect == nil || endsSession(conn.err) || errors.Is(conn.err, utils.ErrOutput) {
 			wsClient.finish(conn.err)
 			return
 		}
@@ -798,7 +798,7 @@ func (c *connection) readFromServer() {
 			c.replay.epoch = origin.Epoch
 			c.replay.offset = origin.Offset
 			if origin.Truncated && c.reconnected && !warned {
-				_, _ = fmt.Fprint(c.notice, "[Some output from the disconnect was not kept; showing what remains.]\r\n")
+				_, _ = fmt.Fprint(c.notice, "[Some output from the time you were disconnected is unavailable. Showing what remains.]\r\n")
 				warned = true
 			}
 		case websocket.BinaryMessage:
@@ -813,8 +813,16 @@ func (c *connection) readFromServer() {
 				c.replay.epoch = ""
 				c.replay.offset = 0
 			}
-			n, _ := os.Stdout.Write(message)
+			n, err := os.Stdout.Write(message)
 			c.replay.outputWritten = c.replay.outputWritten || n > 0
+			if err != nil {
+				if errors.Is(err, syscall.EPIPE) {
+					c.finish(nil)
+				} else {
+					c.finish(fmt.Errorf("%w: %w", utils.ErrOutput, err))
+				}
+				return
+			}
 		}
 	}
 }

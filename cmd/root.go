@@ -57,7 +57,8 @@ func newRootCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
 		SilenceUsage:  true,
 		Short:         "Use Alpacon, the AI-native PAM, from the terminal",
 		Long: `Alpacon CLI is the command-line client for Alpacon, the AI-native PAM.
-Humans, AI agents, and CI/CD run commands—each judged, recorded, and bounded.
+Humans, AI agents, and CI/CD run commands—each assessed, recorded, and subject
+to access controls.
 
 Quick start (for humans and AI agents):
 
@@ -201,7 +202,13 @@ func executeInvocation(root *cobra.Command, ios *utils.IOStreams, args []string,
 	}
 	root.SetArgs(append([]string{}, args...))
 	if formatErr == nil || missing || cmd.DisableFlagParsing {
-		return root.ExecuteC()
+		originalOut := ios.Out
+		out := utils.TrackOutput(originalOut)
+		ios.Out = out
+		root.SetOut(out)
+		defer func() { ios.Out = originalOut; root.SetOut(originalOut) }()
+		executed, err := root.ExecuteC()
+		return executed, out.Finish(err)
 	}
 
 	failure := utils.NewUsageExitError("%s", formatErr)

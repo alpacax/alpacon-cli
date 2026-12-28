@@ -1,6 +1,7 @@
 package iam
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/alpacax/alpacon-cli/api/iam"
@@ -12,7 +13,7 @@ import (
 func newUserUpdateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
 	return &cobra.Command{
 		Use:   "update USER",
-		Short: "Update the user information",
+		Short: "Update a user",
 		Long: `Open a user's details in your editor and save the fields you changed.
 
 Only the fields you actually edit are sent, and the response is printed so you can
@@ -38,7 +39,7 @@ instead.`,
 
 			alpaconClient, err := newClient()
 			if err != nil {
-				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 
 			userID, edit, err := iam.PrepareUserUpdate(alpaconClient, userName)
@@ -70,13 +71,17 @@ instead.`,
 				return utils.NewExitError("Failed to update the user info: %s.", err)
 			}
 
-			if err := ios.PrintJSON(userDetail); err != nil {
-				return err
+			printErr := ios.PrintChangedJSON(userDetail, "User %q was updated", userName)
+			if printErr != nil && !errors.Is(printErr, utils.ErrOutput) {
+				return printErr
 			}
 
 			// Non-zero exit: a wrapper reading 0 would carry on as though the promotion had landed.
 			if len(edit.Privileges) > 0 {
-				return utils.NewExitError("The other edits were applied, but the privilege flags were not sent. Run the 'alpacon user role' command above to change them.")
+				return utils.WithOutputError(utils.NewExitError("The other edits were applied, but the privilege flags were not sent. Run the 'alpacon user role' command above to change them."), printErr)
+			}
+			if printErr != nil {
+				return printErr
 			}
 
 			ios.Success("User updated: %s", userName)

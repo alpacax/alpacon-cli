@@ -165,8 +165,8 @@ func TestPrintTable_ReturnsTheFailureInsteadOfExiting(t *testing.T) {
 		rows    any
 		wantMsg string
 	}{
-		{name: "not a slice in table mode", format: OutputFormatTable, rows: outputTestItem{Name: "alpha"}, wantMsg: "Parsing data: Expected a list format."},
-		{name: "not a slice in json mode", format: OutputFormatJSON, rows: map[string]int{"alpha": 1}, wantMsg: "Parsing data: Expected a list format."},
+		{name: "not a slice in table mode", format: OutputFormatTable, rows: outputTestItem{Name: "alpha"}, wantMsg: "Expected a list of rows."},
+		{name: "not a slice in json mode", format: OutputFormatJSON, rows: map[string]int{"alpha": 1}, wantMsg: "Expected a list of rows."},
 		{name: "rows json cannot encode", format: OutputFormatJSON, rows: []unmarshalableItem{{Name: "alpha"}}, wantMsg: "Failed to marshal data to JSON: json: unsupported type: chan bool"},
 	}
 	for _, tt := range tests {
@@ -340,10 +340,10 @@ func TestPrintJSON_ReturnsTheNotJSONFailureAndPrintsNothing(t *testing.T) {
 				envelope := decodeSingleLineEnvelope(t, printed.String())
 				assert.Equal(t, ExitCodeGeneralError, envelope.ExitCode)
 				assert.Equal(t, ErrorCodeCLI, envelope.ErrorCode)
-				assert.Equal(t, "Parsing data: Expected a JSON format.", envelope.Message)
+				assert.Equal(t, "Failed to parse data: expected JSON.", envelope.Message)
 				return
 			}
-			assert.Contains(t, printed.String(), "Parsing data: Expected a JSON format.\n")
+			assert.Contains(t, printed.String(), "Failed to parse data: expected JSON.\n")
 			assert.Contains(t, printed.String(), gitIssueURL, "the failure keeps its report-an-issue footer")
 		})
 	}
@@ -686,6 +686,36 @@ func TestPrintListTo_JSONReportsPartialRowsInOneEnvelope(t *testing.T) {
 			ios.PrintExitError(exitErr)
 			assert.JSONEq(t, `[{"name":"alpha","id":1}]`, out.String())
 			assert.JSONEq(t, tt.wantStderr, errOut.String())
+		})
+	}
+}
+
+func TestPrintersReportIncompleteOutput(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, format string
+		print        func(*IOStreams) error
+	}{
+		{"detail", "json", func(s *IOStreams) error { return s.PrintJSON([]byte(`{"id":1}`)) }},
+		{"list", "json", func(s *IOStreams) error { return s.PrintTable([]outputTestItem{{ID: 1}}) }},
+		{"table", "table", func(s *IOStreams) error { return s.PrintTable([]outputTestItem{{ID: 1}}) }},
+		{"partial", "json", func(s *IOStreams) error {
+			return PrintListTo(s, []outputTestItem{{ID: 1}}, errors.New("read failed"), "get list")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ios, _, stderr := TestIOStreams()
+			require.NoError(t, ios.SetOutputFormat(tc.format))
+			ios.Out = &testutil.LimitedOutput{Remaining: 2, Err: errors.New("disk full")}
+			var exit *ExitError
+			require.ErrorAs(t, tc.print(ios), &exit)
+			assert.Equal(t, 1, exit.Code)
+			ios.PrintExitError(exit)
+			assert.Contains(t, stderr.String(), "disk full")
+			if tc.name == "partial" {
+				assert.Contains(t, stderr.String(), "read failed")
+			}
 		})
 	}
 }

@@ -27,8 +27,8 @@ operator—the server creates the companion 'admin' binding for you, so grant
 Re-running a grant the user already holds changes nothing and succeeds, so this is
 safe to put in a script that cannot know the current state.
 
-The role name is matched exactly and is case-sensitive. Run 'alpacon user role
-catalog' to see the names this workspace defines.`,
+The role name is matched exactly and is case-sensitive. Run
+'alpacon user role catalog' to see the names this workspace defines.`,
 		Example: `  alpacon user role grant john operator --reason "on-call rotation Q3"
   alpacon user role grant john superuser --reason "SEC-1421" -y
   alpacon user role grant john auditor --dry-run`,
@@ -40,7 +40,7 @@ catalog' to see the names this workspace defines.`,
 
 			alpaconClient, err := newClient()
 			if err != nil {
-				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 
 			// Role first: resolving the user first would fail before the transposed-argument hint fires.
@@ -104,7 +104,7 @@ catalog' to see the names this workspace defines.`,
 			return nil
 		}),
 	}
-	cmd.Flags().String("reason", "", "Justification recorded on the change, readable with 'alpacon user role history'; a reader who does not reach the binding's target sees it withheld")
+	cmd.Flags().String("reason", "", "Justification recorded on the change, readable with 'alpacon user role history'; readers without access to the binding's target see '(withheld)' instead")
 	cmd.Flags().Bool("dry-run", false, "Print what would be sent and exit without writing")
 	cmd.Flags().BoolP("yes", "y", false, "Skip the confirmation prompt")
 	return cmd

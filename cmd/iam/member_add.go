@@ -26,12 +26,12 @@ func newMemberAddCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Comma
 
 			alpaconClient, err := newClient()
 			if err != nil {
-				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 
 			err = iam.AddMember(alpaconClient, memberRequest)
 			if err != nil {
-				return utils.NewExitError("Failed to add the member to group: %s.", err)
+				return utils.NewExitError("Failed to add the member to the group: %s.", err)
 			}
 
 			ios.Success("Member %s added to group %s", memberRequest.User, memberRequest.Group)

@@ -12,7 +12,7 @@ func newUserListCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Comman
 		Aliases: []string{"list"},
 		Short:   "List users",
 		Long: `
-	Display a detailed list of all users registered in the Alpacon.
+	Display a detailed list of all users registered in Alpacon.
 	This command provides information such as name, email, status, and other relevant details.
 	`,
 		Example: `
@@ -22,7 +22,7 @@ func newUserListCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Comman
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
 			alpaconClient, err := newClient()
 			if err != nil {
-				return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+				return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 
 			userList, err := iam.GetUserList(alpaconClient)

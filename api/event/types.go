@@ -53,7 +53,7 @@ func BlockTermination(phase, denialCode string) string {
 var phaseHints = map[string]string{
 	"system_home_conflict": "Ask a server administrator to archive or clean up that directory.",
 
-	"file_hash_mismatch":    "The file changed after it was verified. Run `alpacon exec --file` again so it is verified again, adding `--from-server` to submit the copy now on the server; a standing approval only covers the unchanged file.",
+	"file_hash_mismatch":    "The file changed after it was verified. Run `alpacon exec --file` again to re-verify it, adding `--from-server` to submit the copy now on the server; a standing approval only covers the unchanged file.",
 	"file_payload_invalid":  "Run `alpacon exec --file` again. If it keeps failing, update the CLI and the agent on the server.",
 	"file_open_failed":      "Check that the file exists on the server, is a regular file, and is readable by the account the command runs as, then run `alpacon exec --file` again. To write it from a local copy in the same run, use `alpacon exec --upload --file PATH --file-from LOCAL_PATH SERVER`, adding `--overwrite` to replace what is at PATH.",
 	"file_exec_unsupported": "File execution is not available on this server's platform. Run the command with `alpacon exec` instead.",
@@ -177,6 +177,13 @@ type PendingApprovalError struct {
 	VerificationStatus string `json:"-"`
 	// Approved says the last read came between approval and the run.
 	Approved bool
+	// Hint is the server's advice for the held command (EventDetails.WaitHint).
+	Hint string
+	// HintShown says this run already printed Hint.
+	HintShown bool `json:"-"`
+	// OnHint, when set, gets the hint of every read in StreamApprovedCommand's wait. It runs on
+	// the polling goroutine and can still be called shortly after the wait returned.
+	OnHint func(hint string) `json:"-"`
 }
 
 // ApprovalLaneAssignee is the approval_lane of a held command whose
@@ -292,6 +299,8 @@ type EventDetails struct {
 	// unless the command awaits approval, and absent on an older server.
 	ApprovalLane string `json:"approval_lane"`
 	ConsoleURL   string `json:"console_url,omitempty"`
+	// Hint is the server's advice, absent on an older server. Read it through WaitHint.
+	Hint string `json:"hint,omitempty"`
 	CommandRejection
 	// RejectionNote is what the approver wrote when rejecting the hold: null unless a
 	// person rejected it, sent only to the requester and the approvers, and absent on
@@ -560,10 +569,13 @@ func (e *PendingApprovalError) SessionMayBePaused() bool {
 }
 
 func (e *PendingApprovalError) ErrorFields() map[string]any {
-	if e.ConsoleURL == "" && e.WorkSessionID == "" && !e.WorkSessionPaused {
+	if e.ConsoleURL == "" && e.WorkSessionID == "" && !e.WorkSessionPaused && e.Hint == "" {
 		return nil
 	}
 	fields := make(map[string]any)
+	if e.Hint != "" {
+		fields["hint"] = e.Hint
+	}
 	if e.ConsoleURL != "" {
 		fields["console_url"] = e.ConsoleURL
 	}
@@ -591,6 +603,15 @@ func (d EventDetails) WorkSessionStatus() string {
 		return d.WorkSession.Status
 	}
 	return ""
+}
+
+// WaitHint returns the server's hint for a command awaiting approval, safe to print on one
+// line, or "" in any other status.
+func (d EventDetails) WaitHint() string {
+	if !IsAwaitingApprovalStatus(d.Status) {
+		return ""
+	}
+	return utils.SanitizeWaitHint(d.Hint)
 }
 
 // Failed reports whether the command ran and failed. A failed status needs no success field to say so.

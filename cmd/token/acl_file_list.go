@@ -26,7 +26,7 @@ func runFileACLList(ios *utils.IOStreams, _ *cobra.Command, args []string, newCl
 
 	alpaconClient, err := newClient()
 	if err != nil {
-		return utils.NewExitError("Connection to Alpacon API failed: %v. Consider re-logging.", err)
+		return utils.NewExitError("Connection to Alpacon API failed: %v. Try logging in again.", err)
 	}
 
 	tokenID, err = auth.ResolveTokenID(alpaconClient, tokenID)

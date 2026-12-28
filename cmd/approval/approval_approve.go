@@ -9,7 +9,7 @@ import (
 // refuses (HTTP 403) approve/reject from the CLI credential channel; the subcommands stay
 // registered so existing scripts get this message and a non-zero exit instead of "unknown command".
 const approveRejectExcludedMessage = "Approvals must be done in the Alpacon console (web), not the CLI. " +
-	"The CLI is an execution and request surface only; approval and rejection happen out of band. " +
+	"You can run commands and submit requests in the CLI, but approval and rejection happen out of band. " +
 	"Use 'alpacon approval ls' to track a request's status."
 
 func newApprovalApproveCmd() *cobra.Command {
@@ -18,7 +18,7 @@ func newApprovalApproveCmd() *cobra.Command {
 		Short: "Approve a request (moved to the Alpacon console)",
 		Long: `Approving requests has moved to the Alpacon console (web).
 
-The CLI is an execution and request surface only; a human approves or rejects
+You can run commands and submit requests in the CLI, but a human approves or rejects
 out of band in the web console or Slack. The server rejects approve/reject from
 the CLI credential channel. Use 'alpacon approval ls' to track status.`,
 		Args: cobra.ArbitraryArgs,

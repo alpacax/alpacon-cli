@@ -131,7 +131,7 @@ func runKubeConfig(ios *utils.IOStreams, cmd *cobra.Command, cluster string, fla
 
 	ac, err := newClient()
 	if err != nil {
-		return utils.NewExitError("Connection to Alpacon API failed: %s. Consider re-logging.", err)
+		return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 	}
 	// The active WorkSession is not a fallback: it can only hold a server
 	// session, which no kube session opens under. Without either, the server
@@ -652,15 +652,38 @@ func printKubeConfigResult(ios *utils.IOStreams, stdout io.Writer, result *kubeC
 	printKubeConfigWarnings(ios, result, insecure)
 
 	if ios.IsJSON() {
-		if err := utils.PrintJSONValue(stdout, result); err != nil {
-			return utils.NewExitError("Failed to print the result: %s.", err)
-		}
-		return nil
+		return printKubeResultJSON(stdout, result, result.outputFailure("", false))
 	}
 
 	ios.Info("Context %q written to %s (token expires %s).", result.Context, result.Kubeconfig, formatTime(&result.TokenExpiresAt, time.Local))
 	printKubeConfigNext(ios, result)
 	return nil
+}
+
+func (result *kubeConfigResult) outputFailure(operation string, created bool) utils.Failure {
+	outcome := utils.Failure{
+		Operation:     operation,
+		WorkSessionID: result.WorkSessionID,
+		Message:       fmt.Sprintf("Alpacon opened kube session %s and saved context %q", result.KubeSessionID, result.Context),
+		NextActions:   []utils.NextAction{{Command: "alpacon kube sessions", Description: "Check the open session"}},
+	}
+	if created {
+		outcome.Message = "Work session " + result.WorkSessionID + " was created. " + outcome.Message
+		outcome.Created = append(outcome.Created, utils.CreatedStep{Step: "work_session", ID: result.WorkSessionID})
+	}
+	outcome.Created = append(outcome.Created, utils.CreatedStep{Step: "kube_session", ID: result.KubeSessionID})
+	return outcome
+}
+
+func printKubeResultJSON(stdout io.Writer, value any, outcome utils.Failure) error {
+	err := utils.PrintJSONValue(stdout, value)
+	if err == nil {
+		return nil
+	}
+	if outcome.Message != "" && errors.Is(err, utils.ErrOutput) {
+		return utils.MutationOutputError(err, outcome)
+	}
+	return utils.NewExitError("Failed to print the result: %s.", err)
 }
 
 // printKubeConfigWarnings says what about the written context the user may
