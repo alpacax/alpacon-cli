@@ -135,6 +135,10 @@ func TestOnlyChecksSyntax(t *testing.T) {
 		"cat > /tmp/x.sh <<EOF\necho hi\nEOF\nbash -n /tmp/x.sh":                      true,
 		"bash -s <<'EOF'\n# check with bash -n first\ndf -h\nEOF":                     false,
 		"bash <<'EOF'\necho ZWNobw== | base64 -d > /tmp/x.sh\nbash -n /tmp/x.sh\nEOF": true,
+		"bash -s <<'EOF'\nbash -n /tmp/x.sh && bash /tmp/x.sh\nEOF":                   false,
+		"bash <<'EOF'\nbash -n /tmp/x.sh\nsudo /tmp/x.sh\nEOF":                        false,
+		"bash <<'EOF'\n/bin/bash -n /tmp/x.sh && echo ok\nEOF":                        true,
+		"bash -n <<'EOF'\nbash /tmp/x.sh\nEOF":                                        true,
 		"cat > /tmp/x.sh <<END-OF\necho hi\nEND-OF\nbash -n /tmp/x.sh":                true,
 		"cat > /tmp/x.sh <<EOF\nbash -n /srv/y.sh\nEOF\nbash /tmp/x.sh":               false,
 		"bash -o pipefail /srv/x.sh":                                                  false,
@@ -218,4 +222,13 @@ func TestExecGivesNoHintWhenALaterRequestIsBlocked(t *testing.T) {
 
 	assert.Contains(t, stderr, "a later request was refused")
 	assert.NotContains(t, stderr, "Hint: this command line")
+}
+
+func TestScriptHintAfterACheckAndARun(t *testing.T) {
+	t.Parallel()
+	var stderr bytes.Buffer
+
+	printScriptHint(&stderr, RemoteExecArgs{Server: "prod", Command: "bash -s <<'EOF'\nbash -n /tmp/x.sh && bash /tmp/x.sh\nEOF"})
+
+	assert.Contains(t, stderr.String(), "--upload --file")
 }

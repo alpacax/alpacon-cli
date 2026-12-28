@@ -28,6 +28,10 @@ var (
 	heredocStartPattern = regexp.MustCompile(`(?:^|[^<])<<-?[ \t]*\\?['"]?([A-Za-z_][\w.-]*)`)
 	shellHeredocPattern = regexp.MustCompile(`(?:^|[\s;&|(/])(?:ba|z|da|k)?sh\b[^|;&<]*<<`)
 
+	// One command that runs a script file, by an interpreter or by its own path.
+	runsFilePattern     = regexp.MustCompile(`(?:^|[\s(/])` + scriptInterpreters + `\s+(?:-\w+\s+)*[\w./~$][^\s]*|^\s*(?:sudo\s+)?\.{0,2}/\S+`)
+	commandBreakPattern = regexp.MustCompile(`[\n;&|]+`)
+
 	interpreterNamePattern = regexp.MustCompile(`^` + scriptInterpreters + `$`)
 )
 
@@ -42,15 +46,16 @@ func carriesScriptBody(command string) bool {
 
 // onlyChecksSyntax reports whether a command line checks a script instead of running it. A check
 // inside a heredoc counts only when a shell runs that body, and a comment there never does.
+// A body that also runs a script file does more than check.
 func onlyChecksSyntax(command string) bool {
-	var kept []string
+	var kept, body []string
 	delimiter, runs := "", false
 	for line := range strings.SplitSeq(command, "\n") {
 		if delimiter != "" {
 			if strings.TrimSpace(line) == delimiter {
 				delimiter = ""
 			} else if runs && !strings.HasPrefix(strings.TrimSpace(line), "#") {
-				kept = append(kept, line)
+				body = append(body, line)
 			}
 			continue
 		}
@@ -59,7 +64,18 @@ func onlyChecksSyntax(command string) bool {
 			delimiter, runs = start[1], shellHeredocPattern.MatchString(line)
 		}
 	}
-	return syntaxCheckPattern.MatchString(strings.Join(kept, "\n"))
+	if syntaxCheckPattern.MatchString(strings.Join(kept, "\n")) {
+		return true
+	}
+	checks := false
+	for _, part := range commandBreakPattern.Split(strings.Join(body, "\n"), -1) {
+		if syntaxCheckPattern.MatchString(part) {
+			checks = true
+		} else if runsFilePattern.MatchString(part) {
+			return false
+		}
+	}
+	return checks
 }
 
 // shellSpecial holds the characters that make a command line more than plain words.
