@@ -634,6 +634,7 @@ func startUpstreamProxy(t *testing.T, p *fakeUpstreamProxy, useTLS bool) *httpte
 	t.Helper()
 	ts := httptest.NewUnstartedServer(p)
 	if useTLS {
+		ts.TLS = testutil.UntrustedTLS(t) // trusted only through proxyRootCAs
 		ts.StartTLS()
 	} else {
 		ts.Start()
@@ -780,10 +781,7 @@ func TestConnectRelayUpstreamProxyRefusalIsBadGateway(t *testing.T) {
 func TestConnectRelayHTTPSProxyUntrustedCertificateIsBadGateway(t *testing.T) {
 	t.Parallel()
 	const target = "cluster.example.com:443"
-	ts := httptest.NewUnstartedServer(&fakeUpstreamProxy{status: "200 OK"})
-	ts.TLS = testutil.UntrustedTLS(t)
-	ts.StartTLS()
-	t.Cleanup(ts.Close)
+	ts := startUpstreamProxy(t, &fakeUpstreamProxy{status: "200 OK"}, true)
 	proxyURL, err := url.Parse(ts.URL)
 	require.NoError(t, err)
 	// No proxyRootCAs: the certificate is not in the default roots, so the

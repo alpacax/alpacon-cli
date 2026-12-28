@@ -1084,19 +1084,24 @@ func TestSignInServiceCertificateIsVerifiedUnderInsecure(t *testing.T) {
 
 	tests := []struct {
 		name        string
-		send        func(insecure *http.Client) error
+		send        func(t *testing.T, insecure *http.Client) error
 		wantReached []string
 	}{
-		{name: "device code", send: func(c *http.Client) error {
+		{name: "device code", send: func(_ *testing.T, c *http.Client) error {
 			_, err := RequestDeviceCode("myws", c, env)
 			return err
 		}},
-		{name: "refresh", wantReached: []string{"/api/auth/env/"}, send: func(c *http.Client) error {
+		{name: "refresh", wantReached: []string{"/api/auth/env/"}, send: func(t *testing.T, c *http.Client) error {
+			t.Helper()
 			require.NoError(t, config.CreateConfig(unverified.URL, "myws", "", "", "old", "refresh-token", "alpacon.io", 3600, true))
 			_, err := RefreshAccessToken(unverified.URL, c, loadedRefreshConfig(t))
 			return err
 		}},
-		{name: "revoke", send: func(c *http.Client) error { return RevokeToken(c, env, "refresh-token") }},
+		{name: "token exchange", send: func(*testing.T, *http.Client) error {
+			_, err := PollForToken(&DeviceCodeResponse{DeviceCode: "dc", ExpiresIn: 6, Interval: 1}, env)
+			return err
+		}},
+		{name: "revoke", send: func(_ *testing.T, c *http.Client) error { return RevokeToken(c, env, "refresh-token") }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1105,7 +1110,7 @@ func TestSignInServiceCertificateIsVerifiedUnderInsecure(t *testing.T) {
 			reached = nil
 			mu.Unlock()
 
-			err := tt.send(httpclient.New(true))
+			err := tt.send(t, httpclient.New(true))
 
 			require.ErrorContains(t, err, "could not verify the certificate of the sign-in service "+env.Auth0.Domain)
 			assert.Equal(t, utils.ErrorCodeNetwork, utils.ClassifyError(err))
@@ -1116,27 +1121,60 @@ func TestSignInServiceCertificateIsVerifiedUnderInsecure(t *testing.T) {
 	}
 }
 
+func TestPollForToken_StopsAtAProxyCertificateAndDoesNotBlameTheService(t *testing.T) {
+	proxy := httptest.NewUnstartedServer(http.NotFoundHandler())
+	proxy.TLS = testutil.UntrustedTLS(t)
+	proxy.StartTLS()
+	t.Cleanup(proxy.Close)
+	proxyURL, err := url.Parse(proxy.URL)
+	require.NoError(t, err)
+	polls := 0
+	viaProxy := httpclient.New(false)
+	transport, ok := viaProxy.Transport.(*http.Transport)
+	require.True(t, ok, "transport is %T", viaProxy.Transport)
+	transport.Proxy = func(*http.Request) (*url.URL, error) {
+		polls++
+		return proxyURL, nil
+	}
+	orig := deviceTokenClient
+	t.Cleanup(func() { deviceTokenClient = orig })
+	deviceTokenClient = viaProxy
+
+	_, err = PollForToken(&DeviceCodeResponse{DeviceCode: "dc", ExpiresIn: 6, Interval: 1}, &AuthEnvResponse{Auth0: Auth0Config{Domain: "auth.example.com"}})
+
+	require.ErrorContains(t, err, "proxyconnect")
+	assert.NotContains(t, err.Error(), "certificate of the sign-in service")
+	assert.Equal(t, 1, polls)
+}
+
 func TestPollForToken_RidesOutFailuresThatAnswerNothing(t *testing.T) {
 	const pages, granted = "<html>bad gateway</html>", `{"access_token":"granted","expires_in":3600}`
 	type reply struct {
-		status int
-		body   string
-		cut    bool // the connection drops after body
+		status     int
+		body       string
+		cut        bool // the connection drops after body
+		retryAfter string
 	}
 	badGateway := reply{status: http.StatusBadGateway, body: pages}
 	grant := reply{status: http.StatusOK, body: granted}
 	limited := reply{status: http.StatusForbidden, body: oauthErrorBody("access_denied", "Global limit has been reached")}
+	slowDown := reply{status: http.StatusTooManyRequests, body: `{"error":"slow_down"}`}
 	tests := []struct {
 		name      string
 		replies   []reply
 		wantToken string
 		wantErr   string
 		wantPolls int
+		wantWait  time.Duration // checked when set
 	}{
 		{name: "gateway error then a grant", replies: []reply{badGateway, grant}, wantToken: "granted", wantPolls: 2},
 		{name: "rate limit then a grant", replies: []reply{{status: http.StatusTooManyRequests, body: `{"error":"too_many_requests"}`}, grant}, wantToken: "granted", wantPolls: 2},
 		{name: "rate limit sent as a denial then a grant", replies: []reply{limited, grant}, wantToken: "granted", wantPolls: 2},
 		{name: "rate limit that never lifts", replies: []reply{limited}, wantErr: "the sign-in service is limiting requests", wantPolls: 5},
+		{name: "rate limit without a readable body", replies: []reply{{status: http.StatusTooManyRequests, body: pages}}, wantErr: "the sign-in service is limiting requests", wantPolls: 5},
+		{name: "rate limit cut short", replies: []reply{{status: http.StatusTooManyRequests, body: `{"err`, cut: true}}, wantErr: "the sign-in service is limiting requests", wantPolls: 5},
+		{name: "rate limit that names its wait", replies: []reply{{status: http.StatusTooManyRequests, retryAfter: "120"}, grant}, wantToken: "granted", wantPolls: 2, wantWait: 2 * time.Minute},
+		{name: "slow_down sent as a 429 is no failure", replies: []reply{slowDown, slowDown, slowDown, slowDown, slowDown, grant}, wantToken: "granted", wantPolls: 6},
 		{name: "coded server error then a grant", replies: []reply{{status: http.StatusServiceUnavailable, body: `{"error":"temporarily_unavailable"}`}, grant}, wantToken: "granted", wantPolls: 2},
 		{name: "answer cut short then a grant", replies: []reply{{status: http.StatusOK, body: `{"access_`, cut: true}, grant}, wantToken: "granted", wantPolls: 2},
 		{name: "pending answer restarts the count", wantToken: "granted", wantPolls: 10,
@@ -1158,17 +1196,27 @@ func TestPollForToken_RidesOutFailuresThatAnswerNothing(t *testing.T) {
 				if next.cut {
 					body = io.MultiReader(body, iotest.ErrReader(io.ErrUnexpectedEOF))
 				}
+				header := http.Header{}
+				if next.retryAfter != "" {
+					header.Set("Retry-After", next.retryAfter)
+				}
 				return &http.Response{StatusCode: next.status, Status: fmt.Sprintf("%d %s", next.status, http.StatusText(next.status)),
-					Header: http.Header{}, Body: io.NopCloser(body), Request: req}, nil
+					Header: header, Body: io.NopCloser(body), Request: req}, nil
 			})}
 
 			var token *TokenResponse
 			var err error
+			var waited time.Duration
 			synctest.Test(t, func(*testing.T) {
+				started := time.Now()
 				token, err = PollForToken(&DeviceCodeResponse{DeviceCode: "dc", ExpiresIn: 900, Interval: 5}, &AuthEnvResponse{Auth0: Auth0Config{Domain: "auth.example.com"}})
+				waited = time.Since(started)
 			})
 
 			assert.Equal(t, tt.wantPolls, polls)
+			if tt.wantWait != 0 {
+				assert.Equal(t, tt.wantWait, waited)
+			}
 			if tt.wantErr != "" {
 				require.ErrorContains(t, err, tt.wantErr)
 				assert.Nil(t, token)

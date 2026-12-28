@@ -68,6 +68,7 @@ func Verifying(c *http.Client) *http.Client {
 	}
 	strict := transport.Clone()
 	strict.TLSClientConfig.InsecureSkipVerify = false
+	strict.DisableKeepAlives = true // no later request reuses this copy's connections
 	verifying := *c
 	verifying.Transport = strict
 	return &verifying

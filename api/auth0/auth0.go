@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -50,6 +51,7 @@ type oauthError struct {
 	Code       string
 	Desc       string
 	statusCode int
+	retryAfter time.Duration
 }
 
 func (e *oauthError) Error() string {
@@ -187,6 +189,9 @@ func signerDeviceCodeScope(orgName, deviceID string) string {
 // workspace, not the service that issues and receives login credentials.
 func sendToSignInService(httpClient *http.Client, req *http.Request) (*http.Response, error) {
 	resp, err := httpclient.Verifying(httpClient).Do(req)
+	if opErr, ok := errors.AsType[*net.OpError](err); ok && opErr.Op == "proxyconnect" {
+		return resp, err // the proxy's certificate failed, not the service's
+	}
 	if certErr, ok := errors.AsType[*tls.CertificateVerificationError](err); ok {
 		return resp, fmt.Errorf("could not verify the certificate of the sign-in service %s, which --insecure does not cover: %w", req.URL.Host, certErr)
 	}
@@ -249,8 +254,8 @@ func evaluatePollResponse(err error, interval int) (int, bool) {
 	}
 }
 
-// isTransientPollFailure reports whether a device-code poll got no answer to the grant: a dropped
-// connection, a rate limit or a server error. Polling again can still get one.
+// isTransientPollFailure reports whether a device-code poll got no answer to the grant: a failed
+// connection other than a rejected certificate, a rate limit or a server error.
 func isTransientPollFailure(err error) bool {
 	if _, ok := errors.AsType[*tls.CertificateVerificationError](err); ok {
 		return false
@@ -266,7 +271,7 @@ func isTransientPollFailure(err error) bool {
 		_, transport := errors.AsType[*url.Error](err)
 		return transport
 	}
-	return status == http.StatusTooManyRequests || status >= http.StatusInternalServerError
+	return status >= http.StatusInternalServerError
 }
 
 func devicePollInterval(interval int) int {
@@ -281,7 +286,7 @@ func PollForToken(deviceCodeRes *DeviceCodeResponse, envInfo *AuthEnvResponse) (
 	lifetime := min(max(deviceCodeRes.ExpiresIn, 0), maxDeviceCodeLifetimeSeconds)
 	interval := min(devicePollInterval(deviceCodeRes.Interval), lifetime+1)
 	timeoutErr := ErrDeviceCodeTimedOut
-	// Bounds an exchange the service accepted and never answers, which the check between polls cannot see.
+	// Ends a request still in flight when the code expires; the loop checks only between polls.
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(lifetime)*time.Second)
 	defer cancel()
 
@@ -310,7 +315,11 @@ func PollForToken(deviceCodeRes *DeviceCodeResponse, envInfo *AuthEnvResponse) (
 				continue
 			}
 			if failures++; failures < utils.MaxConsecutivePollFailures && isTransientPollFailure(err) {
-				wait := utils.NextPollBackoff(time.Duration(interval)*time.Second, failures-1, 0)
+				var retryAfter time.Duration
+				if oauthErr, ok := errors.AsType[*oauthError](err); ok {
+					retryAfter = oauthErr.retryAfter
+				}
+				wait := utils.NextPollBackoff(time.Duration(interval)*time.Second, failures-1, retryAfter)
 				if time.Since(startTime)+wait <= time.Duration(lifetime)*time.Second {
 					time.Sleep(wait)
 					continue
@@ -591,14 +600,18 @@ func requestAccessToken(ctx context.Context, deviceCode string, envInfo *AuthEnv
 	defer func() { _ = resp.Body.Close() }()
 
 	body, err := io.ReadAll(resp.Body)
-	if err != nil { // typed as the transport failure it is, so the poll goes on
+	if err != nil && resp.StatusCode != http.StatusTooManyRequests { // typed as a transport failure, so the poll goes on
 		return nil, &url.Error{Op: "Post", URL: apiURL, Err: err}
 	}
 
+	retryAfter := utils.RetryAfterFromHeader(resp.Header)
 	var tokenRes TokenResponse
 	decodeErr := json.Unmarshal(body, &tokenRes)
 	if decodeErr == nil && tokenRes.Error != "" {
-		return nil, &oauthError{Code: tokenRes.Error, Desc: tokenRes.ErrorDesc, statusCode: resp.StatusCode}
+		return nil, &oauthError{Code: tokenRes.Error, Desc: tokenRes.ErrorDesc, statusCode: resp.StatusCode, retryAfter: retryAfter}
+	}
+	if resp.StatusCode == http.StatusTooManyRequests { // a rate limit even when the body does not say so
+		return nil, &oauthError{Code: "too_many_requests", statusCode: resp.StatusCode, retryAfter: retryAfter}
 	}
 	// A gateway in front of the service answers in HTML, so the status is read before the decode error.
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
