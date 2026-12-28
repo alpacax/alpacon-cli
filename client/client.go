@@ -604,17 +604,24 @@ func (ac *AlpaconClient) renewAccessTokenWithin(ctx context.Context, sent string
 
 // renewAccessToken installs a fresh access token, reporting whether one is now in hand. sent is the
 // token the rejected request carried: a different current token means another request already
-// renewed it, so this reuses it rather than spend a second grant. A failed grant leaves the token
-// unchanged, so each in-flight request that took the same 401 runs its own grant; each request
-// still retries at most once. A caller that fans requests out widely enough for that to hurt
-// should remember the failure for the life of the client instead.
+// renewed it, so this reuses it rather than spend a second grant. A request that waited while
+// another's grant failed shares that failure; one rejected later runs its own grant.
 func (ac *AlpaconClient) renewAccessToken(sent string) bool {
+	return ac.renewAccessTokenSince(sent, ac.failedGrants.Load())
+}
+
+// renewAccessTokenSince is renewAccessToken for a request that saw failed grants fail before it waited.
+func (ac *AlpaconClient) renewAccessTokenSince(sent string, failed int64) bool {
 	ac.refreshMu.Lock()
 	defer ac.refreshMu.Unlock()
 	if ac.AccessToken() != sent {
 		return true
 	}
+	if ac.failedGrants.Load() != failed {
+		return false
+	}
 	if err := refreshAccessToken(ac); err != nil {
+		ac.failedGrants.Add(1)
 		// The caller surfaces the server's 401, which never says why the renewal failed; without
 		// this line a long wait that dies on a rejected refresh token leaves no trace of it.
 		utils.CliDebug("access token renewal failed: %v", utils.RedactURLError(err))

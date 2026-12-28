@@ -37,6 +37,8 @@ type AlpaconClient struct {
 	// has no timeout (no HTTP client on that path sets one), so it never runs under tokenMu,
 	// which every request takes.
 	refreshMu sync.Mutex
+	// failedGrants counts failed grants, so a request that waited behind one shares its result.
+	failedGrants atomic.Int64
 	// login pins the identity across refreshes, including rotations on disk.
 	login    *config.Config
 	loadOnce sync.Once
