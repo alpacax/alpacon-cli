@@ -1,6 +1,7 @@
 package auth0
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -120,6 +121,8 @@ func TestMapAuth0Error_ReturnsSentinels(t *testing.T) {
 		})
 	}
 
+	limited := &oauthError{Code: "access_denied", Desc: "Global limit has been reached", statusCode: http.StatusForbidden}
+	require.ErrorIs(t, mapAuth0Error(limited), ErrDeviceCodeRateLimited)
 	other := &oauthError{Code: "invalid_grant", Desc: "refused"}
 	assert.NotErrorIs(t, mapAuth0Error(other), ErrDeviceCodeDenied)
 }
@@ -139,7 +142,7 @@ func TestPollForToken_ReturnsSentinels(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			orig := requestAccessTokenFunc
 			t.Cleanup(func() { requestAccessTokenFunc = orig })
-			requestAccessTokenFunc = func(string, *AuthEnvResponse) (*TokenResponse, error) {
+			requestAccessTokenFunc = func(context.Context, string, *AuthEnvResponse) (*TokenResponse, error) {
 				return nil, &oauthError{Code: tt.code, Desc: "refused"}
 			}
 

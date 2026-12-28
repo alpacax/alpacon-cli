@@ -3,6 +3,7 @@ package auth0
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -43,8 +44,8 @@ var (
 	deviceTokenClient = httpclient.New(false)
 )
 
-// oauthError is the only refresh failure safe to retry with another scope; any other
-// may have consumed the refresh token.
+// oauthError is the only refresh failure safe to retry with another scope; any other may have
+// consumed the token. An HTTPStatusCode method would make callers read it as the workspace's answer.
 type oauthError struct {
 	Code       string
 	Desc       string
@@ -55,23 +56,25 @@ func (e *oauthError) Error() string {
 	return fmt.Sprintf("error response from authentication server: %s - %s", e.Code, e.Desc)
 }
 
+// rateLimited reports a refusal that only waiting clears. Auth0 also sends its rate limit as
+// access_denied, told apart from a denial by the description alone.
+func (e *oauthError) rateLimited() bool {
+	return e.statusCode == http.StatusTooManyRequests ||
+		e.Code == "access_denied" && strings.Contains(strings.ToLower(e.Desc), "global limit has been reached")
+}
+
 // IsRefreshTokenRejected reports an OAuth refusal that requires a new login.
 func IsRefreshTokenRejected(err error) bool {
 	var oauthErr *oauthError
 	if !errors.As(err, &oauthErr) || oauthErr.statusCode < http.StatusBadRequest || oauthErr.statusCode >= http.StatusInternalServerError {
 		return false
 	}
-	// A rate limit is transient whatever code and description it carries.
-	if oauthErr.statusCode == http.StatusTooManyRequests {
+	if oauthErr.rateLimited() { // a new login cannot resolve it
 		return false
 	}
 	switch oauthErr.Code {
-	case "invalid_grant", "unauthorized_client", "invalid_request", "invalid_client":
+	case "invalid_grant", "unauthorized_client", "invalid_request", "invalid_client", "access_denied":
 		return true
-	case "access_denied":
-		// Auth0 also uses access_denied for the rate limit described in
-		// isDeviceScopeRefusal; a new login cannot resolve that refusal.
-		return !strings.Contains(strings.ToLower(oauthErr.Desc), "global limit has been reached")
 	default:
 		return false
 	}
@@ -180,6 +183,16 @@ func signerDeviceCodeScope(orgName, deviceID string) string {
 	return appendDeviceScope(fmt.Sprintf("openid profile email cli org:%s", orgName), deviceID)
 }
 
+// sendToSignInService sends req and always verifies the certificate: --insecure covers the
+// workspace, not the service that issues and receives login credentials.
+func sendToSignInService(httpClient *http.Client, req *http.Request) (*http.Response, error) {
+	resp, err := httpclient.Verifying(httpClient).Do(req)
+	if certErr, ok := errors.AsType[*tls.CertificateVerificationError](err); ok {
+		return resp, fmt.Errorf("could not verify the certificate of the sign-in service %s, which --insecure does not cover: %w", req.URL.Host, certErr)
+	}
+	return resp, err
+}
+
 func requestDeviceCode(httpClient *http.Client, envInfo *AuthEnvResponse, scope, audience string) (*DeviceCodeResponse, error) {
 	data := map[string]string{
 		"client_id": envInfo.Auth0.ClientID,
@@ -202,7 +215,7 @@ func requestDeviceCode(httpClient *http.Client, envInfo *AuthEnvResponse, scope,
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := httpClient.Do(req)
+	resp, err := sendToSignInService(httpClient, req)
 	if err != nil {
 		return nil, utils.WithRedirectStatus(err, resp)
 	}
@@ -236,6 +249,26 @@ func evaluatePollResponse(err error, interval int) (int, bool) {
 	}
 }
 
+// isTransientPollFailure reports whether a device-code poll got no answer to the grant: a dropped
+// connection, a rate limit or a server error. Polling again can still get one.
+func isTransientPollFailure(err error) bool {
+	if _, ok := errors.AsType[*tls.CertificateVerificationError](err); ok {
+		return false
+	}
+	status := utils.HTTPStatusCode(err)
+	if oauthErr, ok := errors.AsType[*oauthError](err); ok {
+		if oauthErr.rateLimited() {
+			return true
+		}
+		status = oauthErr.statusCode
+	}
+	if status == 0 {
+		_, transport := errors.AsType[*url.Error](err)
+		return transport
+	}
+	return status == http.StatusTooManyRequests || status >= http.StatusInternalServerError
+}
+
 func devicePollInterval(interval int) int {
 	if interval <= 0 {
 		return rfc8628PollIntervalSeconds
@@ -248,25 +281,40 @@ func PollForToken(deviceCodeRes *DeviceCodeResponse, envInfo *AuthEnvResponse) (
 	lifetime := min(max(deviceCodeRes.ExpiresIn, 0), maxDeviceCodeLifetimeSeconds)
 	interval := min(devicePollInterval(deviceCodeRes.Interval), lifetime+1)
 	timeoutErr := ErrDeviceCodeTimedOut
+	// Bounds an exchange the service accepted and never answers, which the check between polls cannot see.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(lifetime)*time.Second)
+	defer cancel()
 
 	spinner := utils.NewSpinner("Waiting for authentication...")
 	spinner.Start()
 	defer spinner.Stop()
 
+	failures := 0
 	for {
 		if time.Since(startTime).Seconds() > float64(lifetime) {
 			return nil, timeoutErr
 		}
 
-		tokenResponse, err := requestAccessTokenFunc(deviceCodeRes.DeviceCode, envInfo)
+		tokenResponse, err := requestAccessTokenFunc(ctx, deviceCodeRes.DeviceCode, envInfo)
 		if err != nil {
+			if ctx.Err() != nil {
+				return nil, timeoutErr
+			}
 			if next, retry := evaluatePollResponse(err, interval); retry {
 				interval = next
+				failures = 0
 				if time.Since(startTime).Seconds()+float64(interval) > float64(lifetime) {
 					return nil, timeoutErr
 				}
 				time.Sleep(time.Duration(interval) * time.Second)
 				continue
+			}
+			if failures++; failures < utils.MaxConsecutivePollFailures && isTransientPollFailure(err) {
+				wait := utils.NextPollBackoff(time.Duration(interval)*time.Second, failures-1, 0)
+				if time.Since(startTime)+wait <= time.Duration(lifetime)*time.Second {
+					time.Sleep(wait)
+					continue
+				}
 			}
 			return nil, mapAuth0Error(err)
 		}
@@ -278,15 +326,19 @@ func PollForToken(deviceCodeRes *DeviceCodeResponse, envInfo *AuthEnvResponse) (
 // Sentinels for the device-code endings a caller may word its own remedy for;
 // the text is what 'alpacon login' prints.
 var (
-	ErrDeviceCodeTimedOut = errors.New("authentication timed out. Please restart the login process")
-	ErrDeviceCodeDenied   = errors.New("authentication was denied. You may have cancelled the browser prompt")
-	ErrDeviceCodeExpired  = errors.New("authentication session expired. Please run 'alpacon login' again")
+	ErrDeviceCodeTimedOut    = errors.New("authentication timed out. Please restart the login process")
+	ErrDeviceCodeDenied      = errors.New("authentication was denied. You may have cancelled the browser prompt")
+	ErrDeviceCodeExpired     = errors.New("authentication session expired. Please run 'alpacon login' again")
+	ErrDeviceCodeRateLimited = errors.New("the sign-in service is limiting requests right now. Run 'alpacon login' again shortly")
 )
 
 func mapAuth0Error(err error) error {
 	var oauthErr *oauthError
 	if !errors.As(err, &oauthErr) {
 		return err
+	}
+	if oauthErr.rateLimited() {
+		return ErrDeviceCodeRateLimited
 	}
 	// A description can include account details. Only show the CLI's own guidance.
 	switch oauthErr.Code {
@@ -443,7 +495,7 @@ func requestRefreshedToken(ctx context.Context, envInfo *AuthEnvResponse, httpCl
 
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := httpClient.Do(req)
+	resp, err := sendToSignInService(httpClient, req)
 	if err != nil {
 		return nil, utils.WithRedirectStatus(err, resp)
 	}
@@ -495,7 +547,7 @@ func RevokeToken(httpClient *http.Client, envInfo *AuthEnvResponse, refreshToken
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := httpClient.Do(req)
+	resp, err := sendToSignInService(httpClient, req)
 	if err != nil {
 		return utils.WithRedirectStatus(err, resp)
 	}
@@ -510,7 +562,7 @@ func RevokeToken(httpClient *http.Client, envInfo *AuthEnvResponse, refreshToken
 	return nil
 }
 
-func requestAccessToken(deviceCode string, envInfo *AuthEnvResponse) (*TokenResponse, error) {
+func requestAccessToken(ctx context.Context, deviceCode string, envInfo *AuthEnvResponse) (*TokenResponse, error) {
 	data := map[string]string{
 		"grant_type":  "urn:ietf:params:oauth:grant-type:device_code",
 		"device_code": deviceCode,
@@ -525,32 +577,38 @@ func requestAccessToken(deviceCode string, envInfo *AuthEnvResponse) (*TokenResp
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequest(http.MethodPost, apiURL, bytes.NewBuffer(jsonData))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, apiURL, bytes.NewBuffer(jsonData))
 	if err != nil {
 		return nil, err
 	}
 
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := deviceTokenClient.Do(req)
+	resp, err := sendToSignInService(deviceTokenClient, req)
 	if err != nil {
 		return nil, utils.WithRedirectStatus(err, resp)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
+	if err != nil { // typed as the transport failure it is, so the poll goes on
+		return nil, &url.Error{Op: "Post", URL: apiURL, Err: err}
 	}
 
 	var tokenRes TokenResponse
-	err = json.Unmarshal(body, &tokenRes)
-	if err != nil {
-		return nil, err
+	decodeErr := json.Unmarshal(body, &tokenRes)
+	if decodeErr == nil && tokenRes.Error != "" {
+		return nil, &oauthError{Code: tokenRes.Error, Desc: tokenRes.ErrorDesc, statusCode: resp.StatusCode}
 	}
-
-	if tokenRes.Error != "" {
-		return nil, &oauthError{Code: tokenRes.Error, Desc: tokenRes.ErrorDesc}
+	// A gateway in front of the service answers in HTML, so the status is read before the decode error.
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		return nil, utils.WithHTTPStatus(fmt.Errorf("response status: %s", resp.Status), resp.StatusCode)
+	}
+	if decodeErr != nil {
+		return nil, decodeErr
+	}
+	if tokenRes.AccessToken == "" {
+		return nil, errors.New("authentication server returned an empty access token")
 	}
 
 	return &tokenRes, nil

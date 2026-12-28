@@ -59,6 +59,20 @@ func New(insecure bool) *http.Client {
 	}
 }
 
+// Verifying returns a copy of c that checks the server's certificate even when c skips the check,
+// and c itself when it already checks or its transport is not an *http.Transport.
+func Verifying(c *http.Client) *http.Client {
+	transport, ok := c.Transport.(*http.Transport)
+	if !ok || transport.TLSClientConfig == nil || !transport.TLSClientConfig.InsecureSkipVerify {
+		return c
+	}
+	strict := transport.Clone()
+	strict.TLSClientConfig.InsecureSkipVerify = false
+	verifying := *c
+	verifying.Transport = strict
+	return &verifying
+}
+
 // ForTransfer keeps the workspace transport and its TLS settings, but a
 // storage URL is its own credential. A redirect must not disclose it in
 // Referer or acquire credentials from a cookie jar or URL userinfo.

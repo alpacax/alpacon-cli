@@ -1,22 +1,26 @@
 package auth0
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 	"time"
 
 	"github.com/alpacax/alpacon-cli/config"
+	"github.com/alpacax/alpacon-cli/pkg/httpclient"
 	"github.com/alpacax/alpacon-cli/pkg/testutil"
 	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/stretchr/testify/assert"
@@ -745,7 +749,7 @@ func pollForTokenWithScript(t *testing.T, deviceCodeRes *DeviceCodeResponse, scr
 
 	var times []time.Time
 	call := 0
-	requestAccessTokenFunc = func(string, *AuthEnvResponse) (*TokenResponse, error) {
+	requestAccessTokenFunc = func(context.Context, string, *AuthEnvResponse) (*TokenResponse, error) {
 		times = append(times, time.Now())
 		if call < len(scripted) {
 			err := scripted[call]
@@ -852,6 +856,27 @@ func TestPollForToken_CarriesWidenedIntervalIntoNextPoll(t *testing.T) {
 		)
 		require.NoError(t, err)
 		assert.Equal(t, "final-token", tokenRes.AccessToken)
+		assert.Equal(t, []time.Duration{5 * time.Second}, gaps(times))
+	})
+
+	t.Run("dropped connections back off from the interval", func(t *testing.T) {
+		dropped := &url.Error{Op: "Post", URL: "https://auth.example.com/oauth/token/", Err: io.ErrUnexpectedEOF}
+		times, tokenRes, err := pollForTokenWithScript(t,
+			&DeviceCodeResponse{DeviceCode: "dc", ExpiresIn: 60, Interval: 5},
+			[]error{dropped, dropped, dropped},
+		)
+		require.NoError(t, err)
+		assert.Equal(t, "final-token", tokenRes.AccessToken)
+		assert.Equal(t, []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second}, gaps(times))
+	})
+
+	t.Run("a failure whose retry would pass expiry is reported as itself", func(t *testing.T) {
+		dropped := &url.Error{Op: "Post", URL: "https://auth.example.com/oauth/token/", Err: io.ErrUnexpectedEOF}
+		times, _, err := pollForTokenWithScript(t,
+			&DeviceCodeResponse{DeviceCode: "dc", ExpiresIn: 12, Interval: 5},
+			[]error{dropped, dropped},
+		)
+		require.ErrorIs(t, err, io.ErrUnexpectedEOF)
 		assert.Equal(t, []time.Duration{5 * time.Second}, gaps(times))
 	})
 
@@ -1037,4 +1062,142 @@ func loadedRefreshConfig(t *testing.T) config.Config {
 	cfg, err := config.LoadConfig()
 	require.NoError(t, err)
 	return cfg
+}
+
+// The workspace names its own address as the sign-in service, so comparing addresses would let
+// the token through unverified.
+func TestSignInServiceCertificateIsVerifiedUnderInsecure(t *testing.T) {
+	var mu sync.Mutex
+	var reached []string
+	var unverified *httptest.Server
+	unverified = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		reached = append(reached, r.URL.Path)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"auth0":{"method":"auth0","client_id":"cli","domain":"`+strings.TrimPrefix(unverified.URL, "https://")+`","schema_name":"myws"}}`)
+	}))
+	unverified.TLS = testutil.UntrustedTLS(t)
+	unverified.StartTLS()
+	t.Cleanup(unverified.Close)
+	env := &AuthEnvResponse{Auth0: Auth0Config{Method: "auth0", ClientID: "cli", Domain: strings.TrimPrefix(unverified.URL, "https://")}}
+
+	tests := []struct {
+		name        string
+		send        func(insecure *http.Client) error
+		wantReached []string
+	}{
+		{name: "device code", send: func(c *http.Client) error {
+			_, err := RequestDeviceCode("myws", c, env)
+			return err
+		}},
+		{name: "refresh", wantReached: []string{"/api/auth/env/"}, send: func(c *http.Client) error {
+			require.NoError(t, config.CreateConfig(unverified.URL, "myws", "", "", "old", "refresh-token", "alpacon.io", 3600, true))
+			_, err := RefreshAccessToken(unverified.URL, c, loadedRefreshConfig(t))
+			return err
+		}},
+		{name: "revoke", send: func(c *http.Client) error { return RevokeToken(c, env, "refresh-token") }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			mu.Lock()
+			reached = nil
+			mu.Unlock()
+
+			err := tt.send(httpclient.New(true))
+
+			require.ErrorContains(t, err, "could not verify the certificate of the sign-in service "+env.Auth0.Domain)
+			assert.Equal(t, utils.ErrorCodeNetwork, utils.ClassifyError(err))
+			mu.Lock()
+			defer mu.Unlock()
+			assert.Equal(t, tt.wantReached, reached)
+		})
+	}
+}
+
+func TestPollForToken_RidesOutFailuresThatAnswerNothing(t *testing.T) {
+	const pages, granted = "<html>bad gateway</html>", `{"access_token":"granted","expires_in":3600}`
+	type reply struct {
+		status int
+		body   string
+		cut    bool // the connection drops after body
+	}
+	badGateway := reply{status: http.StatusBadGateway, body: pages}
+	grant := reply{status: http.StatusOK, body: granted}
+	limited := reply{status: http.StatusForbidden, body: oauthErrorBody("access_denied", "Global limit has been reached")}
+	tests := []struct {
+		name      string
+		replies   []reply
+		wantToken string
+		wantErr   string
+		wantPolls int
+	}{
+		{name: "gateway error then a grant", replies: []reply{badGateway, grant}, wantToken: "granted", wantPolls: 2},
+		{name: "rate limit then a grant", replies: []reply{{status: http.StatusTooManyRequests, body: `{"error":"too_many_requests"}`}, grant}, wantToken: "granted", wantPolls: 2},
+		{name: "rate limit sent as a denial then a grant", replies: []reply{limited, grant}, wantToken: "granted", wantPolls: 2},
+		{name: "rate limit that never lifts", replies: []reply{limited}, wantErr: "the sign-in service is limiting requests", wantPolls: 5},
+		{name: "coded server error then a grant", replies: []reply{{status: http.StatusServiceUnavailable, body: `{"error":"temporarily_unavailable"}`}, grant}, wantToken: "granted", wantPolls: 2},
+		{name: "answer cut short then a grant", replies: []reply{{status: http.StatusOK, body: `{"access_`, cut: true}, grant}, wantToken: "granted", wantPolls: 2},
+		{name: "pending answer restarts the count", wantToken: "granted", wantPolls: 10,
+			replies: []reply{badGateway, badGateway, badGateway, badGateway, {status: http.StatusForbidden, body: `{"error":"authorization_pending"}`},
+				badGateway, badGateway, badGateway, badGateway, grant}},
+		{name: "gives up after five failures", replies: []reply{badGateway}, wantErr: "response status: 502 Bad Gateway", wantPolls: 5},
+		{name: "refusal without a code", replies: []reply{{status: http.StatusBadRequest, body: pages}}, wantErr: "response status: 400 Bad Request", wantPolls: 1},
+		{name: "empty token", replies: []reply{{status: http.StatusOK, body: `{}`}}, wantErr: "empty access token", wantPolls: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			polls := 0
+			orig := deviceTokenClient
+			t.Cleanup(func() { deviceTokenClient = orig })
+			deviceTokenClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				next := tt.replies[min(polls, len(tt.replies)-1)]
+				polls++
+				body := io.Reader(strings.NewReader(next.body))
+				if next.cut {
+					body = io.MultiReader(body, iotest.ErrReader(io.ErrUnexpectedEOF))
+				}
+				return &http.Response{StatusCode: next.status, Status: fmt.Sprintf("%d %s", next.status, http.StatusText(next.status)),
+					Header: http.Header{}, Body: io.NopCloser(body), Request: req}, nil
+			})}
+
+			var token *TokenResponse
+			var err error
+			synctest.Test(t, func(*testing.T) {
+				token, err = PollForToken(&DeviceCodeResponse{DeviceCode: "dc", ExpiresIn: 900, Interval: 5}, &AuthEnvResponse{Auth0: Auth0Config{Domain: "auth.example.com"}})
+			})
+
+			assert.Equal(t, tt.wantPolls, polls)
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				assert.Nil(t, token)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantToken, token.AccessToken)
+		})
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func TestPollForToken_EndsAnExchangeThatOutlivesTheCode(t *testing.T) {
+	orig := deviceTokenClient
+	t.Cleanup(func() { deviceTokenClient = orig })
+	deviceTokenClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		<-req.Context().Done() // the service accepted the request and never answers
+		return nil, req.Context().Err()
+	})}
+
+	synctest.Test(t, func(t *testing.T) {
+		started := time.Now()
+
+		_, err := PollForToken(&DeviceCodeResponse{DeviceCode: "dc", ExpiresIn: 60}, &AuthEnvResponse{Auth0: Auth0Config{Domain: "auth.example.com"}})
+
+		require.ErrorIs(t, err, ErrDeviceCodeTimedOut)
+		assert.Equal(t, time.Minute, time.Since(started))
+	})
 }

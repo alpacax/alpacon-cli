@@ -1,15 +1,23 @@
 package kube
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/alpacax/alpacon-cli/api/kubernetes"
+	"github.com/alpacax/alpacon-cli/client"
 	"github.com/alpacax/alpacon-cli/config"
+	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -233,6 +241,48 @@ func TestCredentialTokenStableUntilExpiry(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, extended, record.TokenExpiredAt.UTC())
 	assert.Equal(t, "stored-token", record.ChannelToken)
+}
+
+// Serial: it sets HOME. The 403 is the sign-in service's rate limit, not the workspace refusing
+// to vouch for the session, so kubectl keeps the saved token.
+func TestKubeCredentialsServesTheSavedTokenWhenTheSignInServiceIsRateLimited(t *testing.T) {
+	var exchanges atomic.Int32
+	var server *httptest.Server
+	server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/auth/env/":
+			_, _ = fmt.Fprintf(w, `{"auth0":{"method":"auth0","client_id":"cli","domain":%q,"schema_name":"ws"}}`, strings.TrimPrefix(server.URL, "https://"))
+		case "/oauth/token/":
+			exchanges.Add(1)
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, `{"error":"access_denied","error_description":"Global limit has been reached"}`)
+		default:
+			t.Errorf("unexpected request to %s", r.URL.Path)
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}))
+	t.Cleanup(server.Close)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("KUBERNETES_EXEC_INFO", "")
+	require.NoError(t, config.CreateConfig(server.URL, "ws", "", "", "expired-access", "refresh-1", "", 1, false))
+	store, err := defaultKubeSessionStore()
+	require.NoError(t, err)
+	saved := testRecord("prod-east")
+	saved.WorkspaceURL = server.URL
+	saved.ChannelToken = "stored-token"
+	saved.TokenExpiredAt = time.Now().Add(time.Hour)
+	require.NoError(t, store.write(saved))
+	ios, out, errOut := utils.TestIOStreams()
+
+	err = runKubeCredentials(ios, client.NewAlpaconAPIClient, ios.Out, "prod-east")
+
+	require.NoError(t, err)
+	var credential execCredential
+	require.NoError(t, json.Unmarshal(out.Bytes(), &credential))
+	assert.Equal(t, "stored-token", credential.Status.Token)
+	assert.Contains(t, errOut.String(), "using the saved token until it expires")
+	assert.Equal(t, int32(1), exchanges.Load())
 }
 
 // Serial: it sets HOME.

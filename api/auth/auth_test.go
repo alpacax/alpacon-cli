@@ -125,6 +125,27 @@ func assertSavedTarget(t *testing.T, wantURL, wantName, wantBaseDomain, wantToke
 	return cfg
 }
 
+func TestLoginAndSaveCredentialsKeepsTheLoginWhenNoTokenComesBack(t *testing.T) {
+	for name, body := range map[string]string{"null token": `{"token":null}`, "empty token": `{"token":""}`, "no token": `{}`} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(body))
+			}))
+			defer ts.Close()
+			require.NoError(t, configpkg.CreateConfig(ts.URL, "tenant", "working-token", "", "", "", "private.example.com", 0, false))
+
+			err := LoginAndSaveCredentials(&LoginRequest{WorkspaceURL: ts.URL, Username: "admin", Password: "password"}, "", false)
+
+			require.ErrorContains(t, err, "returned no token")
+			saved, err := configpkg.LoadConfig()
+			require.NoError(t, err)
+			assert.Equal(t, "working-token", saved.Token)
+		})
+	}
+}
+
 // The workspace is reached over TLS; a redirect to plain http on the same
 // hostname must carry neither the API token nor the password.
 func TestLoginAndSaveCredentialsRefusesRedirectToHTTP(t *testing.T) {
