@@ -32,6 +32,7 @@ const (
 
 	ctrlC              = 0x03
 	writeFlushInterval = 5 * time.Millisecond
+	pendingReadTime    = 20 * time.Millisecond // a read that returns sooner found its input already waiting
 
 	// sessionEndCloseCode treats 4000 as normal; the server never ends sessions with 1000.
 	sessionEndCloseCode = 4000
@@ -885,7 +886,7 @@ func (wsClient *WebsocketClient) readUserInput(inputChan chan<- typedInput) {
 	reader := bufio.NewReader(os.Stdin)
 	var generation uint64
 	for {
-		buffered := reader.Buffered() > 0
+		buffered, asked := reader.Buffered() > 0, time.Now()
 		char, _, err := reader.ReadRune()
 		if err != nil {
 			if errors.Is(err, io.EOF) {
@@ -894,7 +895,9 @@ func (wsClient *WebsocketClient) readUserInput(inputChan chan<- typedInput) {
 			wsClient.finish(err)
 			return
 		}
-		if !buffered { // a buffered rune belongs to the connection its read arrived under
+		// Input that was already waiting may be the rest of a paste made before a reconnect. Dropping a
+		// key typed just after one is safer than running half a command, so it keeps the older connection.
+		if !buffered && time.Since(asked) >= pendingReadTime {
 			generation = wsClient.generation.Load()
 		}
 		// After teardown writeToServer is gone, so an unguarded send would park here.

@@ -92,12 +92,13 @@ func TestServeConnections_StopsOnAProxyThatDropsEveryConnection(t *testing.T) {
 
 func TestServeConnections_AConnectionThatHeldRestoresTheBudget(t *testing.T) {
 	t.Parallel()
+	const stableAge = 50 * time.Millisecond
 	upgrader := websocket.Upgrader{}
 	var dials atomic.Int32
 	ts := testutil.NewWebSocketServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		dials.Add(1)
 		if ws, err := upgrader.Upgrade(w, r, nil); assert.NoError(t, err) {
-			_, _, _ = ws.ReadMessage()
+			time.Sleep(5 * stableAge)
 			_ = ws.Close()
 		}
 	}))
@@ -105,7 +106,7 @@ func TestServeConnections_AConnectionThatHeldRestoresTheBudget(t *testing.T) {
 	wsClient := newWebsocketClient(nil)
 	wsClient.reconnect = &reconnector{
 		provision: func(context.Context) (string, error) { return url, nil },
-		notice:    io.Discard, baseDelay: time.Millisecond, stableAge: time.Nanosecond, maxAttempts: 1,
+		notice:    io.Discard, baseDelay: time.Millisecond, stableAge: stableAge, maxAttempts: 1,
 	}
 	wsClient.reconnect.resendSize = func(context.Context) error {
 		wsClient.finish(nil) // reconnected, which is all this test asks
@@ -114,7 +115,6 @@ func TestServeConnections_AConnectionThatHeldRestoresTheBudget(t *testing.T) {
 	require.NoError(t, wsClient.dial(context.Background(), url))
 	t.Cleanup(func() { wsClient.closeConn() })
 	wsClient.redials = 1
-	wsClient.conn.finish(io.ErrUnexpectedEOF)
 
 	awaitReturn(t, "the session did not reconnect", func() { wsClient.serveConnections(make(chan typedInput)) })
 
@@ -188,7 +188,10 @@ func TestServeConnections_DropsWhatIsTypedWhileDisconnected(t *testing.T) {
 			return url, nil
 		},
 		resendSize: func(context.Context) error {
-			input <- typedInput{text: "\r"} // left over when the discarding stopped
+			select {
+			case input <- typedInput{text: "\r"}: // left over when the discarding stopped
+			default: // one already is
+			}
 			close(reconnected)
 			return nil
 		},

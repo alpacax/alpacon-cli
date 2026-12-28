@@ -559,15 +559,18 @@ func TestReadUserInput_KeepsAPasteOnTheConnectionItArrivedUnder(t *testing.T) {
 			return typedInput{}
 		}
 	}
-	_, err := pipeWrite.WriteString("rm\r")
+	paste := strings.Repeat("a", 5000) + "\r" // longer than one read, so the end still waits on stdin
+	_, err := pipeWrite.WriteString(paste)
 	require.NoError(t, err)
 	go wsClient.readUserInput(inputChan)
-	require.Equal(t, typedInput{text: "r"}, next())
+	require.Equal(t, typedInput{text: "a"}, next())
 
 	wsClient.generation.Add(1)
 
-	assert.Equal(t, typedInput{text: "m"}, next())
-	assert.Equal(t, typedInput{text: "\r"}, next())
+	for i, char := range paste[1:] {
+		require.Equal(t, typedInput{text: string(char)}, next(), "rune %d", i+1)
+	}
+	time.Sleep(5 * pendingReadTime) // the reader is now waiting for a key
 	_, err = pipeWrite.WriteString("x")
 	require.NoError(t, err)
 	assert.Equal(t, typedInput{text: "x", generation: 1}, next())
