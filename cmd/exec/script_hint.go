@@ -1,13 +1,16 @@
 package exec
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"path"
 	"regexp"
 	"strings"
+	"unicode"
 
 	"github.com/alpacax/alpacon-cli/api/event"
+	"github.com/alpacax/alpacon-cli/client"
 )
 
 const scriptInterpreters = `(?:(?:ba|z|da|k)?sh|python[0-9.]*|perl|ruby|node)`
@@ -20,8 +23,9 @@ var (
 	decodedScriptPattern = regexp.MustCompile(`base64\s+(?:-d|-D|--decode)\b[^\n]*?(?:\|\s*(?:sudo\s+)?(?:/\S*/)?` + scriptInterpreters + `\b|(?:>|\btee\s)\s*\S+\.(?:sh|bash|py|pl|rb)\b)`)
 	shebangPattern       = regexp.MustCompile(`#!\s*/\S`)
 
-	// A shell's -n, which reads a script without running it.
-	syntaxCheckPattern = regexp.MustCompile(`(?:^|[\s;&|(/'"])(?:ba|z|da|k)?sh\s+(?:-\w+\s+)*-\w*n\w*(?:\s|$)`)
+	// A shell's -n or -o noexec, which reads a script without running it.
+	syntaxCheckPattern  = regexp.MustCompile(`(?:^|[\s;&|(/'"])(?:ba|z|da|k)?sh\s+(?:-\w*o\s+\w+\s+|-\w+\s+)*(?:-\w*n\w*(?:\s|$)|-\w*o\s+noexec\b)`)
+	heredocStartPattern = regexp.MustCompile(`(?:^|[^<])<<-?[ \t]*\\?['"]?([A-Za-z_]\w*)`)
 
 	interpreterNamePattern = regexp.MustCompile(`^` + scriptInterpreters + `$`)
 )
@@ -35,6 +39,26 @@ func carriesScriptBody(command string) bool {
 		(strings.Contains(command, "\n") && inlineProgramPattern.MatchString(command))
 }
 
+// onlyChecksSyntax reports whether a command line checks a script instead of running it. A check
+// inside a heredoc is a step of the script, or only text in it, so the bodies are left out.
+func onlyChecksSyntax(command string) bool {
+	var kept []string
+	delimiter := ""
+	for line := range strings.SplitSeq(command, "\n") {
+		if delimiter != "" {
+			if strings.TrimSpace(line) == delimiter {
+				delimiter = ""
+			}
+			continue
+		}
+		kept = append(kept, line)
+		if start := heredocStartPattern.FindStringSubmatch(line); start != nil {
+			delimiter = start[1]
+		}
+	}
+	return syntaxCheckPattern.MatchString(strings.Join(kept, "\n"))
+}
+
 // shellSpecial holds the characters that make a command line more than plain words.
 const shellSpecial = "'\"\\`$&|;<>()[]{}*?~#!\n\r"
 
@@ -42,7 +66,7 @@ const shellSpecial = "'\"\\`$&|;<>()[]{}*?~#!\n\r"
 // arguments, the only form --file runs the same way. Anything else, such as sudo, an interpreter
 // option, a second command or a quoted word, returns nil.
 func scriptRun(command string) *event.FileExecutionSuggestion {
-	if strings.ContainsAny(command, shellSpecial) {
+	if strings.ContainsAny(command, shellSpecial) || strings.ContainsFunc(command, unprintable) {
 		return nil
 	}
 	words := strings.Fields(command)
@@ -61,13 +85,26 @@ func scriptRun(command string) *event.FileExecutionSuggestion {
 	return run
 }
 
+// unprintable reports whether r is a control or format character, or a space other than an ASCII
+// space or tab: strings.Fields splits on such a space and a shell does not.
+func unprintable(r rune) bool {
+	return r != '\t' && !unicode.IsPrint(r)
+}
+
+// scriptRanToEnd reports whether a finished command ran and no block on the AI agent came with it
+// or after it. A status without an exit, such as stuck or cancelled, does not say the script ran.
+func scriptRanToEnd(ac *client.AlpaconClient, result error) bool {
+	_, statusOnly := errors.AsType[*event.CommandStatusError](result)
+	return !statusOnly && !reportsAgentBlock(result) && ac.AgentBlock() == nil
+}
+
 // printScriptHint points a finished command line that carried or ran a script at the verified file
 // lane. A held or refused one is answered by the server's own suggestion, but a command approved
 // without a hold gets none, so its caller would send the next script the same way. A run with
 // --env gets no hint, since the file lane takes no environment, and neither does a syntax check,
 // since --file always runs the script.
 func printScriptHint(stderr io.Writer, parsed RemoteExecArgs) {
-	if parsed.File != nil || len(parsed.Env) > 0 || syntaxCheckPattern.MatchString(parsed.Command) {
+	if parsed.File != nil || len(parsed.Env) > 0 || onlyChecksSyntax(parsed.Command) {
 		return
 	}
 	var hint string

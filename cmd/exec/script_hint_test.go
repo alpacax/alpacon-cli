@@ -3,10 +3,15 @@ package exec
 import (
 	"bytes"
 	"testing"
+	"time"
 
 	"github.com/alpacax/alpacon-cli/api/event"
+	"github.com/alpacax/alpacon-cli/client"
 	"github.com/alpacax/alpacon-cli/cmd/worksession"
+	"github.com/alpacax/alpacon-cli/pkg/cmdtest"
+	"github.com/alpacax/alpacon-cli/pkg/testutil"
 	"github.com/alpacax/alpacon-cli/utils"
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -59,6 +64,8 @@ func TestScriptRun(t *testing.T) {
 		{"cat /tmp/x.sh", nil},
 		{"bash x.sh", nil},
 		{"docker exec web bash /app/x.sh", nil},
+		{"bash /opt/monthly\u00a0report.sh", nil},
+		{"bash /opt/\u202ehs.x", nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.command, func(t *testing.T) {
@@ -117,6 +124,46 @@ func TestScriptHintAsksForTheDecodedScript(t *testing.T) {
 	assert.Contains(t, stderr.String(), "do not use it only to save or check one")
 }
 
+func TestOnlyChecksSyntax(t *testing.T) {
+	t.Parallel()
+	for command, want := range map[string]bool{
+		"bash -n /srv/x.sh":                                       true,
+		"bash -n <<'EOF'\necho hi\nEOF":                           true,
+		"bash -o noexec -s <<'EOF'\necho hi\nEOF":                 true,
+		"bash -o pipefail -o noexec /srv/x.sh":                    true,
+		"bash -eo noexec /srv/x.sh":                               true,
+		"cat > /tmp/x.sh <<EOF\necho hi\nEOF\nbash -n /tmp/x.sh":  true,
+		"bash -s <<'EOF'\n# check with bash -n first\ndf -h\nEOF": false,
+		"bash -o pipefail /srv/x.sh":                              false,
+		"bash -o nounset /srv/x.sh":                               false,
+	} {
+		t.Run(command, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, want, onlyChecksSyntax(command))
+		})
+	}
+}
+
+func TestScriptRanToEnd(t *testing.T) {
+	t.Parallel()
+	for name, tt := range map[string]struct {
+		result error
+		want   bool
+	}{
+		"succeeded":             {nil, true},
+		"script failed":         {&event.RemoteCommandError{Output: "x"}, true},
+		"stuck":                 {&event.CommandStatusError{Status: "stuck"}, false},
+		"agent disconnected":    {&event.CommandStatusError{Status: "error", ErrorPhase: "agent_disconnected"}, false},
+		"cancelled":             {&event.CommandStatusError{Status: "cancelled"}, false},
+		"terminated by a block": {&event.RemoteCommandError{ErrorPhase: "terminated", DenialCode: utils.AgentBlocked}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, scriptRanToEnd(&client.AlpaconClient{}, tt.result))
+		})
+	}
+}
+
 // Serial: these swap the newCommandStream and selectWorkSession seams.
 func TestExecHintsAtTheFileLaneAfterAScriptRan(t *testing.T) {
 	for _, format := range []string{utils.OutputFormatTable, utils.OutputFormatJSON} {
@@ -136,4 +183,36 @@ func TestExecHintsAtTheFileLaneAfterAScriptRan(t *testing.T) {
 			assert.Contains(t, stderr.String(), "alpacon exec --work-session old-session --file /tmp/x.sh --from-server prod")
 		})
 	}
+}
+
+// Serial, for the same seams.
+func TestExecGivesNoHintForACommandWithoutAnExit(t *testing.T) {
+	home := t.TempDir()
+	writeExecCommandTestConfig(t, home, "https://workspace.example")
+	t.Setenv("HOME", home)
+	installSubmittingStream(t, submittedRun{id: submittedCommandID, err: &event.CommandStatusError{Status: "stuck"}})
+	installExecOfferSelection(t, worksession.Command)
+	ios, stdout, stderr := utils.TestIOStreams()
+	parsed := ParseRemoteExecArgs(ios, []string{"prod", "--", "/bin/bash", "/tmp/x.sh"})
+
+	require.Error(t, RemoteExec(ios, testClientFactory("https://workspace.example"), stdout, stderr, parsed))
+
+	assert.NotContains(t, stderr.String(), "Hint: this command line")
+}
+
+// Serial: the poll tick is package state.
+func TestExecGivesNoHintWhenALaterRequestIsBlocked(t *testing.T) {
+	origTick := event.CommandPollTick
+	t.Cleanup(func() { event.CommandPollTick = origTick })
+	event.CommandPollTick = 10 * time.Millisecond
+	fake := blockLaterServer(t, `{"id":"`+logsWaitJobID+`","status":"completed","success":true,"exit_code":0}`, testutil.AgentBlockedBody)
+
+	_, stderr, _ := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command {
+		root := &cobra.Command{Use: "alpacon"}
+		root.AddCommand(NewExecCmd(fake.Factory(), ios))
+		return root
+	}, "exec", "web", "--", "/bin/bash", "/tmp/x.sh")
+
+	assert.Contains(t, stderr, "a later request was refused")
+	assert.NotContains(t, stderr, "Hint: this command line")
 }
