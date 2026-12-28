@@ -38,12 +38,12 @@ type ClusterDetail struct {
 type ClusterAttributes struct {
 	Name         string           `json:"name"`
 	Provider     string           `json:"provider"`
-	KubeVersion  Optional[string] `json:"kube_version" table:"Kube Version"`
+	KubeVersion  Optional[string] `json:"kube_version" table:"Kube version"`
 	NodeCount    Optional[int]    `json:"node_count" table:"Nodes"`
 	Connected    bool             `json:"connected"`
 	Enabled      bool             `json:"enabled"`
 	RBACDrift    Optional[string] `json:"rbac_drift" table:"RBAC drift"`
-	AgentVersion string           `json:"agent_version" table:"Agent Version"`
+	AgentVersion string           `json:"agent_version" table:"Agent version"`
 }
 
 // Optional is a value the server may send as null. PrintTable formats a cell
@@ -165,7 +165,7 @@ type KubeSessionAttributes struct {
 	User             string          `json:"user" table:"User"`
 	Status           string          `json:"status" table:"Status"`
 	Kind             string          `json:"kind" table:"Kind"`
-	ExpiresAt        utils.Timestamp `json:"expires_at" table:"Expires At"`
+	ExpiresAt        utils.Timestamp `json:"expires_at" table:"Expires at"`
 	TokenExpiredAt   utils.Timestamp `json:"token_expired_at" table:"-"`
 	ClosedAt         utils.Timestamp `json:"closed_at" table:"-"`
 	RBACDriftWarning json.RawMessage `json:"rbac_drift_warning" table:"-"`

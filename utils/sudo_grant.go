@@ -5,10 +5,11 @@ import (
 	"io"
 )
 
-// SudoGrant is a command's sudo approval state for the --output json objects. Status and Held are
-// the server's own bytes, null included; nil leaves the key out.
+// SudoGrant is a command's sudo approval state for the --output json objects. Status, Reason and
+// Held are the server's own bytes, null included; nil leaves the key out.
 type SudoGrant struct {
 	Status   json.RawMessage
+	Reason   json.RawMessage
 	Held     json.RawMessage
 	Category string
 }
@@ -20,6 +21,7 @@ type SudoDenial struct {
 
 type sudoGrantFields struct {
 	SudoGrantStatus json.RawMessage `json:"sudo_grant_status,omitempty"`
+	SudoGrantReason json.RawMessage `json:"sudo_grant_reason,omitempty"`
 	Held            json.RawMessage `json:"held,omitempty"`
 	SudoDenial      *SudoDenial     `json:"sudo_denial,omitempty"`
 }
@@ -60,7 +62,7 @@ func (g *SudoGrant) fields() sudoGrantFields {
 	if g == nil {
 		return sudoGrantFields{}
 	}
-	fields := sudoGrantFields{SudoGrantStatus: g.Status, Held: g.Held}
+	fields := sudoGrantFields{SudoGrantStatus: g.Status, SudoGrantReason: g.Reason, Held: g.Held}
 	if g.Category != "" {
 		fields.SudoDenial = &SudoDenial{Category: g.Category}
 	}

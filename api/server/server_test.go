@@ -759,37 +759,38 @@ func TestResolveServerNamesStopsLaunchingLookupsAfterAFailure(t *testing.T) {
 	})
 }
 
-// Serial: concurrency is measured by overlapping handler windows.
 func TestResolveServerNamesBoundsConcurrentRequests(t *testing.T) {
-	var inFlight, maxInFlight atomic.Int32
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		n := inFlight.Add(1)
-		for {
-			m := maxInFlight.Load()
-			if n <= m || maxInFlight.CompareAndSwap(m, n) {
-				break
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const wantPeak = 8 // not maxConcurrentServerLookups, so raising the limit fails here
+		var inFlight, maxInFlight atomic.Int32
+		ts := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := inFlight.Add(1)
+			for {
+				m := maxInFlight.Load()
+				if n <= m || maxInFlight.CompareAndSwap(m, n) {
+					break
+				}
 			}
+			time.Sleep(time.Second) // ends only once every lookup the limit allows is waiting here
+			inFlight.Add(-1)
+			name := r.URL.Query().Get("name")
+			writeServerResults(w, []ServerDetails{{ID: "id-" + name, Name: name}})
+		}))
+		ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+		names := make([]string, 20)
+		wantIDs := make([]string, 20)
+		for i := range names {
+			names[i] = fmt.Sprintf("srv-%02d", i)
+			wantIDs[i] = "id-" + names[i]
 		}
-		time.Sleep(20 * time.Millisecond)
-		inFlight.Add(-1)
-		name := r.URL.Query().Get("name")
-		writeServerResults(w, []ServerDetails{{ID: "id-" + name, Name: name}})
-	}))
-	defer ts.Close()
-	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
-	names := make([]string, 20)
-	wantIDs := make([]string, 20)
-	for i := range names {
-		names[i] = fmt.Sprintf("srv-%02d", i)
-		wantIDs[i] = "id-" + names[i]
-	}
 
-	ids, err := ResolveServerNames(ac, names)
+		ids, err := ResolveServerNames(ac, names)
 
-	require.NoError(t, err)
-	assert.Equal(t, wantIDs, ids)
-	assert.LessOrEqual(t, maxInFlight.Load(), int32(maxConcurrentServerLookups))
-	assert.Greater(t, maxInFlight.Load(), int32(1))
+		require.NoError(t, err)
+		assert.Equal(t, wantIDs, ids)
+		assert.Equal(t, int32(wantPeak), maxInFlight.Load())
+	})
 }
 
 func TestResolveServerNamesSendsOneRequestForABlockedAgent(t *testing.T) {
