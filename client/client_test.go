@@ -1851,6 +1851,35 @@ func TestSendRequest_ConcurrentStaleRequestsRenewOnce(t *testing.T) {
 	assert.Equal(t, 1, *renewals, "the second request must reuse the token the first fetched")
 }
 
+func TestRenewAccessToken_WaitersShareAFailedGrant(t *testing.T) {
+	const waiters = 3
+	entered := make(chan struct{}, waiters+2) // room for every grant a broken renewal would run
+	release := make(chan struct{})
+	swapTokenRenewal(t, func(*AlpaconClient) error {
+		entered <- struct{}{}
+		<-release
+		return errors.New("refresh token rejected")
+	})
+	ac := newBearerTestClient("https://example.com", "stale")
+
+	results := make(chan bool, waiters+1)
+	go func() { results <- ac.renewAccessToken("stale") }()
+	<-entered
+	for range waiters {
+		go func() { results <- ac.renewAccessToken("stale") }()
+	}
+	time.Sleep(100 * time.Millisecond) // nothing reports that a goroutine is waiting on refreshMu
+	close(release)
+
+	for range waiters + 1 {
+		assert.False(t, <-results)
+	}
+	assert.Empty(t, entered, "a request that waited must not run its own grant")
+
+	assert.False(t, ac.renewAccessToken("stale"))
+	assert.Len(t, entered, 1, "a request rejected after the failure runs its own grant")
+}
+
 // A download bypasses sendRequest to hand the caller an open body, so it needs
 // the same renewal rather than reporting a stale token as a download failure.
 // A download's 403 is a refusal, not a stale credential: it must reach the

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"net/http"
 	"strconv"
 	"time"
 
@@ -15,6 +16,12 @@ import (
 
 // The server caps page_size at 100 for both its page-number and cursor pagination.
 const maxPageSize = 100
+
+const maxConcurrentPages = 4
+
+// pageThrottleTick is the wait before re-reading a throttled page when the server names none.
+// It also sets the longest wait accepted from the server, utils.PollMaxBackoffTick ticks.
+const pageThrottleTick = time.Second
 
 // cursorRestartLimit is how many extra walks FetchCursorPages may start.
 const cursorRestartLimit = 2
@@ -72,23 +79,19 @@ func walkPageNumberPages[T any](ctx context.Context, ac *client.AlpaconClient, e
 	// walk. Shrinking it on the last request would move that page back over an earlier offset.
 	params["page_size"] = strconv.Itoa(min(maxPageSize, limit))
 
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel() // ends the pages read ahead of one that stopped the walk
+
+	pages := pageReader[T]{fetch: func(page int) (pageEnvelope[T], error) {
+		return fetchPage[T](ctx, ac, endpoint, params, page)
+	}}
 	result := make([]T, 0, min(limit, maxPageSize))
 	var reach Reach
+	var count int
 	for page := 1; len(result) < limit; page++ {
-		params["page"] = strconv.Itoa(page)
-
-		pageURL, err := utils.BuildURL(endpoint, "", params)
+		response, err := pages.read(ctx, page)
 		if err != nil {
 			return nil, Reach{}, err
-		}
-		responseBody, err := ac.SendGetRequestWithContext(ctx, pageURL)
-		if err != nil {
-			return nil, Reach{}, fmt.Errorf("fetching page %d from %s: %w", page, endpoint, err)
-		}
-
-		var response pageEnvelope[T]
-		if err = json.Unmarshal(responseBody, &response); err != nil {
-			return nil, Reach{}, fmt.Errorf("decoding page %d from %s: %w", page, endpoint, err)
 		}
 
 		result = append(result, response.Results...)
@@ -100,12 +103,91 @@ func walkPageNumberPages[T any](ctx context.Context, ac *client.AlpaconClient, e
 		if response.Next == 0 || len(response.Results) == 0 {
 			break
 		}
+		if page == 1 {
+			count = response.Count
+			// The served length, not page_size, since a server may cap a page lower.
+			pages.last = (min(count, limit) + len(response.Results) - 1) / len(response.Results)
+		} else if response.Count != count {
+			// A page served before an insert and an earlier page served after it lose the item between them.
+			pages.stopReadingAhead()
+		}
 	}
 
 	if len(result) > limit {
 		result = result[:limit]
 	}
 	return result, reach, nil
+}
+
+func fetchPage[T any](ctx context.Context, ac *client.AlpaconClient, endpoint string, params map[string]string, page int) (pageEnvelope[T], error) {
+	params = copyParams(params)
+	params["page"] = strconv.Itoa(page)
+
+	var response pageEnvelope[T]
+	pageURL, err := utils.BuildURL(endpoint, "", params)
+	if err != nil {
+		return response, err
+	}
+	responseBody, err := ac.SendGetRequestWithContext(ctx, pageURL)
+	if err != nil {
+		return response, fmt.Errorf("fetching page %d from %s: %w", page, endpoint, err)
+	}
+	if err = json.Unmarshal(responseBody, &response); err != nil {
+		return response, fmt.Errorf("decoding page %d from %s: %w", page, endpoint, err)
+	}
+	return response, nil
+}
+
+// pageReader hands out pages in order, requesting up to maxConcurrentPages at once as far as last.
+// Past last, or while it is zero, each page is requested only when read.
+type pageReader[T any] struct {
+	fetch   func(page int) (pageEnvelope[T], error)
+	last    int
+	pending []chan pageResult[T] // the pages after the one read last, in order
+}
+
+type pageResult[T any] struct {
+	response pageEnvelope[T]
+	err      error
+}
+
+func (r *pageReader[T]) stopReadingAhead() {
+	r.last, r.pending = 0, nil
+}
+
+// read returns page; the caller reads pages one after another from 1. A throttled page that was
+// read ahead is read once more after the wait the server asked for, since the burst may have caused it.
+func (r *pageReader[T]) read(ctx context.Context, page int) (pageEnvelope[T], error) {
+	for next := page + len(r.pending); next <= r.last && len(r.pending) < maxConcurrentPages; next++ {
+		result := make(chan pageResult[T], 1)
+		r.pending = append(r.pending, result)
+		go func() {
+			response, err := r.fetch(next)
+			result <- pageResult[T]{response, err}
+		}()
+	}
+	if len(r.pending) == 0 {
+		return r.fetch(page)
+	}
+	result := <-r.pending[0]
+	r.pending = r.pending[1:]
+	if utils.HTTPStatusCode(result.err) != http.StatusTooManyRequests {
+		return result.response, result.err
+	}
+
+	r.stopReadingAhead()
+	asked := utils.RetryAfter(result.err)
+	delay := utils.NextPollBackoff(pageThrottleTick, 0, asked)
+	if asked > delay {
+		return result.response, result.err // too long to wait in silence, and a shorter wait is refused again
+	}
+	utils.NewThrottleBudget(delay).WarnThrottled(delay)
+	select {
+	case <-time.After(delay):
+		return r.fetch(page)
+	case <-ctx.Done():
+		return result.response, ctx.Err()
+	}
 }
 
 // FetchAllCursorPages walks every cursor page. It is FetchCursorPages with no bound.
