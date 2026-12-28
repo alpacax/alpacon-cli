@@ -1,6 +1,7 @@
 package websh
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"sync"
@@ -22,6 +23,7 @@ type WebsocketClient struct {
 	done       chan struct{} // closed once the first outcome is recorded
 	err        error
 	finishOnce sync.Once
+	redials    int // tries since a connection last held
 	// reconnect carries a dropped session to a new connection. nil on a client
 	// that ends the session on the first drop, which is every non-interactive one.
 	reconnect *reconnector
@@ -42,6 +44,7 @@ type replayState struct {
 // records its own ending and the session decides what that ending means.
 type connection struct {
 	ws           *websocket.Conn
+	opened       time.Time
 	blocked      <-chan struct{} // closed once the AI agent is blocked, after which no input is sent
 	ended        chan struct{}   // closed once the first ending is recorded
 	err          error
@@ -59,10 +62,10 @@ type connection struct {
 type reconnector struct {
 	// provision issues a new user channel on the same session and returns its
 	// WebSocket URL.
-	provision func() (string, error)
+	provision func(ctx context.Context) (string, error)
 	// resendSize re-sends the terminal size, which is what makes the remote shell
 	// redraw at the right width once the new connection is up.
-	resendSize func() error
+	resendSize func(ctx context.Context) error
 	// notice is where the reconnect line is printed, utils.TrackedStderr() in production.
 	notice io.Writer
 	// baseDelay is the first backoff step, lowered by tests so a reconnect

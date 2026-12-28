@@ -1,6 +1,7 @@
 package websh
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -823,7 +824,7 @@ func TestDial_ReportsTheHandshakeStatus(t *testing.T) {
 	}))
 	t.Cleanup(ts.Close)
 
-	err := newWebsocketClient(nil).dial("ws" + strings.TrimPrefix(ts.URL, "http"))
+	err := newWebsocketClient(nil).dial(context.Background(), "ws"+strings.TrimPrefix(ts.URL, "http"))
 
 	// gorilla reports every rejected upgrade as "bad handshake", so only the
 	// status tells the user which one this was.
@@ -950,7 +951,7 @@ func TestReconnectToSession_AsksForAnInteractiveChannel(t *testing.T) {
 	defer ts.Close()
 
 	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
-	resp, err := ReconnectToSession(ac, "sess-xyz")
+	resp, err := ReconnectToSession(context.Background(), ac, "sess-xyz")
 	require.NoError(t, err)
 	assert.Equal(t, "ws://localhost/ws", resp.WebsocketURL)
 }
@@ -1115,7 +1116,7 @@ func TestServeConnections_ReconnectsAfterAServiceRestart(t *testing.T) {
 	wsClient.reconnect.baseDelay = time.Millisecond
 	wsClient.reconnect.notice = io.Discard
 
-	require.NoError(t, wsClient.dial("ws"+strings.TrimPrefix(ts.URL, "http")+"/ws/"))
+	require.NoError(t, wsClient.dial(context.Background(), "ws"+strings.TrimPrefix(ts.URL, "http")+"/ws/"))
 
 	served := make(chan struct{})
 	go func() {
@@ -1182,13 +1183,13 @@ func TestServeConnections_IdleDetachDoesNotReconnect(t *testing.T) {
 	var attempts int
 	var notices strings.Builder
 	wsClient.reconnect = &reconnector{
-		provision: func() (string, error) {
+		provision: func(context.Context) (string, error) {
 			attempts++
 			return "", errors.New("unexpected reconnect after idle detach")
 		},
 		notice: &notices, baseDelay: time.Millisecond, maxAttempts: 1,
 	}
-	require.NoError(t, wsClient.dial("ws"+strings.TrimPrefix(ts.URL, "http")))
+	require.NoError(t, wsClient.dial(context.Background(), "ws"+strings.TrimPrefix(ts.URL, "http")))
 	t.Cleanup(wsClient.closeConn)
 
 	stdout, stderr := testutil.CaptureOutput(t, func() {
@@ -1219,7 +1220,7 @@ func TestRedial_StopsWhenTheServerRefusesANewChannel(t *testing.T) {
 
 	wsClient := newTestReconnectClient(ts.URL)
 
-	assert.False(t, wsClient.redial())
+	assert.False(t, wsClient.redial(nil))
 	assertReported(t, wsClient)
 	require.ErrorIs(t, wsClient.err, ErrSessionGone)
 	// The session was closed while the link was down; asking again only asks again.
@@ -1239,7 +1240,7 @@ func TestRedial_SpendsTheBudgetOnAServerThatKeepsFailing(t *testing.T) {
 
 	wsClient := newTestReconnectClient(ts.URL)
 
-	assert.False(t, wsClient.redial())
+	assert.False(t, wsClient.redial(nil))
 	assertReported(t, wsClient)
 	require.ErrorIs(t, wsClient.err, ErrReconnectFailed)
 	assert.Equal(t, int32(maxReconnectAttempts), attempts.Load(), "a 5xx is worth the whole budget")
@@ -1263,7 +1264,7 @@ func TestRedial_StopsWhenTheSessionEndsMidWait(t *testing.T) {
 	wsClient.finish(nil)
 
 	awaitReturn(t, "redial parked on the backoff after the session ended", func() {
-		assert.False(t, wsClient.redial())
+		assert.False(t, wsClient.redial(nil))
 	})
 	assert.Zero(t, attempts.Load())
 }
@@ -1406,7 +1407,7 @@ func TestSendTerminalSizeRefusesAnUnusableSessionIDBeforeAnyRequest(t *testing.T
 	ts := testutil.NewNoRequestServer(t)
 	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
-	err := SendTerminalSize(ac, "../../etc/test")
+	err := SendTerminalSize(context.Background(), ac, "../../etc/test")
 
 	require.ErrorIs(t, err, api.ErrUnusableID)
 	assert.False(t, utils.IsUsageError(err), "err: %v", err)
@@ -1670,10 +1671,10 @@ func runReplaySession(t *testing.T, rounds ...replayRound) ([]url.Values, string
 	wsClient := newWebsocketClient(nil)
 	var notices strings.Builder
 	wsClient.reconnect = &reconnector{
-		provision: func() (string, error) { return wsURL, nil },
+		provision: func(context.Context) (string, error) { return wsURL, nil },
 		notice:    &notices, baseDelay: time.Millisecond, maxAttempts: 2,
 	}
-	require.NoError(t, wsClient.dial(wsURL))
+	require.NoError(t, wsClient.dial(context.Background(), wsURL))
 	t.Cleanup(wsClient.closeConn)
 	stdout, stderr := testutil.CaptureOutput(t, func() {
 		awaitReturn(t, "replay session did not finish", func() {

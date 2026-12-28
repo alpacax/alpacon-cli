@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -40,6 +41,7 @@ const (
 	reconnectBaseDelay     = 1 * time.Second
 	reconnectMaxDelay      = 15 * time.Second
 	reconnectBackoffFactor = 2
+	stableConnectionAge    = 15 * time.Second // a connection that lasted this long restores the attempts
 )
 
 var (
@@ -148,7 +150,7 @@ func ForceCloseSession(ac *client.AlpaconClient, sessionID string) error {
 // ConnectToSession opens a read-only channel on someone else's session, which is
 // what watching one is.
 func ConnectToSession(ac *client.AlpaconClient, sessionID string) (SessionResponse, error) {
-	return createUserChannel(ac, &ConnectRequest{
+	return createUserChannel(context.Background(), ac, &ConnectRequest{
 		Session:  sessionID,
 		IsMaster: false,
 		ReadOnly: true,
@@ -159,8 +161,8 @@ func ConnectToSession(ac *client.AlpaconClient, sessionID string) (SessionRespon
 // already running, so a client whose connection dropped can reattach. The
 // session's PTY channel is untouched by a user channel closing, so the shell and
 // everything running in it survive the gap.
-func ReconnectToSession(ac *client.AlpaconClient, sessionID string) (SessionResponse, error) {
-	return createUserChannel(ac, &ConnectRequest{
+func ReconnectToSession(ctx context.Context, ac *client.AlpaconClient, sessionID string) (SessionResponse, error) {
+	return createUserChannel(ctx, ac, &ConnectRequest{
 		Session:  sessionID,
 		IsMaster: true,
 		ReadOnly: false,
@@ -170,7 +172,7 @@ func ReconnectToSession(ac *client.AlpaconClient, sessionID string) (SessionResp
 // SendTerminalSize tells the server the terminal's current size. The server
 // resizes the remote PTY on every update, so this also redraws a shell that spent
 // a reconnect talking to nobody, even when the size itself has not changed.
-func SendTerminalSize(ac *client.AlpaconClient, sessionID string) error {
+func SendTerminalSize(ctx context.Context, ac *client.AlpaconClient, sessionID string) error {
 	pathID, err := api.RequireResponseID(sessionID, "Websh session")
 	if err != nil {
 		return err
@@ -182,16 +184,16 @@ func SendTerminalSize(ac *client.AlpaconClient, sessionID string) error {
 
 	// An interactive terminal waits for this before it can stop, and a lost resize costs nothing.
 	_, err = ac.SendPatchRequestWithContext(
-		client.EndOnAgentBlock(context.Background()),
+		client.EndOnAgentBlock(ctx),
 		api.IDURL(sessionsBaseURL, pathID, "", nil),
 		&SessionSizeRequest{Rows: rows, Cols: cols},
 	)
 	return err
 }
 
-func createUserChannel(ac *client.AlpaconClient, req *ConnectRequest) (SessionResponse, error) {
+func createUserChannel(ctx context.Context, ac *client.AlpaconClient, req *ConnectRequest) (SessionResponse, error) {
 	// A terminal waits for this before it can stop, and a channel nobody connects to does nothing.
-	responseBody, err := ac.SendPostRequestWithContext(client.EndOnAgentBlock(context.Background()), userChannelsBaseURL, req)
+	responseBody, err := ac.SendPostRequestWithContext(client.EndOnAgentBlock(ctx), userChannelsBaseURL, req)
 	if err != nil {
 		return SessionResponse{}, err
 	}
@@ -323,7 +325,7 @@ func newWebsocketClient(header http.Header) *WebsocketClient {
 	}
 }
 
-func (wsClient *WebsocketClient) dial(websocketURL string) error {
+func (wsClient *WebsocketClient) dial(ctx context.Context, websocketURL string) error {
 	reconnected := wsClient.conn != nil
 	dialURL := websocketURL
 	if wsClient.reconnect != nil {
@@ -336,7 +338,7 @@ func (wsClient *WebsocketClient) dial(websocketURL string) error {
 		}
 		dialURL = utils.SetQuery(websocketURL, query, "replay", "replay_from")
 	}
-	ctx, cancel := wsClient.ac.UntilAgentBlocked(context.Background())
+	ctx, cancel := wsClient.ac.UntilAgentBlocked(ctx)
 	defer cancel()
 	// The dialer stops watching ctx once it is connected, so closing the connection is what ends a stalled handshake.
 	release := func() bool { return true }
@@ -369,7 +371,7 @@ func (wsClient *WebsocketClient) dial(websocketURL string) error {
 }
 
 func newConnection(ws *websocket.Conn) *connection {
-	return &connection{ws: ws, ended: make(chan struct{}), replay: &replayState{}, zone: time.Local}
+	return &connection{ws: ws, opened: time.Now(), ended: make(chan struct{}), replay: &replayState{}, zone: time.Local}
 }
 
 // finish keeps the first ending. err is written before ended closes, so anyone
@@ -477,7 +479,7 @@ func reconnectDelay(failures int, base time.Duration) time.Duration {
 // Ends cleanly on the remote close, on Ctrl+C, or on a signal.
 func OpenReadOnlyTerminal(ac *client.AlpaconClient, sessionResponse SessionResponse) error {
 	wsClient := newWebsocketClient(ac.SetWebsocketHeaderWithCapabilities(client.CapabilityIdleWarning))
-	if err := wsClient.dial(sessionResponse.WebsocketURL); err != nil {
+	if err := wsClient.dial(context.Background(), sessionResponse.WebsocketURL); err != nil {
 		return err
 	}
 	defer wsClient.closeConn()
@@ -562,7 +564,7 @@ func openInteractiveTerminal(ac *client.AlpaconClient, sessionResponse SessionRe
 	wsClient.ac = ac
 	wsClient.reconnect = reconnect
 
-	if err := wsClient.dial(sessionResponse.WebsocketURL); err != nil {
+	if err := wsClient.dial(context.Background(), sessionResponse.WebsocketURL); err != nil {
 		return ac.AgentBlockOr(err)
 	}
 	defer wsClient.closeConn()
@@ -572,14 +574,14 @@ func openInteractiveTerminal(ac *client.AlpaconClient, sessionResponse SessionRe
 
 func newReconnector(ac *client.AlpaconClient, sessionID string) *reconnector {
 	return &reconnector{
-		provision: func() (string, error) {
-			session, err := ReconnectToSession(ac, sessionID)
+		provision: func(ctx context.Context) (string, error) {
+			session, err := ReconnectToSession(ctx, ac, sessionID)
 			if err != nil {
 				return "", err
 			}
 			return session.WebsocketURL, nil
 		},
-		resendSize:  func() error { return SendTerminalSize(ac, sessionID) },
+		resendSize:  func(ctx context.Context) error { return SendTerminalSize(ctx, ac, sessionID) },
 		notice:      utils.TrackedStderr(),
 		baseDelay:   reconnectBaseDelay,
 		maxAttempts: maxReconnectAttempts,
@@ -642,27 +644,47 @@ func (wsClient *WebsocketClient) serveConnections(inputChan <-chan string) {
 			wsClient.finish(conn.err)
 			return
 		}
-		if !wsClient.redial() {
+		// Reset only after a connection that held, or a proxy that drops each one never exhausts the budget.
+		if time.Since(conn.opened) >= stableConnectionAge {
+			wsClient.redials = 0
+		}
+		if !wsClient.redial(inputChan) {
 			return
 		}
 	}
 }
 
-// redial replaces a dropped connection with a new channel on the same session,
-// within a bounded number of attempts. It reports whether the session has a live
-// connection again; on false the session's outcome is already recorded.
-func (wsClient *WebsocketClient) redial() bool {
+// redial moves a dropped session to a new connection and reports whether it did; on false the outcome is recorded.
+func (wsClient *WebsocketClient) redial(inputChan <-chan string) bool {
+	stopDiscarding := sync.OnceFunc(discardInput(inputChan))
+	defer stopDiscarding()
 	r := wsClient.reconnect
 	// The terminal is still in raw mode, where a bare newline leaves the cursor
 	// where it stood, so the notice carries its own carriage returns.
 	_, _ = fmt.Fprint(r.notice, "\r\nConnection lost, reconnecting...\r\n")
 
-	for failures := range r.maxAttempts {
-		if !wsClient.wait(reconnectDelay(failures, r.baseDelay)) {
+	// A request the server never answers must not outlive the session: the terminal is in raw mode until this returns.
+	ctx, cancel := context.WithCancel(context.Background())
+	var watching sync.WaitGroup
+	watching.Go(func() {
+		select {
+		case <-wsClient.done:
+			cancel()
+		case <-ctx.Done():
+		}
+	})
+	defer func() {
+		cancel()
+		watching.Wait()
+	}()
+
+	for wsClient.redials < r.maxAttempts {
+		if !wsClient.wait(reconnectDelay(wsClient.redials, r.baseDelay)) {
 			return false // the session ended while waiting
 		}
+		wsClient.redials++
 
-		websocketURL, err := r.provision()
+		websocketURL, err := r.provision(ctx)
 		if err != nil {
 			// A 4xx is the server refusing rather than failing: the session was
 			// closed while the link was down, and asking again only asks again.
@@ -672,20 +694,40 @@ func (wsClient *WebsocketClient) redial() bool {
 			}
 			continue
 		}
-		if err := wsClient.dial(websocketURL); err != nil {
+		if err := wsClient.dial(ctx, websocketURL); err != nil {
 			continue
 		}
+		stopDiscarding() // connected again, so from here on input waits for the writer
 		// Before the pumps, so the redraw the resize provokes lands on a socket already
 		// being read. A refused size is not worth ending a working session over; serveConnections
 		// ends it if the refusal says the AI agent is blocked.
 		if r.resendSize != nil {
-			_ = r.resendSize()
+			_ = r.resendSize(ctx)
 		}
 		return true
 	}
 
 	wsClient.finish(ErrReconnectFailed)
 	return false
+}
+
+// discardInput drops what the user types while no connection can show it, until the returned stop is called.
+func discardInput(inputChan <-chan string) (stop func()) {
+	quit := make(chan struct{})
+	var discarding sync.WaitGroup
+	discarding.Go(func() {
+		for {
+			select {
+			case <-inputChan:
+			case <-quit:
+				return
+			}
+		}
+	})
+	return func() {
+		close(quit)
+		discarding.Wait()
+	}
 }
 
 // wait blocks for delay, and reports whether the session outlasted it.
@@ -710,8 +752,14 @@ func (wsClient *WebsocketClient) wait(delay time.Duration) bool {
 func notifySignals() (chan os.Signal, func()) {
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)
+	// Never read: subscribing alone makes a write to a closed stdout fail instead of killing the process in raw mode.
+	pipeChan := make(chan os.Signal, 1)
+	signal.Notify(pipeChan, syscall.SIGPIPE)
 
-	return sigChan, func() { signal.Stop(sigChan) }
+	return sigChan, func() {
+		signal.Stop(sigChan)
+		signal.Stop(pipeChan)
+	}
 }
 
 // enterRawMode returns the restore for the caller to defer.
@@ -830,9 +878,6 @@ func (c *connection) readFromServer() {
 // readUserInput cannot be released mid-read: a goroutine parked in ReadRune stays
 // there until the next keystroke. So one reader serves the whole session; one left
 // from a dropped connection would race the next for the user's keystrokes.
-//
-// Between connections nothing drains inputChan, so this parks on the send until
-// the session reconnects or ends. Nothing is buffered on its behalf.
 func (wsClient *WebsocketClient) readUserInput(inputChan chan<- string) {
 	reader := bufio.NewReader(os.Stdin)
 	for {

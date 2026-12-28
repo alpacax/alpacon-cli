@@ -1,6 +1,7 @@
 package websh
 
 import (
+	"context"
 	"io"
 	"maps"
 	"net/http"
@@ -31,7 +32,7 @@ func TestRedial_KeepsTheRefusalOfABlockedAgent(t *testing.T) {
 		t.Cleanup(ts.Close)
 		wsClient := newTestReconnectClient(ts.URL)
 
-		assert.False(t, wsClient.redial())
+		assert.False(t, wsClient.redial(nil))
 		assertReported(t, wsClient)
 		assert.Equal(t, int32(1), attempts.Load())
 		return wsClient.err
@@ -94,7 +95,7 @@ func startRefusedSession(t *testing.T, body string) (wsClient *WebsocketClient, 
 	ts := testutil.NewWebSocketServer(t, mux)
 
 	wsClient = newTestReconnectClient(ts.URL)
-	require.NoError(t, wsClient.dial("ws"+strings.TrimPrefix(ts.URL, "http")+"/ws/"))
+	require.NoError(t, wsClient.dial(context.Background(), "ws"+strings.TrimPrefix(ts.URL, "http")+"/ws/"))
 	keys, served := make(chan string), make(chan struct{})
 	go func() {
 		defer close(served)
@@ -116,7 +117,9 @@ func TestServeConnections_ABlockEndsTheTerminal(t *testing.T) {
 	for name, body := range bodies {
 		for request, refused := range map[string]func(wsClient *WebsocketClient, drop chan<- struct{}){
 			"resize after a reconnect": func(_ *WebsocketClient, drop chan<- struct{}) { drop <- struct{}{} },
-			"another request":          func(wsClient *WebsocketClient, _ chan<- struct{}) { _ = SendTerminalSize(wsClient.ac, "sess-1") },
+			"another request": func(wsClient *WebsocketClient, _ chan<- struct{}) {
+				_ = SendTerminalSize(context.Background(), wsClient.ac, "sess-1")
+			},
 		} {
 			t.Run(name+"/"+request, func(t *testing.T) {
 				wsClient, input, received, resized, drop, ended := startRefusedSession(t, body)
@@ -236,7 +239,7 @@ func TestServeConnections_ABlockEndsAStalledReconnect(t *testing.T) {
 			t.Cleanup(func() { close(release) })
 
 			wsClient := newTestReconnectClient(ts.URL)
-			require.NoError(t, wsClient.dial("ws"+strings.TrimPrefix(ts.URL, "http")+"/first/"))
+			require.NoError(t, wsClient.dial(context.Background(), "ws"+strings.TrimPrefix(ts.URL, "http")+"/first/"))
 			ended := make(chan struct{})
 			go func() {
 				defer close(ended)
