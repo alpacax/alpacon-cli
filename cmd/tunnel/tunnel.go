@@ -202,7 +202,7 @@ func handleTunnelStartError(ac *client.AlpaconClient, flags tunnelFlagValues, er
 		return exitErr // Recovery failed; not a refusal of this request.
 	}
 	if utils.StructuredErrorCode(err) != "" { // a code quoted in an agent's open-failure text is not a gate refusal
-		if gateErr := utils.WorkSessionExitError(err, utils.OperationTunnel, serverName, flags.authMethod, flags.sel.ID()); gateErr != nil {
+		if gateErr := flags.sel.WorkSessionExitError(err, utils.OperationTunnel, serverName, flags.authMethod); gateErr != nil {
 			return gateErr
 		}
 	}

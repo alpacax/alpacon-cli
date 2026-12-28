@@ -414,7 +414,7 @@ func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout *utils.Out
 			if file == nil && isLineTooLong(err) {
 				return lineTooLongFailure(ios, stderr, err, parsed)
 			}
-			if failure := utils.WorkSessionExitError(err, utils.OperationCommand, parsed.Server, authMethod, selection.ID()); failure != nil {
+			if failure := selection.WorkSessionExitError(err, utils.OperationCommand, parsed.Server, authMethod); failure != nil {
 				return failure
 			}
 			if failure := submitFailure(ios, stderr, err, parsed, file != nil); failure != nil {
@@ -484,7 +484,7 @@ func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout *utils.Out
 			return failure
 		}
 	}
-	if failure := utils.WorkSessionExitError(err, utils.OperationCommand, parsed.Server, authMethod, selection.ID()); failure != nil {
+	if failure := selection.WorkSessionExitError(err, utils.OperationCommand, parsed.Server, authMethod); failure != nil {
 		return failure
 	}
 	// A purpose demand has no approval request yet, so it is reported before the pending-approval
