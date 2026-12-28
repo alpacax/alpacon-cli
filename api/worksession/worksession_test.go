@@ -688,13 +688,13 @@ func TestProjectAttributesShowsTheCluster(t *testing.T) {
 	t.Parallel()
 	row := ProjectAttributes(&WorkSession{
 		ID:       "ses-k",
-		Scopes:   []string{"kube", "kube_exec"},
+		Scopes:   []string{"kube_read", "kube_exec"},
 		Clusters: []types.ClusterSummary{{ID: "c-1", Name: "prod-east"}},
 	})
 	assert.Equal(t, "prod-east", row.Clusters.String())
 	assert.Empty(t, row.Servers)
 	assert.Empty(t, row.ExpiresAt.String(), "no expiry until a duration session activates")
-	assert.Equal(t, "kube, kube_exec", row.Scopes)
+	assert.Equal(t, "kube_read, kube_exec", row.Scopes)
 }
 
 func TestListWorkSessions(t *testing.T) {

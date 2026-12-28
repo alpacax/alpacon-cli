@@ -71,7 +71,7 @@ func runServerACLAdd(ios *utils.IOStreams, cmd *cobra.Command, args []string, ne
 		return utils.NewUsageExitError("--servers must contain at least one server name.")
 	}
 
-	serverIDs, err := resolveServerIDs(alpaconClient, names)
+	serverIDs, err := serverapi.ResolveServerNames(alpaconClient, names)
 	if err != nil {
 		return utils.NewExitError("%v.", err)
 	}
