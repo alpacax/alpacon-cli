@@ -2,6 +2,7 @@ package worksession
 
 import (
 	"context"
+	"errors"
 	"sync"
 
 	"github.com/alpacax/alpacon-cli/client"
@@ -109,6 +110,24 @@ func (s *Selection) ID() string {
 		return ""
 	}
 	return s.id
+}
+
+// WorkSessionExitError is utils.WorkSessionExitError for this selection's session. When the remembered
+// session is refused as not active or expired, it also says how to stop using it.
+func (s *Selection) WorkSessionExitError(err error, operation, server, authMethod string) error {
+	failure := utils.WorkSessionExitError(err, operation, server, authMethod, s.ID())
+	if failure == nil || s == nil || s.source != SourceConfig {
+		return failure
+	}
+	if code, _ := utils.ParseErrorResponse(err); code == utils.WorkSessionNotActive || code == utils.WorkSessionExpired {
+		if exitErr, ok := errors.AsType[*utils.ExitError](failure); ok {
+			exitErr.AppendFollowUps([]utils.NextAction{{
+				Command:     "alpacon work-session use --unset",
+				Description: "this is the active session remembered for the workspace; if it has ended, stop using it",
+			}})
+		}
+	}
+	return failure
 }
 
 // ResumeWith replaces "re-run this command" in the resume guidance, for an operation whose earlier

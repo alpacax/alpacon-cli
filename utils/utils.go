@@ -547,6 +547,9 @@ func IsUUID(str string) bool {
 }
 
 func StripANSIEscapes(s string) string {
+	if strings.IndexByte(s, 0x1b) < 0 { // every match starts with ESC
+		return s
+	}
 	return ansiEscapeRE.ReplaceAllString(s, "")
 }
 
@@ -592,6 +595,9 @@ func StripFormatAndANSI(s string) string {
 // SanitizeTerminalText strips escape sequences before the standalone control
 // bytes; reversed, ESC alone would go and "[2K" would stay on screen as text.
 func SanitizeTerminalText(s string) string {
+	if isPlainText(s, "") {
+		return s
+	}
 	return StripControlChars(StripFormatAndANSI(s))
 }
 
@@ -626,7 +632,20 @@ func SanitizeTerminalBlock(s string) (clean string, altered bool) {
 	return clean, clean != normalized
 }
 
+// isPlainText reports whether s holds only printable ASCII and the bytes in allowed, so sanitizing it changes nothing.
+func isPlainText(s, allowed string) bool {
+	for i := range len(s) {
+		if (s[i] < 0x20 || s[i] > 0x7e) && strings.IndexByte(allowed, s[i]) < 0 {
+			return false
+		}
+	}
+	return true
+}
+
 func SanitizeTerminalBlockKeepingTabs(s string) string {
+	if isPlainText(s, "\n\t") {
+		return s
+	}
 	lines := strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n")
 	for i, line := range lines {
 		segments := strings.Split(StripFormatAndANSI(line), "\t")

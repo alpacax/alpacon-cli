@@ -53,7 +53,7 @@ Gated operations:
   tunnel—'alpacon tunnel' (port forwarding)
   sudo—'Privilege elevation' on Alpacon web (can be bound while the Work Session
     is pending, approved, or active)
-  kube—'alpacon kube login' and 'kube config' (Kubernetes API reads: get, list, watch,
+  kube_read—'alpacon kube login' and 'kube config' (Kubernetes API reads: get, list, watch,
     logs; needs a session that targets the cluster with --cluster); kube_write adds
     create, update, patch and delete; kube_exec adds exec, attach and port-forward
 

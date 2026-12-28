@@ -96,7 +96,7 @@ func TestPickPrefersUsableThenNewestWaitable(t *testing.T) {
 func TestClusterWantAndPickKeepKubeBehavior(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 10, 21, 12, 0, 0, 0, time.UTC)
-	want := Want{ClusterID: "c-1", RequesterType: "user", Scopes: []string{"kube"}}
+	want := Want{ClusterID: "c-1", RequesterType: "user", Scopes: []string{"kube_read"}}
 	active := clusterSession("active", wsapi.StatusActive, now)
 	pending := clusterSession("pending", wsapi.StatusPending, now)
 	pending.ExpiresAt = time.Time{}
@@ -121,11 +121,11 @@ func TestClusterWantWithKubeWrite(t *testing.T) {
 	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
 	readOnly := clusterSession("read-only", wsapi.StatusActive, now)
 	readWrite := clusterSession("read-write", wsapi.StatusActive, now)
-	readWrite.Scopes = []string{"kube", "kube_write"}
+	readWrite.Scopes = []string{"kube_read", "kube_write"}
 	readWrite.AddedAt = now.Add(-time.Hour)
 	readOnly.AddedAt = now
 
-	write := Want{ClusterID: "c-1", RequesterType: "user", Scopes: []string{"kube", "kube_write"}}
+	write := Want{ClusterID: "c-1", RequesterType: "user", Scopes: []string{"kube_read", "kube_write"}}
 	assert.False(t, write.Usable(&readOnly, now))
 	assert.True(t, write.Usable(&readWrite, now))
 	got, wait := Pick([]wsapi.WorkSession{readOnly, readWrite}, write, now)
@@ -143,7 +143,7 @@ func TestClusterWantWithKubeWrite(t *testing.T) {
 	require.NotNil(t, got)
 	assert.Equal(t, "read-only", got.ID)
 
-	read := Want{ClusterID: "c-1", RequesterType: "user", Scopes: []string{"kube"}, Without: []string{"kube_write"}}
+	read := Want{ClusterID: "c-1", RequesterType: "user", Scopes: []string{"kube_read"}, Without: []string{"kube_write"}}
 	assert.True(t, read.Usable(&readOnly, now))
 	assert.False(t, read.Usable(&readWrite, now))
 	got, _ = Pick([]wsapi.WorkSession{readWrite}, read, now)
@@ -159,7 +159,7 @@ func serverSession(id, status string, now time.Time) wsapi.WorkSession {
 
 func clusterSession(id, status string, now time.Time) wsapi.WorkSession {
 	return wsapi.WorkSession{
-		ID: id, Status: status, RequesterType: "user", Scopes: []string{"kube"},
+		ID: id, Status: status, RequesterType: "user", Scopes: []string{"kube_read"},
 		Clusters: []types.ClusterSummary{{ID: "c-1", Name: "prod-east"}}, ExpiresAt: now.Add(6 * time.Hour),
 	}
 }

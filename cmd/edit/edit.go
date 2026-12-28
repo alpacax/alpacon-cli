@@ -142,7 +142,7 @@ redirections, or '&&' will not work.`,
 				if exitErr, ok := errors.AsType[*utils.ExitError](err); ok {
 					return exitErr.KeepCreatedSteps(err)
 				}
-				if exitErr := utils.WorkSessionExitError(err, utils.OperationWebFTP, target.Server, authMethod, sel.ID()); exitErr != nil {
+				if exitErr := sel.WorkSessionExitError(err, utils.OperationWebFTP, target.Server, authMethod); exitErr != nil {
 					return exitErr
 				}
 				var rejected *event.CommandRejectedError

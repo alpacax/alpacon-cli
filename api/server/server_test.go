@@ -8,8 +8,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/alpacax/alpacon-cli/api"
 	"github.com/alpacax/alpacon-cli/client"
@@ -651,23 +654,25 @@ func TestResolveServerNames(t *testing.T) {
 		{name: "duplicates resolved each time", names: []string{"web-01", "db-01", "web-01"}, wantIDs: []string{"id-web", "id-db", "id-web"}, wantRequested: []string{"web-01", "db-01", "web-01"}},
 		{name: "padded name resolves", names: []string{"  web-01  "}, wantIDs: []string{"id-web"}, wantRequested: []string{"web-01"}},
 		{name: "blank entry refused before any request", names: []string{"   "}, wantErr: `failed to resolve server "   ": server name is required`, wantBlank: true},
-		{name: "first failure stops the rest", names: []string{"web-01", "ghost", "db-01"}, wantErr: `failed to resolve server "ghost": no server found with the given name`, wantRequested: []string{"web-01", "ghost"}},
+		{name: "missing name reported", names: []string{"web-01", "ghost"}, wantErr: `failed to resolve server "ghost": no server found with the given name`, wantRequested: []string{"web-01", "ghost"}},
 		{name: "empty input", wantIDs: []string{}},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
+			var mu sync.Mutex
 			var requested []string
 			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				name := r.URL.Query().Get("name")
+				mu.Lock()
 				requested = append(requested, name)
+				mu.Unlock()
 				var results []ServerDetails
 				if id, ok := servers[name]; ok {
 					results = []ServerDetails{{ID: id, Name: name}}
 				}
-				w.Header().Set("Content-Type", "application/json")
-				_ = json.NewEncoder(w).Encode(api.ListResponse[ServerDetails]{Count: len(results), Results: results})
+				writeServerResults(w, results)
 			}))
 			defer ts.Close()
 			ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
@@ -682,9 +687,127 @@ func TestResolveServerNames(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, tt.wantIDs, ids)
 			}
-			assert.Equal(t, tt.wantRequested, requested)
+			assert.ElementsMatch(t, tt.wantRequested, requested)
 		})
 	}
+}
+
+func writeServerResults(w http.ResponseWriter, results []ServerDetails) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(api.ListResponse[ServerDetails]{Count: len(results), Results: results})
+}
+
+func TestResolveServerNamesReportsEarliestFailureInInputOrder(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var mu sync.Mutex
+		var answered []string
+		ts := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			name := r.URL.Query().Get("name")
+			var results []ServerDetails
+			switch name {
+			case "web-01":
+				results = []ServerDetails{{ID: "id-web", Name: name}}
+			case "missing-early":
+				time.Sleep(time.Second) // ends only once the client has taken every other answer and is idle
+			}
+			mu.Lock()
+			answered = append(answered, name)
+			mu.Unlock()
+			writeServerResults(w, results)
+		}))
+		ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+
+		_, err := ResolveServerNames(ac, []string{"web-01", "missing-early", "missing-late"})
+
+		require.EqualError(t, err, "failed to resolve server \"missing-early\": no server found with the given name")
+		assert.Equal(t, []string{"web-01", "missing-late", "missing-early"}, answered)
+	})
+}
+
+func TestResolveServerNamesStopsLaunchingLookupsAfterAFailure(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var requested atomic.Int32
+		// The bubble's clock moves only when every goroutine is blocked: the slots are full before
+		// the failure answers at 1s, and the failure is recorded before the rest answer at 2s.
+		ts := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requested.Add(1)
+			name := r.URL.Query().Get("name")
+			results := []ServerDetails{{ID: "id-" + name, Name: name}}
+			switch name {
+			case "srv-first": // looked up alone, before the rest launch
+			case "ghost":
+				time.Sleep(time.Second)
+				results = nil
+			default:
+				time.Sleep(2 * time.Second)
+			}
+			writeServerResults(w, results)
+		}))
+		ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+		names := []string{"srv-first", "ghost"}
+		for i := range 19 {
+			names = append(names, fmt.Sprintf("srv-%02d", i))
+		}
+
+		ids, err := ResolveServerNames(ac, names)
+
+		require.EqualError(t, err, "failed to resolve server \"ghost\": no server found with the given name")
+		assert.Nil(t, ids)
+		assert.Equal(t, int32(1+maxConcurrentServerLookups), requested.Load())
+	})
+}
+
+// Serial: concurrency is measured by overlapping handler windows.
+func TestResolveServerNamesBoundsConcurrentRequests(t *testing.T) {
+	var inFlight, maxInFlight atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := inFlight.Add(1)
+		for {
+			m := maxInFlight.Load()
+			if n <= m || maxInFlight.CompareAndSwap(m, n) {
+				break
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+		inFlight.Add(-1)
+		name := r.URL.Query().Get("name")
+		writeServerResults(w, []ServerDetails{{ID: "id-" + name, Name: name}})
+	}))
+	defer ts.Close()
+	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+	names := make([]string, 20)
+	wantIDs := make([]string, 20)
+	for i := range names {
+		names[i] = fmt.Sprintf("srv-%02d", i)
+		wantIDs[i] = "id-" + names[i]
+	}
+
+	ids, err := ResolveServerNames(ac, names)
+
+	require.NoError(t, err)
+	assert.Equal(t, wantIDs, ids)
+	assert.LessOrEqual(t, maxInFlight.Load(), int32(maxConcurrentServerLookups))
+	assert.Greater(t, maxInFlight.Load(), int32(1))
+}
+
+func TestResolveServerNamesSendsOneRequestForABlockedAgent(t *testing.T) {
+	t.Parallel()
+	var requested atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requested.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(testutil.AgentBlockedBody))
+	}))
+	defer ts.Close()
+	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+
+	_, err := ResolveServerNames(ac, []string{"web-01", "web-02", "web-03"})
+
+	assert.True(t, utils.IsAgentBlocked(err), "got %v", err)
+	assert.Equal(t, int32(1), requested.Load())
 }
 
 func TestGetServerIDByName_ReturnsOnlyAOneSegmentID(t *testing.T) {

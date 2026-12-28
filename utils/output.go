@@ -154,22 +154,29 @@ func (a NextAction) PlainText() string {
 // unchanged. Valid JSON carries them inside strings alone, so scanning needs no
 // parser. json.Indent does not validate UTF-8, so C1 can arrive as a bare byte;
 // decoding by rune keeps the continuation bytes of valid runes from being mistaken
-// for one.
+// for one. With nothing to escape it returns b itself, not a copy.
 func escapeJSONControls(b []byte) []byte {
-	out := make([]byte, 0, len(b))
+	var out []byte
+	copied := 0 // b[:copied] is already in out
 	for i := 0; i < len(b); {
+		if b[i] < 0x7f {
+			i++
+			continue
+		}
 		r, size := utf8.DecodeRune(b[i:])
-		switch {
-		case IsC1OrDEL(r) || unicode.Is(unicode.Cf, r):
-			out = appendUnicodeEscape(out, r)
-		case r == utf8.RuneError && size == 1 && IsC1OrDEL(rune(b[i])):
-			out = appendUnicodeEscape(out, rune(b[i]))
-		default:
-			out = append(out, b[i:i+size]...)
+		if r == utf8.RuneError && size == 1 {
+			r = rune(b[i])
+		}
+		if IsC1OrDEL(r) || unicode.Is(unicode.Cf, r) && size > 1 {
+			out = appendUnicodeEscape(append(out, b[copied:i]...), r)
+			copied = i + size
 		}
 		i += size
 	}
-	return out
+	if copied == 0 {
+		return b
+	}
+	return append(out, b[copied:]...)
 }
 
 // appendUnicodeEscape writes r as JSON \u escapes, which are UTF-16 code units:

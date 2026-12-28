@@ -202,7 +202,7 @@ func TestWorkSessionExpiredSuggestsNewSessionNotExtend(t *testing.T) {
 		humanCreate = `alpacon work-session create --scope command --server srv-1 --expires-in 1h --purpose "<intent>" --use`
 		agentCreate = `alpacon work-session create --scope command --server srv-1 --expires-in 1h --purpose "<intent>" --requester-type agent`
 		kubeLogin   = "alpacon kube login prod-east"
-		kubeCreate  = `alpacon work-session create --scope kube --cluster prod-east --expires-in 1h --purpose "<intent>" --requester-type agent`
+		kubeCreate  = `alpacon work-session create --scope kube_read --cluster prod-east --expires-in 1h --purpose "<intent>" --requester-type agent`
 	)
 	tests := []struct {
 		name      string
@@ -250,7 +250,7 @@ func kubeWorkSessionCases() []struct {
 	const (
 		ls          = "alpacon work-session ls --status active"
 		login       = "alpacon kube login prod-east"
-		agentCreate = `alpacon work-session create --scope kube --cluster prod-east --expires-in 1h --purpose "<intent>" --requester-type agent`
+		agentCreate = `alpacon work-session create --scope kube_read --cluster prod-east --expires-in 1h --purpose "<intent>" --requester-type agent`
 	)
 	reuseOrCreate := []string{ls, login, agentCreate}
 	return []struct {
@@ -301,7 +301,7 @@ func TestBuildWorkSessionDiagnostic_KubeWithoutClusterKeepsPlaceholder(t *testin
 	assert.Equal(t, []string{
 		"alpacon work-session ls --status active",
 		"alpacon kube login <CLUSTER>",
-		`alpacon work-session create --scope kube --cluster <CLUSTER> --expires-in 1h --purpose "<intent>" --requester-type agent`,
+		`alpacon work-session create --scope kube_read --cluster <CLUSTER> --expires-in 1h --purpose "<intent>" --requester-type agent`,
 	}, diagnosticNextCommands(t, got))
 }
 
@@ -325,10 +325,10 @@ func TestBuildWorkSessionDiagnostic_Kube(t *testing.T) {
 
 			lines := strings.Split(got, "\n")
 			require.NotEmpty(t, lines)
-			assert.Equal(t, Red("Error")+": opening a kube session requires a WorkSession in the active state that targets the cluster with the kube scope.", lines[0])
+			assert.Equal(t, Red("Error")+": opening a kube session requires a WorkSession in the active state that targets the cluster with the kube_read scope.", lines[0])
 			assert.Contains(t, got, workSessionReasonMap[tc.code])
 			assert.Contains(t, got, "Browser login (interactive)")
-			assert.Contains(t, got, "  required scope: kube\n")
+			assert.Contains(t, got, "  required scope: kube_read\n")
 			assert.Contains(t, got, "  target cluster: prod-east\n")
 			assert.NotContains(t, got, "  target server :")
 			assert.NotContains(t, got, "--server")
@@ -354,7 +354,7 @@ func TestBuildWorkSessionErrorEnvelope_Kube(t *testing.T) {
 			assert.False(t, envelope.OK)
 			assert.Equal(t, ExitCodeWorkSessionDenied, envelope.ExitCode)
 			assert.Equal(t, tc.code, envelope.ErrorCode)
-			assert.Equal(t, "opening a kube session requires a WorkSession in the active state that targets the cluster with the kube scope.", envelope.Message)
+			assert.Equal(t, "opening a kube session requires a WorkSession in the active state that targets the cluster with the kube_read scope.", envelope.Message)
 			assert.Equal(t, workSessionReasonMap[tc.code], envelope.Reason)
 			assert.Equal(t, OperationKube, envelope.Context.RequiredScope)
 			assert.Equal(t, []string{}, envelope.Context.TargetServers)
@@ -458,7 +458,7 @@ func TestKubeWorkSessionNextActions_Descriptions(t *testing.T) {
 	require.Len(t, actions, 3)
 	assert.Equal(t, "find an active session for this cluster; pass it with `alpacon kube login prod-east --work-session <ID>`", actions[0].Description)
 	assert.Equal(t, "find or create a work session for this cluster", actions[1].Description)
-	assert.Equal(t, "AI agent: create an agent session (use --scope kube,kube_write when the work changes resources), then run `alpacon kube login prod-east --work-session <ID>`", actions[2].Description)
+	assert.Equal(t, "AI agent: create an agent session (use --scope kube_read,kube_write when the work changes resources), then run `alpacon kube login prod-east --work-session <ID>`", actions[2].Description)
 }
 
 func TestKubeWorkSessionAgentSessionRequired(t *testing.T) {
@@ -615,7 +615,7 @@ func TestKubeWorkSessionNextActions_QuoteTheClusterOrDescribeTheStep(t *testing.
 			cluster: "prod-east",
 			want: []string{
 				"alpacon kube login prod-east --work-session 550e8400-e29b-41d4-a716-446655440000", "alpacon work-session ls --status active", "alpacon kube login prod-east",
-				`alpacon work-session create --scope kube --cluster prod-east --expires-in 1h --purpose "<intent>" --requester-type agent`,
+				`alpacon work-session create --scope kube_read --cluster prod-east --expires-in 1h --purpose "<intent>" --requester-type agent`,
 			},
 		},
 		{
@@ -623,7 +623,7 @@ func TestKubeWorkSessionNextActions_QuoteTheClusterOrDescribeTheStep(t *testing.
 			cluster: "a b$(x)",
 			want: []string{
 				"alpacon kube login 'a b$(x)' --work-session 550e8400-e29b-41d4-a716-446655440000", "alpacon work-session ls --status active", "alpacon kube login 'a b$(x)'",
-				`alpacon work-session create --scope kube --cluster 'a b$(x)' --expires-in 1h --purpose "<intent>" --requester-type agent`,
+				`alpacon work-session create --scope kube_read --cluster 'a b$(x)' --expires-in 1h --purpose "<intent>" --requester-type agent`,
 			},
 		},
 		{

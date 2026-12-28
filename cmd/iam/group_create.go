@@ -3,9 +3,9 @@ package iam
 import (
 	"fmt"
 
+	"github.com/alpacax/alpacon-cli/api"
 	"github.com/alpacax/alpacon-cli/api/iam"
 	"github.com/alpacax/alpacon-cli/api/server"
-	"github.com/alpacax/alpacon-cli/client"
 	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/spf13/cobra"
 )
@@ -44,7 +44,7 @@ func newGroupCreateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Com
 				return utils.NewExitError("Failed to retrieve the server list: %s", err)
 			}
 
-			groupRequest, err := promptForGroup(ios, alpaconClient, serverList)
+			groupRequest, err := promptForGroup(ios, serverList)
 			if err != nil {
 				return err
 			}
@@ -60,7 +60,7 @@ func newGroupCreateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Com
 	}
 }
 
-func promptForGroup(ios *utils.IOStreams, ac *client.AlpaconClient, serverList []server.ServerAttributes) (iam.GroupCreateRequest, error) {
+func promptForGroup(ios *utils.IOStreams, serverList []server.ServerAttributes) (iam.GroupCreateRequest, error) {
 	var groupRequest iam.GroupCreateRequest
 	var err error
 
@@ -78,7 +78,7 @@ func promptForGroup(ios *utils.IOStreams, ac *client.AlpaconClient, serverList [
 	}
 
 	displayServers(ios, serverList)
-	servers, err := selectAndConvertServers(ac, serverList)
+	servers, err := selectServerIDs(serverList)
 	if err != nil {
 		return groupRequest, err
 	}
@@ -96,7 +96,7 @@ func displayServers(ios *utils.IOStreams, serverList []server.ServerAttributes) 
 	}
 }
 
-func selectAndConvertServers(ac *client.AlpaconClient, serverList []server.ServerAttributes) ([]string, error) {
+func selectServerIDs(serverList []server.ServerAttributes) ([]string, error) {
 	chosenServers, err := utils.ReadInput("Select servers (e.g., 1,2): ")
 	if err != nil {
 		return nil, err
@@ -113,12 +113,12 @@ func selectAndConvertServers(ac *client.AlpaconClient, serverList []server.Serve
 			return nil, utils.NewExitError("Invalid server index: %d", serverIndex)
 		}
 
-		serverID, err := server.GetServerIDByName(ac, serverList[serverIndex-1].Name)
+		chosen := serverList[serverIndex-1]
+		serverID, err := api.RequireResponseID(chosen.ID, "server")
 		if err != nil {
-			return nil, utils.NewExitError("No server found with the given name")
+			return nil, utils.NewExitError("Failed to select server %q: %s", chosen.Name, err)
 		}
-
-		serverIDs = append(serverIDs, serverID)
+		serverIDs = append(serverIDs, serverID.String())
 	}
 
 	return serverIDs, nil
