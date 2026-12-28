@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,6 +19,41 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestNewReusesTheConnectionsOfAConcurrentBurst(t *testing.T) {
+	t.Parallel()
+	var opened atomic.Int32
+	var arrived sync.WaitGroup
+	ts := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		arrived.Done()
+		arrived.Wait() // holds the whole burst open, so each request needs its own connection
+	}))
+	ts.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			opened.Add(1)
+		}
+	}
+	ts.Start()
+	defer ts.Close()
+	c := New(false)
+
+	for range 2 {
+		arrived.Add(maxIdleConnsPerHost)
+		var burst sync.WaitGroup
+		for range maxIdleConnsPerHost {
+			burst.Go(func() {
+				resp, err := c.Get(ts.URL)
+				if assert.NoError(t, err) {
+					_, _ = io.Copy(io.Discard, resp.Body)
+					_ = resp.Body.Close()
+				}
+			})
+		}
+		burst.Wait()
+	}
+
+	assert.Equal(t, int32(maxIdleConnsPerHost), opened.Load())
+}
 
 // request builds a hop the way net/http hands it to CheckRedirect: only its
 // URL is read.

@@ -2,10 +2,12 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"maps"
 	"math"
+	"net/http"
 	"strconv"
 	"time"
 
@@ -15,6 +17,12 @@ import (
 
 // The server caps page_size at 100 for both its page-number and cursor pagination.
 const maxPageSize = 100
+
+const maxConcurrentPages = 4
+
+// pageThrottleTick is the wait before re-reading a throttled page when the server names none.
+// It also sets the longest wait accepted from the server, utils.PollMaxBackoffTick ticks.
+const pageThrottleTick = time.Second
 
 // cursorRestartLimit is how many extra walks FetchCursorPages may start.
 const cursorRestartLimit = 2
@@ -72,40 +80,185 @@ func walkPageNumberPages[T any](ctx context.Context, ac *client.AlpaconClient, e
 	// walk. Shrinking it on the last request would move that page back over an earlier offset.
 	params["page_size"] = strconv.Itoa(min(maxPageSize, limit))
 
+	pages := pageReader[T]{fetch: func(ctx context.Context, page int) (pageEnvelope[T], error) {
+		return fetchPage[T](ctx, ac, endpoint, params, page)
+	}, blocked: ac.AgentBlocked()}
+	pages.ahead, pages.cancelAhead = context.WithCancel(ctx)
+	defer pages.cancelAhead()
 	result := make([]T, 0, min(limit, maxPageSize))
-	var reach Reach
-	for page := 1; len(result) < limit; page++ {
-		params["page"] = strconv.Itoa(page)
-
-		pageURL, err := utils.BuildURL(endpoint, "", params)
+	var reach, firstReach Reach
+	var count, firstLen int
+	seen := make(map[itemKey]bool)
+	watching := false // for a shift, while the result may hold pages read out of order
+	for page := 1; len(result) < limit; {
+		response, err := pages.read(ctx, page)
 		if err != nil {
 			return nil, Reach{}, err
 		}
-		responseBody, err := ac.SendGetRequestWithContext(ctx, pageURL)
-		if err != nil {
-			return nil, Reach{}, fmt.Errorf("fetching page %d from %s: %w", page, endpoint, err)
-		}
-
-		var response pageEnvelope[T]
-		if err = json.Unmarshal(responseBody, &response); err != nil {
-			return nil, Reach{}, fmt.Errorf("decoding page %d from %s: %w", page, endpoint, err)
+		if watching {
+			// The list shifted: a page served before that and an earlier page served after it lose the item
+			// between them. The pages before a changed count agree with each other, so only this one is reread.
+			if response.Count != count {
+				watching = false
+				if page <= pages.last {
+					pages.stopReadingAhead()
+					continue
+				}
+			} else if repeats(seen, response.Results) {
+				// An item moved, and any page after the first may be the one served too early.
+				watching = false
+				pages.stopReadingAhead()
+				result, reach, page = result[:firstLen], firstReach, 2
+				continue
+			}
 		}
 
 		result = append(result, response.Results...)
 		if page == 1 {
 			reach = parseReach(response.Reach)
+			firstReach, firstLen = reach, len(result)
 		} else {
 			reach.observe(parseReach(response.Reach))
 		}
 		if response.Next == 0 || len(response.Results) == 0 {
 			break
 		}
+		if page == 1 {
+			count = response.Count
+			// The served length, not page_size, since a server may cap a page lower.
+			pages.last = (min(count, limit) + len(response.Results) - 1) / len(response.Results)
+			watching = pages.last > 1
+			repeats(seen, response.Results)
+		}
+		page++
 	}
 
 	if len(result) > limit {
 		result = result[:limit]
 	}
 	return result, reach, nil
+}
+
+// itemKey is the hash of an item's JSON, so that a long list is not held in memory twice.
+type itemKey [sha256.Size]byte
+
+// repeats reports whether an item is already in seen, then adds them all.
+func repeats[T any](seen map[itemKey]bool, items []T) bool {
+	known := len(seen)
+	keys := make(map[itemKey]bool, len(items))
+	for _, item := range items {
+		if encoded, err := json.Marshal(item); err == nil {
+			keys[sha256.Sum256(encoded)] = true
+		}
+	}
+	maps.Copy(seen, keys)
+	return len(seen) < known+len(keys)
+}
+
+func fetchPage[T any](ctx context.Context, ac *client.AlpaconClient, endpoint string, params map[string]string, page int) (pageEnvelope[T], error) {
+	params = copyParams(params)
+	params["page"] = strconv.Itoa(page)
+
+	var response pageEnvelope[T]
+	pageURL, err := utils.BuildURL(endpoint, "", params)
+	if err != nil {
+		return response, err
+	}
+	responseBody, err := ac.SendGetRequestWithContext(ctx, pageURL)
+	if err != nil {
+		return response, fmt.Errorf("fetching page %d from %s: %w", page, endpoint, err)
+	}
+	if err = json.Unmarshal(responseBody, &response); err != nil {
+		return response, fmt.Errorf("decoding page %d from %s: %w", page, endpoint, err)
+	}
+	return response, nil
+}
+
+// pageReader hands out pages in order, requesting up to maxConcurrentPages at once as far as last.
+// Past last, or while it is zero, each page is requested only when read.
+type pageReader[T any] struct {
+	fetch       func(ctx context.Context, page int) (pageEnvelope[T], error)
+	last        int
+	pending     []chan pageResult[T] // the pages after the one read last, in order
+	ahead       context.Context      // carries only the pages requested before they are read
+	cancelAhead context.CancelFunc
+	refused     error           // the 429 that asks for the longest wait, until it is waited out
+	blocked     <-chan struct{} // closed once the client's AI agent is blocked
+}
+
+type pageResult[T any] struct {
+	response pageEnvelope[T]
+	err      error
+}
+
+// stopReadingAhead drops the pages read ahead, but keeps a 429 among them for the next read to wait out.
+func (r *pageReader[T]) stopReadingAhead() {
+	r.cancelAhead()
+	for _, pending := range r.pending {
+		r.refuse((<-pending).err) // canceled above, so it ends without waiting for the server
+	}
+	r.last, r.pending = 0, nil
+}
+
+// refuse keeps err when it is a 429 that asks for a longer wait than the one kept, and reports whether it is a 429.
+func (r *pageReader[T]) refuse(err error) bool {
+	if utils.HTTPStatusCode(err) != http.StatusTooManyRequests {
+		return false
+	}
+	if r.refused == nil || utils.RetryAfter(err) > utils.RetryAfter(r.refused) {
+		r.refused = err
+	}
+	return true
+}
+
+// read returns page; the caller reads pages in order from 1. A throttled page after the first is read
+// once more after the wait the server asked for, since the pages read ahead may have caused it.
+func (r *pageReader[T]) read(ctx context.Context, page int) (pageEnvelope[T], error) {
+	for next := page + len(r.pending); next <= r.last && len(r.pending) < maxConcurrentPages; next++ {
+		result := make(chan pageResult[T], 1)
+		r.pending = append(r.pending, result)
+		go func() {
+			response, err := r.fetch(r.ahead, next)
+			result <- pageResult[T]{response, err}
+		}()
+	}
+	for reread := false; ; reread = true {
+		if err := r.waitOutRefusal(ctx); err != nil {
+			return pageEnvelope[T]{}, err
+		}
+		var result pageResult[T]
+		if len(r.pending) == 0 {
+			result.response, result.err = r.fetch(ctx, page)
+		} else {
+			result = <-r.pending[0]
+			r.pending = r.pending[1:]
+		}
+		if page == 1 || reread || !r.refuse(result.err) {
+			return result.response, result.err
+		}
+		r.stopReadingAhead()
+	}
+}
+
+// waitOutRefusal waits as long as the 429 kept in refused asks, or returns it when that is too long.
+func (r *pageReader[T]) waitOutRefusal(ctx context.Context) error {
+	refused := r.refused
+	if refused == nil {
+		return nil
+	}
+	r.refused = nil
+	asked := utils.RetryAfter(refused)
+	delay := utils.NextPollBackoff(pageThrottleTick, 0, asked)
+	if asked > delay {
+		return refused // too long to wait in silence, and a shorter wait is refused again
+	}
+	utils.NewThrottleBudget(delay).WarnThrottled(delay)
+	select {
+	case <-time.After(delay):
+	case <-r.blocked: // the client then answers the next fetch with the block, unsent
+	case <-ctx.Done():
+	}
+	return nil
 }
 
 // FetchAllCursorPages walks every cursor page. It is FetchCursorPages with no bound.
