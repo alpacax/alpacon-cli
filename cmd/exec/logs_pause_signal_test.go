@@ -32,31 +32,17 @@ func TestHeldCommandPauseBannerFollowsTheCurrentSessionState(t *testing.T) {
 		{name: "paused_without_a_marker", fields: `,` + session + `"paused"}`},
 	}
 	paths := []struct {
-		name string
-		run  func(t *testing.T, url string) (string, int)
+		name, sub string
+		args      []string
 	}{
-		{name: "exec", run: func(t *testing.T, url string) (string, int) {
-			t.Helper()
-			_, stderr, code := runExecHelper(t, url, "prod", "--", "sudo", "reboot")
-			return stderr, code
-		}},
-		{name: "logs", run: func(t *testing.T, url string) (string, int) {
-			t.Helper()
-			_, stderr, code := runExecLogsHelper(t, url, utils.OutputFormatTable, assigneeJobID)
-			return stderr, code
-		}},
-		{name: "logs_wait", run: func(t *testing.T, url string) (string, int) {
-			t.Helper()
-			_, stderr, code := runExecLogsHelper(t, url, utils.OutputFormatTable, "--wait", "--timeout", "50ms", assigneeJobID)
-			return stderr, code
-		}},
+		{name: "exec", args: []string{"prod", "--", "sudo", "reboot"}},
+		{name: "logs", sub: "logs", args: []string{assigneeJobID}},
+		{name: "logs_wait", sub: "logs", args: []string{"--wait", "--timeout", "50ms", assigneeJobID}},
 	}
 	for _, tt := range tests {
 		for _, path := range paths {
 			t.Run(tt.name+"/"+path.name, func(t *testing.T) {
-				ts := newHeldCommandServer(t, tt.fields)
-
-				stderr, exitCode := path.run(t, ts.URL)
+				_, stderr, exitCode, _ := runExecCommandInBubble(t, heldCommandHandler(tt.fields), path.sub, "", path.args...)
 
 				assert.Equal(t, utils.ExitCodePendingApproval, exitCode, "stderr: %s", stderr)
 				assert.Equal(t, tt.wantBanner, strings.Count(stderr, pausedBannerTitle), "stderr: %s", stderr)

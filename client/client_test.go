@@ -15,10 +15,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/alpacax/alpacon-cli/config"
 	"github.com/alpacax/alpacon-cli/pkg/localsignal"
+	"github.com/alpacax/alpacon-cli/pkg/testutil"
 	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1330,32 +1332,39 @@ func TestSendGetRequestWithContext_NotifiesTheRenewalBeforeTheRetry(t *testing.T
 }
 
 func TestSendGetRequestWithContext_StopsWaitingOnARenewalPastTheDeadline(t *testing.T) {
-	release, finished := make(chan struct{}), make(chan struct{})
+	var release, finished chan struct{} // made inside the bubble, or a wait on them would not block durably
 	swapTokenRenewal(t, func(*AlpaconClient) error {
+		defer close(finished)
 		select {
 		case <-release:
 		case <-time.After(5 * time.Second): // a request that waits on the grant fails the elapsed check, not the run
 		}
-		close(finished)
 		return nil
 	})
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		staleTokenHandler(w)
-	}))
-	defer ts.Close()
-	ac := newBearerTestClient(ts.URL, "stale")
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
+	synctest.Test(t, func(t *testing.T) { // returns only once the renewal goroutine, which reads the seam, has ended
+		release, finished = make(chan struct{}), make(chan struct{})
+		ts := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			staleTokenHandler(w)
+		}))
+		ac := newBearerTestClient(ts.URL, "stale")
+		ac.HTTPClient = ts.Client()
+		const timeout = 50 * time.Millisecond
+		ctx, cancel := context.WithTimeout(t.Context(), timeout)
+		defer cancel()
 
-	start := time.Now()
-	_, err := ac.SendGetRequestWithContext(ctx, "/api/test/")
+		start := time.Now()
+		_, err := ac.SendGetRequestWithContext(ctx, "/api/test/")
 
-	elapsed := time.Since(start)
-	close(release)
-	<-finished // the renewal goroutine reads the seam, so it ends before the seam is restored
-
-	assert.Less(t, elapsed, 2*time.Second)
-	assert.Equal(t, http.StatusUnauthorized, utils.HTTPStatusCode(err))
+		assert.Equal(t, timeout, time.Since(start))
+		assert.Equal(t, http.StatusUnauthorized, utils.HTTPStatusCode(err))
+		close(release)
+		synctest.Wait()
+		select {
+		case <-finished:
+		default:
+			t.Error("the renewal must go on in the background after the request gives up on it")
+		}
+	})
 }
 
 func TestSendGetRequestWithContext_RetriesWithARenewalInsideTheDeadline(t *testing.T) {

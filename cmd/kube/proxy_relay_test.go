@@ -19,6 +19,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -118,6 +119,20 @@ func dialRelay(t *testing.T, relayAddr string) *net.TCPConn {
 	t.Cleanup(func() { _ = conn.Close() })
 	require.NoError(t, conn.SetDeadline(time.Now().Add(relayTestTimeout)))
 	return conn.(*net.TCPConn)
+}
+
+// pipeToRelay hands relay one client over net.Pipe, whose deadlines follow a synctest bubble's clock,
+// and returns the client's end. Cleanup closes both.
+func pipeToRelay(t *testing.T, relay *connectRelay) net.Conn {
+	t.Helper()
+	client, server := net.Pipe()
+	t.Cleanup(func() {
+		_ = client.Close()
+		assert.NoError(t, relay.Close())
+	})
+	require.NoError(t, client.SetDeadline(time.Now().Add(relayTestTimeout)))
+	require.True(t, relay.startHandler(server))
+	return client
 }
 
 func sendRaw(t *testing.T, relayAddr, request string) (*http.Response, *bufio.Reader) {
@@ -833,17 +848,25 @@ func TestConnectRelayProxyFunctionErrorIsBadGateway(t *testing.T) {
 
 func TestConnectRelayHeaderTimeoutClosesSilentClient(t *testing.T) {
 	t.Parallel()
-	_, relayAddr, dials := startRelay(t, "proxy.example.com:443", func(r *connectRelay) {
-		r.headerTimeout = 100 * time.Millisecond
-	})
-	conn := dialRelay(t, relayAddr)
+	synctest.Test(t, func(t *testing.T) {
+		relay := newConnectRelay("proxy.example.com:443")
+		relay.proxy = directProxy
+		relay.headerTimeout = 100 * time.Millisecond
+		relay.dial = func(context.Context, string, string) (net.Conn, error) {
+			t.Error("a client that never finished its header must not cause a dial")
+			return nil, errors.New("unexpected dial")
+		}
+		conn := pipeToRelay(t, relay)
+		start := time.Now()
 
-	_, err := io.WriteString(conn, "CONNECT proxy.example.com:443 HTTP/1.1\r\n")
-	require.NoError(t, err)
-	got, err := io.ReadAll(conn)
-	require.NoError(t, err)
-	assert.Empty(t, got)
-	assert.Zero(t, dials.Load())
+		_, err := io.WriteString(conn, "CONNECT proxy.example.com:443 HTTP/1.1\r\n")
+		require.NoError(t, err)
+		got, err := io.ReadAll(conn)
+
+		require.NoError(t, err)
+		assert.Empty(t, got)
+		assert.Equal(t, relay.headerTimeout, time.Since(start))
+	})
 }
 
 func TestConnectRelayClientLeavingMidHeaderGetsNoReply(t *testing.T) {
@@ -937,27 +960,35 @@ func TestConnectRelayServeReportsListenerClosedElsewhere(t *testing.T) {
 
 func TestConnectRelaySlowDialOutlastsTheHeaderDeadline(t *testing.T) {
 	t.Parallel()
-	target := listenTCP(t, func(conn net.Conn) {
-		_, _ = io.Copy(conn, conn)
-	})
-	_, relayAddr, _ := startRelay(t, target, func(r *connectRelay) {
-		r.headerTimeout = 100 * time.Millisecond
-		dial := r.dial
-		r.dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+	synctest.Test(t, func(t *testing.T) {
+		const target = "cluster.example.com:443"
+		relay := newConnectRelay(target)
+		relay.proxy = directProxy
+		relay.headerTimeout = 100 * time.Millisecond
+		relay.dial = func(ctx context.Context, _, _ string) (net.Conn, error) {
 			select {
-			case <-time.After(400 * time.Millisecond):
+			case <-time.After(4 * relay.headerTimeout):
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			}
-			return dial(ctx, network, address)
+			upstream, server := net.Pipe()
+			go func() { _, _ = io.Copy(server, server); _ = server.Close() }()
+			return upstream, nil
 		}
-	})
+		conn := pipeToRelay(t, relay)
 
-	conn, br := connectThrough(t, relayAddr, target)
-	_, err := io.WriteString(conn, "ping")
-	require.NoError(t, err)
-	echo := make([]byte, 4)
-	_, err = io.ReadFull(br, echo)
-	require.NoError(t, err)
-	assert.Equal(t, "ping", string(echo))
+		_, err := io.WriteString(conn, "CONNECT "+target+" HTTP/1.1\r\nHost: "+target+"\r\n\r\n")
+		require.NoError(t, err)
+		established := make([]byte, len(connectEstablished))
+		_, err = io.ReadFull(conn, established)
+		require.NoError(t, err)
+		assert.Equal(t, connectEstablished, string(established))
+
+		_, err = io.WriteString(conn, "ping")
+		require.NoError(t, err)
+		echo := make([]byte, 4)
+		_, err = io.ReadFull(conn, echo)
+		require.NoError(t, err)
+		assert.Equal(t, "ping", string(echo))
+	})
 }

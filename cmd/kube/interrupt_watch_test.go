@@ -5,9 +5,11 @@ import (
 	"path/filepath"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/alpacax/alpacon-cli/pkg/kubeconfig"
+	"github.com/alpacax/alpacon-cli/pkg/testutil"
 	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -23,34 +25,39 @@ func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 // stderr back after it returns.
 // Serial: watchInterrupt registers for the process's own signals.
 func TestWatchInterruptReportsAtOnceAndStopWaitsForTheNotice(t *testing.T) {
-	release := make(chan struct{})
-	var written atomic.Bool
-	ios, _, _ := utils.TestIOStreams()
-	ios.ErrOut = writerFunc(func(p []byte) (int, error) {
-		<-release
-		written.Store(true)
-		return len(p), nil
+	testutil.StartSignalLoop()
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		var written, stopped atomic.Bool
+		ios, _, _ := utils.TestIOStreams()
+		ios.ErrOut = writerFunc(func(p []byte) (int, error) {
+			<-release
+			written.Store(true)
+			return len(p), nil
+		})
+		watch := watchInterrupt(ios, "Interrupted.", func() { t.Error("a first Ctrl+C must not quit") })
+
+		watch.signals <- os.Interrupt
+		synctest.Wait()
+		select {
+		case <-watch.first:
+		default:
+			t.Error("the interrupt waited on the notice's write")
+		}
+		assert.True(t, watch.fired.Load(), "the first Ctrl+C must mark the watch fired")
+
+		go func() {
+			watch.stop()
+			stopped.Store(true)
+		}()
+		synctest.Wait()
+		assert.False(t, stopped.Load(), "stop returned while the notice was still being written")
+
+		close(release)
+		synctest.Wait()
+		assert.True(t, written.Load(), "the notice was never written")
+		assert.True(t, stopped.Load(), "stop must return once the notice is out")
 	})
-	watch := watchInterrupt(ios, "Interrupted.", func() { t.Error("a first Ctrl+C must not quit") })
-
-	watch.signals <- os.Interrupt
-	select {
-	case <-watch.first:
-	case <-time.After(5 * time.Second):
-		close(release)
-		watch.stop()
-		require.FailNow(t, "the interrupt waited on the notice's write")
-	}
-	assert.True(t, watch.fired.Load(), "the first Ctrl+C must mark the watch fired")
-
-	go func() {
-		// Late enough that a stop which does not wait has long returned.
-		time.Sleep(50 * time.Millisecond)
-		close(release)
-	}()
-	watch.stop()
-
-	assert.True(t, written.Load(), "stop returned while the notice was still being written")
 }
 
 // A kube config or login that ends while its first Ctrl+C notice cannot be

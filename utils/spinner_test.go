@@ -5,6 +5,7 @@ import (
 	"io"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -115,24 +116,22 @@ func TestSpinner_RestartsAfterStop(t *testing.T) {
 	})
 }
 
-// Stop must not wait out a frame, which an approval wait would pay on every poll tick; the frame
-// here is far longer than the budget, so only a blocking select returns in time.
+// Stop must not wait out a frame, which an approval wait would pay on every poll tick.
 func TestSpinner_StopDoesNotWaitOutAFrame(t *testing.T) {
 	captureStderr(t, func() {
-		s := NewSpinner("Waiting for approval...")
-		s.enabled = true
-		s.interval = 2 * time.Second
+		synctest.Test(t, func(t *testing.T) {
+			s := NewSpinner("Waiting for approval...")
+			s.enabled = true
+			s.interval = 2 * time.Second
 
-		s.Start()
-		// Wait for the goroutine to reach the select. A Stop that lands before it
-		// is even scheduled returns at once however the loop is written, so the
-		// frame has to be underway for the timing to mean anything.
-		time.Sleep(100 * time.Millisecond)
+			s.Start()
+			synctest.Wait() // a Stop before the frame is underway returns at once however the loop is written
 
-		start := time.Now()
-		s.Stop()
+			start := time.Now()
+			s.Stop()
 
-		assert.Less(t, time.Since(start), 500*time.Millisecond)
+			assert.Zero(t, time.Since(start))
+		})
 	})
 }
 

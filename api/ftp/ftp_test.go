@@ -1235,30 +1235,26 @@ func TestDownloadFile_WorkSession(t *testing.T) {
 
 func TestPollTransferStatus_BacksOffThenSucceeds(t *testing.T) {
 	t.Parallel()
-	// Success=null twice, then success: two tick gaps.
-	var calls atomic.Int32
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		n := calls.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		if n < 3 {
-			_ = json.NewEncoder(w).Encode(TransferStatusResponse{Success: nil})
-			return
-		}
-		_ = json.NewEncoder(w).Encode(TransferStatusResponse{Success: new(true), Message: "done"})
-	}))
-	defer ts.Close()
+	synctest.Test(t, func(t *testing.T) {
+		calls := 0
+		ac := &client.AlpaconClient{BaseURL: testutil.StubBaseURL, HTTPClient: testutil.StubClient(func(*http.Request) (int, string) {
+			calls++
+			if calls < 3 {
+				return http.StatusOK, `{"success": null}`
+			}
+			return http.StatusOK, `{"success": true, "message": "done"}`
+		})}
 
-	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+		start := time.Now()
+		status, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, testPollTick, nil)
+		elapsed := time.Since(start)
 
-	start := time.Now()
-	status, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), 30*time.Second, testPollTick, nil)
-	elapsed := time.Since(start)
-
-	require.NoError(t, err)
-	assert.True(t, status.succeeded())
-	assert.Equal(t, "done", status.Message)
-	assert.Equal(t, int32(3), calls.Load())
-	assert.GreaterOrEqual(t, elapsed, 2*testPollTick, "two waits should sum to at least two ticks")
+		require.NoError(t, err)
+		assert.True(t, status.succeeded())
+		assert.Equal(t, "done", status.Message)
+		assert.Equal(t, 3, calls)
+		assert.Equal(t, 2*testPollTick, elapsed)
+	})
 }
 
 func TestPollTransferStatus_PollsWhileSuccessIsNull(t *testing.T) {
@@ -1344,28 +1340,24 @@ func TestPollTransferStatus_ThrottleBudgetIsBounded(t *testing.T) {
 		// 403 here instead of hanging the test.
 		maxCalls = 50
 	)
-	var calls atomic.Int32
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if calls.Add(1) > maxCalls {
-			w.WriteHeader(http.StatusForbidden)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusTooManyRequests)
-		_ = json.NewEncoder(w).Encode(map[string]string{"detail": "throttled"})
-	}))
-	defer ts.Close()
+	synctest.Test(t, func(t *testing.T) {
+		calls := 0
+		ac := &client.AlpaconClient{BaseURL: testutil.StubBaseURL, HTTPClient: testutil.StubClient(func(*http.Request) (int, string) {
+			calls++
+			if calls > maxCalls {
+				return http.StatusForbidden, ""
+			}
+			return http.StatusTooManyRequests, `{"detail": "throttled"}`
+		})}
 
-	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+		start := time.Now()
+		status, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), timeout, tick, nil)
+		elapsed := time.Since(start)
 
-	start := time.Now()
-	status, err := pollTransferStatus(ac, uploadTransfer, testPathID(t, "test-id"), timeout, tick, nil)
-	elapsed := time.Since(start)
-
-	require.ErrorContains(t, err, "timed out")
-	assert.False(t, status.succeeded())
-	assert.Greater(t, elapsed, timeout, "a 429 must extend the deadline")
-	assert.Less(t, elapsed, utils.ThrottleCeiling(timeout, tick))
+		require.ErrorContains(t, err, "timed out")
+		assert.False(t, status.succeeded())
+		assert.Equal(t, 315*time.Millisecond, elapsed, "six doubling gaps from 5ms; the next, 300ms, would pass the deadline their 315ms of extensions moved to 515ms")
+	})
 }
 
 func TestPollTransferStatus_ConsecutiveFailuresEndWait(t *testing.T) {

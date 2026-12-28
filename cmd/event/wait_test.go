@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/alpacax/alpacon-cli/client"
@@ -175,12 +176,16 @@ func newEventServer(t *testing.T, status int, body string) *httptest.Server {
 
 func newPushingEventServer(t *testing.T, status int, body string, push <-chan string) *httptest.Server {
 	t.Helper()
-	mux := http.NewServeMux()
-	ts := httptest.NewServer(mux)
+	ts := httptest.NewServer(eventMux(status, body, push))
 	t.Cleanup(ts.Close)
-	mux.HandleFunc("POST /api/events/sessions/", func(w http.ResponseWriter, _ *http.Request) {
+	return ts
+}
+
+func eventMux(status int, body string, push <-chan string) *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/events/sessions/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]string{"id": "session", "websocket_url": "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws/", "channel_id": "channel"})
+		_ = json.NewEncoder(w).Encode(map[string]string{"id": "session", "websocket_url": "ws://" + r.Host + "/ws/", "channel_id": "channel"})
 	})
 	mux.HandleFunc("DELETE /api/events/sessions/{id}/", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
@@ -214,7 +219,7 @@ func newPushingEventServer(t *testing.T, status int, body string, push <-chan st
 			}
 		}
 	})
-	return ts
+	return mux
 }
 
 // waitGoroutines returns the stacks of live goroutines runWait started: with signal, the signal
@@ -446,33 +451,38 @@ func (w *slowWarningWriter) Write(p []byte) (int, error) {
 
 func TestRunWait_AWarningStillBeingWrittenFinishesBeforeTheTimeoutLine(t *testing.T) {
 	t.Parallel()
-	const sessionID = "550e8400-e29b-41d4-a716-446655440000"
-	ts := newEventServer(t, http.StatusCreated, `{}`)
-	ts.Config.Handler.(*http.ServeMux).HandleFunc("GET /api/work-sessions/sessions/"+sessionID+"/", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusForbidden)
-		_, _ = w.Write([]byte(`{"detail":"no"}`))
+	testutil.StartSignalLoop()
+	synctest.Test(t, func(t *testing.T) {
+		const sessionID = "550e8400-e29b-41d4-a716-446655440000"
+		mux := eventMux(http.StatusCreated, `{}`, nil)
+		mux.HandleFunc("GET /api/work-sessions/sessions/"+sessionID+"/", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"detail":"no"}`))
+		})
+		ts := testutil.NewPipeServer(t, mux)
+		newClient := func() (*client.AlpaconClient, error) {
+			return &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}, nil
+		}
+		ios, _, _ := utils.TestIOStreams()
+		errOut := &slowWarningWriter{slow: "Could not read the current state", delay: 1500 * time.Millisecond}
+		ios.ErrOut = errOut
+		cmd := newWaitCommand(newClient, ios)
+		cmd.SetArgs([]string{"--type", "work_session", "--target", sessionID, "--until", "activated,resumed", "--fail-fast", "--timeout", "1s"})
+		cmd.SetOut(io.Discard)
+		cmd.SetErr(io.Discard)
+
+		_ = cmd.Execute()
+		time.Sleep(errOut.delay) // a warning the command did not wait for is recorded too, after the outcome
+
+		errOut.mu.Lock()
+		defer errOut.mu.Unlock()
+		joined := strings.Join(errOut.writes, "")
+		warning, timeout := strings.Index(joined, "Could not read the current state"), strings.Index(joined, "Timed out after")
+		require.NotEqual(t, -1, warning, "%q", joined)
+		require.NotEqual(t, -1, timeout, "%q", joined)
+		assert.Less(t, warning, timeout, "the warning must land before the outcome: %q", joined)
 	})
-	newClient := func() (*client.AlpaconClient, error) {
-		return &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}, nil
-	}
-	ios, _, _ := utils.TestIOStreams()
-	errOut := &slowWarningWriter{slow: "Could not read the current state", delay: 1500 * time.Millisecond}
-	ios.ErrOut = errOut
-	cmd := newWaitCommand(newClient, ios)
-	cmd.SetArgs([]string{"--type", "work_session", "--target", sessionID, "--until", "activated,resumed", "--fail-fast", "--timeout", "1s"})
-	cmd.SetOut(io.Discard)
-	cmd.SetErr(io.Discard)
-
-	_ = cmd.Execute()
-
-	errOut.mu.Lock()
-	defer errOut.mu.Unlock()
-	joined := strings.Join(errOut.writes, "")
-	warning, timeout := strings.Index(joined, "Could not read the current state"), strings.Index(joined, "Timed out after")
-	require.NotEqual(t, -1, warning, "%q", joined)
-	require.NotEqual(t, -1, timeout, "%q", joined)
-	assert.Less(t, warning, timeout, "the warning must land before the outcome: %q", joined)
 }
 
 func TestWaitReportsRejectedEventInTableMode(t *testing.T) {

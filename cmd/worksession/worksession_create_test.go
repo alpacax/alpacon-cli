@@ -20,6 +20,7 @@ import (
 	wsapi "github.com/alpacax/alpacon-cli/api/worksession"
 	"github.com/alpacax/alpacon-cli/client"
 	"github.com/alpacax/alpacon-cli/pkg/cmdtest"
+	"github.com/alpacax/alpacon-cli/pkg/localsignal"
 	"github.com/alpacax/alpacon-cli/pkg/testutil"
 	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/spf13/cobra"
@@ -64,21 +65,19 @@ func TestPollForApproval_TerminalStatusesAreDistinguishable(t *testing.T) {
 }
 
 func TestPollForApproval_WidensTheGapAsTheWaitAges(t *testing.T) {
-	var polls atomic.Int32
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		polls.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"id":"ws-1","status":"pending"}`))
-	}))
-	defer ts.Close()
-	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+	synctest.Test(t, func(t *testing.T) {
+		polls := 0
+		ac := &client.AlpaconClient{BaseURL: testutil.StubBaseURL, HTTPClient: testutil.StubClient(func(*http.Request) (int, string) {
+			polls++
+			return http.StatusOK, `{"id":"ws-1","status":"pending"}`
+		})}
 
-	// 1ms base tick: the fast window is the first 10ms, then the gap is 5ms.
-	_, err := WaitForApproval(utils.Stdio, ac, "ws-1", false, time.Millisecond, 60*time.Millisecond)
+		// already signaled: raising the signal waits on a file lock other tests share, and that wait moves the bubble's clock
+		_, err := waitForApproval(t.Context(), utils.Stdio, ac, "ws-1", false, time.Millisecond, 60*time.Millisecond, localsignal.ApprovalPending)
 
-	require.Error(t, err)
-	got := polls.Load()
-	assert.Less(t, got, int32(40), "a fixed 1ms tick would poll about 60 times")
+		require.Error(t, err)
+		assert.Equal(t, 21, polls, "every 1ms up to 10ms, then every 5ms up to the 60ms deadline")
+	})
 }
 
 func TestPollForApproval_RejectionNamesTheSession(t *testing.T) {
@@ -384,21 +383,19 @@ func TestPollForApproval_ElapsedTracksWallClockAcrossAThrottleExtension(t *testi
 // after ~20ms (no sleep after the final attempt) instead of the full 30ms.
 func TestPollForApproval_WaitsFullTimeout(t *testing.T) {
 	t.Parallel()
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"id":"ses-p","status":"pending"}`))
-	}))
-	defer ts.Close()
+	synctest.Test(t, func(t *testing.T) {
+		ac := &client.AlpaconClient{BaseURL: testutil.StubBaseURL, HTTPClient: testutil.StubClient(func(*http.Request) (int, string) {
+			return http.StatusOK, `{"id":"ses-p","status":"pending"}`
+		})}
+		const timeout = 30 * time.Millisecond
+		start := time.Now()
 
-	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
-	timeout := 30 * time.Millisecond
-	start := time.Now()
-	_, err := WaitForApproval(utils.Stdio, ac, "ses-p", false, 10*time.Millisecond, timeout)
-	elapsed := time.Since(start)
+		// already signaled: raising the signal waits on a file lock other tests share, and that wait moves the bubble's clock
+		_, err := waitForApproval(t.Context(), utils.Stdio, ac, "ses-p", false, 10*time.Millisecond, timeout, localsignal.ApprovalPending)
 
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "timed out")
-	assert.GreaterOrEqual(t, elapsed, timeout)
+		require.ErrorContains(t, err, "timed out")
+		assert.Equal(t, timeout, time.Since(start))
+	})
 }
 
 func TestParseExpiryFlag_ExpiresIn(t *testing.T) {

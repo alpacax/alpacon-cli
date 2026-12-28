@@ -8,12 +8,10 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"os/signal"
 	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -782,11 +780,7 @@ func TestOpenReadOnlyTerminal_LeavesNoGoroutineWhenSetupFails(t *testing.T) {
 
 	pipeStdin(t) // a pipe is not a tty, so raw mode fails after the dial succeeds
 
-	// signal.Notify starts one process-wide goroutine on first use anywhere, and
-	// it never exits. Priming it keeps that out of the baseline below.
-	warmUp := make(chan os.Signal, 1)
-	signal.Notify(warmUp, syscall.SIGTERM)
-	signal.Stop(warmUp)
+	testutil.StartSignalLoop() // keeps its goroutine out of the baseline below
 
 	before := runtime.NumGoroutine()
 	err := OpenReadOnlyTerminal(&client.AlpaconClient{}, SessionResponse{

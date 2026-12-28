@@ -24,12 +24,17 @@ const assigneeJobID = "550e8400-e29b-41d4-a716-446655440000"
 // older server that sends none.
 func newHeldCommandServer(t *testing.T, laneField string) *httptest.Server {
 	t.Helper()
-	var ts *httptest.Server
-	ts = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts := httptest.NewServer(heldCommandHandler(laneField))
+	t.Cleanup(ts.Close)
+	return ts
+}
+
+func heldCommandHandler(laneField string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		detail := func(id string) {
 			_, _ = fmt.Fprintf(w, `{"id":%q,"status":"awaiting_approval","console_url":%q%s}`,
-				id, ts.URL+"/commands/"+id, laneField)
+				id, "http://"+r.Host+"/commands/"+id, laneField)
 		}
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/servers/servers/":
@@ -43,9 +48,7 @@ func newHeldCommandServer(t *testing.T, laneField string) *httptest.Server {
 		default:
 			http.NotFound(w, r)
 		}
-	}))
-	t.Cleanup(ts.Close)
-	return ts
+	})
 }
 
 const (

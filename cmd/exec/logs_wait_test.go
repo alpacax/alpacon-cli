@@ -211,9 +211,9 @@ func TestExecLogsWaitExits4WhenTheTimeoutEndsWithTheJobStillHeld(t *testing.T) {
 		{name: "still_in_the_transient_error", then: transientJob, wantAction: "alpacon exec logs " + logsWaitJobID},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ts, reads := newJobServer(t, ok(heldJob), ok(tc.then))
+			handler, reads := jobReadHandler(ok(heldJob), ok(tc.then))
 
-			stdout, _, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatJSON, "--wait", "--timeout", "100ms", logsWaitJobID)
+			stdout, _, exitCode, _ := runExecCommandInBubble(t, handler, "logs", utils.OutputFormatJSON, "--wait", "--timeout", "100ms", logsWaitJobID)
 
 			assert.Equal(t, utils.ExitCodePendingApproval, exitCode)
 			assert.Greater(t, reads.Load(), int64(1), "the hold is read again before the wait gives up")
@@ -227,9 +227,9 @@ func TestExecLogsWaitExits4WhenTheTimeoutEndsWithTheJobStillHeld(t *testing.T) {
 }
 
 func TestExecLogsWaitReportsAnApprovedJobThatHasNotStartedWithoutAnApprovalPrompt(t *testing.T) {
-	ts, _ := newJobServer(t, ok(heldJob), ok(transientJob))
+	handler, _ := jobReadHandler(ok(heldJob), ok(transientJob))
 
-	stdout, _, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatJSON, "--wait", "--timeout", "100ms", logsWaitJobID)
+	stdout, _, exitCode, _ := runExecCommandInBubble(t, handler, "logs", utils.OutputFormatJSON, "--wait", "--timeout", "100ms", logsWaitJobID)
 
 	assert.Equal(t, utils.ExitCodePendingApproval, exitCode)
 	var got struct {
@@ -277,9 +277,9 @@ func TestExecLogsReportsAnApprovedJobThatHasNotStartedAsOpen(t *testing.T) {
 }
 
 func TestExecLogsWaitNamesTheResumeStepForAnApprovedJobInAPausedSession(t *testing.T) {
-	ts, _ := newJobServer(t, ok(heldJob), ok(`{"id":"`+logsWaitJobID+`","status":"error","work_session":{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","status":"paused"}}`))
+	handler, _ := jobReadHandler(ok(heldJob), ok(`{"id":"`+logsWaitJobID+`","status":"error","work_session":{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","status":"paused"}}`))
 
-	stdout, _, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatJSON, "--wait", "--timeout", "100ms", logsWaitJobID)
+	stdout, _, exitCode, _ := runExecCommandInBubble(t, handler, "logs", utils.OutputFormatJSON, "--wait", "--timeout", "100ms", logsWaitJobID)
 
 	assert.Equal(t, utils.ExitCodePendingApproval, exitCode)
 	var got pendingApprovalSignal
@@ -309,9 +309,9 @@ func TestExecLogsWaitNamesTheJobAfterAWorkSessionRefusal(t *testing.T) {
 }
 
 func TestExecLogsWaitPointsAtAPlainReadWhenTheTimeoutEndsOnAnApprovedJob(t *testing.T) {
-	ts, _ := newJobServer(t, ok(heldJob), ok(handoffJob))
+	handler, _ := jobReadHandler(ok(heldJob), ok(handoffJob))
 
-	stdout, _, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatJSON, "--wait", "--timeout", "100ms", logsWaitJobID)
+	stdout, _, exitCode, _ := runExecCommandInBubble(t, handler, "logs", utils.OutputFormatJSON, "--wait", "--timeout", "100ms", logsWaitJobID)
 
 	assert.Equal(t, utils.ExitCodePendingApproval, exitCode)
 	var got pendingApprovalSignal
@@ -322,11 +322,12 @@ func TestExecLogsWaitPointsAtAPlainReadWhenTheTimeoutEndsOnAnApprovedJob(t *test
 
 func TestExecLogsWaitNamesTheJobWhenTheRunOutlastsTheExecTimeout(t *testing.T) {
 	t.Setenv("ALPACON_EXEC_TIMEOUT", "300ms")
-	ts, _ := newJobServer(t, ok(runningJob))
+	handler, _ := jobReadHandler(ok(runningJob))
 
-	stdout, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatJSON, "--wait", logsWaitJobID)
+	stdout, stderr, exitCode, elapsed := runExecCommandInBubble(t, handler, "logs", utils.OutputFormatJSON, "--wait", logsWaitJobID)
 
 	assert.Equal(t, utils.ExitCodeCommandRunning, exitCode, "stderr: %s", stderr)
+	assert.Equal(t, 300*time.Millisecond, elapsed)
 	assert.Empty(t, stdout)
 	assertCommandWaitEnvelope(t, stderr)
 }
@@ -511,9 +512,9 @@ func TestExecLogsWaitPrintsNoProgressLineForAnAgent(t *testing.T) {
 
 func TestExecLogsWaitReportsATimeoutDuringVerificationAgainstTheApprovalWait(t *testing.T) {
 	t.Setenv("ALPACON_EXEC_TIMEOUT", "2s") // a run wait started by mistake ends here rather than in 30 minutes
-	ts, _ := newJobServer(t, ok(`{"id":"`+logsWaitJobID+`","status":"verifying"}`))
+	handler, _ := jobReadHandler(ok(`{"id":"` + logsWaitJobID + `","status":"verifying"}`))
 
-	stdout, _, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatJSON, "--wait", "--timeout", "100ms", logsWaitJobID)
+	stdout, _, exitCode, _ := runExecCommandInBubble(t, handler, "logs", utils.OutputFormatJSON, "--wait", "--timeout", "100ms", logsWaitJobID)
 
 	assert.Equal(t, utils.ExitCodePendingApproval, exitCode, "stdout: %s", stdout)
 	var got struct {
@@ -586,9 +587,9 @@ func TestExecLogsWaitNamesTheJobWhenTheFirstReadFailsTransiently(t *testing.T) {
 
 func TestExecLogsWaitKeepsTheSessionFieldsALaterReadLeavesOut(t *testing.T) {
 	paused := ok(`{"id":"` + logsWaitJobID + `","status":"awaiting_approval","work_session_paused":true,"console_url":"https://example.com/console","work_session":{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","status":"paused"}}`)
-	ts, _ := newJobServer(t, paused, ok(transientJob))
+	handler, _ := jobReadHandler(paused, ok(transientJob))
 
-	stdout, _, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatJSON, "--wait", "--timeout", "100ms", logsWaitJobID)
+	stdout, _, exitCode, _ := runExecCommandInBubble(t, handler, "logs", utils.OutputFormatJSON, "--wait", "--timeout", "100ms", logsWaitJobID)
 
 	assert.Equal(t, utils.ExitCodePendingApproval, exitCode, "stdout: %s", stdout)
 	var got struct {
@@ -629,9 +630,9 @@ func TestExecLogsWaitKeepsTheSessionFieldsOfAHoldSeenWhileWaiting(t *testing.T) 
 
 func TestExecLogsWaitKeepsATopLevelSessionIDALaterReadLeavesOut(t *testing.T) {
 	held := ok(`{"id":"` + logsWaitJobID + `","status":"awaiting_approval","work_session_id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47"}`)
-	ts, _ := newJobServer(t, held, ok(transientJob))
+	handler, _ := jobReadHandler(held, ok(transientJob))
 
-	stdout, _, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatJSON, "--wait", "--timeout", "100ms", logsWaitJobID)
+	stdout, _, exitCode, _ := runExecCommandInBubble(t, handler, "logs", utils.OutputFormatJSON, "--wait", "--timeout", "100ms", logsWaitJobID)
 
 	assert.Equal(t, utils.ExitCodePendingApproval, exitCode, "stdout: %s", stdout)
 	var got struct {
@@ -703,9 +704,9 @@ func TestExecLogsWaitReportsADeliveryRolledBackAfterTheRunAsNotStarted(t *testin
 
 func TestExecLogsWaitKeepsTheLaneAndSessionOfTheFirstHoldWhenLaterReadsLeaveThemOut(t *testing.T) {
 	first := ok(`{"id":"` + logsWaitJobID + `","status":"awaiting_approval","approval_lane":"assignee","work_session_paused":true,"console_url":"https://example.com/console","work_session":{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","status":"paused"}}`)
-	ts, _ := newJobServer(t, first, ok(heldJob))
+	handler, _ := jobReadHandler(first, ok(heldJob))
 
-	stdout, _, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatJSON, "--wait", "--timeout", "300ms", logsWaitJobID)
+	stdout, _, exitCode, _ := runExecCommandInBubble(t, handler, "logs", utils.OutputFormatJSON, "--wait", "--timeout", "300ms", logsWaitJobID)
 
 	assert.Equal(t, utils.ExitCodePendingApproval, exitCode, "stdout: %s", stdout)
 	var got struct {
@@ -726,9 +727,9 @@ func TestExecLogsWaitKeepsTheLaneAndSessionOfTheFirstHoldWhenLaterReadsLeaveThem
 
 func TestExecLogsWaitDoesNotClaimTheHoldPausedASessionItOnlySawPaused(t *testing.T) {
 	paused := ok(`{"id":"` + logsWaitJobID + `","status":"awaiting_approval","work_session":{"id":"3f1c9a2e-7b4d-4e8a-9c6f-0d2b5e8a1f47","status":"paused"}}`)
-	ts, _ := newJobServer(t, paused, ok(transientJob))
+	handler, _ := jobReadHandler(paused, ok(transientJob))
 
-	stdout, _, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatJSON, "--wait", "--timeout", "300ms", logsWaitJobID)
+	stdout, _, exitCode, _ := runExecCommandInBubble(t, handler, "logs", utils.OutputFormatJSON, "--wait", "--timeout", "300ms", logsWaitJobID)
 
 	assert.Equal(t, utils.ExitCodePendingApproval, exitCode, "stdout: %s", stdout)
 	var got struct {
@@ -765,25 +766,19 @@ func TestExecLogsWaitReportsTheHoldWhenTheApprovalLookupNeverAnswers(t *testing.
 	saved := approvalLookupTimeout
 	approvalLookupTimeout = 100 * time.Millisecond
 	t.Cleanup(func() { approvalLookupTimeout = saved })
-	release := make(chan struct{})
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/api/events/commands/"+logsWaitJobID+"/" {
 			_, _ = w.Write([]byte(heldJob))
 			return
 		}
 		lookups.Add(1)
-		select { // the approval request lookup
-		case <-r.Context().Done():
-		case <-release:
-		}
-	}))
-	t.Cleanup(func() { close(release); ts.Close() })
-	start := time.Now()
+		<-r.Context().Done() // the approval request lookup
+	})
 
-	_, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatTable, "--wait", "--timeout", "200ms", logsWaitJobID)
+	_, stderr, exitCode, elapsed := runExecCommandInBubble(t, handler, "logs", utils.OutputFormatTable, "--wait", "--timeout", "200ms", logsWaitJobID)
 
-	assert.Less(t, time.Since(start), 2*time.Second)
+	assert.Equal(t, 300*time.Millisecond, elapsed, "200ms of --timeout, then the lookup until approvalLookupTimeout cuts it off")
 	assert.Equal(t, utils.ExitCodePendingApproval, exitCode, "stderr: %s", stderr)
 	assert.Positive(t, lookups.Load(), "the lookup must start and be cut off, not be skipped")
 }
@@ -809,11 +804,12 @@ func TestExecLogsWaitReportsARunDeadlineSpentOnARolledBackDeliveryAsARunTimeout(
 		{name: "queued", rollback: approvedQueuedJob},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ts, _ := newJobServer(t, ok(heldJob), ok(`{"id":"`+logsWaitJobID+`","status":"delivered"}`), ok(tc.rollback))
+			handler, _ := jobReadHandler(ok(heldJob), ok(`{"id":"`+logsWaitJobID+`","status":"delivered"}`), ok(tc.rollback))
 
-			_, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatTable, "--wait", logsWaitJobID)
+			_, stderr, exitCode, elapsed := runExecCommandInBubble(t, handler, "logs", utils.OutputFormatTable, "--wait", logsWaitJobID)
 
 			assert.Equal(t, utils.ExitCodeGeneralError, exitCode, "stderr: %s", stderr)
+			assert.Equal(t, 310*time.Millisecond, elapsed, "the run deadline starts at the delivery, read 10ms in")
 			assert.Contains(t, stderr, "client_timeout")
 			assert.Contains(t, stderr, "alpacon exec logs "+logsWaitJobID)
 		})
@@ -928,9 +924,9 @@ func TestExecLogsWaitShowsTheApprovalBannerOnceWhenTheWaitStarts(t *testing.T) {
 		{name: "still_held_at_the_timeout", reads: []jobRead{ok(heldJob)}, code: utils.ExitCodePendingApproval},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ts, _ := newJobServer(t, tc.reads...)
+			handler, _ := jobReadHandler(tc.reads...)
 
-			_, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatTable, "--wait", "--timeout", "300ms", logsWaitJobID)
+			_, stderr, exitCode, _ := runExecCommandInBubble(t, handler, "logs", utils.OutputFormatTable, "--wait", "--timeout", "300ms", logsWaitJobID)
 
 			assert.Equal(t, tc.code, exitCode, "stderr: %s", stderr)
 			assert.Equal(t, 1, strings.Count(stderr, approverBannerTitle), "stderr: %s", stderr)
@@ -939,13 +935,15 @@ func TestExecLogsWaitShowsTheApprovalBannerOnceWhenTheWaitStarts(t *testing.T) {
 }
 
 func TestExecLogsWaitNamesTheJobWhenTheDeadlineReadFailsTransiently(t *testing.T) {
-	ts, _ := newJobServer(t, ok(heldJob), jobRead{code: http.StatusServiceUnavailable, body: `{"detail":"unavailable"}`})
+	handler, reads := jobReadHandler(ok(heldJob), jobRead{code: http.StatusServiceUnavailable, body: `{"detail":"unavailable"}`})
 
-	_, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatTable, "--wait", "--timeout", "100ms", logsWaitJobID)
+	_, stderr, exitCode, elapsed := runExecCommandInBubble(t, handler, "logs", utils.OutputFormatTable, "--wait", "--timeout", "100ms", logsWaitJobID)
 
 	assert.Equal(t, utils.ExitCodeGeneralError, exitCode, "stderr: %s", stderr)
 	assert.Contains(t, stderr, "command "+logsWaitJobID+" was submitted and not cancelled")
 	assert.Contains(t, stderr, "alpacon exec logs "+logsWaitJobID)
+	assert.Greater(t, reads.Load(), int64(1), "the failed read must come after the one that saw the hold")
+	assert.Equal(t, 100*time.Millisecond, elapsed)
 }
 
 func TestExecLogsWaitReportsARollbackAsHeldWhenAnEarlierReadNamedTheEndedSession(t *testing.T) {
@@ -973,21 +971,19 @@ func TestExecLogsWaitReportsARollbackAsHeldWhenAnEarlierReadNamedTheEndedSession
 func TestExecLogsWaitCountsTheFirstReadAgainstTheRunDeadline(t *testing.T) {
 	t.Setenv("ALPACON_EXEC_TIMEOUT", "800ms")
 	var reads atomic.Int64
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if reads.Add(1) == 1 {
-			time.Sleep(600 * time.Millisecond)
+			time.Sleep(600 * time.Millisecond) // on the bubble's clock
 		}
 		_, _ = w.Write([]byte(runningJob))
-	}))
-	t.Cleanup(ts.Close)
-	start := time.Now()
+	})
 
-	_, stderr, exitCode := runExecLogsHelper(t, ts.URL, utils.OutputFormatTable, "--wait", logsWaitJobID)
+	_, stderr, exitCode, elapsed := runExecCommandInBubble(t, handler, "logs", utils.OutputFormatTable, "--wait", logsWaitJobID)
 
 	assert.Equal(t, utils.ExitCodeCommandRunning, exitCode, "stderr: %s", stderr)
 	assert.Contains(t, stderr, "still running")
-	assert.Less(t, time.Since(start), 1200*time.Millisecond, "the run wait gets what the first read left of ALPACON_EXEC_TIMEOUT")
+	assert.Equal(t, 800*time.Millisecond, elapsed, "the run wait gets what the first read left of ALPACON_EXEC_TIMEOUT")
 }
 
 // The server reads a job queued or scheduled before dispatch starts its verification, so a hold can still follow.

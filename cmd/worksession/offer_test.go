@@ -1356,20 +1356,26 @@ func TestCtrlCDuringTheConfigSaveDoesNotResend(t *testing.T) {
 	require.NoError(t, err)
 	held, err := filelock.Acquire(filepath.Join(home, ".alpacon", "config.json.lock"), 0644)
 	require.NoError(t, err)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	var cancel context.CancelFunc
 	ac := &client.AlpaconClient{BaseURL: testutil.StubBaseURL, WorkspaceName: "ws", HTTPClient: testutil.StubClient(func(*http.Request) (int, string) {
-		time.AfterFunc(300*time.Millisecond, func() { cancel(); _ = held.Release() }) // the save is waiting by now
+		time.AfterFunc(300*time.Millisecond, func() { cancel(); _ = held.Release() }) // the save is waiting by now, on the bubble's clock
 		return http.StatusOK, string(body)
 	})}
 	ios, _, stderr := utils.TestIOStreams()
 	selection := &Selection{id: "old-session", source: SourceConfig, ios: ios, ac: ac}
 	want := Want{ServerID: "server-1", AssignedUser: "user-1", RequesterType: "user", Scopes: []string{"command"}}
 
-	resend, failure := selection.settle(ctx, &active, false, want, noAccountGuidance)
+	synctest.Test(t, func(t *testing.T) {
+		var ctx context.Context
+		ctx, cancel = context.WithCancel(t.Context())
+		defer cancel()
 
-	assert.False(t, resend)
-	require.NoError(t, failure)
+		resend, failure := selection.settle(ctx, &active, false, want, noAccountGuidance)
+
+		assert.False(t, resend)
+		require.NoError(t, failure)
+	})
+
 	assert.Equal(t, "old-session", selection.ID())
 	assert.Contains(t, stderr.String(), "the request was not sent again")
 }
