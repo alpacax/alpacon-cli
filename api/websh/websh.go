@@ -32,7 +32,7 @@ const (
 
 	ctrlC              = 0x03
 	writeFlushInterval = 5 * time.Millisecond
-	pendingReadTime    = 20 * time.Millisecond // a read that returns sooner found its input already waiting
+	inputSettleTime    = 200 * time.Millisecond
 
 	// sessionEndCloseCode treats 4000 as normal; the server never ends sessions with 1000.
 	sessionEndCloseCode = 4000
@@ -400,7 +400,7 @@ func (c *connection) startReader() {
 // startWriter forwards user input for as long as the connection lasts. The input
 // channel outlives the connection: one stdin reader feeds every connection of the
 // session, since a goroutine parked in a terminal read cannot be released.
-func (c *connection) startWriter(inputChan <-chan typedInput) {
+func (c *connection) startWriter(inputChan <-chan string) {
 	c.pumps.Go(func() {
 		c.writeToServer(inputChan)
 	})
@@ -604,7 +604,7 @@ func (wsClient *WebsocketClient) runWsClient() error {
 	}
 	defer restore()
 
-	inputChan := make(chan typedInput, 1)
+	inputChan := make(chan string, 1)
 
 	go wsClient.watchInterrupt(sigChan)
 	go wsClient.readUserInput(inputChan)
@@ -617,7 +617,7 @@ func (wsClient *WebsocketClient) runWsClient() error {
 // serveConnections runs the current connection until it ends, then either records
 // the session's outcome or replaces the connection. It returns once the session
 // has an outcome, which is always recorded by the time it does.
-func (wsClient *WebsocketClient) serveConnections(inputChan <-chan typedInput) {
+func (wsClient *WebsocketClient) serveConnections(inputChan <-chan string) {
 	for {
 		conn := wsClient.conn
 		started := time.Now() // not the dial: a slow resize in between would age a connection already dropped
@@ -658,7 +658,7 @@ func (wsClient *WebsocketClient) serveConnections(inputChan <-chan typedInput) {
 }
 
 // redial moves a dropped session to a new connection and reports whether it did; on false the outcome is recorded.
-func (wsClient *WebsocketClient) redial(inputChan <-chan typedInput) bool {
+func (wsClient *WebsocketClient) redial(inputChan <-chan string) bool {
 	stopDiscarding := sync.OnceFunc(discardInput(inputChan))
 	defer stopDiscarding()
 	r := wsClient.reconnect
@@ -701,7 +701,6 @@ func (wsClient *WebsocketClient) redial(inputChan <-chan typedInput) bool {
 			continue
 		}
 		stopDiscarding() // connected again, so from here on input waits for the writer
-		wsClient.conn.generation = wsClient.generation.Add(1)
 		// Before the pumps, so the redraw the resize provokes lands on a socket already
 		// being read. A refused size is not worth ending a working session over; serveConnections
 		// ends it if the refusal says the AI agent is blocked.
@@ -716,7 +715,7 @@ func (wsClient *WebsocketClient) redial(inputChan <-chan typedInput) bool {
 }
 
 // discardInput drops what the user types while no connection can show it, until the returned stop is called.
-func discardInput(inputChan <-chan typedInput) (stop func()) {
+func discardInput(inputChan <-chan string) (stop func()) {
 	quit := make(chan struct{})
 	var discarding sync.WaitGroup
 	discarding.Go(func() {
@@ -882,11 +881,9 @@ func (c *connection) readFromServer() {
 // readUserInput cannot be released mid-read: a goroutine parked in ReadRune stays
 // there until the next keystroke. So one reader serves the whole session; one left
 // from a dropped connection would race the next for the user's keystrokes.
-func (wsClient *WebsocketClient) readUserInput(inputChan chan<- typedInput) {
+func (wsClient *WebsocketClient) readUserInput(inputChan chan<- string) {
 	reader := bufio.NewReader(os.Stdin)
-	var generation uint64
 	for {
-		buffered, asked := reader.Buffered() > 0, time.Now()
 		char, _, err := reader.ReadRune()
 		if err != nil {
 			if errors.Is(err, io.EOF) {
@@ -895,25 +892,26 @@ func (wsClient *WebsocketClient) readUserInput(inputChan chan<- typedInput) {
 			wsClient.finish(err)
 			return
 		}
-		// Input that was already waiting may be the rest of a paste made before a reconnect. Dropping a
-		// key typed just after one is safer than running half a command, so it keeps the older connection.
-		if !buffered && time.Since(asked) >= pendingReadTime {
-			generation = wsClient.generation.Load()
-		}
 		// After teardown writeToServer is gone, so an unguarded send would park here.
 		select {
-		case inputChan <- typedInput{text: string(char), generation: generation}:
+		case inputChan <- string(char):
 		case <-wsClient.done:
 			return
 		}
 	}
 }
 
-func (c *connection) writeToServer(inputChan <-chan typedInput) {
+func (c *connection) writeToServer(inputChan <-chan string) {
 	// A ticker rather than time.After, which restarts on every arriving rune and
 	// so defers the flush for as long as input keeps coming.
 	ticker := time.NewTicker(writeFlushInterval)
 	defer ticker.Stop()
+
+	// The end of a command typed or pasted during a drop can still be waiting on stdin after the
+	// reconnect, and it would run on its own, so input is dropped until it first pauses.
+	settling := c.reconnected
+	quiet := time.NewTimer(inputSettleTime)
+	defer quiet.Stop()
 
 	var inputBuffer []rune
 	for {
@@ -923,10 +921,18 @@ func (c *connection) writeToServer(inputChan <-chan typedInput) {
 			// shell the user could no longer see.
 			return
 		case input := <-inputChan:
-			if input.generation != c.generation {
-				continue // typed before this connection, for a screen the user could no longer see
+			if settling {
+				quiet.Reset(inputSettleTime)
+				continue
 			}
-			inputBuffer = append(inputBuffer, []rune(input.text)...)
+			inputBuffer = append(inputBuffer, []rune(input)...)
+		case <-quiet.C:
+			select {
+			case <-inputChan: // a late timer: input was waiting, so this was no pause
+				quiet.Reset(inputSettleTime)
+			default:
+				settling = false
+			}
 		case <-ticker.C:
 			select {
 			case <-c.blocked:

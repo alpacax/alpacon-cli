@@ -389,7 +389,7 @@ func TestSessionGoroutines_ReturnAfterTheOutcomeIsTaken(t *testing.T) {
 				pipeWrite := pipeStdin(t)
 				require.NoError(t, pipeWrite.Close()) // stdin yields EOF right away
 
-				return func() { wsClient.readUserInput(make(chan typedInput, 1)) }
+				return func() { wsClient.readUserInput(make(chan string, 1)) }
 			},
 		},
 		{
@@ -400,8 +400,8 @@ func TestSessionGoroutines_ReturnAfterTheOutcomeIsTaken(t *testing.T) {
 				_, err := pipeWrite.WriteString("x")
 				require.NoError(t, err)
 
-				inputChan := make(chan typedInput, 1)
-				inputChan <- typedInput{text: "buffered"} // writeToServer has returned, so nothing drains this
+				inputChan := make(chan string, 1)
+				inputChan <- "buffered" // writeToServer has returned, so nothing drains this
 
 				return func() { wsClient.readUserInput(inputChan) }
 			},
@@ -416,7 +416,7 @@ func TestSessionGoroutines_ReturnAfterTheOutcomeIsTaken(t *testing.T) {
 				conn.finish(errors.New("the connection dropped"))
 
 				// Empty, so only the ended branch can end the loop: nothing is ever flushed.
-				return func() { conn.writeToServer(make(chan typedInput)) }
+				return func() { conn.writeToServer(make(chan string)) }
 			},
 		},
 		{
@@ -457,7 +457,7 @@ func TestReadUserInput_ReportsEOFAsACleanEnd(t *testing.T) {
 	wsClient := newWebsocketClient(nil)
 
 	awaitReturn(t, "readUserInput parked on EOF", func() {
-		wsClient.readUserInput(make(chan typedInput, 1))
+		wsClient.readUserInput(make(chan string, 1))
 	})
 
 	assertReported(t, wsClient)
@@ -484,8 +484,8 @@ func TestWriteToServer_ReportsWriteFailure(t *testing.T) {
 	require.NoError(t, ws.Close()) // every later WriteMessage fails
 	conn := newConnection(ws)
 
-	inputChan := make(chan typedInput, 1)
-	inputChan <- typedInput{text: "x"} // buffered input forces the failing write
+	inputChan := make(chan string, 1)
+	inputChan <- "x" // buffered input forces the failing write
 
 	awaitReturn(t, "writeToServer parked on the failing write", func() {
 		conn.writeToServer(inputChan)
@@ -533,47 +533,15 @@ func TestReadUserInput_ForwardsToTheWriter(t *testing.T) {
 	wsClient := newWebsocketClient(nil)
 	t.Cleanup(func() { wsClient.finish(nil) })
 
-	inputChan := make(chan typedInput, 1)
+	inputChan := make(chan string, 1)
 	go wsClient.readUserInput(inputChan)
 
 	select {
 	case got := <-inputChan:
-		assert.Equal(t, typedInput{text: "l"}, got)
+		assert.Equal(t, "l", got)
 	case <-time.After(teardownWait):
 		require.Fail(t, "readUserInput never forwarded the rune it read")
 	}
-}
-
-func TestReadUserInput_KeepsAPasteOnTheConnectionItArrivedUnder(t *testing.T) {
-	pipeWrite := pipeStdin(t)
-	wsClient := newWebsocketClient(nil)
-	t.Cleanup(func() { wsClient.finish(nil) })
-	inputChan := make(chan typedInput) // unbuffered, so the rest of the paste waits in the reader
-	next := func() typedInput {
-		t.Helper()
-		select {
-		case got := <-inputChan:
-			return got
-		case <-time.After(teardownWait):
-			require.Fail(t, "readUserInput never forwarded the rune it read")
-			return typedInput{}
-		}
-	}
-	paste := strings.Repeat("a", 5000) + "\r" // longer than one read, so the end still waits on stdin
-	_, err := pipeWrite.WriteString(paste)
-	require.NoError(t, err)
-	go wsClient.readUserInput(inputChan)
-	require.Equal(t, typedInput{text: "a"}, next())
-
-	wsClient.generation.Add(1)
-
-	for i, char := range paste[1:] {
-		require.Equal(t, typedInput{text: string(char)}, next(), "rune %d", i+1)
-	}
-	time.Sleep(5 * pendingReadTime) // the reader is now waiting for a key
-	_, err = pipeWrite.WriteString("x")
-	require.NoError(t, err)
-	assert.Equal(t, typedInput{text: "x", generation: 1}, next())
 }
 
 func TestWriteToServer_FlushesBufferedInput(t *testing.T) {
@@ -582,9 +550,9 @@ func TestWriteToServer_FlushesBufferedInput(t *testing.T) {
 	conn := newConnection(ws)
 	t.Cleanup(func() { conn.finish(nil) })
 
-	inputChan := make(chan typedInput, 2)
-	inputChan <- typedInput{text: "l"}
-	inputChan <- typedInput{text: "s"}
+	inputChan := make(chan string, 2)
+	inputChan <- "l"
+	inputChan <- "s"
 	go conn.writeToServer(inputChan)
 
 	// The two runes may land in one flush or two, but every byte has to arrive.
@@ -1153,7 +1121,7 @@ func TestServeConnections_ReconnectsAfterAServiceRestart(t *testing.T) {
 	served := make(chan struct{})
 	go func() {
 		defer close(served)
-		wsClient.serveConnections(make(chan typedInput))
+		wsClient.serveConnections(make(chan string))
 	}()
 	t.Cleanup(func() {
 		wsClient.finish(nil)
@@ -1226,7 +1194,7 @@ func TestServeConnections_IdleDetachDoesNotReconnect(t *testing.T) {
 
 	stdout, stderr := testutil.CaptureOutput(t, func() {
 		awaitReturn(t, "idle detach did not end the client", func() {
-			wsClient.serveConnections(make(chan typedInput))
+			wsClient.serveConnections(make(chan string))
 		})
 	})
 
@@ -1710,7 +1678,7 @@ func runReplaySession(t *testing.T, rounds ...replayRound) ([]url.Values, string
 	t.Cleanup(wsClient.closeConn)
 	stdout, stderr := testutil.CaptureOutput(t, func() {
 		awaitReturn(t, "replay session did not finish", func() {
-			wsClient.serveConnections(make(chan typedInput))
+			wsClient.serveConnections(make(chan string))
 		})
 	})
 	require.NoError(t, wsClient.err)
