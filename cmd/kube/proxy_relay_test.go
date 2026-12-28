@@ -965,8 +965,12 @@ func TestConnectRelaySlowDialOutlastsTheHeaderDeadline(t *testing.T) {
 		relay := newConnectRelay(target)
 		relay.proxy = directProxy
 		relay.headerTimeout = 100 * time.Millisecond
-		relay.dial = func(context.Context, string, string) (net.Conn, error) {
-			time.Sleep(4 * relay.headerTimeout)
+		relay.dial = func(ctx context.Context, _, _ string) (net.Conn, error) {
+			select {
+			case <-time.After(4 * relay.headerTimeout):
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
 			upstream, server := net.Pipe()
 			go func() { _, _ = io.Copy(server, server); _ = server.Close() }()
 			return upstream, nil
