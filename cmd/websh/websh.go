@@ -394,7 +394,7 @@ func runWebsh(ios *utils.IOStreams, cmd *cobra.Command, args []string, newClient
 			if exitErr, ok := errors.AsType[*utils.ExitError](err); ok {
 				return exitErr
 			}
-			if gateErr := utils.WorkSessionExitError(err, utils.OperationWebsh, serverName, authMethod, sel.ID()); gateErr != nil {
+			if gateErr := sel.WorkSessionExitError(err, utils.OperationWebsh, serverName, authMethod); gateErr != nil {
 				return gateErr
 			}
 			return utils.NewExitError("Failed to create websh session for '%s' server: %s.", serverName, utils.InteractiveOnly(err, "open an interactive Websh terminal"))

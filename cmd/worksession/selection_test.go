@@ -1,10 +1,13 @@
 package worksession
 
 import (
+	"errors"
+	"strings"
 	"testing"
 
 	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestOperationScopes(t *testing.T) {
@@ -62,4 +65,46 @@ func TestResumeWithNamesTheCommandItsStepRunsAndKeepsTheResend(t *testing.T) {
 			assert.Equal(t, "edit", selection.need.command(), "the resend is still the command the user ran")
 		})
 	}
+}
+
+func TestSelectionWorkSessionExitErrorNamesTheRememberedSession(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		source Source
+		code   string
+		want   bool
+	}{
+		{"remembered and not active", SourceConfig, utils.WorkSessionNotActive, true},
+		{"remembered and expired", SourceConfig, utils.WorkSessionExpired, true},
+		{"remembered and out of scope", SourceConfig, utils.WorkSessionScopeNotAllowed, false},
+		{"named by flag", SourceFlag, utils.WorkSessionNotActive, false},
+		{"named by environment", SourceEnv, utils.WorkSessionNotActive, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			selection := &Selection{id: "ses-1", source: tt.source}
+
+			failure := selection.WorkSessionExitError(selectionCodedError{code: tt.code}, utils.OperationCommand, "web-1", "Browser login")
+
+			exitErr, ok := errors.AsType[*utils.ExitError](failure)
+			require.True(t, ok, "%T", failure)
+			assert.Equal(t, utils.ExitCodeWorkSessionDenied, exitErr.Code)
+			for _, output := range []string{"table", "json"} {
+				ios, _, errOut := utils.TestIOStreams()
+				require.NoError(t, ios.SetOutputFormat(output))
+				ios.PrintExitError(exitErr)
+				assert.Equal(t, tt.want, strings.Contains(errOut.String(), "alpacon work-session use --unset"), errOut.String())
+			}
+		})
+	}
+}
+
+func TestSelectionWorkSessionExitErrorLeavesOtherErrorsAlone(t *testing.T) {
+	t.Parallel()
+	var none *Selection
+
+	require.NoError(t, (&Selection{id: "ses-1", source: SourceConfig}).WorkSessionExitError(errors.New("boom"), utils.OperationCommand, "web-1", "Browser login"))
+	require.Error(t, none.WorkSessionExitError(selectionCodedError{code: utils.WorkSessionNotActive}, utils.OperationCommand, "web-1", "Browser login"))
 }

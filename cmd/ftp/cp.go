@@ -200,7 +200,7 @@ This is client guidance; personal-token enforcement depends on the server versio
 				}
 				err = utils.WithSignalFields(err, localsignal.Fields{Server: serverName, Account: username, Session: sel.ID()}, alpaconClient)
 				utils.SignalRefusal(err)
-				if exitErr := utils.WorkSessionExitError(err, utils.OperationWebFTP, serverName, authMethod, sel.ID()); exitErr != nil {
+				if exitErr := sel.WorkSessionExitError(err, utils.OperationWebFTP, serverName, authMethod); exitErr != nil {
 					return reportCopy(ios, direction, results, exitErr)
 				}
 				if upload {

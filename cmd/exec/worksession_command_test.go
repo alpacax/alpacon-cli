@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -14,6 +15,8 @@ import (
 
 	"github.com/alpacax/alpacon-cli/api/event"
 	"github.com/alpacax/alpacon-cli/client"
+	"github.com/alpacax/alpacon-cli/config"
+	"github.com/alpacax/alpacon-cli/pkg/cmdtest"
 	"github.com/alpacax/alpacon-cli/pkg/httpclient"
 	"github.com/alpacax/alpacon-cli/pkg/testutil"
 	"github.com/alpacax/alpacon-cli/utils"
@@ -67,6 +70,47 @@ func TestExecCommandWorkSessionGateExits3WithJSONDiagnostic(t *testing.T) {
 	assert.Equal(t, "Browser login", envelope.Context.AuthMethod)
 	assert.Equal(t, "command", envelope.Context.RequiredScope)
 	assert.Equal(t, []string{"prod"}, envelope.Context.TargetServers)
+}
+
+func TestExecCommandNamesUnsetOnlyForTheRememberedSession(t *testing.T) {
+	const sessionID = "550e8400-e29b-41d4-a716-446655440000"
+	unset := "alpacon work-session use --unset"
+	tests := []struct {
+		name string
+		args []string
+		want bool
+	}{
+		{"remembered in the config", nil, true},
+		{"named by the flag", []string{"--work-session", sessionID}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ts := cmdtest.Server(t, map[string]cmdtest.Reply{
+				"GET /api/servers/servers/":  {Status: http.StatusOK, Body: `{"count":1,"results":[{"id":"srv-1","name":"prod"}]}`},
+				"POST /api/events/sessions/": {Status: http.StatusNotFound, Body: `{}`}, // no output stream, so exec polls at once
+				"POST /api/events/commands/": {Status: http.StatusForbidden, Body: `{"code":"work_session_not_active","source":"command","detail":"WorkSession is not active"}`},
+			})
+			newClient := func() (*client.AlpaconClient, error) {
+				if err := config.SetActiveWorkSession(sessionID); err != nil { // HOME is the test's by now
+					return nil, err
+				}
+				return testClientFactory(ts.URL)()
+			}
+
+			stdout, stderr, exitCode := runInProcessAround(t, ts.URL, newClient, func(run func()) { run() }, "", "", append(tt.args, "--output", "json", "prod", "id"))
+
+			assert.Equal(t, utils.ExitCodeWorkSessionDenied, exitCode)
+			assert.Empty(t, stdout)
+			var envelope struct {
+				ErrorCode   string             `json:"error_code"`
+				NextActions []utils.NextAction `json:"next_actions"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(stderr), &envelope), "stderr: %s", stderr)
+			assert.Equal(t, utils.WorkSessionNotActive, envelope.ErrorCode)
+			got := slices.ContainsFunc(envelope.NextActions, func(a utils.NextAction) bool { return a.Command == unset })
+			assert.Equal(t, tt.want, got, "%+v", envelope.NextActions)
+		})
+	}
 }
 
 // The refusal answers the redirect hop, not the submission, so the diagnostic keeps the uncertainty and the listing to check.
