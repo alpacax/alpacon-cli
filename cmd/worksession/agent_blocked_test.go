@@ -95,13 +95,23 @@ func TestTimelineWarnsWhenABlockKeepsTheServerNames(t *testing.T) {
 	t.Parallel()
 	for _, body := range []string{testutil.AgentBlockedBody, testutil.OtherForbiddenBodies["detail only"]} {
 		read := make(chan struct{})
-		// The session read is answered last, so the refusal cannot keep the timeline unsent.
-		fake := cmdtest.Server(t, map[string]cmdtest.Reply{
-			"GET /api/work-sessions/sessions/ses-1/timeline/": {Status: http.StatusOK, Body: `{"next":null,"results":[]}`, Inspect: func(*http.Request) { close(read) }},
-			"GET /api/work-sessions/sessions/ses-1/":          {Status: http.StatusForbidden, Body: body, Inspect: func(*http.Request) { <-read }},
-		})
+		newClient := func() (*client.AlpaconClient, error) {
+			return &client.AlpaconClient{BaseURL: testutil.StubBaseURL, HTTPClient: testutil.StubClient(func(r *http.Request) (int, string) {
+				switch r.Method + " " + r.URL.Path {
+				case "GET /api/work-sessions/sessions/ses-1/timeline/":
+					close(read)
+					return http.StatusOK, `{"next":null,"results":[]}`
+				case "GET /api/work-sessions/sessions/ses-1/":
+					<-read // a block refuses requests not yet sent, so the timeline goes first
+					return http.StatusForbidden, body
+				default:
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+					return http.StatusInternalServerError, `{}`
+				}
+			})}, nil
+		}
 
-		_, stderr, code := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command { return newWorkSessionTimelineCmd(fake.Factory(), ios) }, "ses-1")
+		_, stderr, code := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command { return newWorkSessionTimelineCmd(newClient, ios) }, "ses-1")
 
 		assert.Equal(t, 0, code, stderr)
 		assert.Equal(t, body == testutil.AgentBlockedBody, strings.Contains(stderr, testutil.AgentBlockedHint), stderr)
