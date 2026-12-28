@@ -172,8 +172,8 @@ func scriptRanToEnd(ac *client.AlpaconClient, result error) bool {
 // printScriptHint points a finished command line that carried or ran a script at the verified file
 // lane. A held or refused one is answered by the server's own suggestion, but a command approved
 // without a hold gets none, so its caller would send the next script the same way. A run with
-// --env gets no hint, since the file lane takes no environment, and neither does a syntax check,
-// since --file always runs the script.
+// --env gets no hint, since the file lane takes no environment, and neither does a line read as
+// only a syntax check, since --file always runs the script.
 func printScriptHint(stderr io.Writer, parsed RemoteExecArgs) {
 	if parsed.File != nil || len(parsed.Env) > 0 || onlyChecksSyntax(parsed.Command) {
 		return
