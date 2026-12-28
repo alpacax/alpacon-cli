@@ -810,6 +810,7 @@ func TestFetchAllPages_KeepsEveryItemWhenTheListShiftsBetweenConcurrentPages(t *
 		name    string
 		total   int
 		perPage int
+		early   int // the last page served before the shift, page 3 when zero
 		shifted []string
 		want    []string // what a one-by-one walk returns, an item shifted onto page 2 repeated
 	}{
@@ -817,21 +818,24 @@ func TestFetchAllPages_KeepsEveryItemWhenTheListShiftsBetweenConcurrentPages(t *
 		{name: "an item moved to the front keeps the count", total: 5, perPage: 1, shifted: []string{"4", "0", "1", "2", "3"}, want: []string{"0", "0", "1", "2", "3"}},
 		{name: "an item moved from page 2 to the last page", total: 6, perPage: 2, shifted: []string{"0", "1", "2", "4", "3", "5"}, want: []string{"0", "1", "2", "4", "3", "5"}},
 		{name: "an item moved from the last page to page 2", total: 6, perPage: 2, shifted: []string{"0", "1", "5", "2", "3", "4"}, want: []string{"0", "1", "5", "2", "3", "4"}},
+		{name: "an item moved to page 2 from a page not next to it", total: 8, perPage: 2, early: 4, shifted: []string{"0", "1", "7", "2", "3", "4", "5", "6"}, want: []string{"0", "1", "7", "2", "3", "4", "5", "6"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				// Page 3 is served before the shift and page 2 after it, so one item is on neither.
-				page3Served := make(chan struct{})
-				var page3Read atomic.Bool
+				early := max(3, tt.early)
+				var earlyServed sync.WaitGroup
+				earlyServed.Add(early - 2)
+				requested := make([]atomic.Bool, early+1)
 				server := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 					ids := sequentialIDs(tt.total)
-					if page == 3 && page3Read.CompareAndSwap(false, true) {
-						defer close(page3Served)
+					if page >= 3 && page <= early && requested[page].CompareAndSwap(false, true) {
+						defer earlyServed.Done()
 					} else if page > 1 {
-						<-page3Served
+						earlyServed.Wait()
 						ids = tt.shifted
 					}
 					w.Header().Set("Content-Type", "application/json")
@@ -946,42 +950,39 @@ func TestFetchAllPages_RereadsAThrottledConcurrentPage(t *testing.T) {
 	}
 }
 
-func TestFetchAllPages_WaitsForAThrottledPageAfterItStopsReadingAhead(t *testing.T) {
+func TestFetchAllPages_WaitsOutAThrottleAfterItStopsReadingAhead(t *testing.T) {
 	t.Parallel()
+	const pages = 4
 	tests := []struct {
-		name          string
-		page2Refusals int32
-		page2Count    int
-		wantWait      time.Duration
+		name       string
+		page2Count int
+		refusals   map[int][]string // the Retry-After of each request for a page in turn, empty when it is served
+		wantWait   time.Duration
+		wantErr    bool
 	}{
-		{name: "page 2 shows a changed count", page2Count: 5, wantWait: 7 * time.Second},
-		{name: "page 2 is throttled too", page2Refusals: 1, page2Count: 4, wantWait: 8 * time.Second},
+		{name: "page 3 was refused before page 2 shows a changed count", page2Count: pages + 1, refusals: map[int][]string{3: {"7"}}, wantWait: 7 * time.Second},
+		{name: "pages 2 and 3 are refused together", page2Count: pages, refusals: map[int][]string{2: {"1"}, 3: {"7"}}, wantWait: 7 * time.Second},
+		{name: "page 3 is refused only when read again", page2Count: pages, refusals: map[int][]string{2: {"1"}, 3: {"", "7"}}, wantWait: 8 * time.Second},
+		{name: "page 3 was refused for over a minute", page2Count: pages + 1, refusals: map[int][]string{3: {"61"}}, wantErr: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
-				const pages = 4
 				var requested [pages + 1]atomic.Int32
 				server := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					page, _ := strconv.Atoi(r.URL.Query().Get("page"))
-					request := requested[page].Add(1)
-					count, retryAfter := pages, ""
-					switch {
-					case page == 2:
-						if request == 1 {
-							synctest.Wait() // page 3 is refused first
-						}
+					request := int(requested[page].Add(1))
+					count := pages
+					if page == 2 {
 						count = tt.page2Count
-						if request <= tt.page2Refusals {
-							retryAfter = "1"
+						if request == 1 {
+							time.Sleep(time.Millisecond) // the pages read ahead are answered first
 						}
-					case page == 3 && request <= 2:
-						retryAfter = "7"
 					}
 					w.Header().Set("Content-Type", "application/json")
-					if retryAfter != "" {
-						w.Header().Set("Retry-After", retryAfter)
+					if refusals := tt.refusals[page]; request <= len(refusals) && refusals[request-1] != "" {
+						w.Header().Set("Retry-After", refusals[request-1])
 						w.WriteHeader(http.StatusTooManyRequests)
 						_, _ = w.Write([]byte(`{"detail":"Request was throttled."}`))
 						return
@@ -994,9 +995,14 @@ func TestFetchAllPages_WaitsForAThrottledPageAfterItStopsReadingAhead(t *testing
 
 				items, err := FetchAllPages[pageItem](ac, "/api/servers/notes/", nil)
 
+				assert.Equal(t, tt.wantWait+time.Millisecond, time.Since(start))
+				if tt.wantErr {
+					assert.Equal(t, http.StatusTooManyRequests, utils.HTTPStatusCode(err))
+					return
+				}
 				require.NoError(t, err)
 				assert.Equal(t, sequentialIDs(pages), servedIDs(items))
-				assert.Equal(t, tt.wantWait, time.Since(start))
+				assert.Equal(t, int32(len(tt.refusals[3])+1), requested[3].Load())
 			})
 		})
 	}
