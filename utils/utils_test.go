@@ -680,6 +680,15 @@ func TestSanitizeTerminalText(t *testing.T) {
 		{"bidi override", "denied\u202e\u2066 approved", "denied approved"},
 		// Cf goes first, or the sequence no longer matches and "[2K" stays on screen.
 		{"Cf buried in a sequence", "a\x1b[2\u200dKb", "ab"},
+		{"empty", "", ""},
+		{"first and last printable ASCII", " ~", " ~"},
+		{"last C0 control", "a\x1fb", "ab"},
+		{"DEL", "a\x7fb", "ab"},
+		{"tab and newline", "a\tb\nc", "abc"},
+		{"ANSI escape", "a\x1b[2Kb", "ab"},
+		{"8-bit CSI", "a\u009b2Kb", "a2Kb"},
+		{"malformed UTF-8", "a\x9bb", "a\ufffdb"},
+		{"Korean text", "서버 이름", "서버 이름"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -721,6 +730,46 @@ func TestRequireSubcommandPrintsHelpAndPointsToIt(t *testing.T) {
 
 			require.EqualError(t, err, tt.want)
 			assert.Contains(t, out.String(), "Available Commands:")
+		})
+	}
+}
+
+func TestSanitizeTerminalBlockKeepingTabs(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{"empty", "", ""},
+		{"plain lines and tabs", "hosts:\n\tweb-01\n", "hosts:\n\tweb-01\n"},
+		{"CRLF", "hosts:\r\n\tweb-01", "hosts:\n\tweb-01"},
+		{"lone carriage return", "a\rb\tc", "ab\tc"},
+		{"ANSI escape beside a tab", "a\x1b[2K\tb", "a\tb"},
+		{"DEL", "a\x7f\tb", "a\tb"},
+		{"bidi override", "a\u202e\tb", "a\tb"},
+		{"Korean text", "서버\t이름", "서버\t이름"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, SanitizeTerminalBlockKeepingTabs(tt.input))
+		})
+	}
+}
+
+func TestSanitizersDoNotAllocateForPlainText(t *testing.T) { // AllocsPerRun refuses a parallel test
+	line := "Dec 28 10:00:00 my-server systemd[1]: Started a unit."
+	block := strings.Repeat(line+"\n", 100)
+	tests := []struct {
+		name     string
+		sanitize func()
+	}{
+		{"text", func() { _ = SanitizeTerminalText(line) }},
+		{"block keeping tabs", func() { _ = SanitizeTerminalBlockKeepingTabs(block) }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Zero(t, testing.AllocsPerRun(10, tt.sanitize))
 		})
 	}
 }
