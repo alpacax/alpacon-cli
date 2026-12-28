@@ -2,6 +2,8 @@ package workspace
 
 import (
 	"encoding/json"
+	"fmt"
+	"net/http"
 
 	"github.com/alpacax/alpacon-cli/api/workspace"
 	"github.com/alpacax/alpacon-cli/config"
@@ -69,11 +71,11 @@ func newWorkspaceUsageCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.
 	alpacon workspace usage
 	alpacon ws usage`,
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
-			cfg, err := config.LoadConfig()
+			cloud, err := config.IsSaaS()
 			if err != nil {
 				return utils.NewExitError("Not logged in. Run 'alpacon login' first.")
 			}
-			if !cfg.IsSaaS() {
+			if !cloud {
 				return utils.NewExitError("This command is only available on Alpacon Cloud workspaces.")
 			}
 
@@ -82,16 +84,17 @@ func newWorkspaceUsageCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.
 				return utils.NewExitError("Connection to Alpacon API failed: %s. Try logging in again.", err)
 			}
 
-			paymentBaseURL := workspace.PaymentAPIBaseURL
-
-			workspaceID, err := workspace.GetWorkspaceID(alpaconClient, paymentBaseURL, alpaconClient.WorkspaceName)
+			estimate, err := workspace.GetUsageEstimate(alpaconClient)
 			if err != nil {
-				return utils.NewExitError("Failed to find workspace: %s.", err)
+				return usageEstimateError(err)
 			}
-
-			estimate, err := workspace.GetUsageEstimate(alpaconClient, paymentBaseURL, workspaceID)
-			if err != nil {
-				return utils.NewExitError("Failed to retrieve usage estimate: %s.", err)
+			// A missing summary, unlike null, still allows a paid estimate.
+			if string(estimate.Summary) == "null" {
+				if ios.IsJSON() {
+					return ios.PrintJSON([]byte(`{"summary":null}`))
+				}
+				_, _ = fmt.Fprintln(ios.ErrOut, "This plan has no usage estimate.")
+				return nil
 			}
 
 			data, err := json.Marshal(renderUsageEstimate(estimate, ios.IsJSON()))
@@ -101,4 +104,25 @@ func newWorkspaceUsageCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.
 			return ios.PrintJSON(data)
 		}),
 	}
+}
+
+func usageEstimateError(err error) error {
+	if utils.KeepsOwnWording(err) {
+		return utils.NewExitError("Cannot view billing for this workspace: %s", err)
+	}
+	var message string
+	switch utils.HTTPStatusCode(err) {
+	case http.StatusForbidden:
+		if code := utils.StructuredErrorCode(err); code != "" && code != "permission_denied" {
+			return utils.NewExitError("%s", err)
+		}
+		message = "You don't have permission to view billing for this workspace."
+	case http.StatusNotFound:
+		message = "This server doesn't provide usage estimates yet."
+	case http.StatusServiceUnavailable:
+		message = "The usage estimate is unavailable right now. Try again later."
+	default:
+		return utils.NewExitError("Failed to retrieve usage estimate: %s.", err)
+	}
+	return utils.NewExitErrorWithCode(utils.ExitCodeGeneralError, "%s", utils.Reword(err, message))
 }

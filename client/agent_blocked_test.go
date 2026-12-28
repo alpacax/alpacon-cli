@@ -154,8 +154,7 @@ func TestABlockEndsTheReadsInFlight(t *testing.T) {
 		"write that opts in": {ends: true, send: func(ac *AlpaconClient) ([]byte, error) {
 			return ac.SendPatchRequestWithContext(EndOnAgentBlock(context.Background()), "/size/", resize)
 		}},
-		"write":                {send: func(ac *AlpaconClient) ([]byte, error) { return ac.SendPostRequest("/headers/", resize) }},
-		"read of another host": {send: func(ac *AlpaconClient) ([]byte, error) { return ac.SendGetRequestToURL("http://other.test/headers/") }},
+		"write": {send: func(ac *AlpaconClient) ([]byte, error) { return ac.SendPostRequest("/headers/", resize) }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

@@ -51,8 +51,7 @@ var (
 	stringName    = funcName(PathID.String)
 	clientName    = reflect.TypeFor[client.AlpaconClient]().Name()
 	resolveName   = reflect.TypeFor[ResolveByNameOptions]().Name()
-	urlParamNames = map[string]bool{"url": true, "absoluteURL": true, "endpoint": true, "urlStr": true, "path": true}
-	namedBases    = map[string]bool{"paymentBaseURL": true, "workspaceURL": true}
+	urlParamNames = map[string]bool{"url": true, "endpoint": true, "urlStr": true, "path": true}
 )
 
 var uncheckedURL = fmt.Sprintf("a URL that is not constant, built by %s or %s, or decoded from a server response", buildURLName, idURLName)
@@ -100,7 +99,7 @@ func TestSinkURLParam_FindsTheURLOfEveryRequestSink(t *testing.T) {
 	p, err := checkPackage("example.com/empty", nil, imports)
 	require.NoError(t, err)
 	clientSinks := map[string]int{
-		"SendRawRequest": 1, "SendGetRequest": 0, "SendGetRequestWithContext": 1, "SendGetRequestToURL": 0,
+		"SendRawRequest": 1, "SendGetRequest": 0, "SendGetRequestWithContext": 1,
 		"SendPostRequest": 0, "SendPostRequestWithContext": 1, "SendPostRequestWithStatus": 0, "SendPatchRequest": 0, "SendPatchRequestWithContext": 1, "SendPatchRequestWithStatus": 0,
 		"SendDeleteRequest": 0, "SendDeleteRequestWithContext": 1, "SendDeleteRequestWithBody": 0,
 	}
@@ -235,7 +234,7 @@ func TestURLOffenders_FlagsASinkSentAnUncheckedURL(t *testing.T) {
 	for _, tc := range []struct{ name, body, extra, want string }{
 		{name: "concatenation", body: `_, _ = ac.SendGetRequest(noteURL + id + "/")`, want: "hands SendGetRequest a URL"},
 		{name: "sprintf", body: `_, _ = ac.SendGetRequest(fmt.Sprintf("/api/notes/%s/", id))`, want: "hands SendGetRequest a URL"},
-		{name: "page_number_in_sprintf", body: `_, _ = ac.SendGetRequestToURL(fmt.Sprintf("%s?page=%d", noteURL, 2))`, want: "hands SendGetRequestToURL a URL"},
+		{name: "page_number_in_sprintf", body: `_, _ = ac.SendGetRequest(fmt.Sprintf("%s?page=%d", noteURL, 2))`, want: "hands SendGetRequest a URL"},
 		{name: "url_join_path", body: "u, _ := url.JoinPath(noteURL, id)\n_, _ = ac.SendGetRequest(u)", want: "hands SendGetRequest a URL"},
 		{name: "id_in_idurl_base", body: `_, _ = ac.SendGetRequest(api.IDURL(noteURL+id+"/", pathID, "", nil))`, want: "hands SendGetRequest a URL"},
 		{name: "path_id_string_stored_in_a_variable", body: "s := pathID.String()\n_, _ = ac.SendGetRequest(noteURL + s + \"/\")", want: "hands SendGetRequest a URL"},
@@ -262,8 +261,8 @@ func TestURLOffenders_FlagsASinkSentAnUncheckedURL(t *testing.T) {
 		{name: "function_literal_called_with_an_id", body: "fetchWith(func(u string) { _, _ = ac.HTTPClient.Get(u) }, id)", extra: "func fetchWith(fetch func(string), id string) { fetch(noteURL + id) }", want: "hands Get a URL"},
 		{name: "function_literal_handed_to_an_exported_function", body: "FetchVia(func(u string) { _, _ = ac.HTTPClient.Get(u) }, resp)", extra: "func FetchVia(fetch func(string), resp session) { fetch(resp.WebsocketURL) }", want: "hands Get a URL"},
 		{name: "function_parameter_with_a_constant_default", body: `withDefault(ac, nil)`, extra: "func withDefault(ac *client.AlpaconClient, get func() string) {\nif get == nil { get = func() string { return noteURL } }\n_, _ = ac.SendGetRequest(get())\n}", want: "hands SendGetRequest a URL"},
-		{name: "request_struct_url_field", body: `_, _ = ac.SendGetRequestToURL(req.CallbackURL)`, want: "hands SendGetRequestToURL a URL"},
-		{name: "named_base_parameter_reassigned", body: `login(ac, noteURL, id)`, extra: "func login(ac *client.AlpaconClient, workspaceURL, id string) {\nworkspaceURL += id\nu, _ := utils.BuildURL(workspaceURL, noteURL, nil)\n_, _ = ac.SendGetRequestToURL(u)\n}", want: "hands SendGetRequestToURL a URL"},
+		{name: "request_struct_url_field", body: `_, _ = ac.SendGetRequest(req.CallbackURL)`, want: "hands SendGetRequest a URL"},
+		{name: "named_base_parameter_reassigned", body: `login(ac, noteURL, id)`, extra: "func login(ac *client.AlpaconClient, workspaceURL, id string) {\nworkspaceURL += id\nu, _ := utils.BuildURL(workspaceURL, noteURL, nil)\n_, _ = ac.SendGetRequest(u)\n}", want: "hands SendGetRequest a URL"},
 		{name: "auth0_domain_overwritten", body: "var env auth0.AuthEnvResponse\nenv.Auth0.Domain = id\nu, _ := utils.BuildURL(\"https://\"+env.Auth0.Domain, \"/oauth/token\", nil)\n_, _ = http.NewRequest(http.MethodPost, u, nil)", want: "hands NewRequest a URL"},
 		{name: "set_query_on_an_unchecked_url", body: `_, _, _ = websocket.DefaultDialer.Dial(utils.SetQuery(noteURL + id, map[string]string{"k": id}), nil)`, want: "hands Dial a URL"},
 		{name: "raw_request_through_an_interface_with_unnamed_parameters", body: "var r rawSender = ac\n_, _ = r.SendRawRequest(http.MethodGet, noteURL+id, nil, nil)", extra: "type rawSender interface{ SendRawRequest(string, string, io.Reader, http.Header) (*client.RawResponse, error) }", want: "hands SendRawRequest a URL"},
@@ -286,11 +285,10 @@ func TestURLOffenders_FlagsASinkSentAnUncheckedURL(t *testing.T) {
 		{name: "build_url_with_a_constant_path", body: "u, _ := utils.BuildURL(noteURL, \"search\", map[string]string{\"q\": id})\n_, _ = ac.SendGetRequest(u)"},
 		{name: "idurl_in_a_variable", body: "u := api.IDURL(noteURL, pathID, \"close\", nil)\n_, _ = ac.SendPostRequest(u, nil)"},
 		{name: "url_the_server_returned", body: `_, _, _ = websocket.DefaultDialer.Dial(resp.WebsocketURL, nil)`},
-		{name: "payment_base", body: `estimate(ac, noteURL, pathID)`, extra: "func estimate(ac *client.AlpaconClient, paymentBaseURL string, pathID api.PathID) {\n_, _ = ac.SendGetRequestToURL(api.IDURL(paymentBaseURL+noteURL, pathID, \"estimate\", nil))\n}"},
 		{name: "auth0_domain", body: "var env auth0.AuthEnvResponse\nu, _ := utils.BuildURL(\"https://\"+env.Auth0.Domain, \"/oauth/token\", nil)\n_, _ = http.NewRequest(http.MethodPost, u, nil)"},
 		{name: "method_expression", body: `_, _ = (*client.AlpaconClient).SendGetRequest(ac, noteURL)`},
 		{name: "server_url_through_a_function_literal", body: "fetchVia(func(u string) { _, _ = ac.HTTPClient.Get(u) }, resp)", extra: "func fetchVia(fetch func(string), resp session) { fetch(resp.WebsocketURL) }"},
-		{name: "workspace_base", body: `login(ac, id)`, extra: "func login(ac *client.AlpaconClient, workspaceURL string) {\nu, _ := utils.BuildURL(workspaceURL, noteURL, nil)\n_, _ = ac.SendGetRequestToURL(u)\n}"},
+		{name: "workspace_base", body: `login(ac, id)`, extra: "func login(ac *client.AlpaconClient, workspaceURL string) {\nu, _ := utils.BuildURL(workspaceURL, noteURL, nil)\n_, _ = ac.SendGetRequest(u)\n}"},
 		{name: "set_query_on_a_server_url", body: `_, _, _ = websocket.DefaultDialer.Dial(utils.SetQuery(resp.WebsocketURL, map[string]string{"k": id}), nil)`},
 		{name: "raw_request_through_an_interface", body: "var r rawSender = ac\n_, _ = r.SendRawRequest(http.MethodGet, noteURL, nil, nil)", extra: "type rawSender interface{ SendRawRequest(string, string, io.Reader, http.Header) (*client.RawResponse, error) }"},
 		{name: "helper_called_with_a_constant", body: `get(ac, noteURL)`, extra: "func get(ac *client.AlpaconClient, u string) { _, _ = ac.SendGetRequest(u) }"},
@@ -889,7 +887,7 @@ func (f *urlFlowIndex) allowed(e ast.Expr, mode urlMode) bool {
 	case *ast.Ident:
 		obj := f.p.info.Uses[e]
 		_, isParam := f.params[obj]
-		return f.varAllowed(obj, mode, isParam && mode == asBase && namedBases[e.Name])
+		return f.varAllowed(obj, mode, isParam && mode == asBase && e.Name == "workspaceURL")
 	case *ast.SelectorExpr:
 		if obj := f.p.info.Uses[e.Sel]; obj != nil && obj == f.endpoint {
 			return true
