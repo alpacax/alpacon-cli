@@ -89,7 +89,7 @@ func onlyChecksSyntax(command string) bool {
 // bareWords splits one command into words without the quotes, braces and "<" around them.
 func bareWords(command string) []string {
 	var words []string
-	for _, word := range strings.Fields(command) {
+	for word := range strings.FieldsSeq(command) {
 		if word = strings.Trim(word, "\"'(){}<"); word != "" {
 			words = append(words, word)
 		}
