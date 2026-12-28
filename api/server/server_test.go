@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/alpacax/alpacon-cli/api"
@@ -696,77 +697,66 @@ func writeServerResults(w http.ResponseWriter, results []ServerDetails) {
 	_ = json.NewEncoder(w).Encode(api.ListResponse[ServerDetails]{Count: len(results), Results: results})
 }
 
-// Serial: the test holds one response back to invert completion order, and a shared core
-// would blur that window.
 func TestResolveServerNamesReportsEarliestFailureInInputOrder(t *testing.T) {
-	laterAnswered := make(chan struct{})
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Query().Get("name") {
-		case "missing-early":
-			select {
-			case <-laterAnswered:
-				time.Sleep(100 * time.Millisecond)
-			case <-time.After(2 * time.Second):
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var mu sync.Mutex
+		var answered []string
+		ts := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			name := r.URL.Query().Get("name")
+			var results []ServerDetails
+			switch name {
+			case "web-01":
+				results = []ServerDetails{{ID: "id-web", Name: name}}
+			case "missing-early":
+				time.Sleep(time.Second) // ends only once the client has taken every other answer and is idle
 			}
-			writeServerResults(w, nil)
-		case "missing-late":
-			writeServerResults(w, nil)
-			close(laterAnswered)
-		default:
-			writeServerResults(w, []ServerDetails{{ID: "id-web", Name: "web-01"}})
-		}
-	}))
-	defer ts.Close()
-	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+			mu.Lock()
+			answered = append(answered, name)
+			mu.Unlock()
+			writeServerResults(w, results)
+		}))
+		ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
 
-	_, err := ResolveServerNames(ac, []string{"web-01", "missing-early", "missing-late"})
+		_, err := ResolveServerNames(ac, []string{"web-01", "missing-early", "missing-late"})
 
-	assert.EqualError(t, err, "failed to resolve server \"missing-early\": no server found with the given name")
+		require.EqualError(t, err, "failed to resolve server \"missing-early\": no server found with the given name")
+		assert.Equal(t, []string{"web-01", "missing-late", "missing-early"}, answered)
+	})
 }
 
-// Serial: the slow lookups answer 200ms after the barrier, the time the failure has
-// to be recorded before a freed slot could launch one more.
 func TestResolveServerNamesStopsLaunchingLookupsAfterAFailure(t *testing.T) {
-	var requested atomic.Int32
-	allLaunched := make(chan struct{})
-	// The failure must not answer before every slot has filled, or a slow runner
-	// stops the launch loop early and the count says nothing about the code.
-	awaitAllLaunched := func() {
-		select {
-		case <-allLaunched:
-		case <-time.After(5 * time.Second): // a regression that launches fewer still finishes, and fails the count
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var requested atomic.Int32
+		// The bubble's clock moves only when every goroutine is blocked: the slots are full before
+		// the failure answers at 1s, and the failure is recorded before the rest answer at 2s.
+		ts := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requested.Add(1)
+			name := r.URL.Query().Get("name")
+			results := []ServerDetails{{ID: "id-" + name, Name: name}}
+			switch name {
+			case "srv-first": // looked up alone, before the rest launch
+			case "ghost":
+				time.Sleep(time.Second)
+				results = nil
+			default:
+				time.Sleep(2 * time.Second)
+			}
+			writeServerResults(w, results)
+		}))
+		ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+		names := []string{"srv-first", "ghost"}
+		for i := range 19 {
+			names = append(names, fmt.Sprintf("srv-%02d", i))
 		}
-	}
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		name := r.URL.Query().Get("name")
-		launched := requested.Add(1)
-		if name == "srv-first" { // looked up alone, before the rest launch
-			writeServerResults(w, []ServerDetails{{ID: "id-" + name, Name: name}})
-			return
-		}
-		if launched == 1+maxConcurrentServerLookups {
-			close(allLaunched)
-		}
-		awaitAllLaunched()
-		if name == "ghost" {
-			writeServerResults(w, nil)
-			return
-		}
-		time.Sleep(200 * time.Millisecond)
-		writeServerResults(w, []ServerDetails{{ID: "id-" + name, Name: name}})
-	}))
-	defer ts.Close()
-	ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
-	names := []string{"srv-first", "ghost"}
-	for i := range 19 {
-		names = append(names, fmt.Sprintf("srv-%02d", i))
-	}
 
-	ids, err := ResolveServerNames(ac, names)
+		ids, err := ResolveServerNames(ac, names)
 
-	require.EqualError(t, err, "failed to resolve server \"ghost\": no server found with the given name")
-	assert.Nil(t, ids)
-	assert.Equal(t, int32(1+maxConcurrentServerLookups), requested.Load())
+		require.EqualError(t, err, "failed to resolve server \"ghost\": no server found with the given name")
+		assert.Nil(t, ids)
+		assert.Equal(t, int32(1+maxConcurrentServerLookups), requested.Load())
+	})
 }
 
 // Serial: concurrency is measured by overlapping handler windows.
