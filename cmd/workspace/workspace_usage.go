@@ -14,15 +14,13 @@ import (
 // a bug in the terminal.
 const noLimitText = "fair use / no cap"
 
-// renderedServiceUsage mirrors workspace.ServiceUsage for display, with Limit
-// widened to `any` so a null limit becomes noLimitText instead of `null`.
 type renderedServiceUsage struct {
 	Name         string  `json:"name"`
 	Unit         string  `json:"unit"`
 	Limit        any     `json:"limit"`
 	CurrentUsage float64 `json:"current_usage"`
 	CurrentCost  string  `json:"current_cost"`
-	OverageCost  *string `json:"overage_cost"`
+	OverageCost  any     `json:"overage_cost"`
 }
 
 type renderedUsageEstimate struct {
@@ -33,14 +31,16 @@ type renderedUsageEstimate struct {
 	Metadata      *workspace.UsageMetadata        `json:"metadata"`
 }
 
-// renderUsageEstimate copies estimate for display, replacing every service's
-// null Limit with noLimitText.
-func renderUsageEstimate(estimate *workspace.UsageEstimate) renderedUsageEstimate {
+func renderUsageEstimate(estimate *workspace.UsageEstimate, jsonOutput bool) renderedUsageEstimate {
 	services := make(map[string]renderedServiceUsage, len(estimate.Services))
 	for key, svc := range estimate.Services {
 		var limit any = noLimitText
 		if svc.Limit != nil {
 			limit = *svc.Limit
+		}
+		var overage any = svc.OverageCost
+		if !jsonOutput {
+			overage = svc.OverageCost["total"]
 		}
 		services[key] = renderedServiceUsage{
 			Name:         svc.Name,
@@ -48,7 +48,7 @@ func renderUsageEstimate(estimate *workspace.UsageEstimate) renderedUsageEstimat
 			Limit:        limit,
 			CurrentUsage: svc.CurrentUsage,
 			CurrentCost:  svc.CurrentCost,
-			OverageCost:  svc.OverageCost,
+			OverageCost:  overage,
 		}
 	}
 	return renderedUsageEstimate{
@@ -94,7 +94,7 @@ func newWorkspaceUsageCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.
 				return utils.NewExitError("Failed to retrieve usage estimate: %s.", err)
 			}
 
-			data, err := json.Marshal(renderUsageEstimate(estimate))
+			data, err := json.Marshal(renderUsageEstimate(estimate, ios.IsJSON()))
 			if err != nil {
 				return utils.NewExitError("Failed to format usage data: %s.", err)
 			}

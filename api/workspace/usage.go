@@ -82,14 +82,18 @@ type Subscription struct {
 	Period       SubscriptionPeriod `json:"period"`
 }
 
+// OverageCost keeps every field of the server's breakdown for JSON output.
+// Only the total is displayed separately.
+type OverageCost map[string]json.RawMessage
+
 // ServiceUsage represents usage details for a single service.
 type ServiceUsage struct {
-	Name         string   `json:"name"`
-	Unit         string   `json:"unit"`
-	Limit        *float64 `json:"limit"`
-	CurrentUsage float64  `json:"current_usage"`
-	CurrentCost  string   `json:"current_cost"`
-	OverageCost  *string  `json:"overage_cost"`
+	Name         string      `json:"name"`
+	Unit         string      `json:"unit"`
+	Limit        *float64    `json:"limit"`
+	CurrentUsage float64     `json:"current_usage"`
+	CurrentCost  string      `json:"current_cost"`
+	OverageCost  OverageCost `json:"overage_cost"`
 }
 
 // UsageMetadata holds account-level metadata for a workspace.
