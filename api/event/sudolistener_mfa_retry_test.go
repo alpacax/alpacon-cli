@@ -251,16 +251,23 @@ func TestSudoListener_HandleSudoMFA_RetriesVerifyUntilMFAPasses(t *testing.T) {
 }
 
 func TestSudoListener_HandleSudoMFA_StopsRetryingVerifyAtTheTimeout(t *testing.T) {
+	const timeout = 102 * time.Millisecond // between two 5ms ticks, so the last tick never ties with it
 	stub := &sudoVerifyStub{refusals: 1 << 30}
-	sl := stub.listener(t)
-	sl.pollTimeout = 100 * time.Millisecond
 
-	_, stderr := testutil.CaptureOutput(t, func() { sl.handleSudoMFA(grantEvent()) })
+	_, stderr := testutil.CaptureOutput(t, func() {
+		synctest.Test(t, func(t *testing.T) {
+			sl := stub.listener(t)
+			sl.pollTimeout = timeout
+			start := time.Now()
+
+			sl.handleSudoMFA(grantEvent())
+
+			assert.Equal(t, timeout, time.Since(start))
+		})
+	})
 
 	assert.Contains(t, stderr, "MFA verification timed out")
-	assert.Greater(t, stub.verifies.Load(), int32(1), "the refused verification must be retried")
-	// 100ms at a 5ms interval, plus the fast-path verify.
-	assert.LessOrEqual(t, stub.verifies.Load(), int32(1+20), "the timeout must bound the retries")
+	assert.Equal(t, int32(1+20), stub.verifies.Load(), "the fast-path verify, then one per 5ms tick")
 	assert.Zero(t, stub.probes.Load(), "the wait must not ask a completion endpoint")
 }
 

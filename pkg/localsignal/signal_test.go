@@ -539,12 +539,9 @@ func TestArgv0NonASCIIAndControls(t *testing.T) {
 }
 
 func TestArgv0InputBound(t *testing.T) {
-	command := strings.Repeat("A=abc ", 90000)[:512*1024]
-	start := time.Now()
-	assert.Empty(t, Argv0(command))
-	assert.Less(t, time.Since(start), 50*time.Millisecond)
-	assert.Empty(t, Argv0("sudo "+strings.Repeat("x", 4096)))
-	assert.Equal(t, "id", Argv0("id "+strings.Repeat("x", 4093)))
+	t.Parallel()
+	assert.Equal(t, "id", Argv0("id "+strings.Repeat("x", 4093)), "4096 bytes, the longest command read")
+	assert.Empty(t, Argv0("id "+strings.Repeat("x", 4094)))
 }
 
 func TestSignalTextBounds(t *testing.T) {

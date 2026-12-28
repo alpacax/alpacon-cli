@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -49,10 +48,7 @@ func runKubeCommandWith(t *testing.T, newClient clientFactory, outputFormat stri
 
 func runKubeCommandInBubble(t *testing.T, newClient clientFactory, outputFormat string, args ...string) (stdout, stderr string, exitCode int) {
 	t.Helper()
-	// signal.Notify starts a process-wide goroutine on first use; start it outside the bubble.
-	warmUp := make(chan os.Signal, 1)
-	signal.Notify(warmUp, os.Interrupt)
-	signal.Stop(warmUp)
+	testutil.StartSignalLoop()
 	return runKubeCommandAround(t, func(run func()) { synctest.Test(t, func(*testing.T) { run() }) }, newClient, outputFormat, args...)
 }
 

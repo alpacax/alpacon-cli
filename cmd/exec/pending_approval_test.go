@@ -41,11 +41,10 @@ var (
 	}
 )
 
-// newApprovalDenialServer returns a test server that resolves one server and
-// always answers an exec command with the given plugin denial line
-// (success=false), so the command stays pending.
-func newApprovalDenialServer(denialLine string) *httptest.Server {
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+// approvalDenialHandler resolves one server and always answers an exec command
+// with the given plugin denial line (success=false), so the command stays pending.
+func approvalDenialHandler(denialLine string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/servers/servers/":
@@ -65,7 +64,7 @@ func newApprovalDenialServer(denialLine string) *httptest.Server {
 		default:
 			http.NotFound(w, r)
 		}
-	}))
+	})
 }
 
 // newAwaitingApprovalServer returns a test server whose exec command parks at the
@@ -286,8 +285,8 @@ func TestApprovalWaitProgressUsesCurrentSessionStatus(t *testing.T) {
 	for _, status := range []string{"paused", "active"} {
 		for _, lane := range []string{"single_approver", "assignee"} {
 			t.Run(status+"/"+lane, func(t *testing.T) {
-				ts := newHeldCommandServer(t, fmt.Sprintf(`,"approval_lane":%q,"work_session":{"id":%q,"status":%q}`, lane, assigneeJobID, status))
-				stdout, stderr, code := runExecHelper(t, ts.URL, "--output", "json", "--wait-approval", "1ms", "prod", "--", "uptime")
+				handler := heldCommandHandler(fmt.Sprintf(`,"approval_lane":%q,"work_session":{"id":%q,"status":%q}`, lane, assigneeJobID, status))
+				stdout, stderr, code := runExecInBubble(t, handler, "--output", "json", "--wait-approval", "1ms", "prod", "--", "uptime")
 				assert.Equal(t, utils.ExitCodePendingApproval, code)
 				assert.NotContains(t, stdout, `"work_session_paused"`)
 				var progress []string
@@ -319,19 +318,19 @@ func TestEndedSessionApprovalDoesNotPromiseExecution(t *testing.T) {
 	for _, status := range []string{"completed", "expired", "revoked", "rejected", "cancelled"} {
 		for _, surface := range []string{"exec", "logs", "wait"} {
 			t.Run(status+"/"+surface, func(t *testing.T) {
-				ts := newHeldCommandServer(t, fmt.Sprintf(`,"work_session":{"id":%q,"status":%q}`, assigneeJobID, status))
+				handler := heldCommandHandler(fmt.Sprintf(`,"work_session":{"id":%q,"status":%q}`, assigneeJobID, status))
 				var stdout, stderr string
 				var code int
 				jobID := "8b2e4f60-1c3a-4d5e-9f70-2a6b8c0d1e3f"
 				if surface == "logs" {
 					jobID = assigneeJobID
-					stdout, stderr, code = runExecLogsHelper(t, ts.URL, utils.OutputFormatJSON, assigneeJobID)
+					stdout, stderr, code, _ = runExecCommandInBubble(t, handler, "logs", utils.OutputFormatJSON, assigneeJobID)
 				} else {
 					args := []string{"--output", "json"}
 					if surface == "wait" {
 						args = append(args, "--wait-approval", "1ms")
 					}
-					stdout, stderr, code = runExecHelper(t, ts.URL, append(args, "prod", "--", "uptime")...)
+					stdout, stderr, code = runExecInBubble(t, handler, append(args, "prod", "--", "uptime")...)
 				}
 				assert.Equal(t, utils.ExitCodePendingApproval, code)
 				var got struct {
@@ -430,7 +429,7 @@ func TestApprovalWaitKeepsLatestFileGuidance(t *testing.T) {
 }
 
 func TestExecPendingApprovalExits4WithJSONSignal(t *testing.T) {
-	ts := newApprovalDenialServer(denialLine("SUDO_APPROVAL_REQUIRED"))
+	ts := httptest.NewServer(approvalDenialHandler(denialLine("SUDO_APPROVAL_REQUIRED")))
 	defer ts.Close()
 
 	stdout, stderr, exitCode := runExecHelper(t, ts.URL, "--output", "json", "prod", "--", "sudo", "reboot")
@@ -532,8 +531,7 @@ func TestPausedApprovalSurvivesFailedTimeoutRefresh(t *testing.T) {
 func TestExecIntentDeviationWithholdsTheDenialHint(t *testing.T) {
 	stdout, stderr := runIntentDeviationHelper(t)
 
-	assert.NotContains(t, stderr, "off-purpose")
-	assert.NotContains(t, stderr, "--title")
+	assert.NotContains(t, stderr, "stated purpose")
 
 	// The machine signal on stdout stays parseable.
 	var got struct {
@@ -552,8 +550,7 @@ func TestExecIntentDeviationWithholdsTheDenialHintAfterWaitTimeout(t *testing.T)
 	_, stderr := runIntentDeviationHelper(t, "--wait-approval", "1ms")
 
 	assert.Contains(t, stderr, "Approval wait timed out")
-	assert.NotContains(t, stderr, "off-purpose")
-	assert.NotContains(t, stderr, "--title")
+	assert.NotContains(t, stderr, "stated purpose")
 }
 
 // TestExecWaitTimeoutCarriesTheApprovalRequestID checks through a subprocess that the request id
@@ -601,13 +598,10 @@ func TestExecWaitTimeoutCarriesTheApprovalRequestID(t *testing.T) {
 func runIntentDeviationHelper(t *testing.T, extraArgs ...string) (stdout, stderr string) {
 	t.Helper()
 
-	ts := newApprovalDenialServer(denialLine("SUDO_INTENT_DEVIATION"))
-	defer ts.Close()
-
 	args := append([]string{"--output", "json"}, extraArgs...)
 	args = append(args, "prod", "--", "sudo", "reboot")
 
-	stdout, stderr, exitCode := runExecHelper(t, ts.URL, args...)
+	stdout, stderr, exitCode := runExecInBubble(t, approvalDenialHandler(denialLine("SUDO_INTENT_DEVIATION")), args...)
 	assert.Equal(t, utils.ExitCodePendingApproval, exitCode, "pending approval must exit 4; stderr: %s", stderr)
 
 	return stdout, stderr
@@ -1206,20 +1200,20 @@ func TestHeldCommandShowsTheServerHintOnce(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			run := func(fields string) (stdout, stderr string) {
-				ts := newHeldCommandServer(t, fields)
+				handler := heldCommandHandler(fields)
 				format := utils.OutputFormatTable
 				if tc.json {
 					format = utils.OutputFormatJSON
 				}
 				var code int
 				if tc.viaLogs {
-					stdout, stderr, code = runExecLogsHelper(t, ts.URL, format, append(tc.wait, jobID)...)
+					stdout, stderr, code, _ = runExecCommandInBubble(t, handler, "logs", format, append(tc.wait, jobID)...)
 				} else {
 					args := append([]string{"--output", format}, tc.wait...)
-					stdout, stderr, code = runExecHelper(t, ts.URL, append(args, "prod", "--", "uptime")...)
+					stdout, stderr, code = runExecInBubble(t, handler, append(args, "prod", "--", "uptime")...)
 				}
 				assert.Equal(t, utils.ExitCodePendingApproval, code)
-				return strings.ReplaceAll(stdout, ts.URL, ""), strings.ReplaceAll(stderr, ts.URL, "")
+				return stdout, stderr
 			}
 			lane := ""
 			if tc.lane != "" {
