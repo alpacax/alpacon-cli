@@ -3,6 +3,7 @@ package token
 import (
 	"github.com/alpacax/alpacon-cli/api/auth"
 	"github.com/alpacax/alpacon-cli/api/security"
+	serverapi "github.com/alpacax/alpacon-cli/api/server"
 	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/spf13/cobra"
 )
@@ -55,7 +56,7 @@ func runServerACLDelete(ios *utils.IOStreams, cmd *cobra.Command, args []string,
 		if len(names) == 0 {
 			return utils.NewUsageExitError("--servers must contain at least one server name.")
 		}
-		serverIDs, err := resolveServerIDs(alpaconClient, names)
+		serverIDs, err := serverapi.ResolveServerNames(alpaconClient, names)
 		if err != nil {
 			return utils.NewExitError("%v.", err)
 		}
