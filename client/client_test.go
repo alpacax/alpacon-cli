@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -1851,6 +1852,19 @@ func TestSendRequest_ConcurrentStaleRequestsRenewOnce(t *testing.T) {
 	assert.Equal(t, 1, *renewals, "the second request must reuse the token the first fetched")
 }
 
+// renewalsWaiting counts the goroutines blocked on refreshMu in renewAccessToken. A mutex does not
+// report its waiters, so it reads their stacks.
+func renewalsWaiting() int {
+	buf := make([]byte, 1<<20)
+	waiting := 0
+	for stack := range strings.SplitSeq(string(buf[:runtime.Stack(buf, true)]), "\n\n") {
+		if strings.Contains(stack, "sync.(*Mutex).Lock") && strings.Contains(stack, ".renewAccessToken(") {
+			waiting++
+		}
+	}
+	return waiting
+}
+
 func TestRenewAccessToken_WaitersShareAFailedGrant(t *testing.T) {
 	const waiters = 3
 	entered := make(chan struct{}, waiters+2) // room for every grant a broken renewal would run
@@ -1868,7 +1882,7 @@ func TestRenewAccessToken_WaitersShareAFailedGrant(t *testing.T) {
 	for range waiters {
 		go func() { results <- ac.renewAccessToken("stale") }()
 	}
-	time.Sleep(100 * time.Millisecond) // nothing reports that a goroutine is waiting on refreshMu
+	require.Eventually(t, func() bool { return renewalsWaiting() == waiters }, 10*time.Second, time.Millisecond)
 	close(release)
 
 	for range waiters + 1 {
