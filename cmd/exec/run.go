@@ -331,7 +331,7 @@ func sudoGrantReport(wire event.SudoGrantWire, output string) *utils.SudoGrant {
 	if wire.Status == nil && wire.Held == nil && category == "" {
 		return nil
 	}
-	return &utils.SudoGrant{Status: wire.Status, Held: wire.Held, Category: category}
+	return &utils.SudoGrant{Status: wire.Status, Reason: wire.Reason, Held: wire.Held, Category: category}
 }
 
 // sudoDenialCategory prefers a denial that filed an approval: held and sudo_grant_status describe that one.
@@ -400,6 +400,18 @@ func sudoDenialHint(ios *utils.IOStreams, output string) string {
 		return denialHintLine(ios, guidance)
 	}
 	return ""
+}
+
+// sudoDenialAction is guidance as one next_actions entry.
+func sudoDenialAction(guidance string) utils.NextAction {
+	return utils.NextAction{Description: strings.Join(strings.Fields(guidance), " ")}
+}
+
+// isPendingApprovalAdvice reports whether action tells the caller to wait for a reviewer.
+func isPendingApprovalAdvice(action utils.NextAction) bool {
+	return slices.ContainsFunc(sudoDenialHints, func(h sudoDenialEntry) bool {
+		return h.pendingApproval && action.Description == sudoDenialAction(h.guidance).Description
+	})
 }
 
 func sudoDenialGuidance(output string) string {
@@ -630,12 +642,13 @@ func settledApprovalDenial(ios *utils.IOStreams, err error) error {
 	switch outcome := approvalOutcomeOf(status); outcome {
 	case outcomeRejected, outcomeExpired:
 		return utils.WithSudoGrant(&event.CommandRejectedError{
-			Username:      remoteErr.Username,
-			ConsoleURL:    remoteErr.ConsoleURL,
-			WorkSessionID: remoteErr.WorkSessionID,
-			CommandID:     remoteErr.CommandID,
-			SudoGrant:     true,
-			Expired:       outcome == outcomeExpired,
+			Username:        remoteErr.Username,
+			ConsoleURL:      remoteErr.ConsoleURL,
+			WorkSessionID:   remoteErr.WorkSessionID,
+			CommandID:       remoteErr.CommandID,
+			SudoGrant:       true,
+			Expired:         outcome == outcomeExpired,
+			SudoGrantReason: remoteErr.SudoGrant.EndReason(),
 		}, report)
 	case outcomeUsed:
 		return sudoGrantUsedFailure(report)
@@ -665,6 +678,7 @@ func pollApprovalOnce(ctx context.Context, ac *client.AlpaconClient, cmdID strin
 	rejected.CommandID = cmdID
 	rejected.SudoGrant = grant == outcomeRejected || grant == outcomeExpired
 	rejected.Expired = grant == outcomeExpired
+	rejected.SudoGrantReason = details.SudoGrant.EndReason()
 	outcome := grant
 	if details.IsRejected() && (rejected.Cause != "" || grant != outcomeExpired) {
 		outcome = outcomeRejected
@@ -1396,7 +1410,7 @@ func remoteFailure(remoteExitCode *int, errorPhase, denialCode, output, status s
 		actions = append(actions, utils.NextAction{Description: hint})
 	}
 	if guidance := sudoDenialGuidance(output); guidance != "" {
-		actions = append(actions, utils.NextAction{Description: strings.Join(strings.Fields(guidance), " ")})
+		actions = append(actions, sudoDenialAction(guidance))
 	}
 	return utils.Failure{
 		ErrorCode:      utils.ErrorCodeRemoteCommandFailed,
