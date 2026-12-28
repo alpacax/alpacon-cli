@@ -12,7 +12,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -1852,46 +1851,21 @@ func TestSendRequest_ConcurrentStaleRequestsRenewOnce(t *testing.T) {
 	assert.Equal(t, 1, *renewals, "the second request must reuse the token the first fetched")
 }
 
-// renewalsWaiting counts the goroutines blocked on refreshMu in renewAccessToken. A mutex does not
-// report its waiters, so it reads their stacks.
-func renewalsWaiting() int {
-	buf := make([]byte, 1<<20)
-	waiting := 0
-	for stack := range strings.SplitSeq(string(buf[:runtime.Stack(buf, true)]), "\n\n") {
-		if strings.Contains(stack, "sync.(*Mutex).Lock") && strings.Contains(stack, ".renewAccessToken(") {
-			waiting++
-		}
-	}
-	return waiting
-}
-
-func TestRenewAccessToken_WaitersShareAFailedGrant(t *testing.T) {
-	const waiters = 3
-	entered := make(chan struct{}, waiters+2) // room for every grant a broken renewal would run
-	release := make(chan struct{})
+func TestRenewAccessToken_AWaiterSharesAFailedGrant(t *testing.T) {
+	grants := 0
 	swapTokenRenewal(t, func(*AlpaconClient) error {
-		entered <- struct{}{}
-		<-release
+		grants++
 		return errors.New("refresh token rejected")
 	})
 	ac := newBearerTestClient("https://example.com", "stale")
+	seen := ac.failedGrants.Load() // what a request reads before it waits behind the grant below
+	require.False(t, ac.renewAccessToken("stale"))
 
-	results := make(chan bool, waiters+1)
-	go func() { results <- ac.renewAccessToken("stale") }()
-	<-entered
-	for range waiters {
-		go func() { results <- ac.renewAccessToken("stale") }()
-	}
-	require.Eventually(t, func() bool { return renewalsWaiting() == waiters }, 10*time.Second, time.Millisecond)
-	close(release)
-
-	for range waiters + 1 {
-		assert.False(t, <-results)
-	}
-	assert.Empty(t, entered, "a request that waited must not run its own grant")
+	assert.False(t, ac.renewAccessTokenSince("stale", seen))
+	assert.Equal(t, 1, grants, "a request that waited must not run its own grant")
 
 	assert.False(t, ac.renewAccessToken("stale"))
-	assert.Len(t, entered, 1, "a request rejected after the failure runs its own grant")
+	assert.Equal(t, 2, grants, "a request rejected after the failure runs its own grant")
 }
 
 // A download bypasses sendRequest to hand the caller an open body, so it needs

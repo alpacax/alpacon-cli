@@ -607,7 +607,11 @@ func (ac *AlpaconClient) renewAccessTokenWithin(ctx context.Context, sent string
 // renewed it, so this reuses it rather than spend a second grant. A request that waited while
 // another's grant failed shares that failure; one rejected later runs its own grant.
 func (ac *AlpaconClient) renewAccessToken(sent string) bool {
-	failed := ac.failedGrants.Load()
+	return ac.renewAccessTokenSince(sent, ac.failedGrants.Load())
+}
+
+// renewAccessTokenSince is renewAccessToken for a request that saw failed grants fail before it waited.
+func (ac *AlpaconClient) renewAccessTokenSince(sent string, failed int64) bool {
 	ac.refreshMu.Lock()
 	defer ac.refreshMu.Unlock()
 	if ac.AccessToken() != sent {

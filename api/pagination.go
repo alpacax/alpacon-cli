@@ -90,10 +90,16 @@ func walkPageNumberPages[T any](ctx context.Context, ac *client.AlpaconClient, e
 	var reach Reach
 	var count int
 	var previous []T
-	for page := 1; len(result) < limit; page++ {
+	for page := 1; len(result) < limit; {
 		response, err := pages.read(ctx, page)
 		if err != nil {
 			return nil, Reach{}, err
+		}
+		if page > 1 && page <= pages.last && (response.Count != count || overlap(previous, response.Results)) {
+			// The list shifted: a page served before that and an earlier page served after it lose the item
+			// between them, so this page is read again. A moved item keeps the count, but repeats an item.
+			pages.stopReadingAhead()
+			continue
 		}
 
 		result = append(result, response.Results...)
@@ -109,12 +115,9 @@ func walkPageNumberPages[T any](ctx context.Context, ac *client.AlpaconClient, e
 			count = response.Count
 			// The served length, not page_size, since a server may cap a page lower.
 			pages.last = (min(count, limit) + len(response.Results) - 1) / len(response.Results)
-		} else if response.Count != count || holds(previous, response.Results[0]) {
-			// The list shifted: a page served before that and an earlier page served after it lose the item
-			// between them. An item moved to the front keeps the count, but repeats an item here.
-			pages.stopReadingAhead()
 		}
 		previous = response.Results
+		page++
 	}
 
 	if len(result) > limit {
@@ -123,8 +126,10 @@ func walkPageNumberPages[T any](ctx context.Context, ac *client.AlpaconClient, e
 	return result, reach, nil
 }
 
-func holds[T any](items []T, item T) bool {
-	return slices.ContainsFunc(items, func(other T) bool { return reflect.DeepEqual(other, item) })
+func overlap[T any](a, b []T) bool {
+	return slices.ContainsFunc(a, func(x T) bool {
+		return slices.ContainsFunc(b, func(y T) bool { return reflect.DeepEqual(x, y) })
+	})
 }
 
 func fetchPage[T any](ctx context.Context, ac *client.AlpaconClient, endpoint string, params map[string]string, page int) (pageEnvelope[T], error) {
@@ -167,8 +172,8 @@ func (r *pageReader[T]) stopReadingAhead() {
 	r.last, r.pending = 0, nil
 }
 
-// read returns page; the caller reads pages one after another from 1. A throttled page that was
-// read ahead is read once more after the wait the server asked for, since the burst may have caused it.
+// read returns page; the caller reads pages in order from 1. A throttled page after the first is read
+// once more after the wait the server asked for, since the pages read ahead may have caused it.
 func (r *pageReader[T]) read(ctx context.Context, page int) (pageEnvelope[T], error) {
 	for next := page + len(r.pending); next <= r.last && len(r.pending) < maxConcurrentPages; next++ {
 		result := make(chan pageResult[T], 1)
@@ -178,12 +183,14 @@ func (r *pageReader[T]) read(ctx context.Context, page int) (pageEnvelope[T], er
 			result <- pageResult[T]{response, err}
 		}()
 	}
+	var result pageResult[T]
 	if len(r.pending) == 0 {
-		return r.fetch(ctx, page)
+		result.response, result.err = r.fetch(ctx, page)
+	} else {
+		result = <-r.pending[0]
+		r.pending = r.pending[1:]
 	}
-	result := <-r.pending[0]
-	r.pending = r.pending[1:]
-	if utils.HTTPStatusCode(result.err) != http.StatusTooManyRequests {
+	if page == 1 || utils.HTTPStatusCode(result.err) != http.StatusTooManyRequests {
 		return result.response, result.err
 	}
 

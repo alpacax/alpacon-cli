@@ -808,22 +808,26 @@ func TestFetchAllPages_KeepsEveryItemWhenTheListShiftsBetweenConcurrentPages(t *
 	t.Parallel()
 	tests := []struct {
 		name    string
+		total   int
+		perPage int
 		shifted []string
-		want    []string // what a one-by-one walk returns, the item shifted onto page 2 repeated
+		want    []string // what a one-by-one walk returns, an item shifted onto page 2 repeated
 	}{
-		{name: "a new item changes the count", shifted: []string{"new", "0", "1", "2", "3", "4"}, want: []string{"0", "0", "1", "2", "3", "4"}},
-		{name: "an item moved to the front keeps the count", shifted: []string{"4", "0", "1", "2", "3"}, want: []string{"0", "0", "1", "2", "3"}},
+		{name: "a new item changes the count", total: 5, perPage: 1, shifted: []string{"new", "0", "1", "2", "3", "4"}, want: []string{"0", "0", "1", "2", "3", "4"}},
+		{name: "an item moved to the front keeps the count", total: 5, perPage: 1, shifted: []string{"4", "0", "1", "2", "3"}, want: []string{"0", "0", "1", "2", "3"}},
+		{name: "an item moved from page 2 to the last page", total: 6, perPage: 2, shifted: []string{"0", "1", "2", "4", "3", "5"}, want: []string{"0", "1", "2", "4", "3", "5"}},
+		{name: "an item moved from the last page to page 2", total: 6, perPage: 2, shifted: []string{"0", "1", "5", "2", "3", "4"}, want: []string{"0", "1", "5", "2", "3", "4"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
-				// Page 3 is served before the shift and page 2 after it, so the item with ID 1 is on neither.
+				// Page 3 is served before the shift and page 2 after it, so one item is on neither.
 				page3Served := make(chan struct{})
 				var page3Read atomic.Bool
 				server := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					page, _ := strconv.Atoi(r.URL.Query().Get("page"))
-					ids := sequentialIDs(5)
+					ids := sequentialIDs(tt.total)
 					if page == 3 && page3Read.CompareAndSwap(false, true) {
 						defer close(page3Served)
 					} else if page > 1 {
@@ -831,12 +835,16 @@ func TestFetchAllPages_KeepsEveryItemWhenTheListShiftsBetweenConcurrentPages(t *
 						ids = tt.shifted
 					}
 					w.Header().Set("Content-Type", "application/json")
-					if page > len(ids) {
+					pages := len(ids) / tt.perPage
+					if page > pages {
 						w.WriteHeader(http.StatusNotFound)
 						return
 					}
-					next := (page + 1) % (len(ids) + 1)
-					_ = json.NewEncoder(w).Encode(ListResponse[pageItem]{Count: len(ids), Next: next, Results: []pageItem{{ID: ids[page-1]}}})
+					response := ListResponse[pageItem]{Count: len(ids), Next: (page + 1) % (pages + 1)}
+					for _, id := range ids[(page-1)*tt.perPage : page*tt.perPage] {
+						response.Results = append(response.Results, pageItem{ID: id})
+					}
+					_ = json.NewEncoder(w).Encode(response)
 				}))
 				ac := &client.AlpaconClient{HTTPClient: server.Client(), BaseURL: server.URL}
 
@@ -933,6 +941,62 @@ func TestFetchAllPages_RereadsAThrottledConcurrentPage(t *testing.T) {
 				}
 				require.NoError(t, err)
 				assert.Equal(t, sequentialIDs(pages), servedIDs(items))
+			})
+		})
+	}
+}
+
+func TestFetchAllPages_WaitsForAThrottledPageAfterItStopsReadingAhead(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name          string
+		page2Refusals int32
+		page2Count    int
+		wantWait      time.Duration
+	}{
+		{name: "page 2 shows a changed count", page2Count: 5, wantWait: 7 * time.Second},
+		{name: "page 2 is throttled too", page2Refusals: 1, page2Count: 4, wantWait: 8 * time.Second},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				const pages = 4
+				var requested [pages + 1]atomic.Int32
+				server := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+					request := requested[page].Add(1)
+					count, retryAfter := pages, ""
+					switch {
+					case page == 2:
+						if request == 1 {
+							synctest.Wait() // page 3 is refused first
+						}
+						count = tt.page2Count
+						if request <= tt.page2Refusals {
+							retryAfter = "1"
+						}
+					case page == 3 && request <= 2:
+						retryAfter = "7"
+					}
+					w.Header().Set("Content-Type", "application/json")
+					if retryAfter != "" {
+						w.Header().Set("Retry-After", retryAfter)
+						w.WriteHeader(http.StatusTooManyRequests)
+						_, _ = w.Write([]byte(`{"detail":"Request was throttled."}`))
+						return
+					}
+					next := (page + 1) % (pages + 1)
+					_ = json.NewEncoder(w).Encode(ListResponse[pageItem]{Count: count, Next: next, Results: []pageItem{{ID: strconv.Itoa(page - 1)}}})
+				}))
+				ac := &client.AlpaconClient{HTTPClient: server.Client(), BaseURL: server.URL}
+				start := time.Now()
+
+				items, err := FetchAllPages[pageItem](ac, "/api/servers/notes/", nil)
+
+				require.NoError(t, err)
+				assert.Equal(t, sequentialIDs(pages), servedIDs(items))
+				assert.Equal(t, tt.wantWait, time.Since(start))
 			})
 		})
 	}
