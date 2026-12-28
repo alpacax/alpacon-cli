@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/alpacax/alpacon-cli/api"
@@ -30,6 +32,8 @@ const (
 	ActionRestartAgent      = "restart_agent"
 	ActionInstallPAM        = "install_pam"
 )
+
+const maxConcurrentServerLookups = 8
 
 // ErrRegistrationTokenNotFound is returned when no registration token matches the given name.
 var ErrRegistrationTokenNotFound = errors.New("no registration token found with the given name")
@@ -152,15 +156,43 @@ func resolveServer(ctx context.Context, ac *client.AlpaconClient, serverName str
 	return pathID, *result, err
 }
 
-// ResolveServerNames converts server names to their UUIDs, one request per name.
+// ResolveServerNames converts server names to their UUIDs in order, one request per name, and reports the earliest name that fails.
 func ResolveServerNames(ac *client.AlpaconClient, names []string) ([]string, error) {
-	ids := make([]string, 0, len(names))
-	for _, name := range names {
-		id, err := GetServerIDByName(ac, name)
+	ids := make([]string, len(names))
+	errs := make([]error, len(names))
+	var failed atomic.Bool
+	resolve := func(i int) {
+		id, err := GetServerIDByName(ac, names[i])
 		if err != nil {
-			return nil, fmt.Errorf("failed to resolve server %q: %w", name, err)
+			errs[i] = fmt.Errorf("failed to resolve server %q: %w", names[i], err)
+			failed.Store(true)
+			return
 		}
-		ids = append(ids, id)
+		ids[i] = id
+	}
+
+	sem := make(chan struct{}, maxConcurrentServerLookups)
+	var wg sync.WaitGroup
+	for i := range names {
+		if i == 0 { // alone, so a caller refused outright, such as a blocked AI agent, sends one request
+			resolve(i)
+			continue
+		}
+		sem <- struct{}{}
+		if failed.Load() { // every earlier name is already sent, so the earliest failure is among them
+			break
+		}
+		wg.Go(func() {
+			defer func() { <-sem }()
+			resolve(i)
+		})
+	}
+	wg.Wait()
+
+	for _, err := range errs {
+		if err != nil {
+			return nil, err
+		}
 	}
 	return ids, nil
 }
