@@ -6,6 +6,7 @@ import (
 	"io"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -28,9 +29,8 @@ var (
 	heredocStartPattern = regexp.MustCompile(`(?:^|[^<])<<-?[ \t]*\\?['"]?([A-Za-z_][\w.-]*)`)
 	shellHeredocPattern = regexp.MustCompile(`(?:^|[\s;&|(/])(?:ba|z|da|k)?sh\b[^|;&<]*<<`)
 
-	// One command that runs a script file, by an interpreter or by its own path.
-	runsFilePattern     = regexp.MustCompile(`(?:^|[\s(/])` + scriptInterpreters + `\s+(?:-\w+\s+)*[\w./~$][^\s]*|^\s*(?:sudo\s+)?\.{0,2}/\S+`)
-	commandBreakPattern = regexp.MustCompile(`[\n;&|]+`)
+	commandBreakPattern = regexp.MustCompile("[\n;&|(`]+")
+	scriptNamePattern   = regexp.MustCompile(`\.(?:sh|bash|py|pl|rb)$`)
 
 	interpreterNamePattern = regexp.MustCompile(`^` + scriptInterpreters + `$`)
 )
@@ -67,15 +67,67 @@ func onlyChecksSyntax(command string) bool {
 	if syntaxCheckPattern.MatchString(strings.Join(kept, "\n")) {
 		return true
 	}
-	checks := false
+	var checked []string
+	var others [][]string
 	for _, part := range commandBreakPattern.Split(strings.Join(body, "\n"), -1) {
-		if syntaxCheckPattern.MatchString(part) {
-			checks = true
-		} else if runsFilePattern.MatchString(part) {
-			return false
+		check := syntaxCheckPattern.FindStringIndex(part)
+		if check == nil {
+			others = append(others, bareWords(part))
+			continue
+		}
+		file := "" // empty for a check that names none
+		if words := bareWords(part[check[1]:]); len(words) > 0 {
+			file = words[0]
+		}
+		checked = append(checked, file)
+	}
+	return len(checked) > 0 && !slices.ContainsFunc(others, func(words []string) bool {
+		return runsScriptFile(words, checked)
+	})
+}
+
+// bareWords splits one command into words without the quotes, braces and "<" around them.
+func bareWords(command string) []string {
+	var words []string
+	for _, word := range strings.Fields(command) {
+		if word = strings.Trim(word, "\"'(){}<"); word != "" {
+			words = append(words, word)
 		}
 	}
-	return checks
+	return words
+}
+
+// runsScriptFile reports whether one command runs a script: a file given to an interpreter, or a
+// path in command position that was checked or is named like a script. Any other path there, such as
+// /usr/bin/base64, is an ordinary program.
+func runsScriptFile(words, checked []string) bool {
+	isScript := func(word string) bool {
+		return slices.Contains(checked, word) || scriptNamePattern.MatchString(word)
+	}
+	for i, word := range words {
+		if !interpreterNamePattern.MatchString(path.Base(word)) {
+			continue
+		}
+		for _, arg := range words[i+1:] {
+			if isScript(arg) || strings.ContainsAny(arg[:1], "/.~$") {
+				return true
+			}
+			if !strings.HasPrefix(arg, "-") && arg != "pipefail" {
+				break
+			}
+		}
+	}
+	for i, word := range words {
+		switch {
+		case slices.Contains([]string{"sudo", "then", "do", "else", "exec", "time", "nohup", "env"}, word),
+			strings.HasPrefix(word, "-"), strings.Contains(word, "="):
+			continue
+		case word == ".", word == "source":
+			return i+1 < len(words)
+		}
+		return isScript(word)
+	}
+	return false
 }
 
 // shellSpecial holds the characters that make a command line more than plain words.

@@ -127,22 +127,31 @@ func TestScriptHintAsksForTheDecodedScript(t *testing.T) {
 func TestOnlyChecksSyntax(t *testing.T) {
 	t.Parallel()
 	for command, want := range map[string]bool{
-		"bash -n /srv/x.sh":                                                           true,
-		"bash -n <<'EOF'\necho hi\nEOF":                                               true,
-		"bash -o noexec -s <<'EOF'\necho hi\nEOF":                                     true,
-		"bash -o pipefail -o noexec /srv/x.sh":                                        true,
-		"bash -eo noexec /srv/x.sh":                                                   true,
-		"cat > /tmp/x.sh <<EOF\necho hi\nEOF\nbash -n /tmp/x.sh":                      true,
-		"bash -s <<'EOF'\n# check with bash -n first\ndf -h\nEOF":                     false,
-		"bash <<'EOF'\necho ZWNobw== | base64 -d > /tmp/x.sh\nbash -n /tmp/x.sh\nEOF": true,
-		"bash -s <<'EOF'\nbash -n /tmp/x.sh && bash /tmp/x.sh\nEOF":                   false,
-		"bash <<'EOF'\nbash -n /tmp/x.sh\nsudo /tmp/x.sh\nEOF":                        false,
-		"bash <<'EOF'\n/bin/bash -n /tmp/x.sh && echo ok\nEOF":                        true,
-		"bash -n <<'EOF'\nbash /tmp/x.sh\nEOF":                                        true,
-		"cat > /tmp/x.sh <<END-OF\necho hi\nEND-OF\nbash -n /tmp/x.sh":                true,
-		"cat > /tmp/x.sh <<EOF\nbash -n /srv/y.sh\nEOF\nbash /tmp/x.sh":               false,
-		"bash -o pipefail /srv/x.sh":                                                  false,
-		"bash -o nounset /srv/x.sh":                                                   false,
+		"bash -n /srv/x.sh":                                                                                         true,
+		"bash -n <<'EOF'\necho hi\nEOF":                                                                             true,
+		"bash -o noexec -s <<'EOF'\necho hi\nEOF":                                                                   true,
+		"bash -o pipefail -o noexec /srv/x.sh":                                                                      true,
+		"bash -eo noexec /srv/x.sh":                                                                                 true,
+		"cat > /tmp/x.sh <<EOF\necho hi\nEOF\nbash -n /tmp/x.sh":                                                    true,
+		"bash -s <<'EOF'\n# check with bash -n first\ndf -h\nEOF":                                                   false,
+		"bash <<'EOF'\necho ZWNobw== | base64 -d > /tmp/x.sh\nbash -n /tmp/x.sh\nEOF":                               true,
+		"bash -s <<'EOF'\nbash -n /tmp/x.sh && bash /tmp/x.sh\nEOF":                                                 false,
+		"bash <<'EOF'\nbash -n /tmp/x.sh\nsudo /tmp/x.sh\nEOF":                                                      false,
+		"bash <<'EOF'\n/bin/bash -n /tmp/x.sh && echo ok\nEOF":                                                      true,
+		"bash -s <<'EOF'\necho ZWNobw== | /usr/bin/base64 -d > /tmp/x.sh\nbash -n /tmp/x.sh\nEOF":                   true,
+		"bash <<'EOF'\n/usr/bin/apt-get install python3 curl\n/bin/chmod +x /tmp/x.sh\nbash -n /tmp/x.sh 2>&1\nEOF": true,
+		"bash <<'EOF'\nfor f in /srv/*.sh; do bash -n \"$f\"; done\nEOF":                                            true,
+		"bash <<'EOF'\nif bash -n /tmp/x.sh; then bash -euo pipefail /tmp/x.sh; fi\nEOF":                            false,
+		"bash <<'EOF'\nbash -n /tmp/job && /tmp/job --all\nEOF":                                                     false,
+		"bash <<'EOF'\nbash -n /tmp/x.sh\nout=$(/bin/bash /tmp/x.sh)\nEOF":                                          false,
+		"bash <<'EOF'\nbash -n \"$f\" && sudo -n \"$f\"\nEOF":                                                       false,
+		"bash <<'EOF'\nfind . /srv -name a\nbash -n /tmp/x.sh\nEOF":                                                 true,
+		"bash <<'EOF'\nbash -n /tmp/x.sh && . /tmp/x.sh\nEOF":                                                       false,
+		"bash -n <<'EOF'\nbash /tmp/x.sh\nEOF":                                                                      true,
+		"cat > /tmp/x.sh <<END-OF\necho hi\nEND-OF\nbash -n /tmp/x.sh":                                              true,
+		"cat > /tmp/x.sh <<EOF\nbash -n /srv/y.sh\nEOF\nbash /tmp/x.sh":                                             false,
+		"bash -o pipefail /srv/x.sh":                                                                                false,
+		"bash -o nounset /srv/x.sh":                                                                                 false,
 	} {
 		t.Run(command, func(t *testing.T) {
 			t.Parallel()
@@ -231,4 +240,13 @@ func TestScriptHintAfterACheckAndARun(t *testing.T) {
 	printScriptHint(&stderr, RemoteExecArgs{Server: "prod", Command: "bash -s <<'EOF'\nbash -n /tmp/x.sh && bash /tmp/x.sh\nEOF"})
 
 	assert.Contains(t, stderr.String(), "--upload --file")
+}
+
+func TestNoScriptHintAfterOnlyACheck(t *testing.T) {
+	t.Parallel()
+	var stderr bytes.Buffer
+
+	printScriptHint(&stderr, RemoteExecArgs{Server: "prod", Command: "bash -s <<'EOF'\necho ZWNobw== | /usr/bin/base64 -d > /tmp/x.sh\nbash -n /tmp/x.sh\nEOF"})
+
+	assert.Empty(t, stderr.String())
 }
