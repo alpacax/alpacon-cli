@@ -28,7 +28,7 @@ const (
 	previousStepFailed   = `{"id":"` + previousStep + `","status":"completed","success":false,"exit_code":3}`
 	previousStepLogs     = `[{"command":"alpacon exec logs ` + previousStep + `","description":"read the previous plan step's command"}]`
 	heldStepLead         = "Held: the previous plan step (command " + previousStep + ") has not finished, so this command was not submitted. Waiting up to 60s for it...\n"
-	heldStepFinished     = "The previous plan step finished (status: completed, exit code 3). Send this command again if it is still the next step."
+	heldStepFinished     = "The previous plan step finished but failed (status: completed, exit code 3), so this command cannot follow it. Tell the user, and do not send this command again unless they ask."
 )
 
 func heldStepUnfinished(status string) string {
@@ -134,7 +134,7 @@ func TestHeldPlanStepReportsTheFinishedPreviousStep(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := &heldStepServer{conflict: heldStepAnswer, reads: []heldStepReply{{body: previousStepRunning}, {body: previousStepFailed}}}
-			stdout, stderr, code, _ := runHeldStepInBubble(t, s, "--output", tc.format, "--detach", "my-server", "id")
+			stdout, stderr, code, _ := runHeldStepInBubble(t, s, "--output", tc.format, "my-server", "id")
 			assert.Equal(t, utils.ExitCodePlanStepWaiting, code, stderr)
 			if tc.stdout == "" {
 				assert.Empty(t, stdout)
@@ -161,7 +161,7 @@ func TestHeldPlanStepEndsWithinTheWindow(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := &heldStepServer{conflict: heldStepAnswer, reads: []heldStepReply{{body: tc.body}}}
-			stdout, stderr, code, elapsed := runHeldStepInBubble(t, s, "--output", "json", "--detach", "my-server", "id")
+			stdout, stderr, code, elapsed := runHeldStepInBubble(t, s, "--output", "json", "my-server", "id")
 			assert.Equal(t, utils.ExitCodePlanStepWaiting, code, stderr)
 			assert.JSONEq(t, heldStepJSON(heldStepUnfinished(tc.status), `{"id":"`+previousStep+`","status":"`+tc.status+`","finished":false,"success":null,"exit_code":null}`), stdout)
 			assert.LessOrEqual(t, elapsed, 60*time.Second)
@@ -172,7 +172,7 @@ func TestHeldPlanStepEndsWithinTheWindow(t *testing.T) {
 	}
 	t.Run("table", func(t *testing.T) {
 		s := &heldStepServer{conflict: heldStepAnswer, reads: []heldStepReply{{body: previousStepRunning}}}
-		stdout, stderr, code, _ := runHeldStepInBubble(t, s, "--detach", "my-server", "id")
+		stdout, stderr, code, _ := runHeldStepInBubble(t, s, "my-server", "id")
 		assert.Equal(t, utils.ExitCodePlanStepWaiting, code, stderr)
 		assert.Empty(t, stdout)
 		assert.Equal(t, heldStepLead+heldStepUnfinished("running")+"\n", stderr)
@@ -186,7 +186,7 @@ func TestHeldPlanStepWaitsThroughTheDeliveryAfterApproval(t *testing.T) {
 	const delivering = `{"id":"` + previousStep + `","status":"error","error_phase":null,"success":null,"exit_code":null}`
 	const succeeded = `{"id":"` + previousStep + `","status":"completed","success":true,"exit_code":0}`
 	s := &heldStepServer{conflict: heldStepAnswer, reads: []heldStepReply{{body: previousStepApproval}, {body: delivering}, {body: succeeded}}}
-	stdout, stderr, code, _ := runHeldStepInBubble(t, s, "--output", "json", "--detach", "my-server", "id")
+	stdout, stderr, code, _ := runHeldStepInBubble(t, s, "--output", "json", "my-server", "id")
 	assert.Equal(t, utils.ExitCodePlanStepWaiting, code, stderr)
 	assert.JSONEq(t, heldStepJSON("The previous plan step finished (status: completed, exit code 0). Send this command again if it is still the next step.",
 		`{"id":"`+previousStep+`","status":"completed","finished":true,"success":true,"exit_code":0}`), stdout)
@@ -201,7 +201,7 @@ func TestHeldPlanStepReportsAPreviousStepThatNeverRan(t *testing.T) {
 			s := &heldStepServer{conflict: heldStepAnswer, reads: []heldStepReply{
 				{body: `{"id":"` + previousStep + `","status":"` + status + `","success":false,"exit_code":null}`},
 			}}
-			stdout, stderr, code, elapsed := runHeldStepInBubble(t, s, "--output", "json", "--detach", "my-server", "id")
+			stdout, stderr, code, elapsed := runHeldStepInBubble(t, s, "--output", "json", "my-server", "id")
 
 			assert.Equal(t, utils.ExitCodePlanStepWaiting, code, stderr)
 			assert.JSONEq(t, heldStepJSON("The previous plan step ended without running (status: "+status+"), so this command cannot follow it. Tell the user, and do not send this command again unless they ask.",
@@ -224,7 +224,7 @@ func TestHeldPlanStepKeepsWaitingWhileThePreviousStepIsOpen(t *testing.T) {
 				{body: `{"id":"` + previousStep + `",` + tc.fields + `,"success":null,"exit_code":null}`},
 				{body: `{"id":"` + previousStep + `","status":"completed","success":true,"exit_code":0}`},
 			}}
-			stdout, stderr, code, _ := runHeldStepInBubble(t, s, "--output", "json", "--detach", "my-server", "id")
+			stdout, stderr, code, _ := runHeldStepInBubble(t, s, "--output", "json", "my-server", "id")
 
 			assert.Equal(t, utils.ExitCodePlanStepWaiting, code, stderr)
 			assert.Contains(t, stdout, `"exit_code": 0`)
@@ -245,10 +245,73 @@ func TestHeldPlanStepAfterAnUploadSaysNotToUploadAgain(t *testing.T) {
 	require.NoError(t, os.WriteFile(local, []byte("echo ok\n"), 0600))
 	s := &heldStepServer{conflict: heldStepAnswer, reads: []heldStepReply{{body: previousStepFailed}}}
 
-	stdout, stderr, code := runHeldStep(t, s, "--output", "json", "--detach", "--upload", "--file", "/tmp/deploy.sh", "--file-from", local, "my-server")
+	stdout, stderr, code := runHeldStep(t, s, "--output", "json", "--upload", "--file", "/tmp/deploy.sh", "--file-from", local, "my-server")
 
 	assert.Equal(t, utils.ExitCodePlanStepWaiting, code, stderr)
 	assert.Contains(t, stdout, "The script is already on the server, so leave out --upload and --overwrite when you send it again.")
+}
+
+// --detach promises not to wait, so a held step answers at once, without reading the previous one.
+func TestHeldPlanStepUnderDetachReturnsAtOnce(t *testing.T) {
+	const held = "The previous plan step (command " + previousStep + ") has not finished, so this command was not submitted. Check it with 'alpacon exec logs " + previousStep + "' before sending this command again."
+	for _, tc := range []struct{ format, stdout, stderr string }{
+		{format: utils.OutputFormatTable, stderr: held + "\n"},
+		{format: utils.OutputFormatJSON, stdout: heldStepJSON(held, `{"id":"`+previousStep+`","finished":false,"success":null,"exit_code":null}`)},
+	} {
+		t.Run(tc.format, func(t *testing.T) {
+			s := &heldStepServer{conflict: heldStepAnswer}
+			stdout, stderr, code, elapsed := runHeldStepInBubble(t, s, "--output", tc.format, "--detach", "my-server", "id")
+
+			assert.Equal(t, utils.ExitCodePlanStepWaiting, code, stderr)
+			assert.Equal(t, tc.stderr, stderr)
+			if tc.stdout == "" {
+				assert.Empty(t, stdout)
+			} else {
+				assert.JSONEq(t, tc.stdout, stdout)
+			}
+			assert.Less(t, elapsed, time.Second)
+			assert.Equal(t, int32(1), s.submits.Load())
+			assert.Zero(t, s.gets.Load())
+		})
+	}
+}
+
+// A purpose demand stays open for about a minute, so the wait ends at once and names its answer.
+func TestHeldPlanStepStopsWhenThePreviousStepNeedsItsPurpose(t *testing.T) {
+	s := &heldStepServer{conflict: heldStepAnswer, reads: []heldStepReply{
+		{body: `{"id":"` + previousStep + `","status":"awaiting_purpose","success":null,"exit_code":null}`},
+	}}
+	stdout, stderr, code, elapsed := runHeldStepInBubble(t, s, "--output", "json", "my-server", "id")
+
+	assert.Equal(t, utils.ExitCodePlanStepWaiting, code, stderr)
+	var report struct {
+		Message         string `json:"message"`
+		PreviousCommand struct {
+			Status   string `json:"status"`
+			Finished bool   `json:"finished"`
+		} `json:"previous_command"`
+		NextActions []utils.NextAction `json:"next_actions"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(stdout), &report))
+	assert.Equal(t, "awaiting_purpose", report.PreviousCommand.Status)
+	assert.False(t, report.PreviousCommand.Finished)
+	assert.Contains(t, report.Message, "alpacon exec purpose "+previousStep)
+	require.Len(t, report.NextActions, 2)
+	assert.Contains(t, report.NextActions[0].Command, "alpacon exec purpose "+previousStep)
+	assert.Less(t, elapsed, time.Second)
+	assert.Equal(t, int32(1), s.gets.Load())
+}
+
+// A step that succeeded lets the caller send the next one.
+func TestHeldPlanStepAfterASuccessfulStepSaysToSendAgain(t *testing.T) {
+	s := &heldStepServer{conflict: heldStepAnswer, reads: []heldStepReply{
+		{body: `{"id":"` + previousStep + `","status":"completed","success":true,"exit_code":0}`},
+	}}
+	stdout, stderr, code, _ := runHeldStepInBubble(t, s, "--output", "json", "my-server", "id")
+
+	assert.Equal(t, utils.ExitCodePlanStepWaiting, code, stderr)
+	assert.JSONEq(t, heldStepJSON("The previous plan step finished (status: completed, exit code 0). Send this command again if it is still the next step.",
+		`{"id":"`+previousStep+`","status":"completed","finished":true,"success":true,"exit_code":0}`), stdout)
 }
 
 // The streaming path, which submits through the event stream, waits the same way.
@@ -280,7 +343,7 @@ func TestConflictWithoutReasonClassIsNotWaitedOn(t *testing.T) {
 // pointing at that command, and nothing is sent again.
 func TestHeldPlanStepFallsBackWhenThePreviousStepIsUnreadable(t *testing.T) {
 	s := &heldStepServer{conflict: heldStepAnswer, reads: []heldStepReply{{status: http.StatusNotFound, body: `{"detail":"Not found."}`}}}
-	stdout, stderr, code := runHeldStep(t, s, "--output", "json", "--detach", "my-server", "id")
+	stdout, stderr, code := runHeldStep(t, s, "--output", "json", "my-server", "id")
 	assert.Equal(t, utils.ExitCodeGeneralError, code, stderr)
 	assert.Empty(t, stdout)
 	lines := strings.Split(strings.TrimSuffix(stderr, "\n"), "\n")

@@ -17,6 +17,11 @@ func ExecLogsWaitAction(commandID, description string) NextAction {
 	return NextAction{Command: "alpacon exec logs --wait " + commandID, Description: description}
 }
 
+// ExecPurposeAction is execPurposeAction for a command that is not the one just submitted.
+func ExecPurposeAction(commandID, description string) NextAction {
+	return execPurposeAction(commandID, description)
+}
+
 // execPurposeAction is the 'alpacon exec purpose' follow-up that answers the command's purpose demand,
 // or says the CLI cannot answer it when the ID is not a UUID.
 func execPurposeAction(commandID, description string) NextAction {
