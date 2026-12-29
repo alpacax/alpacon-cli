@@ -422,7 +422,7 @@ func TestWorkSessionNextActions_AgentRecoveryKeepsAllowedScope(t *testing.T) {
 			t.Parallel()
 			wantCreate := "none active? create an agent session (prefix the gated command with --work-session <ID>)"
 			if operation == OperationCommand {
-				wantCreate += ". Use --scope command,sudo only if a step is likely to need sudo. Name known commands in full with --sudo, omitting the leading sudo."
+				wantCreate += ". Use --scope command,sudo only if a step is likely to need sudo. Name known commands in full with --sudo, omitting the leading sudo. Commas separate patterns. Omit --sudo for commands containing commas."
 			}
 			actions := workSessionNextActions(WorkSessionAgentSessionRequired, operation, "prod-1", "")
 			assert.Equal(t, []NextAction{
@@ -665,4 +665,15 @@ func TestKubeWorkSessionNextActions_DescribeEveryStepThatNeedsARefusedCluster(t 
 			}
 		})
 	}
+}
+
+func TestRequiredSessionKeepsSudoExampleInDescription(t *testing.T) {
+	t.Parallel()
+	actions := workSessionNextActions(WorkSessionRequired, OperationCommand, "my-server", "")
+	for _, action := range actions {
+		assert.NotContains(t, action.Command, "--sudo")
+	}
+	agent := agentCreateAction(t, actions)
+	assert.Contains(t, agent.Command, "--scope command --server")
+	assert.Contains(t, agent.Description, `--scope command,sudo --sudo "systemctl restart rsyslog"`)
 }

@@ -82,6 +82,7 @@ For commands, request --scope command. Use --scope command,sudo only if a
 step is likely to need sudo. If you know the commands, name each one with --sudo
 in the same request. Include all arguments. Use wildcards only if the task
 requires them. If the commands are still unknown, request just the scopes.
+Commas separate patterns. Omit --sudo for commands containing commas.
 
 If you need sudo later, update the same session:
   alpacon work-session update SESSION_ID --scope command,sudo

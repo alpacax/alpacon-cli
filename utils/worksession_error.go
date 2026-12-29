@@ -366,7 +366,7 @@ func workSessionNextActions(code, operation, target, activeWS string) []NextActi
 	}
 	var scopeAdvice string
 	if agentScope == OperationCommand {
-		scopeAdvice = ". Use --scope command,sudo only if a step is likely to need sudo. Name known commands in full with --sudo, omitting the leading sudo."
+		scopeAdvice = ". Use --scope command,sudo only if a step is likely to need sudo. Name known commands in full with --sudo, omitting the leading sudo. Commas separate patterns. Omit --sudo for commands containing commas."
 	}
 	// Reuse an active session first, then create one. Humans attach with `use`; agents cannot, so
 	// they pass --work-session <ID> to the gated command.
@@ -399,10 +399,7 @@ func workSessionNextActions(code, operation, target, activeWS string) []NextActi
 		}
 	case WorkSessionRequired:
 		if operation == OperationCommand {
-			createOrReuse = append(createOrReuse, NextAction{
-				Command:     fmt.Sprintf(`alpacon work-session create --scope command,sudo --sudo "systemctl restart rsyslog" --server %s --expires-in 1h --purpose "Restart rsyslog" --requester-type agent`, serverArg),
-				Description: "AI agent alternative only if restarting rsyslog needs sudo. Substitute the exact commands your task needs.",
-			})
+			createOrReuse[len(createOrReuse)-1].Description += ` For example, if restarting rsyslog needs sudo, use --scope command,sudo --sudo "systemctl restart rsyslog" instead of --scope command.`
 		}
 		return createOrReuse
 	case WorkSessionNotActive:

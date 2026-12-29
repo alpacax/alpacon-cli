@@ -48,8 +48,7 @@ Next:
   alpacon work-session ls --status active  # find an existing active session; AI agent: reuse it by prefixing the gated command with --work-session <ID>
   alpacon work-session use <ID>  # human: attach an existing session (rejects agent sessions)
   alpacon work-session create --scope command --server web-1 --expires-in 1h --purpose "<intent>" --use  # none active? create a new one (human)
-  alpacon work-session create --scope command --server web-1 --expires-in 1h --purpose "<intent>" --requester-type agent  # none active? create a new one (AI agent; prefix the gated command with --work-session <ID>). Use --scope command,sudo only if a step is likely to need sudo. Name known commands in full with --sudo, omitting the leading sudo.
-  alpacon work-session create --scope command,sudo --sudo "systemctl restart rsyslog" --server web-1 --expires-in 1h --purpose "Restart rsyslog" --requester-type agent  # AI agent alternative only if restarting rsyslog needs sudo. Substitute the exact commands your task needs.
+  alpacon work-session create --scope command --server web-1 --expires-in 1h --purpose "<intent>" --requester-type agent  # none active? create a new one (AI agent; prefix the gated command with --work-session <ID>). Use --scope command,sudo only if a step is likely to need sudo. Name known commands in full with --sudo, omitting the leading sudo. Commas separate patterns. Omit --sudo for commands containing commas. For example, if restarting rsyslog needs sudo, use --scope command,sudo --sudo "systemctl restart rsyslog" instead of --scope command.
 
 Note: Browser login and personal API tokens require an active, approved WorkSession. Service tokens use endpoint-specific authorization.
 `

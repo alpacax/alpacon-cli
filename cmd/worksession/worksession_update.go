@@ -48,6 +48,7 @@ kube_write or kube_exec alone also sends kube_read, which every cluster session
 includes. --sudo adds session-authorized sudo command patterns to a session that
 holds the 'sudo' scope, or gets it from --scope in the same update. Agents
 should pass SESSION_ID and request only the full commands that need sudo.
+Commas separate patterns. Omit --sudo for commands containing commas.
 Use wildcards only if the task requires them. Additions may require approval
 before they take effect. Write each pattern without the leading sudo:
 "systemctl restart nginx" matches 'sudo systemctl restart nginx', and a pattern

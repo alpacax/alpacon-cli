@@ -149,6 +149,7 @@ var sudoDenialHints = []sudoDenialEntry{
 			"Update this session instead of opening another. --scope replaces the whole list, so name every scope you keep. Agents should pass SESSION_ID.\n" +
 			"  alpacon work-session update [SESSION_ID] --scope command,sudo\n" +
 			"Add --sudo with the full command and arguments, without the leading sudo.\n" +
+			"Commas separate patterns. Omit --sudo for commands containing commas.\n" +
 			"Adding a scope may require approval before it takes effect. If this scope change is already pending, wait for its approval before rerunning the command.\n" +
 			"Next time, request --scope command,sudo at creation only if a step is likely to need sudo, and name known commands with --sudo.\n",
 	},
@@ -165,6 +166,7 @@ var sudoDenialHints = []sudoDenialEntry{
 		guidance: "sudo was denied: this command is not covered by a session-authorized sudo policy in your work session.\n" +
 			"Add it and re-run (omit SESSION_ID to use the active session):\n" +
 			"  alpacon work-session update [SESSION_ID] --sudo \"<command without sudo>\"\n" +
+			"Commas separate patterns. Omit --sudo for commands containing commas.\n" +
 			"The addition may require approval before it takes effect.\n",
 	},
 	{
@@ -175,6 +177,7 @@ var sudoDenialHints = []sudoDenialEntry{
 		guidance: "sudo was denied: a policy covers this command but requires MFA, which a non-interactive command cannot complete.\n" +
 			"Cover it with a session-authorized sudo policy and re-run (omit SESSION_ID to use the active session):\n" +
 			"  alpacon work-session update [SESSION_ID] --sudo \"<command without sudo>\"\n" +
+			"Commas separate patterns. Omit --sudo for commands containing commas.\n" +
 			"The addition may require approval before it takes effect.\n",
 	},
 	{
