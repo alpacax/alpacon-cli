@@ -31,6 +31,13 @@ func TestCarriesScriptBody(t *testing.T) {
 		{"shebang", `bash -c \#!/bin/bash$'\n'set\ -u`, true},
 		{"decoded payload into a shell", "echo ZGYgLWg= | base64 -d | bash", true},
 		{"decoded payload into a script file", "echo ZGYgLWg= | base64 --decode > /var/tmp/x.sh && bash /var/tmp/x.sh", true},
+		{"decoded payload into a shell with options", "echo ZGYgLWg= | base64 -d | sudo /bin/bash -es", true},
+		{"decoded payload into stdin of python", "echo cHJpbnQoMSk= | base64 -d | python3.11 - --days 14", true},
+		{"decoded payload across a line break", "echo ZGYgLWg= | base64 -d |\n  bash", true},
+		{"decoded data into a one-line program", "base64 -d /tmp/data.b64 | python3 -c 'import sys; print(sys.stdin.read())'", false},
+		{"decoded data into perl -ne", "base64 -d /tmp/data.b64 | perl -ne 'print if /x/'", false},
+		{"decoded data into a script file", "echo ZGYgLWg= | base64 -d | python3 /opt/load.py", false},
+		{"decoded data into a relative script file", "echo ZGYgLWg= | base64 -d | bash -e load.sh", false},
 		{"one-line bash -c", "bash -c 'df -h | tail -1'", false},
 		{"decoded secret", "kubectl get secret db -o jsonpath='{.data.pw}' | base64 -d", false},
 		{"decoded certificate", "echo LS0t | base64 -d > /etc/ssl/site.pem", false},
@@ -178,6 +185,16 @@ func TestScriptRanToEnd(t *testing.T) {
 			assert.Equal(t, tt.want, scriptRanToEnd(&client.AlpaconClient{}, tt.result))
 		})
 	}
+}
+
+func TestScriptHintTakesDecodedInputAsData(t *testing.T) {
+	t.Parallel()
+	var stderr bytes.Buffer
+
+	printScriptHint(&stderr, RemoteExecArgs{Server: "prod", Command: "base64 -d /tmp/data.b64 | python3 -c 'import sys\nfor line in sys.stdin:\n    print(line)'"})
+
+	assert.Contains(t, stderr.String(), "save all of it")
+	assert.NotContains(t, stderr.String(), "decoded")
 }
 
 // Serial: these swap the newCommandStream and selectWorkSession seams.

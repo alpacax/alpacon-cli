@@ -17,12 +17,21 @@ import (
 const scriptInterpreters = `(?:(?:ba|z|da|k)?sh|python[0-9.]*|perl|ruby|node)`
 
 var (
-	// A heredoc, an interpreter's -c or -e program, a decoded payload that is run or saved as a
-	// script, or a #! line.
+	// A heredoc, an interpreter's -c or -e program, or a #! line.
 	heredocPattern       = regexp.MustCompile(`(?:^|[^<])<<-?\s*\\?['"]?[A-Za-z_]\w*['"]?[^\n]*\n`)
 	inlineProgramPattern = regexp.MustCompile(`(?:^|[\s;&|(/'"])` + scriptInterpreters + `\s+(?:-\w+\s+)*-\w*[ce]\s`)
-	decodedScriptPattern = regexp.MustCompile(`base64\s+(?:-d|-D|--decode)\b[^\n]*?(?:\|\s*(?:sudo\s+)?(?:/\S*/)?` + scriptInterpreters + `\b|(?:>|\btee\s)\s*\S+\.(?:sh|bash|py|pl|rb)\b)`)
 	shebangPattern       = regexp.MustCompile(`#!\s*/\S`)
+
+	// A decoded payload, and what makes it a script: an interpreter reading it on stdin, or a script
+	// file it is saved to.
+	decodePattern        = regexp.MustCompile(`base64\s+(?:-d|-D|--decode)\b`)
+	pipeLineBreakPattern = regexp.MustCompile(`\|[ \t]*\n\s*`)
+	pipedProgramPattern  = regexp.MustCompile(`\|\s*(?:sudo\s+)?(?:/[^\s|]*/)?(` + scriptInterpreters + `)\b`)
+	savedAsScriptPattern = regexp.MustCompile(`(?:>|\btee\s)\s*\S+\.(?:sh|bash|py|pl|rb)\b`)
+	// What follows an interpreter that has its program from -c, -e or a script file, so its stdin is
+	// data. A shell's -e only stops on errors, and its -s reads the script from stdin.
+	stdinIsDataPattern = regexp.MustCompile(`^(?:\s+-[a-rt-zA-Z0-9_]+)*\s+(?:-\w*c\b|/\S|[^\s\-'"|&;<>()]\S*\.(?:sh|bash|py|pl|rb)\b)`)
+	evalProgramPattern = regexp.MustCompile(`^(?:\s+-\w+)*\s+-\w*e\b`)
 
 	// A shell's -n or -o noexec, which reads a script without running it.
 	syntaxCheckPattern  = regexp.MustCompile(`(?:^|[\s;&|(/'"])(?:ba|z|da|k)?sh\s+(?:-\w*o\s+\w+\s+|-\w+\s+)*(?:-\w*n\w*(?:\s|$)|-\w*o\s+noexec\b)`)
@@ -40,8 +49,30 @@ var (
 func carriesScriptBody(command string) bool {
 	return shebangPattern.MatchString(command) ||
 		heredocPattern.MatchString(command) ||
-		decodedScriptPattern.MatchString(command) ||
+		decodesAScript(command) ||
 		(strings.Contains(command, "\n") && inlineProgramPattern.MatchString(command))
+}
+
+// decodesAScript reports whether one line decodes a payload and runs it or saves it as a script.
+func decodesAScript(command string) bool {
+	for line := range strings.SplitSeq(pipeLineBreakPattern.ReplaceAllString(command, "| "), "\n") {
+		decode := decodePattern.FindStringIndex(line)
+		if decode == nil {
+			continue
+		}
+		rest := line[decode[1]:]
+		if savedAsScriptPattern.MatchString(rest) {
+			return true
+		}
+		for _, program := range pipedProgramPattern.FindAllStringSubmatchIndex(rest, -1) {
+			name, after := rest[program[2]:program[3]], rest[program[1]:]
+			evaluates := !strings.HasSuffix(name, "sh") && evalProgramPattern.MatchString(after)
+			if !evaluates && !stdinIsDataPattern.MatchString(after) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // onlyChecksSyntax reports whether a command line checks a script instead of running it. A check
@@ -181,7 +212,7 @@ func printScriptHint(stderr io.Writer, parsed RemoteExecArgs) {
 	var hint string
 	if carriesScriptBody(parsed.Command) {
 		save := "save all of it to a local script, any sudo, ssh or container command included,"
-		if decodedScriptPattern.MatchString(parsed.Command) {
+		if decodesAScript(parsed.Command) {
 			save = "save the script itself, decoded, to a local file (with any sudo, ssh or container command it runs under)"
 		}
 		hint = "this command line carried a script. Next time you want to run one, " + save + " and run that in one step:\n  " +
