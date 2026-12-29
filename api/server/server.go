@@ -233,9 +233,12 @@ func UpdateServer(ac *client.AlpaconClient, serverName string) ([]byte, error) {
 		return nil, err
 	}
 
-	responseBody, err = ac.SendPatchRequest(api.IDURL(serverURL, pathID, "", nil), data)
+	responseBody, status, err := ac.SendPatchRequestWithStatus(api.IDURL(serverURL, pathID, "", nil), data)
 	if err != nil {
 		return nil, err
+	}
+	if pending := utils.ParsePendingWrite(ac, status, responseBody); pending != nil {
+		return nil, pending
 	}
 
 	return responseBody, nil
@@ -259,11 +262,20 @@ func omitUnchangedTags(original []byte, edited any) error {
 
 func CreateRegistrationToken(ac *client.AlpaconClient, req RegistrationTokenRequest) (RegistrationTokenCreatedResponse, error) {
 	var response RegistrationTokenCreatedResponse
-	responseBody, err := ac.SendPostRequest(registrationTokenURL, req)
+	responseBody, status, err := ac.SendPostRequestWithStatus(registrationTokenURL, req)
 	if err != nil {
 		return RegistrationTokenCreatedResponse{}, err
 	}
 
+	if pending := utils.ParsePendingWrite(ac, status, responseBody); pending != nil {
+		var held struct {
+			Resource RegistrationTokenCreatedResponse `json:"resource"`
+		}
+		if err := json.Unmarshal(responseBody, &held); err != nil {
+			return response, pending
+		}
+		return held.Resource, pending
+	}
 	err = json.Unmarshal(responseBody, &response)
 	if err != nil {
 		return RegistrationTokenCreatedResponse{}, err

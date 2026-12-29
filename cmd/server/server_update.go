@@ -1,6 +1,8 @@
 package server
 
 import (
+	"errors"
+
 	"github.com/alpacax/alpacon-cli/api/server"
 	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/spf13/cobra"
@@ -32,6 +34,9 @@ func newServerUpdateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Co
 			}
 
 			serverDetail, err := server.UpdateServer(alpaconClient, serverName)
+			if pending, ok := errors.AsType[*utils.PendingWrite](err); ok {
+				return ios.PendingAssignment(pending)
+			}
 			if err != nil {
 				if ios.ReportNoChanges(err) {
 					return nil

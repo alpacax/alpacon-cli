@@ -151,11 +151,13 @@ func CreateUser(ac *client.AlpaconClient, userRequest UserCreateRequest) (string
 }
 
 func CreateGroup(ac *client.AlpaconClient, groupRequest GroupCreateRequest) error {
-	_, err := ac.SendPostRequest(groupURL, groupRequest)
+	body, status, err := ac.SendPostRequestWithStatus(groupURL, groupRequest)
 	if err != nil {
 		return err
 	}
-
+	if pending := utils.ParsePendingWrite(ac, status, body); pending != nil {
+		return pending
+	}
 	return nil
 }
 
@@ -345,9 +347,12 @@ func UpdateGroup(ac *client.AlpaconClient, groupName string) ([]byte, error) {
 		return nil, err
 	}
 
-	responseBody, err = ac.SendPatchRequest(api.IDURL(groupURL, pathID, "", nil), data)
+	responseBody, status, err := ac.SendPatchRequestWithStatus(api.IDURL(groupURL, pathID, "", nil), data)
 	if err != nil {
 		return nil, err
+	}
+	if pending := utils.ParsePendingWrite(ac, status, responseBody); pending != nil {
+		return nil, pending
 	}
 
 	return responseBody, nil

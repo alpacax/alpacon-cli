@@ -419,6 +419,12 @@ func runAPI(ac *client.AlpaconClient, opts options, request preparedRequest, std
 		}
 		return utils.ExitCodeGeneralError, writeErr
 	}
+	if response.WriteRequest && !response.OutcomeUnknown {
+		if pending := utils.ParsePendingWrite(ac, response.StatusCode, response.Body); pending != nil {
+			err := pending.WriteNotice(stderr, pending.Error())
+			return utils.ExitCodePendingApproval, utils.WithOutputError(utils.NewSilentExitError(utils.ExitCodePendingApproval), err)
+		}
+	}
 	return 0, nil
 }
 
