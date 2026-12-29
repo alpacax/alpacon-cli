@@ -14,12 +14,7 @@ import (
 	"github.com/alpacax/alpacon-cli/client"
 )
 
-const (
-	scriptInterpreters = `(?:(?:ba|z|da|k)?sh|python[0-9.]*|perl|ruby|node)`
-	optionValue        = "[^\\s\\-'\"`|;&<>()][^\\s'\"`|;&<>()]*"
-	interpreterOptions = `(?:\s+-(?:\w*o|[WX])\s+` + optionValue + `|\s+-\w+|\s+--[\w-]+(?:=` + optionValue + `)?)*` // -o, -W and -X take a word, as in -o pipefail
-	outerQuoteEnd      = "['\"`](?:[\\s'\"`)|&]|$)"
-)
+const scriptInterpreters = `(?:(?:ba|z|da|k)?sh|python[0-9.]*|perl|ruby|node)`
 
 var (
 	// A heredoc, an interpreter's -c or -e program, or a #! line.
@@ -29,19 +24,18 @@ var (
 
 	// A decoded payload is a script when the first interpreter in its pipeline reads its program from
 	// stdin, or when the decoder, or a command that passes the bytes on, saves it to a script file.
-	decodePattern        = regexp.MustCompile(`base64\s+(?:-d|-D|--decode)\b`)
-	pipeLineBreakPattern = regexp.MustCompile(`\|[ \t]*\n\s*`)
-	pipelineEndPattern   = regexp.MustCompile(`[\n;]|&&|\|\|`)
-	pipedProgramPattern  = regexp.MustCompile(`\|\s*(?:sudo\s+)?(?:/[^\s|]*/)?(` + scriptInterpreters + `)\b`)
-	savedAsScriptPattern = regexp.MustCompile(`^[^|]*(?:\|\s*(?:sudo\s+)?(?:/[^\s|]*/)?(?:cat|tee|gunzip|gzip|zcat|xz)\b[^|]*)*(?:>|\|\s*(?:sudo\s+)?(?:/[^\s|]*/)?tee\s[^|]*?)\s*[^\s|]+\.(?:sh|bash|py|pl|rb)\b`)
-	// Nothing after the interpreter but options, or a name for stdin. Any other word is an inline
-	// program, a module or a script file, and the decoded bytes are its input.
-	programOnStdinPattern = regexp.MustCompile("^(?:['\"`]|" + interpreterOptions + "(?:\\s*(?:$|[|&)])|\\s+\\d?>|\\s+(?:-|/dev/stdin|/dev/fd/0)(?:[\\s'\"`)]|$)))")
-	// The closing quote of an outer command may follow the options too. After an option that takes a
-	// program or a module, a quote opens that instead, as in -c'cat'.
-	optionsThenQuoteEndPattern = regexp.MustCompile("^" + interpreterOptions + `(?:\s+-\w*[^\WceEmMpr]|\s+--[\w-]+(?:=` + optionValue + `)?|\s+-[WX]\s+` + optionValue + ")" + outerQuoteEnd)
-	// A shell also reads its program from stdin with -s, and its -e, -m, -p and -r take nothing.
-	shellStdinPattern = regexp.MustCompile("^" + interpreterOptions + "(?:\\s+-\\w*s\\w*(?:[\\s'\"`)]|$)|\\s+-(?:\\w*[^\\Wc]|\\w*o\\s+" + optionValue + ")" + outerQuoteEnd + ")")
+	decodePattern          = regexp.MustCompile(`base64\s+(?:-d|-D|--decode)\b`)
+	pipeLineBreakPattern   = regexp.MustCompile(`\|[ \t]*\n\s*`)
+	pipelineEndPattern     = regexp.MustCompile(`[\n;]|&&|\|\|`)
+	pipedProgramPattern    = regexp.MustCompile(`\|\s*(?:sudo\s+)?(?:/[^\s|]*/)?(` + scriptInterpreters + `)\b`)
+	savedAsScriptPattern   = regexp.MustCompile(`^[^|]*(?:\|\s*(?:sudo\s+)?(?:/[^\s|]*/)?(?:cat|tee|gunzip|gzip|zcat|xz)\b[^|]*)*(?:>|\|\s*(?:sudo\s+)?(?:/[^\s|]*/)?tee\s[^|]*?)\s*[^\s|]+\.(?:sh|bash|py|pl|rb)\b`)
+	programOnStdinPatterns = map[string]*regexp.Regexp{
+		"sh":     programOnStdin("oO", "c", `|\s+-\w*s\w*(?:[\s'"`+"`"+`)]|$)`), // with -s, any other word is an argument
+		"python": programOnStdin("WX", "cm", ""),
+		"perl":   programOnStdin("IMm", "eE", ""),
+		"ruby":   programOnStdin("CEIr", "e", ""),
+		"node":   programOnStdin("Cr", "ep", ""),
+	}
 
 	// A shell's -n or -o noexec, which reads a script without running it.
 	syntaxCheckPattern  = regexp.MustCompile(`(?:^|[\s;&|(/'"])(?:ba|z|da|k)?sh\s+(?:-\w*o\s+\w+\s+|-\w+\s+)*(?:-\w*n\w*(?:\s|$)|-\w*o\s+noexec\b)`)
@@ -93,8 +87,27 @@ func pipesAScript(pipeline string) bool {
 		return false
 	}
 	name, after := pipeline[program[2]:program[3]], pipeline[program[1]:]
-	return programOnStdinPattern.MatchString(after) || optionsThenQuoteEndPattern.MatchString(after) ||
-		(strings.HasSuffix(name, "sh") && shellStdinPattern.MatchString(after))
+	if strings.HasSuffix(name, "sh") {
+		name = "sh"
+	}
+	return programOnStdinPatterns[strings.TrimRight(name, "0123456789.")].MatchString(after)
+}
+
+// programOnStdin matches what follows an interpreter that reads its program from stdin: nothing but
+// options, or a name for stdin. Any other word is an inline program, a module or a script file, and
+// the decoded bytes are its input. takesValue lists the interpreter's option letters that take a
+// value, and takesProgram those that take the program or a module.
+func programOnStdin(takesValue, takesProgram, orElse string) *regexp.Regexp {
+	const (
+		value = "[^\\s\\-'\"`|;&<>()][^\\s'\"`|;&<>()]*"
+		end   = "(?:[\\s'\"`)|&]|$)"
+	)
+	flag := `[^\W` + takesValue + takesProgram + `]`
+	options := `(?:\s+-(?:` + flag + `+|` + flag + `*[` + takesValue + `]\s*` + value + `)` +
+		`|\s+--(?:rcfile|init-file|require|import)\s+` + value +
+		`|\s+--[\w-]+(?:=` + value + `)?)*`
+	// A quote right after the interpreter or its options closes an outer command, as in ssh web '...'.
+	return regexp.MustCompile("^(?:['\"`]|" + options + "(?:\\s*(?:$|[|&)])|\\s+\\d?>|\\s+(?:-|/dev/stdin|/dev/fd/0)" + end + "|['\"`]" + end + orElse + "))")
 }
 
 // onlyChecksSyntax reports whether a command line checks a script instead of running it. A check
