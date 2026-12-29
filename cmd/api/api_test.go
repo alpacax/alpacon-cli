@@ -1631,3 +1631,20 @@ func TestPendingAPIWriteOutputFlags(t *testing.T) {
 	assert.NotContains(t, stderr, "example-once")
 	assert.Contains(t, stderr, "waiting for approval")
 }
+
+func TestPendingAPIWriteFailedStdout(t *testing.T) {
+	t.Parallel()
+	const id = "550e8400-e29b-41d4-a716-446655440000"
+	const review = "https://workspace.example/approvals?selected=" + id
+	ac := apiTestClient(func(*http.Request) (*http.Response, error) {
+		return apiTestResponse(http.StatusAccepted, "application/json", `{"status":"pending_approval","approval_request_id":"`+id+`","review_url":"`+review+`"}`), nil
+	})
+	var stderr bytes.Buffer
+	opts := options{Endpoint: "/api/example/", Method: http.MethodPost, MethodSet: true}
+	code, err := runAPITest(ac, opts, failingAPIWriter{err: io.ErrClosedPipe}, &stderr, strings.NewReader(""))
+	require.ErrorIs(t, err, io.ErrClosedPipe)
+	assert.Equal(t, 1, code)
+	assert.Contains(t, stderr.String(), "waiting for approval")
+	assert.Contains(t, stderr.String(), "Request ID: "+id)
+	assert.Contains(t, stderr.String(), review)
+}

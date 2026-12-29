@@ -971,7 +971,7 @@ When `group create`, `group update`, `server update` or `server token create` re
 
 The same pending result and exit code apply to `group member add` and `token acl command add`, `token acl server add` (including `--servers`), `token acl file add` and the deprecated `token acl add` when the server returns HTTP 202 with `status: pending_approval`. The membership or ACL change has not taken effect.
 
-A new registration token cannot register servers while approval is pending. Save its one-time key now, even on exit `4`. In text mode the key appears on stderr. In JSON it is in `resource.key` while pending or `key` on immediate success. If the server omits the key, check `alpacon server token ls` before creating another token.
+A new registration token cannot register servers while approval is pending. Save its one-time key now, even on exit `4`. In text mode the key appears on stderr. In JSON it is in `resource.key` while pending or `key` on immediate success. If the server creates the token immediately but returns no key, the CLI exits `1` even though the token exists. If the server omits the key, check `alpacon server token ls` before creating another token.
 
 The installation guide from `server create` uses its own `--json` flag. With `--json`, a new token's key appears only in the JSON result. Scripts that read the key from stderr must read `token_key` (`token-install`) or `registration_token` (`ansible`) from stdout. If the guide request fails or you cancel it after the token was created, the error identifies the token by name and ID. Use `alpacon server token ls` to find it.
 

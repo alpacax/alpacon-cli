@@ -133,6 +133,10 @@ func TestPendingRegistrationToken(t *testing.T) {
 			assert.Equal(t, tc.code, code)
 			assert.Empty(t, out)
 			assert.Equal(t, tc.keyCount, strings.Count(stderr, key))
+			if tc.name == "missing key" {
+				assert.Contains(t, stderr, "was created")
+				assert.Contains(t, stderr, "alpacon server token ls")
+			}
 			if tc.code == 4 {
 				assert.NotContains(t, stderr, "Success")
 				assert.Contains(t, stderr, "cannot register servers")
@@ -147,6 +151,10 @@ func TestPendingRegistrationToken(t *testing.T) {
 			assert.Equal(t, tc.code, code)
 			assert.Equal(t, tc.keyCount, strings.Count(out, key))
 			assert.NotContains(t, stderr, key)
+			if tc.name == "missing key" {
+				assert.Contains(t, stderr, "was created")
+				assert.Contains(t, stderr, "alpacon server token ls")
+			}
 			if tc.code == 4 {
 				assert.Empty(t, stderr)
 				var got map[string]any

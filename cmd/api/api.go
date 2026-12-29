@@ -410,20 +410,23 @@ func runAPI(ac *client.AlpaconClient, opts options, request preparedRequest, std
 		statusErr.writeErr = writeErr
 		return utils.ExitCodeGeneralError, statusErr
 	}
-	if writeErr != nil {
-		if response.WriteRequest {
-			writeErr = utils.MutationOutputError(writeErr, utils.Failure{
-				Operation: "api",
-				Message:   fmt.Sprintf("The server returned HTTP %d for the %s request", response.StatusCode, request.Method),
-			})
-		}
-		return utils.ExitCodeGeneralError, writeErr
+	if writeErr != nil && response.WriteRequest {
+		writeErr = utils.MutationOutputError(writeErr, utils.Failure{
+			Operation: "api",
+			Message:   fmt.Sprintf("The server returned HTTP %d for the %s request", response.StatusCode, request.Method),
+		})
 	}
 	if response.WriteRequest && !response.OutcomeUnknown {
 		if pending := utils.ParsePendingWrite(ac, response.StatusCode, response.Body); pending != nil {
-			err := pending.WriteNotice(stderr, pending.Error())
-			return utils.ExitCodePendingApproval, utils.WithOutputError(utils.NewSilentExitError(utils.ExitCodePendingApproval), err)
+			noticeErr := pending.WriteNotice(stderr, pending.Error())
+			if writeErr != nil {
+				return utils.ExitCodeGeneralError, utils.WithOutputError(writeErr, noticeErr)
+			}
+			return utils.ExitCodePendingApproval, utils.WithOutputError(utils.NewSilentExitError(utils.ExitCodePendingApproval), noticeErr)
 		}
+	}
+	if writeErr != nil {
+		return utils.ExitCodeGeneralError, writeErr
 	}
 	return 0, nil
 }
