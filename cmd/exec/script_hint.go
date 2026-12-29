@@ -34,7 +34,7 @@ var (
 		"python": programOnStdin("WX", "cm", ""),
 		"perl":   programOnStdin("IMm", "eE", ""),
 		"ruby":   programOnStdin("CEIr", "e", ""),
-		"node":   programOnStdin("Cr", "ep", `|\s+-p(?:\s+-)?\s*(?:['"`+"`"+`]\s*)?(?:$|[|&)]|\d?>)`), // -p alone prints what stdin evaluates to
+		"node":   programOnStdin("Cr", "ep", `|\s+-p(?:['"`+"`"+`](?:[)|&]|$)|\s+\d?>|\s*(?:$|[|&)]))`), // -p alone prints what stdin evaluates to
 	}
 
 	// A shell's -n or -o noexec, which reads a script without running it.
