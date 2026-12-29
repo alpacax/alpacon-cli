@@ -46,8 +46,10 @@ before the request. To change the expiry of an approved or active session, use
 targets a cluster, --scope takes kube_read, kube_write and kube_exec, and
 kube_write or kube_exec alone also sends kube_read, which every cluster session
 includes. --sudo adds session-authorized sudo command patterns to a session that
-holds the 'sudo' scope, or gets it from --scope in the same update; this is the
-recovery path when an 'exec' sudo was denied. The additions may require approval
+holds the 'sudo' scope, or gets it from --scope in the same update. Agents
+should pass SESSION_ID and request only the full commands that need sudo.
+Commas separate patterns. Omit --sudo for commands containing commas.
+Use wildcards only if the task requires them. Additions may require approval
 before they take effect. Write each pattern without the leading sudo:
 "systemctl restart nginx" matches 'sudo systemctl restart nginx', and a pattern
 that begins with sudo is refused.
@@ -60,8 +62,7 @@ ALPACON_WORK_SESSION environment variable, then the workspace's active session
   alpacon work-session update 550e8400-e29b-41d4-a716-446655440000 --server web-01,db-01
   alpacon work-session update 550e8400-e29b-41d4-a716-446655440000 --scope command,websh
   alpacon work-session update 550e8400-e29b-41d4-a716-446655440000 --starts-at 2027-01-15T10:00:00Z --expires-at 2027-01-15T12:00:00Z
-  alpacon work-session update 550e8400-e29b-41d4-a716-446655440000 --sudo "systemctl restart nginx"
-  alpacon work-session update --sudo "tail -f /var/log/nginx/*.log"`,
+  alpacon work-session update 550e8400-e29b-41d4-a716-446655440000 --sudo "systemctl restart nginx"`,
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
 			if len(args) == 0 && !sessionResolvableBeforeClient("") {
 				return utils.NewUsageEnvelopeExitError(opUpdate, noSessionToUpdate)
@@ -236,7 +237,7 @@ func validateSessionForSudoUpdate(session *wsapi.WorkSession, scopes []string) e
 	}
 	if !slices.Contains(scopes, "sudo") {
 		return fmt.Errorf(
-			"work session %s does not include the 'sudo' scope; sudo policies cannot be added. Include 'sudo' in the scope list via --scope in this same update (note --scope replaces the whole list, so list every scope you want to keep), or create a new session with --sudo (which adds the 'sudo' scope to --scope)",
+			"work session %s does not include the 'sudo' scope required for --sudo patterns. Add 'sudo' with --scope in this update, listing every scope you want to keep",
 			session.ID,
 		)
 	}

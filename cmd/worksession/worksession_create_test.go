@@ -28,6 +28,23 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestCreateHelpExplainsWhenToRequestSudo(t *testing.T) {
+	t.Parallel()
+	ios, out, _ := utils.TestIOStreams()
+	cmd := newWorkSessionCreateCmd(cmdtest.NoClient, ios)
+	cmd.SetOut(out)
+	failure, code := cmdtest.Run(cmd, "--help")
+	require.Equal(t, 0, code, failure)
+	help := strings.Join(strings.Fields(out.String()), " ")
+	assert.Contains(t, help, "changes system files, packages or system services")
+	assert.Contains(t, help, "editing its own files or restarting its own user service, --scope command is enough.")
+	assert.Contains(t, help, "protected files or logs, open the session with --scope command,sudo.")
+	assert.Contains(t, help, "Adding sudo later usually asks a person a second time.")
+	assert.Contains(t, help, "If you know them, name them with --sudo")
+	assert.Contains(t, help, `--sudo "systemctl restart rsyslog"`)
+	assert.Contains(t, help, "alpacon work-session update SESSION_ID --scope command,sudo")
+}
+
 func TestPollForApproval_TerminalStatusesAreDistinguishable(t *testing.T) {
 	t.Parallel()
 	// A rejection and a network failure must not collapse into the same exit code:

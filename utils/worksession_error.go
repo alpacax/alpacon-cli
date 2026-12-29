@@ -337,6 +337,15 @@ func targetClusterList(operation, clusterName string) []string {
 	return []string{clusterName}
 }
 
+// AgentSessionScopeHelp explains which command scopes to request before opening a session.
+const AgentSessionScopeHelp = `If the task changes system files, packages or system services, or reads
+protected files or logs, open the session with --scope command,sudo.
+You can request the scope before you know the exact commands. If you know
+them, name them with --sudo. Adding sudo later usually asks a person a second time.
+If your account can do the whole task itself, such as editing its own files
+or restarting its own user service, --scope command is enough.
+Omit the leading sudo. Commas separate patterns, so skip --sudo for commands containing commas.`
+
 func workSessionNextActions(code, operation, target, activeWS string) []NextAction {
 	if operation == OperationKube {
 		return kubeWorkSessionNextActions(code, target, activeWS)
@@ -364,13 +373,17 @@ func workSessionNextActions(code, operation, target, activeWS string) []NextActi
 		agentNext = fmt.Sprintf("run the work with 'alpacon exec --work-session <ID>'; an agent session cannot hold %s", operation)
 		agentCreate.Description = "AI agent: " + agentNext
 	}
+	var scopeAdvice string
+	if agentScope == OperationCommand {
+		scopeAdvice = ". " + strings.ReplaceAll(AgentSessionScopeHelp, "\n", " ")
+	}
 	// Reuse an active session first, then create one. Humans attach with `use`; agents cannot, so
 	// they pass --work-session <ID> to the gated command.
 	createOrReuse := []NextAction{
 		{Command: "alpacon work-session ls --status active", Description: "find an existing active session; AI agent: reuse it by " + agentReuse},
 		{Command: "alpacon work-session use <ID>", Description: "human: attach an existing session (rejects agent sessions)"},
 		{Command: createCmd, Description: "none active? create a new one (human)"},
-		{Command: agentCreateCmd, Description: "none active? create a new one (AI agent; " + agentNext + ")"},
+		{Command: agentCreateCmd, Description: "none active? create a new one (AI agent; " + agentNext + ")" + scopeAdvice},
 	}
 	switch code {
 	case WorkSessionAccountNotApproved:
@@ -391,9 +404,12 @@ func workSessionNextActions(code, operation, target, activeWS string) []NextActi
 		// The selected session is a person's; only an agent session serves an agent.
 		return []NextAction{
 			{Command: "alpacon work-session ls --status active --requester-type agent", Description: "find an active agent session; reuse it by " + agentReuse},
-			{Command: agentCreateCmd, Description: "none active? create an agent session (" + agentNext + ")"},
+			{Command: agentCreateCmd, Description: "none active? create an agent session (" + agentNext + ")" + scopeAdvice},
 		}
 	case WorkSessionRequired:
+		if operation == OperationCommand {
+			createOrReuse[len(createOrReuse)-1].Description += ` For example, restart rsyslog after rotating logs with --scope command,sudo --sudo "systemctl restart rsyslog". Check application health with --scope command.`
+		}
 		return createOrReuse
 	case WorkSessionNotActive:
 		// Activation is approval/server-driven, not user-run; guide toward an active session.

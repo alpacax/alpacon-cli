@@ -41,6 +41,10 @@ func NewExecCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
 This command executes a specified command on a remote server and returns the output.
 It supports SSH-like syntax for specifying the user and server.
 
+` + utils.AgentSessionScopeHelp + `
+For a restart after log rotation, use --scope command,sudo --sudo "systemctl restart rsyslog".
+For an application health check, use --scope command.
+
 Once the server accepts a command, its ID goes to stderr as "Command ID: <id>" in
 either output format, so stdout carries only the remote command's output; a command
 run again after a sudo approval or an MFA step-up gets its own line. Pass the ID to

@@ -420,10 +420,14 @@ func TestWorkSessionNextActions_AgentRecoveryKeepsAllowedScope(t *testing.T) {
 	for _, operation := range []string{OperationCommand, OperationWebFTP, OperationTunnel} {
 		t.Run(operation, func(t *testing.T) {
 			t.Parallel()
+			wantCreate := "none active? create an agent session (prefix the gated command with --work-session <ID>)"
+			if operation == OperationCommand {
+				wantCreate += ". If the task changes system files, packages or system services, or reads protected files or logs, open the session with --scope command,sudo. You can request the scope before you know the exact commands. If you know them, name them with --sudo. Adding sudo later usually asks a person a second time. If your account can do the whole task itself, such as editing its own files or restarting its own user service, --scope command is enough. Omit the leading sudo. Commas separate patterns, so skip --sudo for commands containing commas."
+			}
 			actions := workSessionNextActions(WorkSessionAgentSessionRequired, operation, "prod-1", "")
 			assert.Equal(t, []NextAction{
 				{Command: "alpacon work-session ls --status active --requester-type agent", Description: "find an active agent session; reuse it by prefixing the gated command with --work-session <ID>"},
-				{Command: `alpacon work-session create --scope ` + operation + ` --server prod-1 --expires-in 1h --purpose "<intent>" --requester-type agent`, Description: "none active? create an agent session (prefix the gated command with --work-session <ID>)"},
+				{Command: `alpacon work-session create --scope ` + operation + ` --server prod-1 --expires-in 1h --purpose "<intent>" --requester-type agent`, Description: wantCreate},
 			}, actions)
 			for code := range workSessionReasonMap {
 				if code == WorkSessionAccountNotApproved { // offers -u and --account, covered by its own test
@@ -661,4 +665,16 @@ func TestKubeWorkSessionNextActions_DescribeEveryStepThatNeedsARefusedCluster(t 
 			}
 		})
 	}
+}
+
+func TestRequiredSessionKeepsSudoExampleInDescription(t *testing.T) {
+	t.Parallel()
+	actions := workSessionNextActions(WorkSessionRequired, OperationCommand, "my-server", "")
+	for _, action := range actions {
+		assert.NotContains(t, action.Command, "--sudo")
+	}
+	agent := agentCreateAction(t, actions)
+	assert.Contains(t, agent.Command, "--scope command --server")
+	assert.Contains(t, agent.Description, "If the task changes system files, packages or system services")
+	assert.Contains(t, agent.Description, `--scope command,sudo --sudo "systemctl restart rsyslog". Check application health with --scope command.`)
 }

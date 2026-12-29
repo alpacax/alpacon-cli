@@ -89,7 +89,7 @@ func TestSudoDenialHint(t *testing.T) {
 			// would have the user silently drop every other scope.
 			name:         "scope-not-allowed names the sudo scope and the replace caveat",
 			code:         "WORK_SESSION_SCOPE_NOT_ALLOWED",
-			wantContains: []string{"'sudo' scope", "work-session update [SESSION_ID] --scope", "replaces the whole list", "already pending"},
+			wantContains: []string{"'sudo' scope", "work-session update [SESSION_ID] --scope", "replaces the whole list", "already pending", "Commas separate patterns"},
 		},
 		{
 			name:            "command-not-authorized points to signing in and re-running",
@@ -605,6 +605,30 @@ func TestRemoteFailureReportDefersToTheServerHint(t *testing.T) {
 			}
 			assert.NotContains(t, report, "Hint:")
 			assert.NotContains(t, report, "work-session update")
+		})
+	}
+}
+
+func TestSudoPolicyGuidanceForCommandsWithCommas(t *testing.T) {
+	t.Parallel()
+	for _, code := range []string{"SUDO_NO_WORKSESSION_POLICY", "SUDO_POLICY_MFA_REQUIRED"} {
+		t.Run(code, func(t *testing.T) {
+			t.Parallel()
+			hint := sudoDenialGuidance(denialLine(code))
+			assert.Contains(t, hint, "skip this update")
+			assert.Contains(t, hint, "without --sudo")
+			assert.Contains(t, hint, "If you already have both scopes, ask a person to run the command.")
+		})
+	}
+}
+
+func TestSudoDenialHintsForAddingCommands(t *testing.T) {
+	t.Parallel()
+	for _, entry := range sudoDenialHints {
+		t.Run(entry.code, func(t *testing.T) {
+			t.Parallel()
+			hint := sudoDenialGuidance(denialLine(entry.code))
+			assert.NotRegexp(t, `(?i)\badd\b[^.]*\bcommands?\b[^.]*\bweb console\b`, hint)
 		})
 	}
 }

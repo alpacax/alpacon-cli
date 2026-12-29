@@ -75,10 +75,16 @@ Quick start (for humans and AI agents):
                                             # run a script (needs --scope command,webftp in step 2)
   4. alpacon work-session complete <SESSION_ID>  # finish the session when done
 
-AI agents can start with (to run a script, use --scope command,webftp here):
+For AI agents
+` + utils.AgentSessionScopeHelp + `
+Add webftp for scripts. If you need sudo later, update this session by ID.
   ALPACON_OUTPUT=json alpacon server ls
   ALPACON_OUTPUT=json alpacon work-session create --requester-type agent \
-    --purpose "<what you're doing>" --scope command --server <SERVER> --expires-in 1h
+    --purpose "Restart rsyslog after rotating logs" --scope command,sudo \
+    --sudo "systemctl restart rsyslog" --server <SERVER> --expires-in 1h
+  # Or, for a read-only check
+  ALPACON_OUTPUT=json alpacon work-session create --requester-type agent \
+    --purpose "Check application health" --scope command --server <SERVER> --expires-in 1h
 On exit 0, read work_session_id from the JSON result and pass it to exec:
   ALPACON_OUTPUT=json alpacon exec --work-session <SESSION_ID> <SERVER> -- <COMMAND>
 Run a script with exec --upload --file as in step 3.
