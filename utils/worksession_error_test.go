@@ -420,10 +420,14 @@ func TestWorkSessionNextActions_AgentRecoveryKeepsAllowedScope(t *testing.T) {
 	for _, operation := range []string{OperationCommand, OperationWebFTP, OperationTunnel} {
 		t.Run(operation, func(t *testing.T) {
 			t.Parallel()
+			wantCreate := "none active? create an agent session (prefix the gated command with --work-session <ID>)"
+			if operation == OperationCommand {
+				wantCreate += ". Use --scope command,sudo only if a step is likely to need sudo."
+			}
 			actions := workSessionNextActions(WorkSessionAgentSessionRequired, operation, "prod-1", "")
 			assert.Equal(t, []NextAction{
 				{Command: "alpacon work-session ls --status active --requester-type agent", Description: "find an active agent session; reuse it by prefixing the gated command with --work-session <ID>"},
-				{Command: `alpacon work-session create --scope ` + operation + ` --server prod-1 --expires-in 1h --purpose "<intent>" --requester-type agent`, Description: "none active? create an agent session (prefix the gated command with --work-session <ID>)"},
+				{Command: `alpacon work-session create --scope ` + operation + ` --server prod-1 --expires-in 1h --purpose "<intent>" --requester-type agent`, Description: wantCreate},
 			}, actions)
 			for code := range workSessionReasonMap {
 				if code == WorkSessionAccountNotApproved { // offers -u and --account, covered by its own test

@@ -43,8 +43,8 @@ func TestValidateSessionForSudoUpdate(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "ses-no-sudo")
 		assert.Contains(t, err.Error(), "'sudo' scope")
-		assert.Contains(t, err.Error(), "--sudo",
-			"guidance should reference --sudo so the user creates the right session next time")
+		assert.Contains(t, err.Error(), "--sudo")
+		assert.Contains(t, err.Error(), "--scope in this update")
 	})
 
 	t.Run("active session with sudo scope passes", func(t *testing.T) {

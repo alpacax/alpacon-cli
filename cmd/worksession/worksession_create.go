@@ -78,9 +78,13 @@ or, when the token cannot subscribe to events, check it with:
 
 Running create again with --wait would create a second session.
 
---sudo pre-declares sudo command patterns, so a caller with no terminal (e.g. an
-AI agent running 'exec') can run matching sudo commands in the approved session
-without an MFA prompt. Write each without the leading sudo: "systemctl restart
+For commands, request --scope command. Use --scope command,sudo only if a
+step is likely to need sudo. If you need sudo later, add it to this session
+with 'work-session update --scope', listing every scope you want to keep.
+
+--sudo requests pre-approval for command patterns. An agent's pattern request
+always goes to a person. Approved patterns allow non-interactive sudo without
+an MFA prompt. Write each without the leading sudo: "systemctl restart
 nginx" matches 'sudo systemctl restart nginx', and a pattern that begins with
 sudo is refused. --sudo adds 'sudo' to the scopes --scope names and does not
 replace --scope. If a sudo command is later denied, follow the denial's guidance.
@@ -111,10 +115,10 @@ or let 'alpacon kube login CLUSTER' create the session itself.`,
   alpacon work-session create --scope command --server web-01 --expires-in 2h --purpose "deploy" --wait-approval 30m --use
 
   # AI agent: no --use and no websh scope; take the ID first, wait on it, then name it on each command
-  alpacon work-session create --scope command --server web-01 --expires-in 2h --purpose "auto-remediate disk-full alert on web-01: rotate logs, restart rsyslog" --requester-type agent
+  alpacon work-session create --scope command,sudo --server web-01 --expires-in 2h --purpose "restart rsyslog with sudo after rotating logs" --requester-type agent
   alpacon event wait --type work_session --target 550e8400-e29b-41d4-a716-446655440000 --until activated,resumed --fail-fast --timeout 10m
-  alpacon exec --work-session 550e8400-e29b-41d4-a716-446655440000 web-01 -- df -h
-  alpacon work-session create --scope command,sudo --server web-01 --expires-in 1h --purpose "restart nginx" --account root
+  alpacon exec --work-session 550e8400-e29b-41d4-a716-446655440000 web-01 -- sudo systemctl restart rsyslog
+  alpacon work-session create --scope command --server web-01 --expires-in 1h --purpose "restart nginx" --account root
 
   alpacon work-session create --scope command --server web-01 --expires-in 2h --purpose "nginx hotfix" \
     --sudo "systemctl restart nginx,systemctl reload nginx" --sudo "tail -f /var/log/nginx/*.log"
@@ -210,8 +214,7 @@ or let 'alpacon kube login CLUSTER' create the session itself.`,
 					scopeList = append(scopeList, s)
 				}
 			}
-			// --sudo policies are session-authorized, the only way a non-interactive 'exec' can sudo.
-			// The server requires the 'sudo' scope for them, so add it.
+			// The server requires the 'sudo' scope for pre-approved patterns.
 			sudoPolicies := buildSudoPolicies(createSudo, createSudoReason)
 			if len(sudoPolicies) > 0 && !slices.Contains(scopeList, "sudo") {
 				scopeList = append(scopeList, "sudo")

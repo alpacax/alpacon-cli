@@ -75,7 +75,8 @@ Quick start (for humans and AI agents):
                                             # run a script (needs --scope command,webftp in step 2)
   4. alpacon work-session complete <SESSION_ID>  # finish the session when done
 
-AI agents can start with (to run a script, use --scope command,webftp here):
+AI agents can start with --scope command. Add webftp for scripts.
+Use --scope command,sudo only if a step is likely to need sudo.
   ALPACON_OUTPUT=json alpacon server ls
   ALPACON_OUTPUT=json alpacon work-session create --requester-type agent \
     --purpose "<what you're doing>" --scope command --server <SERVER> --expires-in 1h

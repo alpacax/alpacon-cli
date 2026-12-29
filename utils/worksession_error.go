@@ -364,13 +364,17 @@ func workSessionNextActions(code, operation, target, activeWS string) []NextActi
 		agentNext = fmt.Sprintf("run the work with 'alpacon exec --work-session <ID>'; an agent session cannot hold %s", operation)
 		agentCreate.Description = "AI agent: " + agentNext
 	}
+	var scopeAdvice string
+	if agentScope == OperationCommand {
+		scopeAdvice = ". Use --scope command,sudo only if a step is likely to need sudo."
+	}
 	// Reuse an active session first, then create one. Humans attach with `use`; agents cannot, so
 	// they pass --work-session <ID> to the gated command.
 	createOrReuse := []NextAction{
 		{Command: "alpacon work-session ls --status active", Description: "find an existing active session; AI agent: reuse it by " + agentReuse},
 		{Command: "alpacon work-session use <ID>", Description: "human: attach an existing session (rejects agent sessions)"},
 		{Command: createCmd, Description: "none active? create a new one (human)"},
-		{Command: agentCreateCmd, Description: "none active? create a new one (AI agent; " + agentNext + ")"},
+		{Command: agentCreateCmd, Description: "none active? create a new one (AI agent; " + agentNext + ")" + scopeAdvice},
 	}
 	switch code {
 	case WorkSessionAccountNotApproved:
@@ -391,7 +395,7 @@ func workSessionNextActions(code, operation, target, activeWS string) []NextActi
 		// The selected session is a person's; only an agent session serves an agent.
 		return []NextAction{
 			{Command: "alpacon work-session ls --status active --requester-type agent", Description: "find an active agent session; reuse it by " + agentReuse},
-			{Command: agentCreateCmd, Description: "none active? create an agent session (" + agentNext + ")"},
+			{Command: agentCreateCmd, Description: "none active? create an agent session (" + agentNext + ")" + scopeAdvice},
 		}
 	case WorkSessionRequired:
 		return createOrReuse

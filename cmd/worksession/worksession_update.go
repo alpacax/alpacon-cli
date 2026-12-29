@@ -46,8 +46,8 @@ before the request. To change the expiry of an approved or active session, use
 targets a cluster, --scope takes kube_read, kube_write and kube_exec, and
 kube_write or kube_exec alone also sends kube_read, which every cluster session
 includes. --sudo adds session-authorized sudo command patterns to a session that
-holds the 'sudo' scope, or gets it from --scope in the same update; this is the
-recovery path when an 'exec' sudo was denied. The additions may require approval
+holds the 'sudo' scope, or gets it from --scope in the same update. An agent's
+pattern request always goes to a person. Scope additions may require approval
 before they take effect. Write each pattern without the leading sudo:
 "systemctl restart nginx" matches 'sudo systemctl restart nginx', and a pattern
 that begins with sudo is refused.
@@ -236,7 +236,7 @@ func validateSessionForSudoUpdate(session *wsapi.WorkSession, scopes []string) e
 	}
 	if !slices.Contains(scopes, "sudo") {
 		return fmt.Errorf(
-			"work session %s does not include the 'sudo' scope; sudo policies cannot be added. Include 'sudo' in the scope list via --scope in this same update (note --scope replaces the whole list, so list every scope you want to keep), or create a new session with --sudo (which adds the 'sudo' scope to --scope)",
+			"work session %s does not include the 'sudo' scope required for --sudo patterns. Add 'sudo' with --scope in this update, listing every scope you want to keep",
 			session.ID,
 		)
 	}

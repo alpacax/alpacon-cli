@@ -28,6 +28,16 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestCreateHelpExplainsWhenToRequestSudo(t *testing.T) {
+	t.Parallel()
+	ios, out, _ := utils.TestIOStreams()
+	cmd := newWorkSessionCreateCmd(cmdtest.NoClient, ios)
+	cmd.SetOut(out)
+	failure, code := cmdtest.Run(cmd, "--help")
+	require.Equal(t, 0, code, failure)
+	assert.Contains(t, strings.Join(strings.Fields(out.String()), " "), "Use --scope command,sudo only if a step is likely to need sudo.")
+}
+
 func TestPollForApproval_TerminalStatusesAreDistinguishable(t *testing.T) {
 	t.Parallel()
 	// A rejection and a network failure must not collapse into the same exit code:
