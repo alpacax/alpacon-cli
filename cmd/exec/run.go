@@ -95,6 +95,12 @@ type sudoDenialEntry struct {
 	selfService     bool
 }
 
+const sudoPolicyCommaGuidance = `Commas separate patterns. For commands containing commas, skip this update.
+If needed, request --scope command,sudo without --sudo and keep your other scopes.
+Once active, run the command and let a person approve it if prompted.
+If you already have both scopes, ask a person to add the exact command in the web console.
+`
+
 // sudoDenialHints maps a non-interactive sudo denial code to guidance. The codes mirror the
 // server's by hand, which is why sudoDenialHint falls back to naming a code this table lacks.
 // The table is the fallback for a server that sends no hint: the sudo plugin prints a server hint
@@ -151,7 +157,7 @@ var sudoDenialHints = []sudoDenialEntry{
 			"Add --sudo with the full command and arguments, without the leading sudo.\n" +
 			"Commas separate patterns. Omit --sudo for commands containing commas.\n" +
 			"Adding a scope may require approval before it takes effect. If this scope change is already pending, wait for its approval before rerunning the command.\n" +
-			"Next time, open with --scope command,sudo for server changes or protected reads. Name known commands with --sudo.\n",
+			"Next time, open with --scope command,sudo for system changes or protected reads. Name known commands with --sudo.\n",
 	},
 	{
 		// A command with no requesting user, i.e. a service-token submission, which this deployment
@@ -166,8 +172,8 @@ var sudoDenialHints = []sudoDenialEntry{
 		guidance: "sudo was denied: this command is not covered by a session-authorized sudo policy in your work session.\n" +
 			"Add it and re-run (omit SESSION_ID to use the active session):\n" +
 			"  alpacon work-session update [SESSION_ID] --sudo \"<command without sudo>\"\n" +
-			"Commas separate patterns. Omit --sudo for commands containing commas.\n" +
-			"The addition may require approval before it takes effect.\n",
+			"The addition may require approval before it takes effect.\n" +
+			sudoPolicyCommaGuidance,
 	},
 	{
 		// An MFA step-up does not resolve this one—only a session-authorized
@@ -177,8 +183,8 @@ var sudoDenialHints = []sudoDenialEntry{
 		guidance: "sudo was denied: a policy covers this command but requires MFA, which a non-interactive command cannot complete.\n" +
 			"Cover it with a session-authorized sudo policy and re-run (omit SESSION_ID to use the active session):\n" +
 			"  alpacon work-session update [SESSION_ID] --sudo \"<command without sudo>\"\n" +
-			"Commas separate patterns. Omit --sudo for commands containing commas.\n" +
-			"The addition may require approval before it takes effect.\n",
+			"The addition may require approval before it takes effect.\n" +
+			sudoPolicyCommaGuidance,
 	},
 	{
 		code:         sudoPresenceRequiredCode,

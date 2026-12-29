@@ -608,3 +608,16 @@ func TestRemoteFailureReportDefersToTheServerHint(t *testing.T) {
 		})
 	}
 }
+
+func TestSudoPolicyGuidanceForCommandsWithCommas(t *testing.T) {
+	t.Parallel()
+	for _, code := range []string{"SUDO_NO_WORKSESSION_POLICY", "SUDO_POLICY_MFA_REQUIRED"} {
+		t.Run(code, func(t *testing.T) {
+			t.Parallel()
+			hint := sudoDenialGuidance(denialLine(code))
+			assert.Contains(t, hint, "skip this update")
+			assert.Contains(t, hint, "without --sudo")
+			assert.Contains(t, hint, "web console")
+		})
+	}
+}

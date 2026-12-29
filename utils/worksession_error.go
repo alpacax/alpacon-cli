@@ -338,11 +338,12 @@ func targetClusterList(operation, clusterName string) []string {
 }
 
 // AgentSessionScopeHelp explains which command scopes to request before opening a session.
-const AgentSessionScopeHelp = `If the task changes the server (edit, install, delete, restart) or reads
+const AgentSessionScopeHelp = `If the task changes system files, packages or system services, or reads
 protected files or logs, open the session with --scope command,sudo.
 You can request the scope before you know the exact commands. If you know
 them, name them with --sudo. Adding sudo later usually asks a person a second time.
-If you only read what your account can already see, --scope command is enough.
+If your account can do the whole task itself, such as editing its own files
+or restarting its own user service, --scope command is enough.
 Omit the leading sudo. Commas separate patterns, so skip --sudo for commands containing commas.`
 
 func workSessionNextActions(code, operation, target, activeWS string) []NextAction {

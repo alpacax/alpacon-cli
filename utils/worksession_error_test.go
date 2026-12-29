@@ -422,7 +422,7 @@ func TestWorkSessionNextActions_AgentRecoveryKeepsAllowedScope(t *testing.T) {
 			t.Parallel()
 			wantCreate := "none active? create an agent session (prefix the gated command with --work-session <ID>)"
 			if operation == OperationCommand {
-				wantCreate += ". If the task changes the server (edit, install, delete, restart) or reads protected files or logs, open the session with --scope command,sudo. You can request the scope before you know the exact commands. If you know them, name them with --sudo. Adding sudo later usually asks a person a second time. If you only read what your account can already see, --scope command is enough. Omit the leading sudo. Commas separate patterns, so skip --sudo for commands containing commas."
+				wantCreate += ". If the task changes system files, packages or system services, or reads protected files or logs, open the session with --scope command,sudo. You can request the scope before you know the exact commands. If you know them, name them with --sudo. Adding sudo later usually asks a person a second time. If your account can do the whole task itself, such as editing its own files or restarting its own user service, --scope command is enough. Omit the leading sudo. Commas separate patterns, so skip --sudo for commands containing commas."
 			}
 			actions := workSessionNextActions(WorkSessionAgentSessionRequired, operation, "prod-1", "")
 			assert.Equal(t, []NextAction{
@@ -675,6 +675,6 @@ func TestRequiredSessionKeepsSudoExampleInDescription(t *testing.T) {
 	}
 	agent := agentCreateAction(t, actions)
 	assert.Contains(t, agent.Command, "--scope command --server")
-	assert.Contains(t, agent.Description, "If the task changes the server")
+	assert.Contains(t, agent.Description, "If the task changes system files, packages or system services")
 	assert.Contains(t, agent.Description, `--scope command,sudo --sudo "systemctl restart rsyslog". Check application health with --scope command.`)
 }
