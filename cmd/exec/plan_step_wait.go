@@ -78,6 +78,9 @@ func heldPlanStepFailure(ios *utils.IOStreams, ac *client.AlpaconClient, stdout,
 		message = fmt.Sprintf("The previous plan step has not finished within %ds (status: %s). Check it with 'alpacon exec logs %s' before sending this command again.",
 			int(planStepWaitTimeout/time.Second), status, held.CommandID)
 	}
+	if len(utils.CreatedSteps(err)) > 0 {
+		message += " The script is already on the server, so leave out --upload and --overwrite when you send it again."
+	}
 
 	if ios.IsJSON() {
 		report := heldPlanStep{

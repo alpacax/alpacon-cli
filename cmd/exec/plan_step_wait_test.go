@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -230,6 +231,24 @@ func TestHeldPlanStepKeepsWaitingWhileThePreviousStepIsOpen(t *testing.T) {
 			assert.Equal(t, int32(2), s.gets.Load())
 		})
 	}
+}
+
+// A script --upload wrote before the held submission stays on the server, so the command to send
+// next must not upload it again.
+func TestHeldPlanStepAfterAnUploadSaysNotToUploadAgain(t *testing.T) {
+	original := uploadContentAs
+	t.Cleanup(func() { uploadContentAs = original })
+	uploadContentAs = func(*client.AlpaconClient, string, string, []byte, string, string, string, bool) (utils.CreatedStep, error) {
+		return utils.CreatedStep{Step: "upload", ID: "550e8400-e29b-41d4-a716-446655440000"}, nil
+	}
+	local := t.TempDir() + "/deploy.sh"
+	require.NoError(t, os.WriteFile(local, []byte("echo ok\n"), 0600))
+	s := &heldStepServer{conflict: heldStepAnswer, reads: []heldStepReply{{body: previousStepFailed}}}
+
+	stdout, stderr, code := runHeldStep(t, s, "--output", "json", "--detach", "--upload", "--file", "/tmp/deploy.sh", "--file-from", local, "my-server")
+
+	assert.Equal(t, utils.ExitCodePlanStepWaiting, code, stderr)
+	assert.Contains(t, stdout, "The script is already on the server, so leave out --upload and --overwrite when you send it again.")
 }
 
 // The streaming path, which submits through the event stream, waits the same way.

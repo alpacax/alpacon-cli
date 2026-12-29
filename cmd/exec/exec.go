@@ -228,12 +228,14 @@ a step of the work session's execution plan and the previous step's command has
 not finished. exec reads that command for up to 60 seconds and reports its
 state, then exits 11 whether it finished (its status and exit code are shown),
 ended without running or is still running when the 60 seconds end. The held
-command is never sent again: send it once more when it is still the next step.
-With --output json,
-{"status":"plan_step_waiting", ...} on stdout carries that command's state under
-previous_command (id, status, finished, success, exit_code). If the command
-cannot be read, the hold is reported as an error with exit code 1 and the
-'alpacon exec logs' command that reads it.
+command is never sent again: send it once more when it is still the next step,
+without --upload and --overwrite if --upload already wrote the script. With
+--output json, {"status":"plan_step_waiting", ...} on stdout carries that
+command's state under previous_command (id, status, finished, success,
+exit_code). A remote command that exits 11 itself has already run and reports
+remote_command_failed, so do not send it again on the exit code alone. If the
+previous command cannot be read, the hold is reported as an error with exit
+code 1 and the 'alpacon exec logs' command that reads it.
 The server rejects a command whose command line contains a credential—a
 -p/--password flag, a KEY=VALUE secret such as PGPASSWORD=..., or a
 user:pass@host connection string—before it runs, with exit code 1. Pass the
