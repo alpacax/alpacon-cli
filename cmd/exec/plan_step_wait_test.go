@@ -193,6 +193,45 @@ func TestHeldPlanStepWaitsThroughTheDeliveryAfterApproval(t *testing.T) {
 	assert.Equal(t, int32(3), s.gets.Load())
 }
 
+// A command the server refused or cancelled never ran, so the held step cannot follow it.
+func TestHeldPlanStepReportsAPreviousStepThatNeverRan(t *testing.T) {
+	for _, status := range []string{"denied", "rejected", "cancelled"} {
+		t.Run(status, func(t *testing.T) {
+			s := &heldStepServer{conflict: heldStepAnswer, reads: []heldStepReply{
+				{body: `{"id":"` + previousStep + `","status":"` + status + `","success":false,"exit_code":null}`},
+			}}
+			stdout, stderr, code, elapsed := runHeldStepInBubble(t, s, "--output", "json", "--detach", "my-server", "id")
+
+			assert.Equal(t, utils.ExitCodePlanStepWaiting, code, stderr)
+			assert.JSONEq(t, heldStepJSON("The previous plan step ended without running (status: "+status+"), so this command cannot follow it. Tell the user, and do not send this command again unless they ask.",
+				`{"id":"`+previousStep+`","status":"`+status+`","finished":false,"success":false,"exit_code":null}`), stdout)
+			assert.Equal(t, int32(1), s.gets.Load())
+			assert.Less(t, elapsed, time.Second)
+		})
+	}
+}
+
+// The server may still accept a late result for a command whose agent timed out, and a phase-less
+// error is a command on its way to the agent, whichever read shows it first.
+func TestHeldPlanStepKeepsWaitingWhileThePreviousStepIsOpen(t *testing.T) {
+	for _, tc := range []struct{ name, fields string }{
+		{name: "late result", fields: `"status":"stuck","error_phase":"agent_timeout"`},
+		{name: "delivering", fields: `"status":"error","error_phase":null`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &heldStepServer{conflict: heldStepAnswer, reads: []heldStepReply{
+				{body: `{"id":"` + previousStep + `",` + tc.fields + `,"success":null,"exit_code":null}`},
+				{body: `{"id":"` + previousStep + `","status":"completed","success":true,"exit_code":0}`},
+			}}
+			stdout, stderr, code, _ := runHeldStepInBubble(t, s, "--output", "json", "--detach", "my-server", "id")
+
+			assert.Equal(t, utils.ExitCodePlanStepWaiting, code, stderr)
+			assert.Contains(t, stdout, `"exit_code": 0`)
+			assert.Equal(t, int32(2), s.gets.Load())
+		})
+	}
+}
+
 // The streaming path, which submits through the event stream, waits the same way.
 func TestHeldPlanStepOnTheStreamingPath(t *testing.T) {
 	s := &heldStepServer{conflict: heldStepAnswer, reads: []heldStepReply{{body: previousStepFailed}}}

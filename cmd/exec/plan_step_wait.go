@@ -66,7 +66,9 @@ func heldPlanStepFailure(ios *utils.IOStreams, ac *client.AlpaconClient, stdout,
 
 	status := utils.SanitizeTerminalText(details.Status)
 	var message string
-	if finished {
+	if neverRan(details) {
+		message = fmt.Sprintf("The previous plan step ended without running (status: %s), so this command cannot follow it. Tell the user, and do not send this command again unless they ask.", status)
+	} else if finished {
 		exitCode := ""
 		if details.ExitCode != nil {
 			exitCode = fmt.Sprintf(", exit code %d", *details.ExitCode)
@@ -102,22 +104,22 @@ func heldPlanStepFailure(ios *utils.IOStreams, ac *client.AlpaconClient, stdout,
 	return utils.NewSilentExitError(utils.ExitCodePlanStepWaiting)
 }
 
-// previousStepFinished reports whether details shows the previous plan step's command ended. A
-// command still queued or running has not finished, and neither has one held for approval or for
-// its purpose; an empty status says nothing either way. Once a read has seen the approval hold
-// (sawHold), a phase-less error is the server's state between the approval and the delivery to
-// the agent, not an end.
-func previousStepFinished(details event.EventDetails, sawHold bool) bool {
-	status := details.Status
-	if status == "" || event.IsRunningStatus(status) || event.IsAwaitingApprovalStatus(status) || event.IsAwaitingPurposeStatus(status) {
-		return false
-	}
-	delivering := status == "error" && (details.ErrorPhase == nil || *details.ErrorPhase == "")
-	return !sawHold || !delivering
+// previousStepOpen reports whether the previous plan step's command may still run or finish. That
+// covers one queued or running, one whose late result the server still accepts, one held for its
+// purpose or for approval, and one on its way to the agent after an approval. An empty status says
+// nothing either way, so it reads as open too.
+func previousStepOpen(details event.EventDetails) bool {
+	status := details.ExecutionStatus()
+	return status == "" || event.IsRunningStatus(status) || event.IsAwaitingPurposeStatus(status) || event.IsHeldStatus(details)
 }
 
-// waitForPreviousStep reads commandID until it finishes or planStepWaitTimeout ends, and returns
-// its last read and whether that read shows it finished. The first read goes out at once, since
+// neverRan reports whether the command ended before it ran: refused by the server or cancelled.
+func neverRan(details event.EventDetails) bool {
+	return details.IsRejected() || details.Status == "cancelled"
+}
+
+// waitForPreviousStep reads commandID until it ends or planStepWaitTimeout does, and returns its
+// last read and whether that read shows it ran and finished. The first read goes out at once, since
 // the command may have finished by the time the held answer arrived. A failed read is retried
 // within the window, a 429 after its Retry-After, up to utils.MaxConsecutivePollFailures in a
 // row; a refused read ends the wait. An error means no read succeeded, or one failed for good, so
@@ -127,7 +129,7 @@ func waitForPreviousStep(ac *client.AlpaconClient, commandID string) (event.Even
 	deadline := started.Add(planStepWaitTimeout)
 	var last event.EventDetails
 	var lastErr error
-	read, sawHold := false, false
+	read := false
 	failures, throttles := 0, 0
 	for {
 		ctx, cancel := context.WithDeadline(context.Background(), deadline)
@@ -138,10 +140,9 @@ func waitForPreviousStep(ac *client.AlpaconClient, commandID string) (event.Even
 		case err == nil:
 			last, read = details, true
 			failures, throttles = 0, 0
-			if previousStepFinished(details, sawHold) {
-				return details, true, nil
+			if !previousStepOpen(details) {
+				return details, !neverRan(details), nil
 			}
-			sawHold = sawHold || event.IsAwaitingApprovalStatus(details.Status)
 			gap = utils.NextPollTick(planStepPollTick, time.Since(started))
 		case read && time.Until(deadline) <= 0:
 			// The window ended during this read; the read before it is the state to report.

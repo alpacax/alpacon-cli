@@ -226,9 +226,10 @@ so far. A remote command that exits 10 itself reports remote_command_failed.
 Exit code 11 indicates the server held the command, unsubmitted, because it is
 a step of the work session's execution plan and the previous step's command has
 not finished. exec reads that command for up to 60 seconds and reports its
-state, then exits 11 whether it finished (its status and exit code are shown)
-or is still running when the 60 seconds end. The held command is never sent
-again: send it once more when it is still the next step. With --output json,
+state, then exits 11 whether it finished (its status and exit code are shown),
+ended without running or is still running when the 60 seconds end. The held
+command is never sent again: send it once more when it is still the next step.
+With --output json,
 {"status":"plan_step_waiting", ...} on stdout carries that command's state under
 previous_command (id, status, finished, success, exit_code). If the command
 cannot be read, the hold is reported as an error with exit code 1 and the
