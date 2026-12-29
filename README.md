@@ -628,6 +628,10 @@ For discovery and session creation, set `ALPACON_OUTPUT=json` on each CLI invoca
 ALPACON_OUTPUT=json alpacon server ls
 ALPACON_OUTPUT=json alpacon work-session create --requester-type agent \
   --purpose "Check application health" --scope command --server my-server --expires-in 1h
+# Or, if restarting rsyslog needs sudo, use this instead:
+ALPACON_OUTPUT=json alpacon work-session create --requester-type agent \
+  --purpose "Restart rsyslog" --scope command,sudo --sudo "systemctl restart rsyslog" \
+  --server my-server --expires-in 1h
 ```
 
 On exit `0`, read `work_session_id` from the create result and pass it to `ALPACON_OUTPUT=json alpacon exec --work-session SESSION_ID my-server -- uptime`. On exit `4`, the session already exists: read its ID from `context.work_session_id` of the pending result, follow its `next_actions`, and wait for approval before running the command.
@@ -817,6 +821,7 @@ Next:
   alpacon work-session use <ID>  # human: attach an existing session (rejects agent sessions)
   alpacon work-session create --scope command --server prod-1 --expires-in 1h --purpose "<intent>" --use  # none active? create a new one (human)
   alpacon work-session create --scope command --server prod-1 --expires-in 1h --purpose "<intent>" --requester-type agent  # none active? create a new one (AI agent; prefix the gated command with --work-session <ID>). Use --scope command,sudo only if a step is likely to need sudo. Name known commands in full with --sudo, omitting the leading sudo.
+  alpacon work-session create --scope command,sudo --sudo "systemctl restart rsyslog" --server prod-1 --expires-in 1h --purpose "Restart rsyslog" --requester-type agent  # AI agent alternative only if restarting rsyslog needs sudo. Substitute the exact commands your task needs.
 
 Note: Browser login and personal API tokens require an active, approved WorkSession. Service tokens use endpoint-specific authorization.
 ```
@@ -840,7 +845,8 @@ With `--output json`, the same refusal is a structured envelope on stderr—scri
     {"command": "alpacon work-session ls --status active", "description": "find an existing active session; AI agent: reuse it by prefixing the gated command with --work-session <ID>"},
     {"command": "alpacon work-session use <ID>", "description": "human: attach an existing session (rejects agent sessions)"},
     {"command": "alpacon work-session create --scope command --server prod-1 --expires-in 1h --purpose \"<intent>\" --use", "description": "none active? create a new one (human)"},
-    {"command": "alpacon work-session create --scope command --server prod-1 --expires-in 1h --purpose \"<intent>\" --requester-type agent", "description": "none active? create a new one (AI agent; prefix the gated command with --work-session <ID>). Use --scope command,sudo only if a step is likely to need sudo. Name known commands in full with --sudo, omitting the leading sudo."}
+    {"command": "alpacon work-session create --scope command --server prod-1 --expires-in 1h --purpose \"<intent>\" --requester-type agent", "description": "none active? create a new one (AI agent; prefix the gated command with --work-session <ID>). Use --scope command,sudo only if a step is likely to need sudo. Name known commands in full with --sudo, omitting the leading sudo."},
+    {"command": "alpacon work-session create --scope command,sudo --sudo \"systemctl restart rsyslog\" --server prod-1 --expires-in 1h --purpose \"Restart rsyslog\" --requester-type agent", "description": "AI agent alternative only if restarting rsyslog needs sudo. Substitute the exact commands your task needs."}
   ]
 }
 ```

@@ -82,6 +82,10 @@ If you need sudo later, update the same session by ID.
   ALPACON_OUTPUT=json alpacon server ls
   ALPACON_OUTPUT=json alpacon work-session create --requester-type agent \
     --purpose "<what you're doing>" --scope command --server <SERVER> --expires-in 1h
+  # Or, if restarting rsyslog needs sudo, use this instead:
+  ALPACON_OUTPUT=json alpacon work-session create --requester-type agent \
+    --purpose "Restart rsyslog" --scope command,sudo --sudo "systemctl restart rsyslog" \
+    --server <SERVER> --expires-in 1h
 On exit 0, read work_session_id from the JSON result and pass it to exec:
   ALPACON_OUTPUT=json alpacon exec --work-session <SESSION_ID> <SERVER> -- <COMMAND>
 Run a script with exec --upload --file as in step 3.

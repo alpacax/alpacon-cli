@@ -398,6 +398,12 @@ func workSessionNextActions(code, operation, target, activeWS string) []NextActi
 			{Command: agentCreateCmd, Description: "none active? create an agent session (" + agentNext + ")" + scopeAdvice},
 		}
 	case WorkSessionRequired:
+		if operation == OperationCommand {
+			createOrReuse = append(createOrReuse, NextAction{
+				Command:     fmt.Sprintf(`alpacon work-session create --scope command,sudo --sudo "systemctl restart rsyslog" --server %s --expires-in 1h --purpose "Restart rsyslog" --requester-type agent`, serverArg),
+				Description: "AI agent alternative only if restarting rsyslog needs sudo. Substitute the exact commands your task needs.",
+			})
+		}
 		return createOrReuse
 	case WorkSessionNotActive:
 		// Activation is approval/server-driven, not user-run; guide toward an active session.
