@@ -34,7 +34,7 @@ var (
 		"python": programOnStdin("WX", "cm", ""),
 		"perl":   programOnStdin("IMm", "eE", ""),
 		"ruby":   programOnStdin("CEIr", "e", ""),
-		"node":   programOnStdin("Cr", "ep", ""),
+		"node":   programOnStdin("Cr", "ep", `|\s+-p(?:\s+-)?\s*(?:['"`+"`"+`]\s*)?(?:$|[|&)]|\d?>)`), // -p alone prints what stdin evaluates to
 	}
 
 	// A shell's -n or -o noexec, which reads a script without running it.
@@ -103,9 +103,9 @@ func programOnStdin(takesValue, takesProgram, orElse string) *regexp.Regexp {
 		end   = "(?:[\\s'\"`)|&]|$)"
 	)
 	flag := `[^\W` + takesValue + takesProgram + `]`
-	options := `(?:\s+-(?:` + flag + `+|` + flag + `*[` + takesValue + `]\s*` + value + `)` +
-		`|\s+--(?:rcfile|init-file|require|import)\s+` + value +
-		`|\s+--[\w-]+(?:=` + value + `)?)*`
+	options := `(?:\s+[-+](?:` + flag + `+|` + flag + `*[` + takesValue + `]\s*` + value + `)` +
+		`|\s+--(?:rcfile|init-file|check-hash-based-pycs|encoding|disable|require|import|conditions|input-type)\s+` + value +
+		`|\s+--[\w-]*(?:=` + value + `)?)*`
 	// A quote right after the interpreter or its options closes an outer command, as in ssh web '...'.
 	return regexp.MustCompile("^(?:['\"`]|" + options + "(?:\\s*(?:$|[|&)])|\\s+\\d?>|\\s+(?:-|/dev/stdin|/dev/fd/0)" + end + "|['\"`]" + end + orElse + "))")
 }
