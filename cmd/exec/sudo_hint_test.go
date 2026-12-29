@@ -617,7 +617,18 @@ func TestSudoPolicyGuidanceForCommandsWithCommas(t *testing.T) {
 			hint := sudoDenialGuidance(denialLine(code))
 			assert.Contains(t, hint, "skip this update")
 			assert.Contains(t, hint, "without --sudo")
-			assert.Contains(t, hint, "web console")
+			assert.Contains(t, hint, "If you already have both scopes, ask a person to run the command.")
+		})
+	}
+}
+
+func TestSudoDenialHintsForAddingCommands(t *testing.T) {
+	t.Parallel()
+	for _, entry := range sudoDenialHints {
+		t.Run(entry.code, func(t *testing.T) {
+			t.Parallel()
+			hint := sudoDenialGuidance(denialLine(entry.code))
+			assert.NotRegexp(t, `(?i)\badd\b[^.]*\bcommands?\b[^.]*\bweb console\b`, hint)
 		})
 	}
 }

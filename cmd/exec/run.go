@@ -98,7 +98,7 @@ type sudoDenialEntry struct {
 const sudoPolicyCommaGuidance = `Commas separate patterns. For commands containing commas, skip this update.
 If needed, request --scope command,sudo without --sudo and keep your other scopes.
 Once active, run the command and let a person approve it if prompted.
-If you already have both scopes, ask a person to add the exact command in the web console.
+If you already have both scopes, ask a person to run the command.
 `
 
 // sudoDenialHints maps a non-interactive sudo denial code to guidance. The codes mirror the
