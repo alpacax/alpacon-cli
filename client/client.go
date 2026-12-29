@@ -131,8 +131,6 @@ type apiError struct {
 	apiPayload bool
 	body       []byte
 	outcome    utils.RefusalOutcome
-	// Absolute-URL requests carry external service fields through the JSON envelope.
-	preserveRefusalFields bool
 }
 
 // retryAfterError carries the server's Retry-After hint so a retrying caller
@@ -496,22 +494,18 @@ func readJSONResponse(resp *http.Response, trace *writeTrace) ([]byte, error) {
 // client built at startup and held for a half-hour approval wait would
 // otherwise never re-enter the refresh that NewAlpaconAPIClient runs once.
 func (ac *AlpaconClient) sendRequest(req *http.Request) ([]byte, error) {
-	body, _, err := ac.sendRequestFor(req, true)
+	body, _, err := ac.sendRequestWithStatus(req)
 	return body, err
 }
 
 // sendRequestWithStatus is sendRequest plus the response's HTTP status code; see roundTripWithStatus.
 func (ac *AlpaconClient) sendRequestWithStatus(req *http.Request) ([]byte, int, error) {
-	return ac.sendRequestFor(req, true)
-}
-
-func (ac *AlpaconClient) sendRequestFor(req *http.Request, workspace bool) ([]byte, int, error) {
-	if !workspace || !endsOnBlock(req) {
-		return ac.sendRenewing(req, workspace)
+	if !endsOnBlock(req) {
+		return ac.sendRenewing(req)
 	}
 	ctx, cancel := ac.UntilAgentBlocked(req.Context())
 	defer cancel()
-	body, status, err := ac.sendRenewing(req.WithContext(ctx), workspace)
+	body, status, err := ac.sendRenewing(req.WithContext(ctx))
 	if blocked := ac.AgentBlock(); err != nil && ctx.Err() != nil && blocked != nil {
 		return nil, http.StatusForbidden, blocked
 	}
@@ -532,16 +526,15 @@ func endsOnBlock(req *http.Request) bool {
 	return (isSafeMethod(req.Method) && !isKnownWrite(req)) || req.Context().Value(endOnBlockKey{}) != nil
 }
 
-// sendRenewing is sendRequestFor without the block.
-func (ac *AlpaconClient) sendRenewing(req *http.Request, workspace bool) ([]byte, int, error) {
-	body, status, rejected, err := ac.roundTripWithStatus(req, workspace)
+func (ac *AlpaconClient) sendRenewing(req *http.Request) ([]byte, int, error) {
+	body, status, rejected, err := ac.roundTripWithStatus(req)
 	retry, ok := ac.renewedRequest(rejected, err)
 	if !ok {
 		return body, status, err
 	}
 	NotifyRenewal(retry.Context())
 	mayHaveLanded := utils.IsOutcomeUnknown(err)
-	body, status, _, err = ac.roundTripWithStatus(retry, workspace)
+	body, status, _, err = ac.roundTripWithStatus(retry)
 	if mayHaveLanded {
 		err = markUnansweredResponse(err, status, true) // the replay answers the redirect hop, not the write before it
 	}
@@ -669,7 +662,7 @@ func replayableClone(req *http.Request) (*http.Request, bool) {
 
 // roundTripWithStatus returns the response body, the HTTP status, kept on a failure when a response came back,
 // and the request that response answers (see httpclient.RecordingLastHop), or req when Do failed.
-func (ac *AlpaconClient) roundTripWithStatus(req *http.Request, workspace bool) ([]byte, int, *http.Request, error) {
+func (ac *AlpaconClient) roundTripWithStatus(req *http.Request) ([]byte, int, *http.Request, error) {
 	if err := ac.AgentBlock(); err != nil {
 		return nil, http.StatusForbidden, req, err
 	}
@@ -692,7 +685,7 @@ func (ac *AlpaconClient) roundTripWithStatus(req *http.Request, workspace bool) 
 	if resp.StatusCode == http.StatusConflict {
 		fields, _ = utils.DecodeErrorObject(respBody)
 	}
-	workspaceRefusal := workspace && utils.IsRefusalResponse(resp.StatusCode, fields) && ac.IsWorkspaceResponse(resp)
+	workspaceRefusal := utils.IsRefusalResponse(resp.StatusCode, fields) && ac.IsWorkspaceResponse(resp)
 	refused := func(err error) error {
 		err = ac.withRefusalNextFor(err, workspaceRefusal)
 		if workspaceRefusal && utils.IsAgentBlocked(err) {
@@ -1190,23 +1183,6 @@ func (ac *AlpaconClient) sendPatchRequest(ctx context.Context, url string, body 
 	return ac.sendRequestWithStatus(req.WithContext(ctx))
 }
 
-// SendGetRequestToURL sends a GET request to an absolute URL (e.g., an external service)
-// using the client's authentication headers.
-func (ac *AlpaconClient) SendGetRequestToURL(absoluteURL string) ([]byte, error) {
-	req, err := http.NewRequest(http.MethodGet, absoluteURL, nil)
-	if err != nil {
-		return nil, err
-	}
-	req = ac.setHTTPHeader(req)
-	body, _, err := ac.sendRequestFor(req, false)
-	if refusal, ok := errors.AsType[*apiError](err); ok {
-		refusal.preserveRefusalFields = true
-		// A path on this service cannot direct a request against the workspace.
-		refusal.next = ""
-	}
-	return body, err
-}
-
 func (ac *AlpaconClient) IsUsingHTTPS() (bool, error) {
 	parsedURL, err := url.Parse(ac.BaseURL)
 	if err != nil {
@@ -1488,9 +1464,7 @@ func (e *apiError) ErrorFields() map[string]any {
 		}
 		parsed = clean
 	}
-	if !e.preserveRefusalFields {
-		e.outcome.ProjectFields(parsed, e.statusCode)
-	}
+	e.outcome.ProjectFields(parsed, e.statusCode)
 	if _, isEnvelopeCode := parsed["code"].(string); isEnvelopeCode {
 		delete(parsed, "code")
 	}
