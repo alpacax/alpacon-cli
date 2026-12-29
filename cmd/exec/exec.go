@@ -228,6 +228,24 @@ With --output json, check error_code on the last line of stderr. A wait that
 ends first reports command_still_running with context.command_id and a
 follow-up command in next_actions. Stdout keeps the remote output received
 so far. A remote command that exits 10 itself reports remote_command_failed.
+Exit code 11 indicates the server held the command, unsubmitted, because it is
+a step of the work session's execution plan and the previous step's command has
+not finished. exec reads that command for up to 60 seconds and reports its
+state, then exits 11 whether it finished (its status and exit code are shown),
+ended without running or is still running when the 60 seconds end. It stops
+reading at once when that command is waiting for its purpose, so that you can
+answer with 'alpacon exec purpose' in time, or for a person's approval. With
+--detach it reads nothing and names only the command's ID. The held command is
+never sent again: send it once more when the previous step succeeded and it is
+still the next step, without --upload and --overwrite if --upload already wrote
+the script. If the previous step failed or never ran, tell the user instead.
+With --output json,
+{"status":"plan_step_waiting", ...} on stdout carries that command's state under
+previous_command (id, status, finished, success, exit_code; no status with
+--detach). A remote command that exits 11 itself has already run and reports
+remote_command_failed, so do not send it again on the exit code alone. If the
+previous command cannot be read, the hold is reported as an error with exit
+code 1 and the 'alpacon exec logs' command that reads it.
 The server rejects a command whose command line contains a credential—a
 -p/--password flag, a KEY=VALUE secret such as PGPASSWORD=..., or a
 user:pass@host connection string—before it runs, with exit code 1. Pass the
@@ -409,6 +427,9 @@ func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout *utils.Out
 			if exitErr, ok := errors.AsType[*utils.ExitError](err); ok {
 				return exitErr
 			}
+			if failure := heldPlanStepFailure(ios, alpaconClient, stdout, stderr, err, false); failure != nil {
+				return failure
+			}
 			signalArgs := parsed
 			signalArgs.WorkSessionID = selection.ID()
 			err = utils.WithSignalFields(err, commandSignalFields(err, signalArgs), alpaconClient)
@@ -479,6 +500,10 @@ func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout *utils.Out
 			_, _ = stdout.Write(buf.Bytes())
 		}
 		return utils.NewExitError("%s", err)
+	}
+	// Nothing ran, so under --output json the report takes stdout in place of the empty buffer.
+	if failure := heldPlanStepFailure(ios, alpaconClient, stdout, stderr, err, true); failure != nil {
+		return failure
 	}
 	if file == nil && isLineTooLong(err) {
 		return lineTooLongFailure(ios, stderr, err, parsed)

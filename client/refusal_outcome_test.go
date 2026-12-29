@@ -226,6 +226,87 @@ func TestRefusalOutcomeWorkspaceOrigin(t *testing.T) {
 	}
 }
 
+// A 409 that carries reason_class is the held answer to a plan step sent before the
+// previous one finished: its decision, reason and step parse as on any refusal.
+func TestHeldConflictParsesAsARefusal(t *testing.T) {
+	t.Parallel()
+	err := sendRefusal(t, http.StatusConflict, `{"code":"command_execution_plan_step_waiting","decision":"held"`+issuedWait+`}`)
+	assert.Equal(t, http.StatusConflict, utils.HTTPStatusCode(err))
+	assert.Equal(t, "command_execution_plan_step_waiting", utils.StructuredErrorCode(err))
+	require.EqualError(t, err, "request failed (code: command_execution_plan_step_waiting)")
+	assert.True(t, utils.HasRefusalOutcome(err))
+	assert.True(t, utils.HasExecutableRefusalStep(err))
+	assert.Equal(t, []utils.NextAction{{Command: "alpacon exec logs " + priorCommand, Argv: []string{"alpacon", "exec", "logs", priorCommand}}}, utils.RefusalNextActions(err))
+	assertRefusalFields(t, err, `{"decision":"held"`+issuedWait+`}`)
+}
+
+func TestHeldConflictReadsHintAndNext(t *testing.T) {
+	t.Parallel()
+	err := sendRefusalFrom(t, newBearerClient, http.StatusConflict, "", `{"code":"future_conflict","decision":"held","hint":"Wait for the earlier step.","next":"/api/events/commands/","reason_class":"execution_order","next_step":{"kind":"stop"}}`)
+	require.EqualError(t, err, "request refused (HTTP 409, code: future_conflict)")
+	assert.Equal(t, []utils.NextAction{
+		{Description: "Wait for the earlier step."},
+		{Command: "alpacon api /api/events/commands/", Description: "Where the server says to check on this refusal"},
+	}, utils.RefusalNextActions(err))
+	assertRefusalFields(t, err, `{"decision":"held","hint":"Wait for the earlier step.","next":"/api/events/commands/","reason_class":"execution_order","next_step":{"kind":"stop"}}`)
+}
+
+func TestHeldConflictDropsAnInvalidDecision(t *testing.T) {
+	t.Parallel()
+	err := sendRefusal(t, http.StatusConflict, `{"code":"command_execution_plan_step_waiting","decision":["CANARY"]`+issuedWait+`}`)
+	require.EqualError(t, err, "request failed (code: command_execution_plan_step_waiting)")
+	assert.True(t, utils.HasExecutableRefusalStep(err))
+	assertRefusalFields(t, err, `{`+strings.TrimPrefix(issuedWait, ",")+`}`)
+}
+
+// decision is an envelope field on every refusal status, never a field error.
+func TestDecisionOnAForbiddenRefusal(t *testing.T) {
+	t.Parallel()
+	const body = `{"code":"permission_denied","gate":"role","missing":"role"` + issuedWait + `}`
+	plain := sendRefusal(t, http.StatusForbidden, body)
+	err := sendRefusal(t, http.StatusForbidden, strings.Replace(body, `"gate"`, `"decision":"refused","gate"`, 1))
+	require.EqualError(t, err, plain.Error())
+	assert.Equal(t, utils.RefusalNextActions(plain), utils.RefusalNextActions(err))
+	assertRefusalFields(t, err, `{"decision":"refused","gate":"role","missing":"role"`+issuedWait+`}`)
+}
+
+// A 409 without reason_class is not a refusal envelope: its fields stay request
+// fields and the CLI reads no hint, next path or step from it.
+func TestConflictWithoutReasonClassKeepsItsHandling(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, body, message, fields string }{
+		{
+			name:    "step without a reason",
+			body:    `{"code":"future_conflict","hint":"x","next":"/api/x/","next_step":` + priorStep + `}`,
+			message: "hint: x; next: /api/x/",
+			fields:  `{"hint":"x","next":"/api/x/","next_step":` + priorStep + `}`,
+		},
+		{
+			name:    "reason that is not a string",
+			body:    `{"code":"future_conflict","decision":"held","reason_class":7,"next_step":` + priorStep + `}`,
+			message: "decision: held",
+			fields:  `{"decision":"held","reason_class":7,"next_step":` + priorStep + `}`,
+		},
+		{
+			name:    "gate and hint only",
+			body:    `{"code":"future_conflict","gate":"role","hint":"x"}`,
+			message: "gate: role; hint: x",
+			fields:  `{"gate":"role","hint":"x"}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := sendRefusal(t, http.StatusConflict, tc.body)
+			assert.Equal(t, http.StatusConflict, utils.HTTPStatusCode(err))
+			require.EqualError(t, err, tc.message)
+			assert.False(t, utils.HasRefusalOutcome(err))
+			assert.False(t, utils.HasIssuedRefusalStep(err))
+			assert.Empty(t, utils.RefusalNextActions(err))
+			assertRefusalFields(t, err, tc.fields)
+		})
+	}
+}
+
 func assertRefusalFields(t *testing.T, err error, want string) string {
 	t.Helper()
 	var refusal *apiError
