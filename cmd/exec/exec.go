@@ -86,17 +86,22 @@ A script that exists only on the server takes --from-server: the CLI reads the
 file from the server as the account the script runs as, and submits those
 bytes, so no local copy is needed. With --upload the bytes written are the bytes submitted, and the agent still
 hashes the file at execution and refuses a mismatch. A file --upload wrote stays
-on the server even when the submission is then refused. An approval applies to
+on the server even when the submission is then refused. --upload and
+--from-server move the file through WebFTP, so the work session needs the webftp
+scope as well as command. An approval applies to
 exactly those bytes, on that server, as that account, with those arguments—it
 does not mean "the file is safe". Environment, libraries, the interpreter's
 version and anything the script fetches at run time are your responsibility;
 only the first entrypoint is verified. Composition (pipes, redirection, &&) goes
 inside the script, where it is reviewed and hashed with it; a one-off
-composition around a script stays on the ordinary command line. A reviewer can
-mark an approval standing, and you can reuse that approval for unchanged runs
-until it expires. Changing even one byte sends the script back for review. The
-approver decides whether to grant reuse, and a grant always expires: after the
-days --reuse-days proposed, or at the workspace ceiling (1 to 366 days, default 90).
+composition around a script stays on the ordinary command line. A command line
+that carries a script, or only runs one by its path with an interpreter and
+plain arguments, gets a hint on stderr naming the --file command to use next
+time. A reviewer can mark an approval standing, and you can reuse that approval
+for unchanged runs until it expires. Changing even one byte sends the script
+back for review. The approver decides whether to grant reuse, and a grant always
+expires: after the days --reuse-days proposed, or at the workspace ceiling (1 to
+366 days, default 90).
 
 --file runs the verified file on the host, so it cannot reach into a container
 or pod. For code that runs inside one (docker, podman, nerdctl or kubectl
@@ -511,6 +516,11 @@ func remoteExec(ios *utils.IOStreams, newClient clientFactory, stdout *utils.Out
 		return utils.NewCommandRunningExitError(timeout.CommandID, timeout.CommandStatus, timeout)
 	}
 	if commandFinished(err) {
+		if scriptRanToEnd(alpaconClient, err) {
+			hintArgs := parsed
+			hintArgs.WorkSessionID = selection.ID()
+			printScriptHint(stderr, hintArgs) // ahead of any JSON line, which stays last on stderr
+		}
 		warnOfLaterBlock(ios, stderr, alpaconClient, err)
 	}
 	if err == nil {

@@ -1,0 +1,252 @@
+package exec
+
+import (
+	"bytes"
+	"testing"
+	"time"
+
+	"github.com/alpacax/alpacon-cli/api/event"
+	"github.com/alpacax/alpacon-cli/client"
+	"github.com/alpacax/alpacon-cli/cmd/worksession"
+	"github.com/alpacax/alpacon-cli/pkg/cmdtest"
+	"github.com/alpacax/alpacon-cli/pkg/testutil"
+	"github.com/alpacax/alpacon-cli/utils"
+	"github.com/spf13/cobra"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestCarriesScriptBody(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name, command string
+		want          bool
+	}{
+		{"heredoc into a shell", "bash -s <<'EOF'\nset -e\ndf -h\nEOF", true},
+		{"heredoc that writes a script", "cat > /tmp/x.sh <<EOF\ndf -h\nEOF", true},
+		{"multi-line bash -c", "bash -c 'set -e\nfor s in a b; do\n  systemctl is-active $s\ndone'", true},
+		{"two-line bash -c", "bash -c 'echo one\necho two'", true},
+		{"heredoc into a container", "kubectl exec -i pod -- python - <<'PY'\nprint(1)\nPY", true},
+		{"multi-line python -c", "/usr/bin/python3 -c 'import os\nfor f in os.listdir():\n  print(f)'", true},
+		{"shebang", `bash -c \#!/bin/bash$'\n'set\ -u`, true},
+		{"decoded payload into a shell", "echo ZGYgLWg= | base64 -d | bash", true},
+		{"decoded payload into a script file", "echo ZGYgLWg= | base64 --decode > /var/tmp/x.sh && bash /var/tmp/x.sh", true},
+		{"one-line bash -c", "bash -c 'df -h | tail -1'", false},
+		{"decoded secret", "kubectl get secret db -o jsonpath='{.data.pw}' | base64 -d", false},
+		{"decoded certificate", "echo LS0t | base64 -d > /etc/ssl/site.pem", false},
+		{"here-string", "tr a b <<< abc\n", false},
+		{"multi-line SQL", "psql -c 'select 1\nfrom t\nwhere x'", false},
+		{"plain command", "systemctl status nginx", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, carriesScriptBody(tt.command))
+		})
+	}
+}
+
+func TestScriptRun(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		command string
+		want    *event.FileExecutionSuggestion
+	}{
+		{"bash /tmp/x.sh", &event.FileExecutionSuggestion{Path: "/tmp/x.sh", InterpreterName: "bash", Args: []string{}}},
+		{"python3 /opt/job.py --days 14", &event.FileExecutionSuggestion{Path: "/opt/job.py", InterpreterName: "python3", Args: []string{"--days", "14"}}},
+		{"/usr/bin/python3 /opt/job", &event.FileExecutionSuggestion{Path: "/opt/job", Interpreter: "/usr/bin/python3", Args: []string{}}},
+		{"sudo bash /srv/x.sh", nil},
+		{"bash -x /srv/x.sh", nil},
+		{"cd /srv && bash /srv/x.sh", nil},
+		{"bash /srv/x.sh 'a b'", nil},
+		{"./venv/bin/python /srv/x.py", nil},
+		{"/tmp/x.sh", nil},
+		{"cat /tmp/x.sh", nil},
+		{"bash x.sh", nil},
+		{"docker exec web bash /app/x.sh", nil},
+		{"bash /opt/monthly\u00a0report.sh", nil},
+		{"bash /opt/\u202ehs.x", nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.command, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, scriptRun(tt.command))
+		})
+	}
+}
+
+func TestPrintScriptHint(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name, want string
+		args       []string
+	}{
+		{"script by path keeps the account", "alpacon exec -u deploy --file /tmp/x.sh --from-server prod\n", []string{"-u", "deploy", "prod", "--", "/bin/bash", "/tmp/x.sh"}},
+		{"script by path keeps the interpreter", "alpacon exec --file /opt/job.py --from-server --interpreter /usr/bin/python3 prod\nPut the script's arguments after --.\n", []string{"prod", "--", "/usr/bin/python3", "/opt/job.py", "--days", "14"}},
+		{"script body only checked", "", []string{"prod", "--", "echo ZGYgLWg= | base64 -d > /tmp/x.sh && bash -n /tmp/x.sh"}},
+		{"sudo", "", []string{"prod", "--", "sudo", "bash", "/srv/x.sh"}},
+		{"script body", "alpacon exec --upload --file /path/to/script.sh --file-from ./script.sh prod\n", []string{"prod", "--", "bash -s <<EOF\ndf\nEOF"}},
+		{"script body in a container keeps the container command", "alpacon exec --upload --file /path/to/script.sh --file-from ./script.sh prod\n", []string{"prod", "--", "docker exec -i web sh <<EOF\ndf\nEOF"}},
+		{"plain command", "", []string{"prod", "--", "uptime"}},
+		{"verified file", "", []string{"--file", "/tmp/x.sh", "prod"}},
+		{"environment the file lane cannot take", "", []string{"--env=A=b", "prod", "--", "bash", "/tmp/x.sh"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ios, _, _ := utils.TestIOStreams()
+			parsed := ParseRemoteExecArgs(ios, tt.args)
+			require.Empty(t, parsed.Err)
+			var stderr bytes.Buffer
+
+			printScriptHint(&stderr, parsed)
+
+			if tt.want == "" {
+				assert.Empty(t, stderr.String())
+				return
+			}
+			assert.Contains(t, stderr.String(), "  "+tt.want)
+			assert.NotContains(t, stderr.String(), "14")
+			assert.Contains(t, stderr.String(), "webftp")
+			assert.Contains(t, stderr.String(), "file_exec_unsupported_agent")
+		})
+	}
+}
+
+func TestScriptHintAsksForTheDecodedScript(t *testing.T) {
+	t.Parallel()
+	var stderr bytes.Buffer
+
+	printScriptHint(&stderr, RemoteExecArgs{Server: "prod", Command: "echo ZGYgLWg= | base64 -d | bash"})
+
+	assert.Contains(t, stderr.String(), "save the script itself, decoded, to a local file")
+	assert.NotContains(t, stderr.String(), "save all of it")
+	assert.Contains(t, stderr.String(), "do not use it only to save or check one")
+}
+
+func TestOnlyChecksSyntax(t *testing.T) {
+	t.Parallel()
+	for command, want := range map[string]bool{
+		"bash -n /srv/x.sh":                                                                                         true,
+		"bash -n <<'EOF'\necho hi\nEOF":                                                                             true,
+		"bash -o noexec -s <<'EOF'\necho hi\nEOF":                                                                   true,
+		"bash -o pipefail -o noexec /srv/x.sh":                                                                      true,
+		"bash -eo noexec /srv/x.sh":                                                                                 true,
+		"cat > /tmp/x.sh <<EOF\necho hi\nEOF\nbash -n /tmp/x.sh":                                                    true,
+		"bash -s <<'EOF'\n# check with bash -n first\ndf -h\nEOF":                                                   false,
+		"bash <<'EOF'\necho ZWNobw== | base64 -d > /tmp/x.sh\nbash -n /tmp/x.sh\nEOF":                               true,
+		"bash -s <<'EOF'\nbash -n /tmp/x.sh && bash /tmp/x.sh\nEOF":                                                 false,
+		"bash <<'EOF'\nbash -n /tmp/x.sh\nsudo /tmp/x.sh\nEOF":                                                      false,
+		"bash <<'EOF'\n/bin/bash -n /tmp/x.sh && echo ok\nEOF":                                                      true,
+		"bash -s <<'EOF'\necho ZWNobw== | /usr/bin/base64 -d > /tmp/x.sh\nbash -n /tmp/x.sh\nEOF":                   true,
+		"bash <<'EOF'\n/usr/bin/apt-get install python3 curl\n/bin/chmod +x /tmp/x.sh\nbash -n /tmp/x.sh 2>&1\nEOF": true,
+		"bash <<'EOF'\nfor f in /srv/*.sh; do bash -n \"$f\"; done\nEOF":                                            true,
+		"bash <<'EOF'\nif bash -n /tmp/x.sh; then bash -euo pipefail /tmp/x.sh; fi\nEOF":                            false,
+		"bash <<'EOF'\nbash -n /tmp/job && /tmp/job --all\nEOF":                                                     false,
+		"bash <<'EOF'\nbash -n /tmp/x.sh\nout=$(/bin/bash /tmp/x.sh)\nEOF":                                          false,
+		"bash <<'EOF'\nbash -n \"$f\" && sudo -n \"$f\"\nEOF":                                                       false,
+		"bash <<'EOF'\nfind . /srv -name a\nbash -n /tmp/x.sh\nEOF":                                                 true,
+		"bash <<'EOF'\nbash -n /tmp/x.sh && . /tmp/x.sh\nEOF":                                                       false,
+		"bash -n <<'EOF'\nbash /tmp/x.sh\nEOF":                                                                      true,
+		"cat > /tmp/x.sh <<END-OF\necho hi\nEND-OF\nbash -n /tmp/x.sh":                                              true,
+		"cat > /tmp/x.sh <<EOF\nbash -n /srv/y.sh\nEOF\nbash /tmp/x.sh":                                             false,
+		"bash -o pipefail /srv/x.sh":                                                                                false,
+		"bash -o nounset /srv/x.sh":                                                                                 false,
+	} {
+		t.Run(command, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, want, onlyChecksSyntax(command))
+		})
+	}
+}
+
+func TestScriptRanToEnd(t *testing.T) {
+	t.Parallel()
+	for name, tt := range map[string]struct {
+		result error
+		want   bool
+	}{
+		"succeeded":             {nil, true},
+		"script failed":         {&event.RemoteCommandError{Output: "x"}, true},
+		"stuck":                 {&event.CommandStatusError{Status: "stuck"}, false},
+		"agent disconnected":    {&event.CommandStatusError{Status: "error", ErrorPhase: "agent_disconnected"}, false},
+		"cancelled":             {&event.CommandStatusError{Status: "cancelled"}, false},
+		"terminated by a block": {&event.RemoteCommandError{ErrorPhase: "terminated", DenialCode: utils.AgentBlocked}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, scriptRanToEnd(&client.AlpaconClient{}, tt.result))
+		})
+	}
+}
+
+// Serial: these swap the newCommandStream and selectWorkSession seams.
+func TestExecHintsAtTheFileLaneAfterAScriptRan(t *testing.T) {
+	for _, format := range []string{utils.OutputFormatTable, utils.OutputFormatJSON} {
+		t.Run(format, func(t *testing.T) {
+			home := t.TempDir()
+			writeExecCommandTestConfig(t, home, "https://workspace.example")
+			t.Setenv("HOME", home)
+			installSubmittingStream(t, submittedRun{id: submittedCommandID, output: "done\n", settled: &event.EventDetails{Result: "done\n"}})
+			installExecOfferSelection(t, worksession.Command)
+			ios, stdout, stderr := utils.TestIOStreams()
+			require.NoError(t, ios.SetOutputFormat(format))
+			parsed := ParseRemoteExecArgs(ios, []string{"prod", "--", "/bin/bash", "/tmp/x.sh"})
+
+			require.NoError(t, RemoteExec(ios, testClientFactory("https://workspace.example"), stdout, stderr, parsed))
+
+			assert.Equal(t, "done\n", stdout.String(), "the hint stays off stdout")
+			assert.Contains(t, stderr.String(), "alpacon exec --work-session old-session --file /tmp/x.sh --from-server prod")
+		})
+	}
+}
+
+// Serial, for the same seams.
+func TestExecGivesNoHintForACommandWithoutAnExit(t *testing.T) {
+	home := t.TempDir()
+	writeExecCommandTestConfig(t, home, "https://workspace.example")
+	t.Setenv("HOME", home)
+	installSubmittingStream(t, submittedRun{id: submittedCommandID, err: &event.CommandStatusError{Status: "stuck"}})
+	installExecOfferSelection(t, worksession.Command)
+	ios, stdout, stderr := utils.TestIOStreams()
+	parsed := ParseRemoteExecArgs(ios, []string{"prod", "--", "/bin/bash", "/tmp/x.sh"})
+
+	require.Error(t, RemoteExec(ios, testClientFactory("https://workspace.example"), stdout, stderr, parsed))
+
+	assert.NotContains(t, stderr.String(), "Hint: this command line")
+}
+
+// Serial: the poll tick is package state.
+func TestExecGivesNoHintWhenALaterRequestIsBlocked(t *testing.T) {
+	origTick := event.CommandPollTick
+	t.Cleanup(func() { event.CommandPollTick = origTick })
+	event.CommandPollTick = 10 * time.Millisecond
+	fake := blockLaterServer(t, `{"id":"`+logsWaitJobID+`","status":"completed","success":true,"exit_code":0}`, testutil.AgentBlockedBody)
+
+	_, stderr, _ := cmdtest.RunCaptured(func(ios *utils.IOStreams) *cobra.Command {
+		root := &cobra.Command{Use: "alpacon"}
+		root.AddCommand(NewExecCmd(fake.Factory(), ios))
+		return root
+	}, "exec", "web", "--", "/bin/bash", "/tmp/x.sh")
+
+	assert.Contains(t, stderr, "a later request was refused")
+	assert.NotContains(t, stderr, "Hint: this command line")
+}
+
+func TestScriptHintAfterACheckAndARun(t *testing.T) {
+	t.Parallel()
+	var stderr bytes.Buffer
+
+	printScriptHint(&stderr, RemoteExecArgs{Server: "prod", Command: "bash -s <<'EOF'\nbash -n /tmp/x.sh && bash /tmp/x.sh\nEOF"})
+
+	assert.Contains(t, stderr.String(), "--upload --file")
+}
+
+func TestNoScriptHintAfterOnlyACheck(t *testing.T) {
+	t.Parallel()
+	var stderr bytes.Buffer
+
+	printScriptHint(&stderr, RemoteExecArgs{Server: "prod", Command: "bash -s <<'EOF'\necho ZWNobw== | /usr/bin/base64 -d > /tmp/x.sh\nbash -n /tmp/x.sh\nEOF"})
+
+	assert.Empty(t, stderr.String())
+}

@@ -40,6 +40,9 @@ Supports SSH-like user@host:path syntax for specifying the username inline with 
 Remote paths use the format [USER@]SERVER:/path.
 All inline users must name the same user; -u overrides them all.
 
+To run a local script on a server, use 'alpacon exec --upload --file' instead of
+copying it first: it uploads the script and runs it as a file the reviewer can read.
+
 Use --work-session to attach this transfer to a specific work-session. This
 overrides the workspace's active work-session set via 'alpacon work-session use'.
 
