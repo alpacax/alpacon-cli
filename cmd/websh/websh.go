@@ -227,8 +227,11 @@ answer with 'alpacon exec purpose JOB_ID "..."', or submit through
 'alpacon exec --purpose' when the command is expected to be held.
 Exit code 11 indicates the server held the command, unsubmitted, because the
 previous step of the work session's execution plan has not finished. websh
-reads that command for up to 60 seconds, reports whether it finished or is
-still running, and exits 11 either way; it never sends the held command again.
+reads that command for up to 60 seconds, reports whether it finished, never
+ran or is still unfinished, and exits 11 in each case; it stops early when
+that command is waiting for its purpose or for approval. It never sends the
+held command again. A remote command that exits 11 itself reports
+remote_command_failed.
 When websh runs a command, the server rejects it before it runs if its command
 line contains a credential—a -p/--password flag, a KEY=VALUE secret such as
 PGPASSWORD=..., or a user:pass@host connection string—with exit code 1. Pass

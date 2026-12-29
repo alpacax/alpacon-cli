@@ -229,11 +229,12 @@ not finished. exec reads that command for up to 60 seconds and reports its
 state, then exits 11 whether it finished (its status and exit code are shown),
 ended without running or is still running when the 60 seconds end. It stops
 reading at once when that command is waiting for its purpose, so that you can
-answer with 'alpacon exec purpose' in time. With --detach it reads nothing and
-names only the command's ID. The held command is never sent again: send it once
-more when the previous step succeeded and it is still the next step, without
---upload and --overwrite if --upload already wrote the script. If the previous
-step failed or never ran, tell the user instead. With --output json,
+answer with 'alpacon exec purpose' in time, or for a person's approval. With
+--detach it reads nothing and names only the command's ID. The held command is
+never sent again: send it once more when the previous step succeeded and it is
+still the next step, without --upload and --overwrite if --upload already wrote
+the script. If the previous step failed or never ran, tell the user instead.
+With --output json,
 {"status":"plan_step_waiting", ...} on stdout carries that command's state under
 previous_command (id, status, finished, success, exit_code; no status with
 --detach). A remote command that exits 11 itself has already run and reports
