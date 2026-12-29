@@ -305,20 +305,26 @@ func PollForToken(deviceCodeRes *DeviceCodeResponse, envInfo *AuthEnvResponse) (
 			if ctx.Err() != nil {
 				return nil, timeoutErr
 			}
+			var retryAfter time.Duration
+			oauthErr, ok := errors.AsType[*oauthError](err)
+			if ok {
+				retryAfter = oauthErr.retryAfter
+			}
 			if next, retry := evaluatePollResponse(err, interval); retry {
 				interval = next
 				failures = 0
-				if time.Since(startTime).Seconds()+float64(interval) > float64(lifetime) {
+				tick := time.Duration(interval) * time.Second
+				wait := max(tick, utils.NextPollBackoff(tick, 0, retryAfter)) // Retry-After never shortens the interval
+				if time.Since(startTime)+wait > time.Duration(lifetime)*time.Second {
+					if oauthErr.rateLimited() {
+						return nil, mapAuth0Error(err)
+					}
 					return nil, timeoutErr
 				}
-				time.Sleep(time.Duration(interval) * time.Second)
+				time.Sleep(wait)
 				continue
 			}
 			if failures++; failures < utils.MaxConsecutivePollFailures && isTransientPollFailure(err) {
-				var retryAfter time.Duration
-				if oauthErr, ok := errors.AsType[*oauthError](err); ok {
-					retryAfter = oauthErr.retryAfter
-				}
 				wait := utils.NextPollBackoff(time.Duration(interval)*time.Second, failures-1, retryAfter)
 				if time.Since(startTime)+wait <= time.Duration(lifetime)*time.Second {
 					time.Sleep(wait)
