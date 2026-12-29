@@ -14,7 +14,10 @@ import (
 	"github.com/alpacax/alpacon-cli/client"
 )
 
-const scriptInterpreters = `(?:(?:ba|z|da|k)?sh|python[0-9.]*|perl|ruby|node)`
+const (
+	scriptInterpreters = `(?:(?:ba|z|da|k)?sh|python[0-9.]*|perl|ruby|node)`
+	interpreterOptions = `(?:\s+-\w*o\s+\w+|\s+-\w+)*` // -o takes a name, as in -o pipefail
+)
 
 var (
 	// A heredoc, an interpreter's -c or -e program, or a #! line.
@@ -22,16 +25,17 @@ var (
 	inlineProgramPattern = regexp.MustCompile(`(?:^|[\s;&|(/'"])` + scriptInterpreters + `\s+(?:-\w+\s+)*-\w*[ce]\s`)
 	shebangPattern       = regexp.MustCompile(`#!\s*/\S`)
 
-	// A decoded payload, and what makes it a script: an interpreter reading it on stdin, or a script
-	// file it is saved to.
+	// A decoded payload is a script when the first interpreter in its pipeline reads its program from
+	// stdin, or when the decoder, or a command that passes the bytes on, saves it to a script file.
 	decodePattern        = regexp.MustCompile(`base64\s+(?:-d|-D|--decode)\b`)
 	pipeLineBreakPattern = regexp.MustCompile(`\|[ \t]*\n\s*`)
+	pipelineEndPattern   = regexp.MustCompile(`[\n;]|&&|\|\|`)
 	pipedProgramPattern  = regexp.MustCompile(`\|\s*(?:sudo\s+)?(?:/[^\s|]*/)?(` + scriptInterpreters + `)\b`)
-	savedAsScriptPattern = regexp.MustCompile(`(?:>|\btee\s)\s*\S+\.(?:sh|bash|py|pl|rb)\b`)
-	// What follows an interpreter that has its program from -c, -e or a script file, so its stdin is
-	// data. A shell's -e only stops on errors, and its -s reads the script from stdin.
-	stdinIsDataPattern = regexp.MustCompile(`^(?:\s+-[a-rt-zA-Z0-9_]+)*\s+(?:-\w*c\b|/\S|[^\s\-'"|&;<>()]\S*\.(?:sh|bash|py|pl|rb)\b)`)
-	evalProgramPattern = regexp.MustCompile(`^(?:\s+-\w+)*\s+-\w*e\b`)
+	savedAsScriptPattern = regexp.MustCompile(`^[^|]*(?:\|\s*(?:sudo\s+)?(?:cat|tee|gunzip|gzip|zcat|xz)\b[^|]*)*(?:>|\|\s*(?:sudo\s+)?tee\s[^|]*?)\s*[^\s|]+\.(?:sh|bash|py|pl|rb)\b`)
+	// Nothing after the interpreter but options, or a name for stdin. Any other word is an inline
+	// program, a module or a script file, and the decoded bytes are its input.
+	programOnStdinPattern = regexp.MustCompile("^" + interpreterOptions + "(?:['\"`)]|\\s*(?:$|[|&)])|\\s+\\d?>|\\s+(?:-|/dev/stdin|/dev/fd/0)(?:[\\s'\"`)]|$))")
+	shellStdinPattern     = regexp.MustCompile("^" + interpreterOptions + "\\s+-\\w*s\\w*(?:[\\s'\"`)]|$)")
 
 	// A shell's -n or -o noexec, which reads a script without running it.
 	syntaxCheckPattern  = regexp.MustCompile(`(?:^|[\s;&|(/'"])(?:ba|z|da|k)?sh\s+(?:-\w*o\s+\w+\s+|-\w+\s+)*(?:-\w*n\w*(?:\s|$)|-\w*o\s+noexec\b)`)
@@ -50,29 +54,41 @@ func carriesScriptBody(command string) bool {
 	return shebangPattern.MatchString(command) ||
 		heredocPattern.MatchString(command) ||
 		decodesAScript(command) ||
-		(strings.Contains(command, "\n") && inlineProgramPattern.MatchString(command))
+		// A line break after a pipe only wraps the line.
+		(strings.Contains(pipeLineBreakPattern.ReplaceAllString(command, "| "), "\n") && inlineProgramPattern.MatchString(command))
 }
 
-// decodesAScript reports whether one line decodes a payload and runs it or saves it as a script.
+// decodesAScript reports whether a command decodes a payload and runs it or saves it as a script.
 func decodesAScript(command string) bool {
-	for line := range strings.SplitSeq(pipeLineBreakPattern.ReplaceAllString(command, "| "), "\n") {
-		decode := decodePattern.FindStringIndex(line)
+	command = pipeLineBreakPattern.ReplaceAllString(command, "| ")
+	for {
+		decode := decodePattern.FindStringIndex(command)
 		if decode == nil {
-			continue
+			return false
 		}
-		rest := line[decode[1]:]
-		if savedAsScriptPattern.MatchString(rest) {
+		command = command[decode[1]:]
+		pipeline := command
+		if end := pipelineEndPattern.FindStringIndex(command); end != nil {
+			pipeline, command = command[:end[0]], command[end[1]:]
+		} else {
+			command = ""
+		}
+		if savedAsScriptPattern.MatchString(pipeline) || pipesAScript(pipeline) {
 			return true
 		}
-		for _, program := range pipedProgramPattern.FindAllStringSubmatchIndex(rest, -1) {
-			name, after := rest[program[2]:program[3]], rest[program[1]:]
-			evaluates := !strings.HasSuffix(name, "sh") && evalProgramPattern.MatchString(after)
-			if !evaluates && !stdinIsDataPattern.MatchString(after) {
-				return true
-			}
-		}
 	}
-	return false
+}
+
+// pipesAScript reports whether the first interpreter in a pipeline reads its program from stdin. An
+// interpreter after it gets that program's output, not the decoded payload.
+func pipesAScript(pipeline string) bool {
+	program := pipedProgramPattern.FindStringSubmatchIndex(pipeline)
+	if program == nil {
+		return false
+	}
+	name, after := pipeline[program[2]:program[3]], pipeline[program[1]:]
+	return programOnStdinPattern.MatchString(after) ||
+		(strings.HasSuffix(name, "sh") && shellStdinPattern.MatchString(after))
 }
 
 // onlyChecksSyntax reports whether a command line checks a script instead of running it. A check
