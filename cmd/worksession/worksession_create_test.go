@@ -36,8 +36,9 @@ func TestCreateHelpExplainsWhenToRequestSudo(t *testing.T) {
 	failure, code := cmdtest.Run(cmd, "--help")
 	require.Equal(t, 0, code, failure)
 	help := strings.Join(strings.Fields(out.String()), " ")
-	assert.Contains(t, help, "Use --scope command,sudo only if a step is likely to need sudo.")
-	assert.Contains(t, help, "If you know the commands, name each one with --sudo")
+	assert.Contains(t, help, "protected files or logs, open the session with --scope command,sudo.")
+	assert.Contains(t, help, "Adding sudo later usually asks a person a second time.")
+	assert.Contains(t, help, "If you know them, name them with --sudo")
 	assert.Contains(t, help, `--sudo "systemctl restart rsyslog"`)
 	assert.Contains(t, help, "alpacon work-session update SESSION_ID --scope command,sudo")
 }

@@ -151,7 +151,7 @@ var sudoDenialHints = []sudoDenialEntry{
 			"Add --sudo with the full command and arguments, without the leading sudo.\n" +
 			"Commas separate patterns. Omit --sudo for commands containing commas.\n" +
 			"Adding a scope may require approval before it takes effect. If this scope change is already pending, wait for its approval before rerunning the command.\n" +
-			"Next time, request --scope command,sudo at creation only if a step is likely to need sudo, and name known commands with --sudo.\n",
+			"Next time, open with --scope command,sudo for server changes or protected reads. Name known commands with --sudo.\n",
 	},
 	{
 		// A command with no requesting user, i.e. a service-token submission, which this deployment

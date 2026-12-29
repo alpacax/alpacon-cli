@@ -215,14 +215,13 @@ $ alpacon cp ./file.txt <server>:/tmp/
 $ alpacon websh <server>
 $ alpacon tunnel <server> -l 9000 -r 8082
 
-# An AI agent replaces steps 3 and 4: it drops --use and websh, which an agent session
-# refuses, and names the session before the server on each command.
-$ alpacon work-session create \
-    --purpose "describe the task" \
-    --scope command \
-    --server <server> \
-    --expires-in 1h \
-    --requester-type agent
+# An AI agent replaces steps 3 and 4. Choose one session and pass its ID to exec.
+$ ALPACON_OUTPUT=json alpacon work-session create --requester-type agent \
+  --purpose "Restart rsyslog after rotating logs" --scope command,sudo \
+  --sudo "systemctl restart rsyslog" --server <server> --expires-in 1h
+# Or, for a read-only check
+$ ALPACON_OUTPUT=json alpacon work-session create --requester-type agent \
+  --purpose "Check application health" --scope command --server <server> --expires-in 1h
 $ alpacon event wait --type work_session --target <SESSION_ID> \
     --until activated,resumed --fail-fast --timeout 10m
 $ alpacon exec --work-session <SESSION_ID> <server> "uptime"
@@ -618,7 +617,7 @@ Commands run through Claude Code's `!` prefix count as an agent too.
 
 None of these count: no TTY, `CI`, `TERM_PROGRAM` or any other editor terminal, `CLAUDECODE` on its own, `REPL_ID`, `GOOSE_PROVIDER`, and `AGENT` with any value but `goose`. For an agent that sets none of the variables (for example Aider), set `AI_AGENT=<name>` in its environment.
 
-For commands, request `--scope command`. Use `--scope command,sudo` only if a step is likely to need sudo. If you know which commands, request pre-approval with `--sudo` when you open the session. Include the full arguments and omit the leading `sudo`. Use wildcards only if the task requires them. If the commands are still unknown, request just the scopes. Commas separate patterns. Omit `--sudo` for commands containing commas.
+If the task changes the server (edit, install, delete, restart) or reads protected files or logs, open the session with `--scope command,sudo`. You can request the scope before you know the exact commands. If you know them, name them with `--sudo`. Adding sudo later usually asks a person a second time. If you only read what your account can already see, `--scope command` is enough. Omit the leading sudo. Commas separate patterns, so skip `--sudo` for commands containing commas. Use wildcards only if the task requires them.
 
 If you need sudo later, run `alpacon work-session update SESSION_ID --scope command,sudo` on the same session. Include every other scope you want to keep and add any known commands with `--sudo`. Wait for any required approval.
 
@@ -627,11 +626,11 @@ For discovery and session creation, set `ALPACON_OUTPUT=json` on each CLI invoca
 ```bash
 ALPACON_OUTPUT=json alpacon server ls
 ALPACON_OUTPUT=json alpacon work-session create --requester-type agent \
-  --purpose "Check application health" --scope command --server my-server --expires-in 1h
-# Or, if restarting rsyslog needs sudo, use this instead:
+  --purpose "Restart rsyslog after rotating logs" --scope command,sudo \
+  --sudo "systemctl restart rsyslog" --server my-server --expires-in 1h
+# Or, for a read-only check
 ALPACON_OUTPUT=json alpacon work-session create --requester-type agent \
-  --purpose "Restart rsyslog" --scope command,sudo --sudo "systemctl restart rsyslog" \
-  --server my-server --expires-in 1h
+  --purpose "Check application health" --scope command --server my-server --expires-in 1h
 ```
 
 On exit `0`, read `work_session_id` from the create result and pass it to `ALPACON_OUTPUT=json alpacon exec --work-session SESSION_ID my-server -- uptime`. On exit `4`, the session already exists: read its ID from `context.work_session_id` of the pending result, follow its `next_actions`, and wait for approval before running the command.
@@ -820,7 +819,7 @@ Next:
   alpacon work-session ls --status active  # find an existing active session; AI agent: reuse it by prefixing the gated command with --work-session <ID>
   alpacon work-session use <ID>  # human: attach an existing session (rejects agent sessions)
   alpacon work-session create --scope command --server prod-1 --expires-in 1h --purpose "<intent>" --use  # none active? create a new one (human)
-  alpacon work-session create --scope command --server prod-1 --expires-in 1h --purpose "<intent>" --requester-type agent  # none active? create a new one (AI agent; prefix the gated command with --work-session <ID>). Use --scope command,sudo only if a step is likely to need sudo. Name known commands in full with --sudo, omitting the leading sudo. Commas separate patterns. Omit --sudo for commands containing commas. For example, if restarting rsyslog needs sudo, use --scope command,sudo --sudo "systemctl restart rsyslog" instead of --scope command.
+  alpacon work-session create --scope command --server prod-1 --expires-in 1h --purpose "<intent>" --requester-type agent  # none active? create a new one (AI agent; prefix the gated command with --work-session <ID>). If the task changes the server (edit, install, delete, restart) or reads protected files or logs, open the session with --scope command,sudo. You can request the scope before you know the exact commands. If you know them, name them with --sudo. Adding sudo later usually asks a person a second time. If you only read what your account can already see, --scope command is enough. Omit the leading sudo. Commas separate patterns, so skip --sudo for commands containing commas. For example, restart rsyslog after rotating logs with --scope command,sudo --sudo "systemctl restart rsyslog". Check application health with --scope command.
 
 Note: Browser login and personal API tokens require an active, approved WorkSession. Service tokens use endpoint-specific authorization.
 ```
@@ -844,7 +843,7 @@ With `--output json`, the same refusal is a structured envelope on stderr—scri
     {"command": "alpacon work-session ls --status active", "description": "find an existing active session; AI agent: reuse it by prefixing the gated command with --work-session <ID>"},
     {"command": "alpacon work-session use <ID>", "description": "human: attach an existing session (rejects agent sessions)"},
     {"command": "alpacon work-session create --scope command --server prod-1 --expires-in 1h --purpose \"<intent>\" --use", "description": "none active? create a new one (human)"},
-    {"command": "alpacon work-session create --scope command --server prod-1 --expires-in 1h --purpose \"<intent>\" --requester-type agent", "description": "none active? create a new one (AI agent; prefix the gated command with --work-session <ID>). Use --scope command,sudo only if a step is likely to need sudo. Name known commands in full with --sudo, omitting the leading sudo. Commas separate patterns. Omit --sudo for commands containing commas. For example, if restarting rsyslog needs sudo, use --scope command,sudo --sudo \"systemctl restart rsyslog\" instead of --scope command."}
+    {"command": "alpacon work-session create --scope command --server prod-1 --expires-in 1h --purpose \"<intent>\" --requester-type agent", "description": "none active? create a new one (AI agent; prefix the gated command with --work-session <ID>). If the task changes the server (edit, install, delete, restart) or reads protected files or logs, open the session with --scope command,sudo. You can request the scope before you know the exact commands. If you know them, name them with --sudo. Adding sudo later usually asks a person a second time. If you only read what your account can already see, --scope command is enough. Omit the leading sudo. Commas separate patterns, so skip --sudo for commands containing commas. For example, restart rsyslog after rotating logs with --scope command,sudo --sudo \"systemctl restart rsyslog\". Check application health with --scope command."}
   ]
 }
 ```

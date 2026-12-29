@@ -337,6 +337,14 @@ func targetClusterList(operation, clusterName string) []string {
 	return []string{clusterName}
 }
 
+// AgentSessionScopeHelp explains which command scopes to request before opening a session.
+const AgentSessionScopeHelp = `If the task changes the server (edit, install, delete, restart) or reads
+protected files or logs, open the session with --scope command,sudo.
+You can request the scope before you know the exact commands. If you know
+them, name them with --sudo. Adding sudo later usually asks a person a second time.
+If you only read what your account can already see, --scope command is enough.
+Omit the leading sudo. Commas separate patterns, so skip --sudo for commands containing commas.`
+
 func workSessionNextActions(code, operation, target, activeWS string) []NextAction {
 	if operation == OperationKube {
 		return kubeWorkSessionNextActions(code, target, activeWS)
@@ -366,7 +374,7 @@ func workSessionNextActions(code, operation, target, activeWS string) []NextActi
 	}
 	var scopeAdvice string
 	if agentScope == OperationCommand {
-		scopeAdvice = ". Use --scope command,sudo only if a step is likely to need sudo. Name known commands in full with --sudo, omitting the leading sudo. Commas separate patterns. Omit --sudo for commands containing commas."
+		scopeAdvice = ". " + strings.ReplaceAll(AgentSessionScopeHelp, "\n", " ")
 	}
 	// Reuse an active session first, then create one. Humans attach with `use`; agents cannot, so
 	// they pass --work-session <ID> to the gated command.
@@ -399,7 +407,7 @@ func workSessionNextActions(code, operation, target, activeWS string) []NextActi
 		}
 	case WorkSessionRequired:
 		if operation == OperationCommand {
-			createOrReuse[len(createOrReuse)-1].Description += ` For example, if restarting rsyslog needs sudo, use --scope command,sudo --sudo "systemctl restart rsyslog" instead of --scope command.`
+			createOrReuse[len(createOrReuse)-1].Description += ` For example, restart rsyslog after rotating logs with --scope command,sudo --sudo "systemctl restart rsyslog". Check application health with --scope command.`
 		}
 		return createOrReuse
 	case WorkSessionNotActive:
