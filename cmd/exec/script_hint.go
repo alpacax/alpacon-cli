@@ -16,7 +16,7 @@ import (
 
 const (
 	scriptInterpreters = `(?:(?:ba|z|da|k)?sh|python[0-9.]*|perl|ruby|node)`
-	interpreterOptions = `(?:\s+-\w*o\s+\w+|\s+-\w+)*` // -o takes a name, as in -o pipefail
+	interpreterOptions = `(?:\s+-(?:\w*o|[WX])\s+\w+(?::\S*)?|\s+-\w+|\s+--[\w-]+(?:=\S+)?)*` // -o, -W and -X take a word, as in -o pipefail
 )
 
 var (
@@ -31,11 +31,13 @@ var (
 	pipeLineBreakPattern = regexp.MustCompile(`\|[ \t]*\n\s*`)
 	pipelineEndPattern   = regexp.MustCompile(`[\n;]|&&|\|\|`)
 	pipedProgramPattern  = regexp.MustCompile(`\|\s*(?:sudo\s+)?(?:/[^\s|]*/)?(` + scriptInterpreters + `)\b`)
-	savedAsScriptPattern = regexp.MustCompile(`^[^|]*(?:\|\s*(?:sudo\s+)?(?:cat|tee|gunzip|gzip|zcat|xz)\b[^|]*)*(?:>|\|\s*(?:sudo\s+)?tee\s[^|]*?)\s*[^\s|]+\.(?:sh|bash|py|pl|rb)\b`)
+	savedAsScriptPattern = regexp.MustCompile(`^[^|]*(?:\|\s*(?:sudo\s+)?(?:/[^\s|]*/)?(?:cat|tee|gunzip|gzip|zcat|xz)\b[^|]*)*(?:>|\|\s*(?:sudo\s+)?(?:/[^\s|]*/)?tee\s[^|]*?)\s*[^\s|]+\.(?:sh|bash|py|pl|rb)\b`)
 	// Nothing after the interpreter but options, or a name for stdin. Any other word is an inline
 	// program, a module or a script file, and the decoded bytes are its input.
-	programOnStdinPattern = regexp.MustCompile("^" + interpreterOptions + "(?:['\"`)]|\\s*(?:$|[|&)])|\\s+\\d?>|\\s+(?:-|/dev/stdin|/dev/fd/0)(?:[\\s'\"`)]|$))")
-	shellStdinPattern     = regexp.MustCompile("^" + interpreterOptions + "\\s+-\\w*s\\w*(?:[\\s'\"`)]|$)")
+	programOnStdinPattern = regexp.MustCompile("^(?:['\"`]|" + interpreterOptions + "(?:\\s*(?:$|[|&)])|\\s+\\d?>|\\s+(?:-|/dev/stdin|/dev/fd/0)(?:[\\s'\"`)]|$)))")
+	// A shell also reads it with -s, or when only the closing quote of an outer command follows its
+	// options. A quote with text after it opens an inline program, as in -c'cat'.
+	shellStdinPattern = regexp.MustCompile("^" + interpreterOptions + "(?:\\s+-\\w*s\\w*(?:[\\s'\"`)]|$)|['\"`](?:[\\s'\"`)|&]|$))")
 
 	// A shell's -n or -o noexec, which reads a script without running it.
 	syntaxCheckPattern  = regexp.MustCompile(`(?:^|[\s;&|(/'"])(?:ba|z|da|k)?sh\s+(?:-\w*o\s+\w+\s+|-\w+\s+)*(?:-\w*n\w*(?:\s|$)|-\w*o\s+noexec\b)`)
