@@ -12,6 +12,7 @@ import (
 
 	"github.com/alpacax/alpacon-cli/cmd/iam"
 	"github.com/alpacax/alpacon-cli/cmd/server"
+	"github.com/alpacax/alpacon-cli/cmd/token"
 	"github.com/alpacax/alpacon-cli/pkg/cmdtest"
 	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/spf13/cobra"
@@ -174,6 +175,70 @@ func TestPendingRegistrationToken(t *testing.T) {
 					assert.Contains(t, out, ts.URL+"/approvals?selected="+approvalID)
 				}
 			}
+		})
+	}
+}
+
+func TestPendingMemberAndACLAdds(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ command, endpoint string }{
+		{"member add --group ops --user alex --role manager", "iam/memberships"},
+		{"acl command add " + recordID + " --command uptime", "security/command-acl"},
+		{"acl add " + recordID + " --command uptime", "security/command-acl"},
+		{"acl file add " + recordID + " --path /tmp/example --action download", "security/file-acl"},
+		{"acl server add " + recordID + " --server web", "security/server-acl"},
+		{"acl server add " + recordID + " --servers web", "security/server-acl/bulk"},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			t.Parallel()
+			route := "POST /api/" + tc.endpoint + "/"
+			fake := cmdtest.Server(t, map[string]cmdtest.Reply{
+				"GET /api/iam/groups/":      {Status: 200, Body: `{"count":1,"results":[{"name":"ops","id":"` + recordID + `"}]}`},
+				"GET /api/iam/users/":       {Status: 200, Body: `{"count":1,"results":[{"username":"alex","id":"` + recordID + `"}]}`},
+				"GET /api/servers/servers/": {Status: 200, Body: `{"count":1,"results":[{"name":"web","id":"` + recordID + `"}]}`},
+				route:                       {Status: 202, Body: `{"status":"pending_approval","approval_request_id":"` + approvalID + `"}`},
+			})
+			build := func(ios *utils.IOStreams) *cobra.Command {
+				if strings.HasPrefix(tc.command, "member") {
+					return iam.NewGroupCmd(fake.Factory(), ios)
+				}
+				return token.NewTokenCmd(fake.Factory(), ios)
+			}
+			args := strings.Fields(tc.command)
+			out, stderr, code := cmdtest.RunCaptured(build, args...)
+			assert.Equal(t, 4, code, stderr)
+			assert.Empty(t, out)
+			assert.Contains(t, stderr, approvalID)
+			assert.Contains(t, stderr, "waiting for approval")
+			assert.Contains(t, stderr, "not been applied")
+			assert.NotContains(t, stderr, "added")
+			out, stderr, code = cmdtest.RunJSON(build, args...)
+			assert.Equal(t, 2, fake.Hits(route))
+			assert.Equal(t, 4, code, stderr)
+			if strings.HasPrefix(tc.command, "acl add ") {
+				assert.Equal(t, "Command \"add\" is deprecated, use 'alpacon token acl command add' instead\n", stderr)
+			} else {
+				assert.Empty(t, stderr)
+			}
+			var result struct {
+				Applied *bool  `json:"applied"`
+				Status  string `json:"status"`
+				Message string `json:"message"`
+				Exit    int    `json:"exit_code"`
+				Context struct {
+					ID string `json:"request_id"`
+				} `json:"context"`
+				Actions []utils.NextAction `json:"next_actions"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(out), &result))
+			require.NotNil(t, result.Applied)
+			assert.False(t, *result.Applied)
+			assert.Equal(t, "pending_approval", result.Status)
+			assert.Equal(t, 4, result.Exit)
+			assert.Equal(t, approvalID, result.Context.ID)
+			assert.Contains(t, result.Message, "not been applied")
+			require.Len(t, result.Actions, 1)
+			assert.Contains(t, result.Actions[0].Description, "Approvals")
 		})
 	}
 }

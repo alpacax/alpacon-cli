@@ -205,11 +205,14 @@ func AddMember(ac *client.AlpaconClient, memberRequest MemberAddRequest) error {
 		return err
 	}
 
-	_, err = ac.SendPostRequest(membershipURL, memberRequest)
+	body, status, err := ac.SendPostRequestWithStatus(membershipURL, memberRequest)
 	if err != nil {
 		return err
 	}
 
+	if pending := utils.ParsePendingWrite(ac, status, body); pending != nil {
+		return pending
+	}
 	return nil
 }
 

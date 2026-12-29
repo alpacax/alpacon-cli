@@ -1,6 +1,8 @@
 package token
 
 import (
+	"errors"
+
 	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/spf13/cobra"
 )
@@ -31,4 +33,11 @@ If no ACL rule exists for a given type, that access is denied entirely.`,
 		newACLDeleteCmd(newClient, ios),
 	)
 	return cmd
+}
+
+func aclAddError(ios *utils.IOStreams, err error, message string) error {
+	if pending, ok := errors.AsType[*utils.PendingWrite](err); ok {
+		return ios.PendingWriteExit(pending, "The ACL change is waiting for approval and has not been applied yet.", nil)
+	}
+	return utils.NewExitError("%s: %v.", message, err)
 }
