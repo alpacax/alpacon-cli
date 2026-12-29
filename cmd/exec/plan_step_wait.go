@@ -88,7 +88,8 @@ func heldPlanStepFailure(ios *utils.IOStreams, ac *client.AlpaconClient, stdout,
 	case finished:
 		message = fmt.Sprintf("The previous plan step finished (%s). Send this command again if it is still the next step.", outcome)
 	case event.IsAwaitingPurposeStatus(details.Status):
-		message = fmt.Sprintf("The previous plan step is waiting for its purpose. Answer with 'alpacon exec purpose %s \"...\"' within about a minute, and send this command again once that step has finished.", held.CommandID)
+		message = fmt.Sprintf("The previous plan step is waiting for its purpose. Answer with 'alpacon exec purpose %s \"...\"' within about a minute, then check the result with 'alpacon exec logs %s'. Send this command again only if that step succeeded and this is still the next step. If it failed or never ran, tell the user instead.",
+			held.CommandID, held.CommandID)
 		actions = append(actions, utils.ExecPurposeAction(held.CommandID, "answer what the previous plan step's command is for"))
 	default:
 		message = fmt.Sprintf("The previous plan step has not finished within %ds (status: %s). Check it with 'alpacon exec logs %s' before sending this command again.",

@@ -296,6 +296,8 @@ func TestHeldPlanStepStopsWhenThePreviousStepNeedsItsPurpose(t *testing.T) {
 	assert.Equal(t, "awaiting_purpose", report.PreviousCommand.Status)
 	assert.False(t, report.PreviousCommand.Finished)
 	assert.Contains(t, report.Message, "alpacon exec purpose "+previousStep)
+	assert.Contains(t, report.Message, "Send this command again only if that step succeeded")
+	assert.Contains(t, report.Message, "If it failed or never ran, tell the user instead.")
 	require.Len(t, report.NextActions, 2)
 	assert.Contains(t, report.NextActions[0].Command, "alpacon exec purpose "+previousStep)
 	assert.Less(t, elapsed, time.Second)
