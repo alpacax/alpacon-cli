@@ -16,7 +16,9 @@ import (
 
 const (
 	scriptInterpreters = `(?:(?:ba|z|da|k)?sh|python[0-9.]*|perl|ruby|node)`
-	interpreterOptions = `(?:\s+-(?:\w*o|[WX])\s+\w+(?::\S*)?|\s+-\w+|\s+--[\w-]+(?:=\S+)?)*` // -o, -W and -X take a word, as in -o pipefail
+	optionValue        = "[^\\s\\-'\"`|;&<>()][^\\s'\"`|;&<>()]*"
+	interpreterOptions = `(?:\s+-(?:\w*o|[WX])\s+` + optionValue + `|\s+-\w+|\s+--[\w-]+(?:=` + optionValue + `)?)*` // -o, -W and -X take a word, as in -o pipefail
+	outerQuoteEnd      = "['\"`](?:[\\s'\"`)|&]|$)"
 )
 
 var (
@@ -35,9 +37,11 @@ var (
 	// Nothing after the interpreter but options, or a name for stdin. Any other word is an inline
 	// program, a module or a script file, and the decoded bytes are its input.
 	programOnStdinPattern = regexp.MustCompile("^(?:['\"`]|" + interpreterOptions + "(?:\\s*(?:$|[|&)])|\\s+\\d?>|\\s+(?:-|/dev/stdin|/dev/fd/0)(?:[\\s'\"`)]|$)))")
-	// A shell also reads it with -s, or when only the closing quote of an outer command follows its
-	// options. A quote with text after it opens an inline program, as in -c'cat'.
-	shellStdinPattern = regexp.MustCompile("^" + interpreterOptions + "(?:\\s+-\\w*s\\w*(?:[\\s'\"`)]|$)|['\"`](?:[\\s'\"`)|&]|$))")
+	// The closing quote of an outer command may follow the options too. After an option that takes a
+	// program or a module, a quote opens that instead, as in -c'cat'.
+	optionsThenQuoteEndPattern = regexp.MustCompile("^" + interpreterOptions + `(?:\s+-\w*[^\WceEmMpr]|\s+--[\w-]+(?:=` + optionValue + `)?|\s+-[WX]\s+` + optionValue + ")" + outerQuoteEnd)
+	// A shell also reads its program from stdin with -s, and its -e, -m, -p and -r take nothing.
+	shellStdinPattern = regexp.MustCompile("^" + interpreterOptions + "(?:\\s+-\\w*s\\w*(?:[\\s'\"`)]|$)|\\s+-(?:\\w*[^\\Wc]|\\w*o\\s+" + optionValue + ")" + outerQuoteEnd + ")")
 
 	// A shell's -n or -o noexec, which reads a script without running it.
 	syntaxCheckPattern  = regexp.MustCompile(`(?:^|[\s;&|(/'"])(?:ba|z|da|k)?sh\s+(?:-\w*o\s+\w+\s+|-\w+\s+)*(?:-\w*n\w*(?:\s|$)|-\w*o\s+noexec\b)`)
@@ -89,7 +93,7 @@ func pipesAScript(pipeline string) bool {
 		return false
 	}
 	name, after := pipeline[program[2]:program[3]], pipeline[program[1]:]
-	return programOnStdinPattern.MatchString(after) ||
+	return programOnStdinPattern.MatchString(after) || optionsThenQuoteEndPattern.MatchString(after) ||
 		(strings.HasSuffix(name, "sh") && shellStdinPattern.MatchString(after))
 }
 
