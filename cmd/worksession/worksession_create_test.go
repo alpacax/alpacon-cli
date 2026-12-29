@@ -35,7 +35,11 @@ func TestCreateHelpExplainsWhenToRequestSudo(t *testing.T) {
 	cmd.SetOut(out)
 	failure, code := cmdtest.Run(cmd, "--help")
 	require.Equal(t, 0, code, failure)
-	assert.Contains(t, strings.Join(strings.Fields(out.String()), " "), "Use --scope command,sudo only if a step is likely to need sudo.")
+	help := strings.Join(strings.Fields(out.String()), " ")
+	assert.Contains(t, help, "Use --scope command,sudo only if a step is likely to need sudo.")
+	assert.Contains(t, help, "If you know the commands, name each one with --sudo")
+	assert.Contains(t, help, `--sudo "systemctl restart rsyslog"`)
+	assert.Contains(t, help, "alpacon work-session update SESSION_ID --scope command,sudo")
 }
 
 func TestPollForApproval_TerminalStatusesAreDistinguishable(t *testing.T) {

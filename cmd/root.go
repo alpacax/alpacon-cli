@@ -77,6 +77,8 @@ Quick start (for humans and AI agents):
 
 AI agents can start with --scope command. Add webftp for scripts.
 Use --scope command,sudo only if a step is likely to need sudo.
+If you know which commands, name each in full with --sudo, without the leading sudo.
+If you need sudo later, update the same session by ID.
   ALPACON_OUTPUT=json alpacon server ls
   ALPACON_OUTPUT=json alpacon work-session create --requester-type agent \
     --purpose "<what you're doing>" --scope command --server <SERVER> --expires-in 1h

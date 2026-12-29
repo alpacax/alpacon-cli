@@ -422,7 +422,7 @@ func TestWorkSessionNextActions_AgentRecoveryKeepsAllowedScope(t *testing.T) {
 			t.Parallel()
 			wantCreate := "none active? create an agent session (prefix the gated command with --work-session <ID>)"
 			if operation == OperationCommand {
-				wantCreate += ". Use --scope command,sudo only if a step is likely to need sudo."
+				wantCreate += ". Use --scope command,sudo only if a step is likely to need sudo. Name known commands in full with --sudo, omitting the leading sudo."
 			}
 			actions := workSessionNextActions(WorkSessionAgentSessionRequired, operation, "prod-1", "")
 			assert.Equal(t, []NextAction{

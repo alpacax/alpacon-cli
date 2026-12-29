@@ -366,7 +366,7 @@ func workSessionNextActions(code, operation, target, activeWS string) []NextActi
 	}
 	var scopeAdvice string
 	if agentScope == OperationCommand {
-		scopeAdvice = ". Use --scope command,sudo only if a step is likely to need sudo."
+		scopeAdvice = ". Use --scope command,sudo only if a step is likely to need sudo. Name known commands in full with --sudo, omitting the leading sudo."
 	}
 	// Reuse an active session first, then create one. Humans attach with `use`; agents cannot, so
 	// they pass --work-session <ID> to the gated command.

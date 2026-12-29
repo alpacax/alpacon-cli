@@ -79,12 +79,18 @@ or, when the token cannot subscribe to events, check it with:
 Running create again with --wait would create a second session.
 
 For commands, request --scope command. Use --scope command,sudo only if a
-step is likely to need sudo. If you need sudo later, add it to this session
-with 'work-session update --scope', listing every scope you want to keep.
+step is likely to need sudo. If you know the commands, name each one with --sudo
+in the same request. Include all arguments. Use wildcards only if the task
+requires them. If the commands are still unknown, request just the scopes.
 
---sudo requests pre-approval for command patterns. An agent's pattern request
-always goes to a person. Approved patterns allow non-interactive sudo without
-an MFA prompt. Write each without the leading sudo: "systemctl restart
+If you need sudo later, update the same session:
+  alpacon work-session update SESSION_ID --scope command,sudo
+Include every other scope you want to keep. Add known commands with --sudo.
+Wait for any required approval before retrying.
+
+--sudo requests pre-approval from a person for an agent's command patterns.
+Approved patterns allow non-interactive sudo without an MFA prompt.
+Write each without the leading sudo: "systemctl restart
 nginx" matches 'sudo systemctl restart nginx', and a pattern that begins with
 sudo is refused. --sudo adds 'sudo' to the scopes --scope names and does not
 replace --scope. If a sudo command is later denied, follow the denial's guidance.
@@ -115,13 +121,11 @@ or let 'alpacon kube login CLUSTER' create the session itself.`,
   alpacon work-session create --scope command --server web-01 --expires-in 2h --purpose "deploy" --wait-approval 30m --use
 
   # AI agent: no --use and no websh scope; take the ID first, wait on it, then name it on each command
-  alpacon work-session create --scope command,sudo --server web-01 --expires-in 2h --purpose "restart rsyslog with sudo after rotating logs" --requester-type agent
+  alpacon work-session create --scope command,sudo --server web-01 --expires-in 2h --purpose "restart rsyslog after rotating logs" --requester-type agent \
+    --sudo "systemctl restart rsyslog"
   alpacon event wait --type work_session --target 550e8400-e29b-41d4-a716-446655440000 --until activated,resumed --fail-fast --timeout 10m
   alpacon exec --work-session 550e8400-e29b-41d4-a716-446655440000 web-01 -- sudo systemctl restart rsyslog
   alpacon work-session create --scope command --server web-01 --expires-in 1h --purpose "restart nginx" --account root
-
-  alpacon work-session create --scope command --server web-01 --expires-in 2h --purpose "nginx hotfix" \
-    --sudo "systemctl restart nginx,systemctl reload nginx" --sudo "tail -f /var/log/nginx/*.log"
 
   # Kubernetes: target a cluster, then open it with 'kube login'
   alpacon work-session create --scope kube_read,kube_exec --cluster prod-east --expires-in 2h --purpose "debug crashlooping api pods" --wait

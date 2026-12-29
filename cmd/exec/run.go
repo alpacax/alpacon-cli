@@ -146,10 +146,11 @@ var sudoDenialHints = []sudoDenialEntry{
 		code:         "WORK_SESSION_SCOPE_NOT_ALLOWED",
 		personClears: true,
 		guidance: "sudo was denied: your Work Session lacks the 'sudo' scope, which the server checks before evaluating any policy.\n" +
-			"Update this session instead of opening another. --scope replaces the whole list, so name every scope you keep. Omit SESSION_ID to use the active session.\n" +
+			"Update this session instead of opening another. --scope replaces the whole list, so name every scope you keep. Agents should pass SESSION_ID.\n" +
 			"  alpacon work-session update [SESSION_ID] --scope command,sudo\n" +
+			"Add --sudo with the full command and arguments, without the leading sudo.\n" +
 			"Adding a scope may require approval before it takes effect. If this scope change is already pending, wait for its approval before rerunning the command.\n" +
-			"Next time, request --scope command,sudo at creation only if a step is likely to need sudo.\n",
+			"Next time, request --scope command,sudo at creation only if a step is likely to need sudo, and name known commands with --sudo.\n",
 	},
 	{
 		// A command with no requesting user, i.e. a service-token submission, which this deployment

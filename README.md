@@ -618,7 +618,9 @@ Commands run through Claude Code's `!` prefix count as an agent too.
 
 None of these count: no TTY, `CI`, `TERM_PROGRAM` or any other editor terminal, `CLAUDECODE` on its own, `REPL_ID`, `GOOSE_PROVIDER`, and `AGENT` with any value but `goose`. For an agent that sets none of the variables (for example Aider), set `AI_AGENT=<name>` in its environment.
 
-For commands, request `--scope command`. Use `--scope command,sudo` only if a step is likely to need sudo. If you need it later, update the current session with `alpacon work-session update SESSION_ID --scope`, listing every scope to keep plus `sudo`. Wait for any required approval. The separate `--sudo` flag requests pre-approval for command patterns. An agent's pattern request always goes to a person.
+For commands, request `--scope command`. Use `--scope command,sudo` only if a step is likely to need sudo. If you know which commands, request pre-approval with `--sudo` when you open the session. Include the full arguments and omit the leading `sudo`. Use wildcards only if the task requires them. If the commands are still unknown, request just the scopes.
+
+If you need sudo later, run `alpacon work-session update SESSION_ID --scope command,sudo` on the same session. Include every other scope you want to keep and add any known commands with `--sudo`. Wait for any required approval.
 
 For discovery and session creation, set `ALPACON_OUTPUT=json` on each CLI invocation or in the agent's environment.
 
@@ -814,7 +816,7 @@ Next:
   alpacon work-session ls --status active  # find an existing active session; AI agent: reuse it by prefixing the gated command with --work-session <ID>
   alpacon work-session use <ID>  # human: attach an existing session (rejects agent sessions)
   alpacon work-session create --scope command --server prod-1 --expires-in 1h --purpose "<intent>" --use  # none active? create a new one (human)
-  alpacon work-session create --scope command --server prod-1 --expires-in 1h --purpose "<intent>" --requester-type agent  # none active? create a new one (AI agent; prefix the gated command with --work-session <ID>). Use --scope command,sudo only if a step is likely to need sudo.
+  alpacon work-session create --scope command --server prod-1 --expires-in 1h --purpose "<intent>" --requester-type agent  # none active? create a new one (AI agent; prefix the gated command with --work-session <ID>). Use --scope command,sudo only if a step is likely to need sudo. Name known commands in full with --sudo, omitting the leading sudo.
 
 Note: Browser login and personal API tokens require an active, approved WorkSession. Service tokens use endpoint-specific authorization.
 ```
@@ -838,7 +840,7 @@ With `--output json`, the same refusal is a structured envelope on stderr—scri
     {"command": "alpacon work-session ls --status active", "description": "find an existing active session; AI agent: reuse it by prefixing the gated command with --work-session <ID>"},
     {"command": "alpacon work-session use <ID>", "description": "human: attach an existing session (rejects agent sessions)"},
     {"command": "alpacon work-session create --scope command --server prod-1 --expires-in 1h --purpose \"<intent>\" --use", "description": "none active? create a new one (human)"},
-    {"command": "alpacon work-session create --scope command --server prod-1 --expires-in 1h --purpose \"<intent>\" --requester-type agent", "description": "none active? create a new one (AI agent; prefix the gated command with --work-session <ID>). Use --scope command,sudo only if a step is likely to need sudo."}
+    {"command": "alpacon work-session create --scope command --server prod-1 --expires-in 1h --purpose \"<intent>\" --requester-type agent", "description": "none active? create a new one (AI agent; prefix the gated command with --work-session <ID>). Use --scope command,sudo only if a step is likely to need sudo. Name known commands in full with --sudo, omitting the leading sudo."}
   ]
 }
 ```
