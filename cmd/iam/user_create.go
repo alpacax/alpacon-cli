@@ -99,12 +99,8 @@ func promptForUser(ac *client.AlpaconClient) (iam.UserCreateRequest, error) {
 	userRequest.IsLdapUser = utils.PromptForBool("LDAP status")
 
 	// Only superusers were offered two privilege prompts after the LDAP answer.
-	if ac.Privileges == "superuser" {
-		for range 2 {
-			if utils.ReadRedirectedBool() {
-				return userRequest, utils.NewUsageExitError("Create administrator and superuser accounts in the Alpacon web console.")
-			}
-		}
+	if ac.Privileges == "superuser" && utils.QueuedInputHasYes(2) {
+		return userRequest, utils.NewUsageExitError("Create administrator and superuser accounts in the Alpacon web console.")
 	}
 
 	return userRequest, nil

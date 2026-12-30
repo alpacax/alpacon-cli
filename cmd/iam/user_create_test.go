@@ -9,7 +9,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/alpacax/alpacon-cli/config"
 	"github.com/alpacax/alpacon-cli/pkg/cmdtest"
@@ -118,6 +120,53 @@ func TestUserCreateRedirectsPrivilegeRequestsToConsole(t *testing.T) {
 			assert.Empty(t, stdout)
 			assert.Equal(t, utils.ExitCodeUsageError, code)
 			assert.Contains(t, stderr, "Create administrator and superuser accounts in the Alpacon web console.")
+		})
+	}
+}
+
+// Serial: it swaps stdin and captures the process streams used by the prompts.
+func TestUserCreateResultsWhileInputPipeIsOpen(t *testing.T) {
+	setUserCreateConfig(t)
+	tests := []struct {
+		name       string
+		answers    string
+		wantCode   int
+		wantPosts  int
+		wantStdout string
+	}{
+		{"member", "", 0, 1, "Gen3rated-Pw!x\n"},
+		{"complete answers", "no\nyes\n", utils.ExitCodeUsageError, 0, ""},
+		{"unfinished line", "yes", 0, 1, "Gen3rated-Pw!x\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			input, writer, err := os.Pipe()
+			require.NoError(t, err)
+			previous := os.Stdin
+			os.Stdin = input
+			t.Cleanup(func() {
+				os.Stdin = previous
+				_ = input.Close()
+				_ = writer.Close()
+			})
+			_, err = writer.WriteString(userCreateInput + tt.answers)
+			require.NoError(t, err)
+
+			fake := userCreateServer(t, cmdtest.Reply{
+				Status: http.StatusCreated,
+				Body:   `{"password":"Gen3rated-Pw!x"}`,
+			})
+			var forcedClose atomic.Bool
+			stop := time.AfterFunc(2*time.Second, func() {
+				forcedClose.Store(true)
+				_ = writer.Close()
+			})
+			defer stop.Stop()
+			stdout, stderr, code := runUserCreate(t, fake)
+			assert.False(t, forcedClose.Load(), "the command waited for the input pipe to close")
+			assert.Equal(t, tt.wantPosts, fake.Hits("POST /api/iam/users/"))
+			assert.Equal(t, tt.wantCode, code, stderr)
+			assert.Equal(t, tt.wantStdout, stdout)
 		})
 	}
 }
