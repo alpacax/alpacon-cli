@@ -56,8 +56,8 @@ before they take effect. Write each pattern without the leading sudo:
 that begins with sudo is refused.
 
 Use --kind, --reference or --recovery to edit change information while a
-session is pending. An edit can start approval over. The result says so when
-it does.
+session is pending. Changing the kind, ticket or recovery plan starts approval
+over. The CLI prints a notice when the server reports the restart.
 
 If SESSION_ID is omitted, the effective work session is resolved from the
 ALPACON_WORK_SESSION environment variable, then the workspace's active session

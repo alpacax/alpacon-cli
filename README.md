@@ -598,7 +598,9 @@ Override the active session per command with `--work-session <id>` or `ALPACON_W
 
 #### Change information
 
-Use `--kind`, `--reference` and `--recovery` on `work-session create` or `kube login` to tell the approver what you plan to do. Keep the purpose in `--purpose`. These optional details grant no access. When `kube login` reuses a session, it leaves that session unchanged and warns if you supplied change information.
+Use `--kind`, `--reference` and `--recovery` on `work-session create` or `kube login` to tell the approver what you plan to do. Keep the purpose in `--purpose`. These optional details grant no access.
+
+When `kube login` reuses a session, it leaves that session unchanged and warns if you supplied change information. For a pending session, the warning appears before the wait and shows how to send the details with `alpacon work-session update SESSION_ID` and the same flags.
 
 ```bash
 $ alpacon work-session create --server web-01 --scope command --expires-in 1h \
@@ -612,9 +614,9 @@ $ alpacon work-session describe <session-id>
 - `--reference` takes a ticket or incident ID on one line, up to 128 characters.
 - `--recovery` describes how to undo the change or restore service, up to 500 characters. An agent declaring `change` needs a recovery plan. An emergency change can proceed without one.
 
-While approval is pending, `work-session update` sends only the fields you specify. Use `--reference ""` or `--recovery ""` to clear text. An edit can start approval over. The result says so when it does. After approval, open a new session for different work.
+While approval is pending, `work-session update` sends only the fields you specify. Use `--reference ""` or `--recovery ""` to clear text. Changing the kind, ticket or recovery plan starts approval over. After approval, open a new session for different work.
 
-When the server reports a restart, the CLI prints a notice and the new approval request ID on stderr. JSON output carries `approval_restarted` when the server sends it, alongside `approval_request_id`.
+The CLI prints a notice and the new approval request ID on stderr in table mode when the server reports a restart. JSON output carries `approval_restarted` when the server sends it, alongside `approval_request_id`.
 
 `work-session describe` shows the stated details in the table and keeps `change_info` in JSON, where the emergency kind is `emergency_change`. If a response omits change information you sent, the CLI warns on stderr. When the server returns `change_info`, a detected agent that opens a session without `--kind` gets a reminder on stderr after the result, including in JSON mode.
 
