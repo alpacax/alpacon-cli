@@ -220,11 +220,18 @@ func PromptForBool(prompt string) bool {
 	return promptForBool(os.Stdin, prompt)
 }
 
+// ReadRedirectedBool reads a yes or no answer without prompting when stdin is redirected.
+func ReadRedirectedBool() bool {
+	return !term.IsTerminal(int(os.Stdin.Fd())) && promptForBool(os.Stdin, "")
+}
+
 func promptForBool(r io.Reader, prompt string) bool {
 	reader := lineReader(r)
 
 	for {
-		_, _ = fmt.Fprintf(TrackedStderr(), "%s [y/n]: ", prompt)
+		if prompt != "" {
+			_, _ = fmt.Fprintf(TrackedStderr(), "%s [y/n]: ", prompt)
+		}
 		line, err := reader.ReadString('\n')
 		noteEchoedNewline(r, err)
 		input := strings.TrimSpace(strings.ToLower(line))
@@ -236,10 +243,14 @@ func promptForBool(r io.Reader, prompt string) bool {
 			return false
 		}
 		if err != nil {
-			_, _ = fmt.Fprintln(TrackedStderr())
+			if prompt != "" {
+				_, _ = fmt.Fprintln(TrackedStderr())
+			}
 			return false
 		}
-		CliWarning("Invalid input. Please enter 'y' (yes) or 'n' (no).")
+		if prompt != "" {
+			CliWarning("Invalid input. Please enter 'y' (yes) or 'n' (no).")
+		}
 	}
 }
 
