@@ -91,6 +91,7 @@ func TestPendingAssignmentUpdate(t *testing.T) {
 					assert.Equal(t, 4, code)
 					assert.Empty(t, stderr)
 					assert.Contains(t, stdout, "not been applied")
+					assert.Contains(t, stdout, "The "+strings.TrimSuffix(tc.field, "s")+" assignments are waiting for approval")
 					assert.Contains(t, stdout, "Approvals")
 					assert.NotContains(t, stdout, "--wait")
 					assert.NotContains(t, stdout, "Slack")

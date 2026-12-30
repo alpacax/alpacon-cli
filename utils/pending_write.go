@@ -48,23 +48,49 @@ func (p *PendingWrite) Error() string {
 
 // WriteNotice leaves stdout available for the original response to a raw API call.
 func (p *PendingWrite) WriteNotice(w io.Writer, message string) error {
-	if p.requestID != "" {
-		message += " Request ID: " + p.requestID + "."
-	}
-	_, err := fmt.Fprintln(w, message, p.review.PlainText())
+	_, err := fmt.Fprintln(w, p.notice(message))
 	return err
 }
 
-// PendingAssignment reports the held part of a group or server edit.
+func (p *PendingWrite) notice(message string) string {
+	if p.requestID != "" {
+		message += " Request ID: " + p.requestID + "."
+	}
+	return message + " " + p.review.PlainText()
+}
+
+// PendingAssignment reports the held server assignments of a group edit.
 func (s *IOStreams) PendingAssignment(p *PendingWrite) error {
 	return s.PendingWriteExit(p, "The server assignments are waiting for approval and have not been applied yet. Other fields may already be saved.", nil)
 }
 
+// PendingToken separates the ID safe for diagnostics from the one-time output.
+type PendingToken struct {
+	ID       string
+	Resource any
+}
+
 // PendingWriteExit preserves a newly issued registration token in the pending JSON result.
-func (s *IOStreams) PendingWriteExit(p *PendingWrite, message string, resource any) error {
+func (s *IOStreams) PendingWriteExit(p *PendingWrite, message string, token *PendingToken) error {
 	exit := NewSilentExitError(ExitCodePendingApproval)
+	const lookup = " Check alpacon server token ls before creating another token."
+	if token != nil && token.Resource == nil {
+		message += lookup
+	}
 	if !s.IsJSON() {
 		return WithOutputError(exit, p.WriteNotice(s.ErrOut, message))
+	}
+	fallback := message
+	var resource any
+	if token != nil {
+		resource = token.Resource
+		if resource != nil {
+			message += " Save the one-time key now."
+			fallback += lookup
+		}
+		if IsUUID(token.ID) {
+			fallback += " Token ID: " + token.ID + "."
+		}
 	}
 	envelope := struct {
 		pendingApprovalJSON
@@ -81,6 +107,6 @@ func (s *IOStreams) PendingWriteExit(p *PendingWrite, message string, resource a
 		},
 		Resource: resource,
 	}
-	s.PrintOpenStatus(envelope, envelope.Status, message)
+	s.PrintOpenStatus(envelope, envelope.Status, p.notice(fallback))
 	return exit
 }

@@ -71,11 +71,13 @@ The token key is displayed once at creation time and cannot be retrieved again.`
 			resp, err := serverAPI.CreateRegistrationToken(alpaconClient, req)
 			if pending, ok := errors.AsType[*utils.PendingWrite](err); ok {
 				message := "The group assignments have not been applied yet. This token cannot register servers while waiting for approval."
+				token := &utils.PendingToken{ID: resp.ID}
 				if strings.TrimSpace(resp.Key) == "" {
-					return ios.PendingWriteExit(pending, message+" No key was returned. Check the token list before creating another token.", nil)
+					return ios.PendingWriteExit(pending, message+" No key was returned.", token)
 				}
 				if ios.IsJSON() {
-					return ios.PendingWriteExit(pending, message+" Save the one-time key now.", resp)
+					token.Resource = resp
+					return ios.PendingWriteExit(pending, message, token)
 				}
 				if writeErr := warnTokenKey(ios, "Save this key now—it will not be shown again", resp.Key); writeErr != nil {
 					return tokenOutputError(writeErr, name, resp.ID)

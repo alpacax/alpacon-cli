@@ -35,7 +35,7 @@ func newServerUpdateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Co
 
 			serverDetail, err := server.UpdateServer(alpaconClient, serverName)
 			if pending, ok := errors.AsType[*utils.PendingWrite](err); ok {
-				return ios.PendingAssignment(pending)
+				return ios.PendingWriteExit(pending, "The group assignments are waiting for approval and have not been applied yet. Other fields may already be saved.", nil)
 			}
 			if err != nil {
 				if ios.ReportNoChanges(err) {
