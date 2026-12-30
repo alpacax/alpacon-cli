@@ -22,14 +22,7 @@ var (
 	heredocPattern       = regexp.MustCompile(`(?:^|[^<])<<-?\s*\\?['"]?[A-Za-z_]\w*['"]?[^\n]*\n`)
 	inlineProgramPattern = regexp.MustCompile(`(?:^|[\s;&|(/'"])` + scriptInterpreters + `\s+(?:-\w+\s+)*-\w*[ce]\s`)
 	decodePattern        = regexp.MustCompile(`base64\s+(?:-d|-D|--decode)\b`)
-	// Where decoded output may become a script: an interpreter or a script file.
-	scriptSinkPattern = regexp.MustCompile(`\|\s*(?:sudo\s+)?(?:/\S*/)?(` + scriptInterpreters + `)\b|(?:>|\btee\s)\s*\S+\.(?:sh|bash|py|pl|rb)\b`)
-	// A later decoder in the same pipeline may turn data into a script again.
-	decodesAgainPattern = regexp.MustCompile(`^[^;&\n]{0,500}\|\s*base64\s+(?:-d|-D|--decode)\b`)
-	// An interpreter behind another word, as in nohup bash.
-	runsBeforePattern = regexp.MustCompile(`[\s/]` + scriptInterpreters + `\b`)
-	// What lets an inline program run the text it reads.
-	mayRunStdinPattern   = regexp.MustCompile("\\b(?:exec|eval|compile|source|system|xargs|base64|" + scriptInterpreters + ")\\b|/dev/|/proc/|`|(?:^|[\\s;&|'\"])\\.\\s")
+	decodedScriptPattern = regexp.MustCompile(decodePattern.String() + `[^\n]*?(?:\|\s*(?:sudo\s+)?(?:/\S*/)?` + scriptInterpreters + `\b|(?:>|\btee\s)\s*\S+` + scriptSuffixes + `\b)`)
 	pipeLineBreakPattern = regexp.MustCompile(`\|[ \t]*\n\s*`)
 	shebangPattern       = regexp.MustCompile(`#!\s*/\S`)
 
@@ -53,90 +46,99 @@ func carriesScriptBody(command string) bool {
 		(strings.Contains(command, "\n") && inlineProgramPattern.MatchString(command))
 }
 
-// stdinIsData matches arguments that show an interpreter's stdin is its input: options without a
-// value, then a quoted program, a module or a script file.
-func stdinIsData(flags, program, module string) *regexp.Regexp {
+const (
+	scriptSuffixes = `\.(?:sh|bash|py|pl|rb)`
+	pipelineArgs   = "(?:[^|;&<>()`\\n]|2>&1|2>\\s*[^\\s|;&<>()`]+)*"
+)
+
+// These patterns read a pipeline that only handles decoded data. What they do not match keeps the hint.
+var (
+	// Before the decoder: a group or a substitution, whose output may go to a shell.
+	groupPattern       = regexp.MustCompile("[(){`]|\\b(?:do|then|else|exec)\\b")
+	decoderArgsPattern = regexp.MustCompile("^(?:[^|;&<>()`\\n]|2>\\s*[^\\s|;&<>()`]+|<{1,3})*")
+	textFilterPattern  = regexp.MustCompile(`^\|\s*(?:cat|column|cut|grep|gunzip|head|jq|sort|tail|tr|uniq|wc|zcat)\b` + pipelineArgs)
+	pipelineArgsRegexp = regexp.MustCompile(`^(?:['"\s]` + pipelineArgs + `)?`)
+	pipelineEndPattern = regexp.MustCompile("^(?:>{1,2}\\s*([^\\s|;&<>()`]+))?['\"\\s]*$")
+	scriptFilePattern  = regexp.MustCompile(scriptSuffixes + `\b`)
+	// What lets an inline program run the text it reads.
+	runsInputPattern = regexp.MustCompile("exec|eval|compile|system|spawn|popen|subprocess|child_process|runIn|base64|%x|\\b" + scriptInterpreters + "\\b|/dev/|/proc/|`")
+	// A shell's -c is left out: any command in it may run its input.
+	dataStagePatterns = []*regexp.Regexp{
+		dataStage(`(?:ba|z|da|k)?sh`, "eluvx", ""),
+		dataStage(`python[0-9.]*`, "BEIOPSqsuv", `-[BEIOPSqsuv]*c`),
+		dataStage(`perl`, "Ttw", `-[Tlanptw]*[eE]`),
+		dataStage(`ruby`, "w", `-[lanpw]*e`),
+		dataStage(`node`, "i", `-p?e|-p|--eval|--print`),
+	}
+)
+
+// dataStage matches an interpreter whose arguments show that its stdin is input: options without a
+// value, then a quoted program, a Python module or a script file.
+func dataStage(interpreter, flags, program string) *regexp.Regexp {
 	const word = "[^\\s'\"`$|;&<>()\\\\]"
-	return regexp.MustCompile(`^(?:\s+-[` + flags + `]+)*\s+(?:` + program + "\\s*(?P<program>'[^']*'|\"[^\"$`\\\\]*\")" +
-		`|` + module + `(?P<script>['"]?/` + word + `+|[\w.]` + word + `*\.(?:sh|bash|py|pl|rb)))` +
-		`['"]?(?:[\s|;&<>)]|$)`)
+	source := `(?P<script>['"]?/` + word + `+|[\w.]` + word + `*` + scriptSuffixes + `)`
+	if program != "" {
+		source = `(?:` + program + ")\\s*(?P<program>'[^']*'|\"[^\"$`\\\\]*\")|" + source
+	}
+	if strings.HasPrefix(interpreter, "python") {
+		source = `-m\s*(?P<module>\w[\w.]*)|` + source
+	}
+	return regexp.MustCompile(`^\|\s*(?:sudo\s+)?(?:/[^\s|]*/)?` + interpreter + `(?:\s+-[` + flags + `]+)*\s+(?:` + source + `)`)
 }
 
-var stdinIsDataPatterns = map[string]*regexp.Regexp{
-	"sh":     stdinIsData("eluvx", "-[eluvx]*c", ""),
-	"python": stdinIsData("BEIOPSqsuv", "-[BEIOPSqsuv]*c", `-m\s*(?P<module>\w[\w.]*)|`),
-	"perl":   stdinIsData("Ttw", "-[Tlanptw]*[eE]", ""),
-	"ruby":   stdinIsData("w", "-[lanpw]*e", ""),
-	"node":   stdinIsData("i", "(?:-p?e|-p|--eval|--print)", ""),
-}
-
-// dataEnd returns where the arguments end that show an interpreter's stdin is surely data, or -1
-// when it may run what it reads.
-func dataEnd(interpreter, rest string) int {
-	family := strings.TrimRight(interpreter, "0123456789.")
-	if strings.HasSuffix(family, "sh") {
-		family = "sh"
-	}
-	pattern := stdinIsDataPatterns[family]
-	match := pattern.FindStringSubmatchIndex(rest)
-	if match == nil {
-		return -1
-	}
-	found := func(name string) string {
-		if i := pattern.SubexpIndex(name); i >= 0 && match[2*i] >= 0 {
-			return rest[match[2*i]:match[2*i+1]]
+// dataStageEnd returns where an interpreter that only reads the decoded data ends, or -1.
+func dataStageEnd(rest string) int {
+	for _, pattern := range dataStagePatterns {
+		match := pattern.FindStringSubmatchIndex(rest)
+		if match == nil {
+			continue
 		}
-		return ""
+		found := func(name string) string {
+			if i := pattern.SubexpIndex(name); i >= 0 && match[2*i] >= 0 {
+				return rest[match[2*i]:match[2*i+1]]
+			}
+			return ""
+		}
+		script, end := strings.TrimLeft(found("script"), `'"`), match[1]
+		if runsInputPattern.MatchString(found("program")) ||
+			strings.HasPrefix(script, "/dev/") || strings.HasPrefix(script, "/proc/") ||
+			slices.Contains([]string{"code", "pdb", "asyncio", "IPython"}, found("module")) ||
+			end < len(rest) && !strings.ContainsRune("'\" \t\n|>", rune(rest[end])) {
+			return -1
+		}
+		return end + len(pipelineArgsRegexp.FindString(rest[end:]))
 	}
-	script, end := strings.TrimLeft(found("script"), `'"`), match[1]-1
-	if mayRunStdinPattern.MatchString(found("program")) ||
-		strings.HasPrefix(script, "/dev/") || strings.HasPrefix(script, "/proc/") ||
-		slices.Contains([]string{"code", "pdb", "asyncio", "IPython"}, found("module")) ||
-		decodesAgainPattern.MatchString(rest[end:]) {
-		return -1
-	}
-	return end
+	return -1
 }
 
-// lineEnd returns the index of the line break that ends the line at a position.
-func lineEnd(command string, at int) int {
-	if length := strings.IndexByte(command[at:], '\n'); length >= 0 {
-		return at + length
+// onlyHandlesData reports whether a command is one pipeline that passes decoded data to an
+// interpreter as its input and ends there. Anything else may still run the data.
+func onlyHandlesData(command string) bool {
+	decode := decodePattern.FindStringIndex(command)
+	if decode == nil || groupPattern.MatchString(command[:decode[0]]) {
+		return false
 	}
-	return len(command)
+	rest := command[decode[1]:]
+	rest = rest[len(decoderArgsPattern.FindString(rest)):]
+	interpreted := false
+	for strings.HasPrefix(rest, "|") {
+		length := len(textFilterPattern.FindString(rest))
+		if length == 0 {
+			if length = dataStageEnd(rest); length < 0 {
+				return false
+			}
+			interpreted = true
+		}
+		rest = rest[length:]
+	}
+	end := pipelineEndPattern.FindStringSubmatch(rest)
+	return interpreted && end != nil && !scriptFilePattern.MatchString(end[1])
 }
 
-// decodesAScript reports whether a line decodes a payload and may run it or save it as a script.
-// The rest of the line is not parsed, so only an interpreter whose stdin is surely data is left out.
+// decodesAScript reports whether a command decodes a payload and may run it or save it as a script.
 func decodesAScript(command string) bool {
 	command = pipeLineBreakPattern.ReplaceAllString(strings.ReplaceAll(command, "\\\n", " "), "| ")
-	for at := 0; ; {
-		decode := decodePattern.FindStringIndex(command[at:])
-		if decode == nil {
-			return false
-		}
-		at += decode[1]
-		end := lineEnd(command, at)
-		for {
-			sink := scriptSinkPattern.FindStringSubmatchIndex(command[at:end])
-			if sink == nil {
-				break
-			}
-			if sink[2] < 0 || runsBeforePattern.MatchString(command[at:at+sink[0]]) {
-				return true
-			}
-			interpreter := command[at+sink[2] : at+sink[3]]
-			at += sink[1]
-			length := dataEnd(interpreter, command[at:])
-			if length < 0 {
-				return true
-			}
-			// A quoted program may hold line breaks.
-			at += length
-			end = lineEnd(command, at)
-		}
-		at = end
-	}
+	return decodedScriptPattern.MatchString(command) && !onlyHandlesData(command)
 }
 
 // onlyChecksSyntax reports whether a command line checks a script instead of running it. A check
