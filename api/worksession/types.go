@@ -28,6 +28,7 @@ type WorkSession struct {
 	ID            string                `json:"id"`
 	Title         string                `json:"title"`
 	Description   string                `json:"description"`
+	ChangeInfo    json.RawMessage       `json:"change_info,omitempty"`
 	Status        string                `json:"status"`
 	RequesterType string                `json:"requester_type"`
 	Scopes        []string              `json:"scopes"`
@@ -43,6 +44,7 @@ type WorkSession struct {
 	CreatedBy            *types.UserSummary `json:"created_by"`
 	AssignedUser         *types.UserSummary `json:"assigned_user"`
 	ApprovalRequestID    string             `json:"approval_request_id"`
+	ApprovalRestarted    *bool              `json:"approval_restarted,omitempty"`
 	StartsAt             *time.Time         `json:"starts_at"`
 	ExpiresAt            time.Time          `json:"expires_at"`
 	StartedAt            *time.Time         `json:"started_at"`
@@ -162,11 +164,19 @@ type WorkSessionAttributes struct {
 	AdmissionState string              `json:"admission_state,omitempty" table:"-"`
 }
 
+// ChangeInfoInput distinguishes omitted fields from text cleared on update.
+type ChangeInfoInput struct {
+	Kind      string  `json:"kind,omitempty"`
+	Reference *string `json:"reference,omitempty"`
+	Recovery  *string `json:"recovery,omitempty"`
+}
+
 // WorkSessionCreateRequest targets either Servers or Clusters, never both.
 // The lifetime is either ExpiresAt, an absolute RFC3339 time, or Duration,
 // which the server counts from activation so an approval wait does not
 // shorten it.
 type WorkSessionCreateRequest struct {
+	ChangeInfo    ChangeInfoInput    `json:"change_info,omitzero"`
 	Description   string             `json:"description"`
 	RequesterType string             `json:"requester_type"`
 	Scopes        []string           `json:"scopes"`
@@ -237,6 +247,7 @@ func sudoPoliciesForRequest(policies []SudoPolicyInline) []SudoPolicyInline {
 // SudoPolicies replaces the whole set, so existing policies must be sent back or they are deleted;
 // an empty slice is omitted, so this request cannot clear policies.
 type WorkSessionUpdateRequest struct {
+	ChangeInfo   ChangeInfoInput    `json:"change_info,omitzero"`
 	Title        string             `json:"title,omitempty"`
 	Description  string             `json:"description,omitempty"`
 	Scopes       []string           `json:"scopes,omitempty"`

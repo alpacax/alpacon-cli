@@ -1,8 +1,11 @@
 package worksession
 
 import (
+	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
+	"unicode"
 
 	wsapi "github.com/alpacax/alpacon-cli/api/worksession"
 	"github.com/alpacax/alpacon-cli/utils"
@@ -40,6 +43,10 @@ func newWorkSessionDescribeCmd(newClient clientFactory, ios *utils.IOStreams) *c
 			if err != nil {
 				return utils.NewEnvelopeExitError(opDescribe, err, "Failed to retrieve work session: %s.", err)
 			}
+			changeRows, err := describeChangeInfo(session)
+			if err != nil {
+				return utils.NewEnvelopeExitError(opDescribe, err, "Failed to read the work session's change information: %s.", err)
+			}
 
 			createdBy := ""
 			if session.CreatedBy != nil {
@@ -64,6 +71,7 @@ func newWorkSessionDescribeCmd(newClient clientFactory, ios *utils.IOStreams) *c
 				{"Status", session.Status},
 			}
 			rows = append(rows, describeAdmission(session)...)
+			rows = append(rows, changeRows...)
 			rows = append(rows, []describeRow{
 				{"Requester type", session.RequesterType},
 				{"Scopes", strings.Join(session.Scopes, ", ")},
@@ -90,4 +98,53 @@ func newWorkSessionDescribeCmd(newClient clientFactory, ios *utils.IOStreams) *c
 			return nil
 		}),
 	}
+}
+
+func describeChangeInfo(session *wsapi.WorkSession) ([]describeRow, error) {
+	if session.ChangeInfo == nil {
+		return nil, nil
+	}
+	var info struct {
+		Kind      string `json:"kind"`
+		Reference string `json:"reference"`
+		Recovery  string `json:"recovery"`
+	}
+	if err := json.Unmarshal(session.ChangeInfo, &info); err != nil {
+		return nil, err
+	}
+	var rows []describeRow
+	if info.Kind != "" {
+		kind := info.Kind
+		switch kind {
+		case "read":
+			kind = "Read"
+		case "change":
+			kind = "Change"
+		case "emergency_change":
+			kind = "Emergency change"
+		}
+		rows = append(rows, describeRow{"Kind", visibleChangeText(kind)})
+	}
+	if info.Reference != "" {
+		rows = append(rows, describeRow{"Ticket", visibleChangeText(info.Reference)})
+	}
+	if info.Recovery != "" {
+		rows = append(rows, describeRow{"If something goes wrong", visibleChangeText(info.Recovery)})
+	} else if session.RequesterType == "agent" && info.Kind == "emergency_change" {
+		rows = append(rows, describeRow{"If something goes wrong", "Not stated"})
+	}
+	return rows, nil
+}
+
+func visibleChangeText(value string) string {
+	var text strings.Builder
+	for _, r := range value {
+		if strconv.IsGraphic(r) && !unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector) {
+			text.WriteRune(r)
+			continue
+		}
+		quoted := strconv.QuoteRuneToASCII(r)
+		text.WriteString(quoted[1 : len(quoted)-1])
+	}
+	return text.String()
 }
