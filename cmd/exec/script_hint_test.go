@@ -102,6 +102,23 @@ func TestCarriesScriptBody(t *testing.T) {
 		{"here-string", "tr a b <<< abc\n", false},
 		{"multi-line SQL", "psql -c 'select 1\nfrom t\nwhere x'", false},
 		{"plain command", "systemctl status nginx", false},
+		{"quoted program wrapped after a pipe", "bash -c 'df -h |\n  tail -5'", true},
+		{"quoted program wrapped after ||", "bash -c 'test -f /tmp/a ||\n  touch /tmp/a'", true},
+		{"decoded payload into bash with a quoted option value", "echo ZGYgLWg= | base64 -d | bash -o 'pipefail'", true},
+		{"decoded payload into bash with a quoted stdin name", "echo ZGYgLWg= | base64 -d | bash '/dev/stdin'", true},
+		{"decoded payload into python with a quoted option value", "echo ZGYgLWg= | base64 -d | python3 -W 'ignore'", true},
+		{"decoded payload into bash with an attached redirection", "echo ZGYgLWg= | base64 -d | bash>/dev/null", true},
+		{"decoded payload into bash before a comment", "echo ZGYgLWg= | base64 -d | bash # run", true},
+		{"decoded payload through a quoted semicolon", "echo ZGYgLWg= | base64 -d | tr -d ';' | bash", true},
+		{"second decoder feeds bash", "echo ZGYgLWg= | base64 -d | python3 -c 'print(input().split(\":\")[1])' | base64 -d | bash", true},
+		{"decoder inside bash -c feeds bash", "bash -c 'base64 -d /tmp/x.b64' | bash", true},
+		{"decoder inside nested quotes feeds sh", "ssh web 'bash -c \"base64 -d /tmp/x.b64\" | sh' && echo 'ok'", true},
+		{"apostrophe in a comment before a decoder", "# don't\necho ZGYgLWg= | base64 -d | tr -d ';' | bash", true},
+		{"line wrapped after a pipe and a comment", "df -h | # disks\n  tail -5", false},
+		{"redirection before python -c", "echo ZGYgLWg= | base64 -d | python3 2>/dev/null -c 'print(input())'", false},
+		{"bash -sc reads stdin as data", "echo ZGYgLWg= | base64 -d | bash -sc 'tr a-z A-Z'", false},
+		{"node --eval= reads stdin as data", "echo ZGYgLWg= | base64 -d | node --eval=process.stdin", false},
+		{"quoted semicolon before a script file", "echo ZGYgLWg= | base64 -d | grep ';' | python3 render.py", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
