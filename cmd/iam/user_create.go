@@ -17,7 +17,7 @@ func newUserCreateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Comm
 	return &cobra.Command{
 		Use:   "create",
 		Short: "Create a workspace member",
-		Long: `Create a member in a self-hosted workspace by answering interactive prompts.
+		Long: `Answer interactive prompts to create a member in a workspace that adds members directly.
 If Alpacon generates a password, the command prints it once on stdout.
 Members with a company password use it to sign in.
 Create administrator and superuser accounts in the Alpacon web console.`,
