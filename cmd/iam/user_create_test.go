@@ -43,7 +43,7 @@ func TestUserCreatePasswordSources(t *testing.T) {
 		{"alpacon", base + `,"password_source":"alpacon"` + withPass + `}`, password, "This is the generated password.", 0},
 		{"unknown", base + `,"password_source":"unknown"` + withPass + `}`, password, "The directory could not be checked. The member may have a company password.", 0},
 		{"company", base + `,"password_source":"company"}`, "", "The member signs in with their company password.", 0},
-		{"setup failed", base + `,"password_source":"setup_failed"}`, "", `User "alice" was created, but the directory account could not be set up. Check the account in your company directory, then enable LDAP management for this user in the Alpacon web console.`, 1},
+		{"setup failed", base + `,"password_source":"setup_failed"}`, "", `User "alice" was created, but the directory account could not be set up. Make sure the member has a working account in your company directory, then have a superuser enable LDAP management for this user in the Alpacon web console.`, 1},
 		{"older server", base + withPass + `}`, password, "This is the generated password.", 0},
 		{"older server without a password", base + `}`, "", "The user was created, but the server returned no password. Set a new password for the user before they can log in.", 1},
 	}
@@ -136,6 +136,9 @@ func TestUserCreateResultsWhileInputPipeIsOpen(t *testing.T) {
 	}{
 		{"member", "", 0, 1, "Gen3rated-Pw!x\n"},
 		{"complete answers", "no\nyes\n", utils.ExitCodeUsageError, 0, ""},
+		{"blank line between answers", "no\n\nyes\n", utils.ExitCodeUsageError, 0, ""},
+		{"unrecognized line between answers", "n\nmaybe\nY\n", utils.ExitCodeUsageError, 0, ""},
+		{"input after two answers", "no\nno\nyes\n", 0, 1, "Gen3rated-Pw!x\n"},
 		{"unfinished line", "yes", 0, 1, "Gen3rated-Pw!x\n"},
 	}
 	for _, tt := range tests {

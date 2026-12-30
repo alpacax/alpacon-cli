@@ -109,7 +109,7 @@ func promptForUser(ac *client.AlpaconClient) (iam.UserCreateRequest, error) {
 func reportUserCreation(ios *utils.IOStreams, username string, created iam.UserCreateResponse) error {
 	if created.PasswordSource == "setup_failed" {
 		failure := utils.NewExitErrorWithCode(utils.ExitCodeGeneralError,
-			"User %q was created, but the directory account could not be set up. Check the account in your company directory, then enable LDAP management for this user in the Alpacon web console.", username)
+			"User %q was created, but the directory account could not be set up. Make sure the member has a working account in your company directory, then have a superuser enable LDAP management for this user in the Alpacon web console.", username)
 		id, err := api.RequireResponseID(created.ID, "user")
 		if exitErr, ok := errors.AsType[*utils.ExitError](failure); ok && err == nil {
 			return exitErr.KeepCreatedSteps(utils.WithCreatedSteps(failure, utils.CreatedStep{Step: "user", ID: id.String()}))

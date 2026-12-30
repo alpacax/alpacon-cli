@@ -9,16 +9,19 @@ import (
 	"strings"
 )
 
-// QueuedInputHasYes checks the next complete input lines for an affirmative answer.
-func QueuedInputHasYes(lines int) bool {
+// QueuedInputHasYes checks up to the given number of valid answers without waiting for more input.
+func QueuedInputHasYes(answers int) bool {
 	reader := lineReader(os.Stdin)
-	for range lines {
+	for answers > 0 {
 		line, ok := queuedInputLine(reader, func() bool { return inputReady(os.Stdin) })
 		if !ok {
 			return false
 		}
-		if answer := strings.TrimSpace(line); strings.EqualFold(answer, "yes") || strings.EqualFold(answer, "y") {
+		switch strings.ToLower(strings.TrimSpace(line)) {
+		case "y", "yes":
 			return true
+		case "n", "no":
+			answers--
 		}
 	}
 	return false
