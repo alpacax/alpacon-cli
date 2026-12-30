@@ -48,7 +48,11 @@ func carriesScriptBody(command string) bool {
 
 const (
 	scriptSuffixes = `\.(?:sh|bash|py|pl|rb)`
-	pipelineArgs   = "(?:[^|;&<>()`\\n]|2>&1|2>\\s*[^\\s|;&<>()`]+)*"
+	quotedProgram  = "'[^']*'|\"[^\"$`\\\\]*\""
+	shellStep      = "(?:cat|cut|echo|grep|head|printf|read|sort|tail|tr|uniq|wc)(?:[ \\t][^'`;|&<>()\\n]*)?"
+	// A shell program that only reads and prints. Any other command may run its input.
+	printingProgram = `'\s*` + shellStep + `(?:[;|&\n]+\s*` + shellStep + `)*[;\s]*'`
+	pipelineArgs    = "(?:[^|;&<>()`\\n]|2>&1|2>\\s*[^\\s|;&<>()`]+)*"
 )
 
 // These patterns read a pipeline that only handles decoded data. What they do not match keeps the hint.
@@ -61,25 +65,21 @@ var (
 	pipelineEndPattern = regexp.MustCompile("^(?:>{1,2}\\s*([^\\s|;&<>()`]+))?['\"\\s]*$")
 	scriptFilePattern  = regexp.MustCompile(scriptSuffixes + `\b`)
 	// What lets an inline program run the text it reads.
-	runsInputPattern = regexp.MustCompile("exec|eval|compile|system|spawn|popen|subprocess|child_process|runIn|base64|%x|\\b" + scriptInterpreters + "\\b|/dev/|/proc/|`")
-	// A shell's -c is left out: any command in it may run its input.
+	runsInputPattern  = regexp.MustCompile("exec|eval|compile|system|spawn|popen|subprocess|child_process|runIn|base64|%x|\\b" + scriptInterpreters + "\\b|/dev/|/proc/|`")
 	dataStagePatterns = []*regexp.Regexp{
-		dataStage(`(?:ba|z|da|k)?sh`, "eluvx", ""),
-		dataStage(`python[0-9.]*`, "BEIOPSqsuv", `-[BEIOPSqsuv]*c`),
-		dataStage(`perl`, "Ttw", `-[Tlanptw]*[eE]`),
-		dataStage(`ruby`, "w", `-[lanpw]*e`),
-		dataStage(`node`, "i", `-p?e|-p|--eval|--print`),
+		dataStage(`(?:ba|z|da|k)?sh`, "eluvx", `-[eluvx]*c`, printingProgram),
+		dataStage(`python[0-9.]*`, "BEIOPSqsuv", `-[BEIOPSqsuv]*c`, quotedProgram),
+		dataStage(`perl`, "Ttw", `-[Tlanptw]*[eE]`, quotedProgram),
+		dataStage(`ruby`, "w", `-[lanpw]*e`, quotedProgram),
+		dataStage(`node`, "i", `-p?e|-p|--eval|--print`, quotedProgram),
 	}
 )
 
 // dataStage matches an interpreter whose arguments show that its stdin is input: options without a
 // value, then a quoted program, a Python module or a script file.
-func dataStage(interpreter, flags, program string) *regexp.Regexp {
+func dataStage(interpreter, flags, option, program string) *regexp.Regexp {
 	const word = "[^\\s'\"`$|;&<>()\\\\]"
-	source := `(?P<script>['"]?/` + word + `+|[\w.]` + word + `*` + scriptSuffixes + `)`
-	if program != "" {
-		source = `(?:` + program + ")\\s*(?P<program>'[^']*'|\"[^\"$`\\\\]*\")|" + source
-	}
+	source := `(?:` + option + `)\s*(?P<program>` + program + `)|(?P<script>['"]?/` + word + `+|[\w.]` + word + `*` + scriptSuffixes + `)`
 	if strings.HasPrefix(interpreter, "python") {
 		source = `-m\s*(?P<module>\w[\w.]*)|` + source
 	}

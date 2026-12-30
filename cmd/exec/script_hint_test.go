@@ -102,6 +102,9 @@ func TestCarriesScriptBody(t *testing.T) {
 		{"child_process", "base64 -d /tmp/x.b64 | node -e 'require(\"child_process\").execSync(require(\"fs\").readFileSync(0,\"utf8\"))'", true},
 		{"data through text filters", "cd /srv && base64 -d \"$f\" | gunzip | python3 -m json.tool | head -5", false},
 		{"data into a program and a file", "base64 -d /tmp/x.b64 | perl -pe 's/\\r$//' > /tmp/out.csv", false},
+		{"shell program that prints and runs", "base64 -d /tmp/x.b64 | bash -c 'read x\n$x'", true},
+		{"shell program that prints into a shell", "base64 -d /tmp/x.b64 | bash -c 'read x; echo $x | sh'", true},
+		{"shell program that only prints", "base64 -d /tmp/x.b64 | bash -ec 'read x; echo \"$x\"'", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
