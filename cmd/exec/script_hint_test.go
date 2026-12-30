@@ -131,6 +131,14 @@ func TestCarriesScriptBody(t *testing.T) {
 		{"script name in a comment", "base64 -d /tmp/x.b64 | tee /dev/null # from run.sh", false},
 		{"attached stdin redirection", "base64 -d /tmp/x.b64 | bash -e</dev/null", false},
 		{"sudo with a user before a script file", "base64 -d /tmp/x.b64 | sudo -u deploy bash /srv/load.sh", false},
+		{"decoder in a comment", "echo ready # base64 -d /tmp/x.b64 | sudo -u deploy bash", false},
+		{"decoder in printed text", "printf '%s\\n' 'base64 -d /tmp/x.b64 | sudo -u deploy bash'", false},
+		{"decoder in text printed on another host", "ssh web 'echo \"base64 -d /tmp/x.b64 | bash\"'", false},
+		{"decoder in a commit message", "git commit -m 'base64 -d /tmp/x.b64 | bash'", false},
+		{"decoder in a comment of a quoted program", "bash -c '# base64 -d /tmp/x.b64 | bash'", false},
+		{"decoder in a substitution inside printed text", "echo \"$(base64 -d /tmp/x.b64 | bash)\"", true},
+		{"printed text piped into bash", "echo 'base64 -d /tmp/x.b64 | bash' | bash", true},
+		{"printed text saved as a script", "echo 'base64 -d /tmp/x.b64 | bash' > /tmp/x.sh", true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

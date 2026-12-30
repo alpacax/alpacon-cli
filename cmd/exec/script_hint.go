@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"path"
 	"regexp"
 	"slices"
@@ -49,20 +50,22 @@ func carriesScriptBody(command string) bool {
 		(spansLines(command) && inlineProgramPattern.MatchString(command))
 }
 
+// maxDecoders keeps a line of nothing but decoders from taking long.
+const maxDecoders = 20
+
 // decodesAScript reports whether a command decodes a payload and runs it or saves it as a script.
 func decodesAScript(command string) bool {
-	decoders := map[int]bool{} // true once a pipeline has been read from it
-	var starts []int
+	decoders := map[int]bool{}
 	for _, match := range decodePattern.FindAllStringIndex(command, -1) {
-		starts = append(starts, match[0])
-		decoders[match[0]] = false
+		decoders[match[0]] = true
 	}
-	if len(starts) == 0 {
+	if len(decoders) == 0 {
 		return false
 	}
-	quotes := openQuotes(command, decoders)
-	for _, start := range starts {
-		if !decoders[start] && runsDecodedScript(readPipeline(command, start, quotes[start], decoders)) {
+	sources := decodedSources(command, decoders)
+	starts := slices.Sorted(maps.Keys(sources))
+	for _, start := range starts[:min(len(starts), maxDecoders)] {
+		if !sources[start].read && runsDecodedScript(readPipeline(command, start, sources)) {
 			return true
 		}
 	}
@@ -129,44 +132,145 @@ func spansLines(command string) bool {
 	return false
 }
 
-// openQuotes returns the quote that is open at each position, or 0.
-func openQuotes(command string, positions map[int]bool) map[int]byte {
+// commentEnd returns the index of the line break or closing quote that ends a comment.
+func commentEnd(command string, at int, quotes string) int {
+	if length := strings.IndexAny(command[at:], "\n"+quotes); length >= 0 {
+		return at + length
+	}
+	return len(command)
+}
+
+// decodedSource is where a decoder runs: the quote open there, or 0, and the groups around it.
+type decodedSource struct {
+	outer  byte
+	groups string
+	read   bool // a pipeline that holds it has been read
+}
+
+// openQuote is a quote, with the command and the number of groups it opened in.
+type openQuote struct {
+	char         byte
+	start, depth int
+}
+
+// takesText reports whether a command's quoted arguments are text, not a command to run.
+func takesText(command string) bool {
+	words := commandWords(strings.Fields(command))
+	return len(words) > 0 && slices.Contains(
+		[]string{"echo", "printf", "grep", "egrep", "fgrep", "rg", "sed", "git", "gh", "logger"},
+		words[0][strings.LastIndexByte(words[0], '/')+1:],
+	)
+}
+
+// decodedSources returns the places a shell runs a decoder from, without comments and quoted text.
+// Text such as an echo argument counts as its command, which may pass it on.
+func decodedSources(command string, decoders map[int]bool) map[int]*decodedSource {
 	perLine := heredocPattern.MatchString(command) // an apostrophe in a heredoc's body opens nothing
-	quotes := make(map[int]byte, len(positions))
-	var quote byte
+	sources := map[int]*decodedSource{}
+	var quotes []openQuote
+	opened, groups := "", "" // the characters of quotes, and the groups open
+	start := 0
+	textCommand := -1 // the start of a command whose quoted arguments are only text
+	inText := false
+	resume := -1 // the number of groups around a $(...) inside quoted text
 	for at := 0; at < len(command); at++ {
-		if _, wanted := positions[at]; wanted {
-			quotes[at] = quote
-		}
 		char := command[at]
-		switch {
-		case char == '\\' && quote != '\'':
+		next := byte(0)
+		if at+1 < len(command) {
+			next = command[at+1]
+		}
+		if decoders[at] {
+			place, outer := at, opened
+			if inText {
+				place, outer = start, opened[:len(opened)-1]
+			}
+			if sources[place] == nil {
+				source := &decodedSource{groups: groups[strings.LastIndexByte(groups, '$')+1:]}
+				if outer != "" {
+					source.outer = outer[0]
+				}
+				sources[place] = source
+			}
+		}
+		if char == '\\' && (next != '\'' || !strings.HasPrefix(opened, "'")) {
+			if at == start && next == '\n' {
+				start = at + 2
+			}
 			at++
-		case char == '\n' && perLine:
-			quote = 0
-		case quote != 0:
-			if char == quote {
-				quote = 0
+			continue
+		}
+		if char == '\n' && perLine {
+			quotes, opened, groups, inText, resume, start = nil, "", "", false, -1, at+1
+			continue
+		}
+		if i := strings.IndexByte(opened, char); i >= 0 {
+			start, groups = quotes[i].start, groups[:min(len(groups), quotes[i].depth)]
+			quotes, opened, inText, resume = quotes[:i], opened[:i], false, -1
+			continue
+		}
+		switch {
+		case inText:
+			if substitutes := char == '$' && next == '('; opened[len(opened)-1] == '"' && (char == '`' || substitutes) {
+				inText, resume = false, len(groups)
+				groups += "$"
+				if substitutes {
+					at++
+				}
+				start = at + 1
 			}
 		case char == '\'' || char == '"':
-			quote = char
-		case startsComment(command, at):
-			at = lineEnd(command, at) - 1
+			quotes = append(quotes, openQuote{char, start, len(groups)})
+			opened += string([]byte{char})
+			if textCommand != start && takesText(command[start:at]) {
+				textCommand = start
+			}
+			inText = textCommand == start
+			if !inText {
+				start = at + 1
+			}
+		case char == '#' && (at == start || isBlank(command[at-1])):
+			at = commentEnd(command, at, opened) - 1
+		case char == '(':
+			groups += "("
+			start = at + 1
+		case next == '(' && (char == '$' || char == '<' || char == '>'):
+			groups += "$"
+			at++
+			start = at + 1
+		case char == ')':
+			depth := 0
+			if len(quotes) > 0 {
+				depth = quotes[len(quotes)-1].depth
+			}
+			groups = groups[:min(len(groups), max(depth, strings.LastIndexAny(groups, "($")))]
+			start = at + 1
+			if len(groups) == resume {
+				inText, resume, start = true, -1, quotes[len(quotes)-1].start
+			}
+		case char == '{' && at == start && isBlank(next):
+			groups += "{"
+			start = at + 1
+		case char == '}' && at == start && strings.HasSuffix(groups, "{"):
+			groups = groups[:len(groups)-1]
+			start = at + 1
+		case strings.IndexByte(";&|\n`", char) >= 0 || (at == start && isBlank(char)):
+			start = at + 1
 		}
 	}
-	return quotes
+	return sources
 }
 
 // pipelineStage is one command of a pipeline, as a shell reads it.
 type pipelineStage struct {
-	words         []string
-	decodes       bool
-	savesScript   bool
-	stdinReplaced bool
+	words          []string
+	decodes        bool
+	savesScript    bool
+	stdinReplaced  bool
+	stdoutReplaced bool
 }
 
 func (s *pipelineStage) empty() bool {
-	return len(s.words) == 0 && !s.decodes && !s.savesScript && !s.stdinReplaced
+	return len(s.words) == 0 && !s.decodes && !s.savesScript && !s.stdinReplaced && !s.stdoutReplaced
 }
 
 // pipelineReader reads the words of a pipeline's stages.
@@ -220,6 +324,7 @@ func (r *pipelineReader) redirect(command string, at int) int {
 	r.target = '-'
 	if char != '<' && (descriptor == "" || descriptor == "1") {
 		r.target = '>'
+		r.stage().stdoutReplaced = true
 	}
 	for at+1 < len(command) && (command[at+1] == '<' || command[at+1] == '>') {
 		at++
@@ -230,16 +335,73 @@ func (r *pipelineReader) redirect(command string, at int) int {
 	return at
 }
 
-// readPipeline returns the stages of the pipeline from a decoder on, and marks the decoders in it.
-// outer is the quote open there, as in ssh web '...'. Where it closes, the output goes on to what
-// follows the outer command.
-func readPipeline(command string, start int, outer byte, decoders map[int]bool) []*pipelineStage {
+// groupReader looks for the end of the quote or group that a finished pipeline is in.
+type groupReader struct {
+	outer  byte
+	groups string
+	inner  string // the groups opened since the pipeline ended
+}
+
+func (g *groupReader) open() bool { return g.outer != 0 || g.groups != "" }
+
+// closeGroup takes a closing ) or } off the groups around the pipeline.
+func (g *groupReader) closeGroup(opening string) bool {
+	rest, closes := strings.CutSuffix(g.groups, opening)
+	g.groups = rest
+	return closes
+}
+
+// next reads the character at a position. It returns the last index read and whether the quote or
+// group closed there.
+func (g *groupReader) next(command string, at int) (int, bool) {
+	char := command[at]
+	wordStart := strings.IndexByte(" \t\n;&|()", command[at-1]) >= 0
+	switch {
+	case char == '\\':
+		at++
+	case char == '\'' || char == '"':
+		if char == g.outer {
+			g.outer = 0
+			return at, true
+		}
+		end := quoteEnd(command, at)
+		return max(at, end), end < 0
+	case char == '#' && wordStart:
+		quote := ""
+		if g.outer != 0 {
+			quote = string([]byte{g.outer})
+		}
+		at = commentEnd(command, at, quote) - 1
+	case char == '(' || (char == '{' && wordStart):
+		g.inner += command[at : at+1]
+	case char == ')' || (char == '}' && wordStart):
+		opening := map[byte]string{')': "(", '}': "{"}[char]
+		if g.inner == "" {
+			return at, g.closeGroup(opening)
+		}
+		g.inner = strings.TrimSuffix(g.inner, opening)
+	}
+	return at, false
+}
+
+// readPipeline returns the stages of the pipeline from a decoder on, and marks the sources in it.
+// Where an open quote, as in ssh web '...', or a group closes, the output goes on to what follows it.
+func readPipeline(command string, start int, sources map[int]*decodedSource) []*pipelineStage {
+	group := &groupReader{outer: sources[start].outer, groups: sources[start].groups}
+	ended := false // the pipeline has, and its group has not
 	r := &pipelineReader{stages: []*pipelineStage{{}}}
 	defer r.endWord()
 	for at := start; at < len(command); at++ {
-		if _, decodes := decoders[at]; decodes {
+		if ended {
+			var closed bool
+			if at, closed = group.next(command, at); closed {
+				ended, r.closed = false, true
+			}
+			continue
+		}
+		if source := sources[at]; source != nil {
 			r.stage().decodes = true
-			decoders[at] = true
+			source.read = true
 		}
 		char := command[at]
 		next := byte(0)
@@ -256,14 +418,14 @@ func readPipeline(command string, start int, outer byte, decoders map[int]bool) 
 			at++
 		case char == '\'' || char == '"':
 			end := -1
-			if char != outer {
+			if char != group.outer {
 				end = quoteEnd(command, at)
 			}
 			if end < 0 {
 				r.endWord()
 				r.closed = true
-				if char == outer {
-					outer = 0
+				if char == group.outer {
+					group.outer = 0
 				}
 			} else {
 				r.add(command[at+1 : end])
@@ -281,7 +443,11 @@ func readPipeline(command string, start int, outer byte, decoders map[int]bool) 
 		case char == '|':
 			r.endWord()
 			if next == '|' {
-				return r.stages
+				if !group.open() {
+					return r.stages
+				}
+				ended = true
+				continue
 			}
 			if next == '&' {
 				at++
@@ -295,6 +461,13 @@ func readPipeline(command string, start int, outer byte, decoders map[int]bool) 
 			}
 			r.add(command[at : at+length+1])
 			at += length
+		case char == ')' && strings.HasSuffix(group.groups, "("):
+			r.endWord()
+			group.closeGroup("(")
+			r.closed = true
+		case (char == ';' || char == '&') && group.open():
+			r.endWord()
+			ended = true
 		case strings.IndexByte(";&()`", char) >= 0:
 			return r.stages
 		case char == '#' && !r.inWord:
@@ -303,7 +476,10 @@ func readPipeline(command string, start int, outer byte, decoders map[int]bool) 
 			r.endWord()
 			// A line break after a pipe only wraps the line.
 			if len(r.stages) == 1 || !r.stage().empty() {
-				return r.stages
+				if !group.open() {
+					return r.stages
+				}
+				ended = true
 			}
 		case isBlank(char):
 			r.endWord()
@@ -343,7 +519,10 @@ func commandWords(words []string) []string {
 // file.
 func runsDecodedScript(stages []*pipelineStage) bool {
 	decoded, unchanged := false, false
-	for _, stage := range stages {
+	for i, stage := range stages {
+		if i > 0 && stages[i-1].stdoutReplaced {
+			decoded, unchanged = false, false
+		}
 		if stage.decodes {
 			decoded, unchanged = true, true
 			if stage.savesScript {
