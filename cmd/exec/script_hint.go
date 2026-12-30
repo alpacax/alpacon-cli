@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"path"
 	"regexp"
 	"slices"
@@ -18,20 +17,24 @@ import (
 const scriptInterpreters = `(?:(?:ba|z|da|k)?sh|python[0-9.]*|perl|ruby|node)`
 
 var (
-	// A heredoc, an interpreter's -c or -e program, or a #! line.
+	// A heredoc, an interpreter's -c or -e program, a decoded payload that is run or saved as a
+	// script, or a #! line.
 	heredocPattern       = regexp.MustCompile(`(?:^|[^<])<<-?\s*\\?['"]?[A-Za-z_]\w*['"]?[^\n]*\n`)
 	inlineProgramPattern = regexp.MustCompile(`(?:^|[\s;&|(/'"])` + scriptInterpreters + `\s+(?:-\w+\s+)*-\w*[ce]\s`)
+	decodePattern        = regexp.MustCompile(`base64\s+(?:-d|-D|--decode)\b`)
+	// Where decoded output may become a script: an interpreter or a script file.
+	scriptSinkPattern = regexp.MustCompile(`\|\s*(?:sudo\s+)?(?:/\S*/)?(` + scriptInterpreters + `)\b|(?:>|\btee\s)\s*\S+\.(?:sh|bash|py|pl|rb)\b`)
+	// A later decoder in the same pipeline may turn data into a script again.
+	decodesAgainPattern = regexp.MustCompile(`^[^;&\n]{0,500}\|\s*base64\s+(?:-d|-D|--decode)\b`)
+	// An interpreter behind another word, as in nohup bash.
+	runsBeforePattern = regexp.MustCompile(`[\s/]` + scriptInterpreters + `\b`)
+	// What lets an inline program run the text it reads.
+	mayRunStdinPattern   = regexp.MustCompile("\\b(?:exec|eval|compile|source|system|xargs|base64|" + scriptInterpreters + ")\\b|/dev/|/proc/|`|(?:^|[\\s;&|'\"])\\.\\s")
+	pipeLineBreakPattern = regexp.MustCompile(`\|[ \t]*\n\s*`)
 	shebangPattern       = regexp.MustCompile(`#!\s*/\S`)
 
-	decodePattern      = regexp.MustCompile(`base64\s+(?:-d|-D|--decode)\b`)
-	interpreterPattern = regexp.MustCompile(`^(?:/\S*/)?(` + scriptInterpreters + `)$`)
-	assignmentPattern  = regexp.MustCompile(`^[A-Za-z_]\w*=`)
-	// Options of sudo or env that take the next word as their value.
-	prefixOptionPattern = regexp.MustCompile(`^(?:-[A-Za-z]*[ugpCDhRrtTU]|--(?:user|group|prompt|chdir|unset))$`)
-	scriptFilePattern   = regexp.MustCompile(`\.(?:sh|bash|py|pl|rb)$`)
-
 	// A shell's -n or -o noexec, which reads a script without running it.
-	syntaxCheckPattern  = regexp.MustCompile(`(?:^|[\s;&|(/'"])(?:ba|z|da|k)?sh\s+(?:-\w*o\s+\w+\s+|--?\w[\w-]*\s+)*(?:-\w*n\w*(?:[\s|;&<>()'"]|$)|-\w*o\s*noexec\b)`)
+	syntaxCheckPattern  = regexp.MustCompile(`(?:^|[\s;&|(/'"])(?:ba|z|da|k)?sh\s+(?:-\w*o\s+\w+\s+|-\w+\s+)*(?:-\w*n\w*(?:\s|$)|-\w*o\s+noexec\b)`)
 	heredocStartPattern = regexp.MustCompile(`(?:^|[^<])<<-?[ \t]*\\?['"]?([A-Za-z_][\w.-]*)`)
 	shellHeredocPattern = regexp.MustCompile(`(?:^|[\s;&|(/])(?:ba|z|da|k)?sh\b[^|;&<]*<<`)
 
@@ -47,49 +50,52 @@ func carriesScriptBody(command string) bool {
 	return shebangPattern.MatchString(command) ||
 		heredocPattern.MatchString(command) ||
 		decodesAScript(command) ||
-		(spansLines(command) && inlineProgramPattern.MatchString(command))
+		(strings.Contains(command, "\n") && inlineProgramPattern.MatchString(command))
 }
 
-// maxDecoders keeps a line of nothing but decoders from taking long.
-const maxDecoders = 20
+// stdinIsData matches arguments that show an interpreter's stdin is its input: options without a
+// value, then a quoted program, a module or a script file.
+func stdinIsData(flags, program, module string) *regexp.Regexp {
+	const word = "[^\\s'\"`$|;&<>()\\\\]"
+	return regexp.MustCompile(`^(?:\s+-[` + flags + `]+)*\s+(?:` + program + "\\s*(?P<program>'[^']*'|\"[^\"$`\\\\]*\")" +
+		`|` + module + `(?P<script>['"]?/` + word + `+|[\w.]` + word + `*\.(?:sh|bash|py|pl|rb)))` +
+		`['"]?(?:[\s|;&<>)]|$)`)
+}
 
-// decodesAScript reports whether a command decodes a payload and runs it or saves it as a script.
-func decodesAScript(command string) bool {
-	decoders := map[int]bool{}
-	for _, match := range decodePattern.FindAllStringIndex(command, -1) {
-		decoders[match[0]] = true
+var stdinIsDataPatterns = map[string]*regexp.Regexp{
+	"sh":     stdinIsData("eluvx", "-[eluvx]*c", ""),
+	"python": stdinIsData("BEIOPSqsuv", "-[BEIOPSqsuv]*c", `-m\s*(?P<module>\w[\w.]*)|`),
+	"perl":   stdinIsData("Ttw", "-[Tlanptw]*[eE]", ""),
+	"ruby":   stdinIsData("w", "-[lanpw]*e", ""),
+	"node":   stdinIsData("i", "(?:-p?e|-p|--eval|--print)", ""),
+}
+
+// dataEnd returns where the arguments end that show an interpreter's stdin is surely data, or -1
+// when it may run what it reads.
+func dataEnd(interpreter, rest string) int {
+	family := strings.TrimRight(interpreter, "0123456789.")
+	if strings.HasSuffix(family, "sh") {
+		family = "sh"
 	}
-	if len(decoders) == 0 {
-		return false
+	pattern := stdinIsDataPatterns[family]
+	match := pattern.FindStringSubmatchIndex(rest)
+	if match == nil {
+		return -1
 	}
-	sources := decodedSources(command, decoders)
-	starts := slices.Sorted(maps.Keys(sources))
-	for _, start := range starts[:min(len(starts), maxDecoders)] {
-		if !sources[start].read && runsDecodedScript(readPipeline(command, start, sources)) {
-			return true
+	found := func(name string) string {
+		if i := pattern.SubexpIndex(name); i >= 0 && match[2*i] >= 0 {
+			return rest[match[2*i]:match[2*i+1]]
 		}
+		return ""
 	}
-	return false
-}
-
-// quoteEnd returns the index of the quote that closes the one at a position, or -1.
-func quoteEnd(text string, at int) int {
-	for end := at + 1; end < len(text); end++ {
-		switch {
-		case text[end] == text[at]:
-			return end
-		case text[end] == '\\' && text[at] == '"':
-			end++
-		}
+	script, end := strings.TrimLeft(found("script"), `'"`), match[1]-1
+	if mayRunStdinPattern.MatchString(found("program")) ||
+		strings.HasPrefix(script, "/dev/") || strings.HasPrefix(script, "/proc/") ||
+		slices.Contains([]string{"code", "pdb", "asyncio", "IPython"}, found("module")) ||
+		decodesAgainPattern.MatchString(rest[end:]) {
+		return -1
 	}
-	return -1
-}
-
-func isBlank(char byte) bool { return strings.IndexByte(" \t\r\n\v\f", char) >= 0 }
-
-// startsComment reports whether the character at a position starts a comment outside quotes.
-func startsComment(command string, at int) bool {
-	return command[at] == '#' && (at == 0 || isBlank(command[at-1]))
+	return end
 }
 
 // lineEnd returns the index of the line break that ends the line at a position.
@@ -100,537 +106,37 @@ func lineEnd(command string, at int) int {
 	return len(command)
 }
 
-// spansLines reports whether a command has a line break that does more than wrap a pipe.
-func spansLines(command string) bool {
-	afterPipe := false
-	for at := 0; at < len(command); at++ {
-		if startsComment(command, at) {
-			at = lineEnd(command, at)
-			if at == len(command) {
-				return false
-			}
+// decodesAScript reports whether a line decodes a payload and may run it or save it as a script.
+// The rest of the line is not parsed, so only an interpreter whose stdin is surely data is left out.
+func decodesAScript(command string) bool {
+	command = pipeLineBreakPattern.ReplaceAllString(strings.ReplaceAll(command, "\\\n", " "), "| ")
+	for at := 0; ; {
+		decode := decodePattern.FindStringIndex(command[at:])
+		if decode == nil {
+			return false
 		}
-		char := command[at]
-		switch char {
-		case '\n':
-			if !afterPipe {
+		at += decode[1]
+		end := lineEnd(command, at)
+		for {
+			sink := scriptSinkPattern.FindStringSubmatchIndex(command[at:end])
+			if sink == nil {
+				break
+			}
+			if sink[2] < 0 || runsBeforePattern.MatchString(command[at:at+sink[0]]) {
 				return true
 			}
-		case '\'', '"':
-			if end := quoteEnd(command, at); end > 0 {
-				if strings.Contains(command[at:end], "\n") {
-					return true
-				}
-				at = end
-			}
-		}
-		if !isBlank(char) {
-			// The second | of || ends the command instead.
-			afterPipe = char == '|' && (at == 0 || command[at-1] != '|')
-		}
-	}
-	return false
-}
-
-// commentEnd returns the index of the line break or closing quote that ends a comment.
-func commentEnd(command string, at int, quotes string) int {
-	if length := strings.IndexAny(command[at:], "\n"+quotes); length >= 0 {
-		return at + length
-	}
-	return len(command)
-}
-
-// decodedSource is where a decoder runs: the quote open there, or 0, and the groups around it.
-type decodedSource struct {
-	outer  byte
-	groups string
-	read   bool // a pipeline that holds it has been read
-}
-
-// openQuote is a quote, with the command and the number of groups it opened in.
-type openQuote struct {
-	char         byte
-	start, depth int
-}
-
-// takesText reports whether a command's quoted arguments are text, not a command to run.
-func takesText(command string) bool {
-	words := commandWords(strings.Fields(command))
-	return len(words) > 0 && slices.Contains(
-		[]string{"echo", "printf", "grep", "egrep", "fgrep", "rg", "sed", "git", "gh", "logger"},
-		words[0][strings.LastIndexByte(words[0], '/')+1:],
-	)
-}
-
-// decodedSources returns the places a shell runs a decoder from, without comments and quoted text.
-// Text such as an echo argument counts as its command, which may pass it on.
-func decodedSources(command string, decoders map[int]bool) map[int]*decodedSource {
-	perLine := heredocPattern.MatchString(command) // an apostrophe in a heredoc's body opens nothing
-	sources := map[int]*decodedSource{}
-	var quotes []openQuote
-	opened, groups := "", "" // the characters of quotes, and the groups open
-	start := 0
-	textCommand := -1 // the start of a command whose quoted arguments are only text
-	inText := false
-	resume := -1 // the number of groups around a $(...) inside quoted text
-	for at := 0; at < len(command); at++ {
-		char := command[at]
-		next := byte(0)
-		if at+1 < len(command) {
-			next = command[at+1]
-		}
-		if decoders[at] {
-			place, outer := at, opened
-			if inText {
-				place, outer = start, opened[:len(opened)-1]
-			}
-			if sources[place] == nil {
-				source := &decodedSource{groups: groups[strings.LastIndexByte(groups, '$')+1:]}
-				if outer != "" {
-					source.outer = outer[0]
-				}
-				sources[place] = source
-			}
-		}
-		if char == '\\' && (next != '\'' || !strings.HasPrefix(opened, "'")) {
-			if at == start && next == '\n' {
-				start = at + 2
-			}
-			at++
-			continue
-		}
-		if char == '\n' && perLine {
-			quotes, opened, groups, inText, resume, start = nil, "", "", false, -1, at+1
-			continue
-		}
-		if i := strings.IndexByte(opened, char); i >= 0 {
-			start, groups = quotes[i].start, groups[:min(len(groups), quotes[i].depth)]
-			quotes, opened, inText, resume = quotes[:i], opened[:i], false, -1
-			continue
-		}
-		switch {
-		case inText:
-			if substitutes := char == '$' && next == '('; opened[len(opened)-1] == '"' && (char == '`' || substitutes) {
-				inText, resume = false, len(groups)
-				groups += "$"
-				if substitutes {
-					at++
-				}
-				start = at + 1
-			}
-		case char == '\'' || char == '"':
-			quotes = append(quotes, openQuote{char, start, len(groups)})
-			opened += string([]byte{char})
-			if textCommand != start && takesText(command[start:at]) {
-				textCommand = start
-			}
-			inText = textCommand == start
-			if !inText {
-				start = at + 1
-			}
-		case char == '#' && (at == start || isBlank(command[at-1])):
-			at = commentEnd(command, at, opened) - 1
-		case char == '(':
-			groups += "("
-			start = at + 1
-		case next == '(' && (char == '$' || char == '<' || char == '>'):
-			groups += "$"
-			at++
-			start = at + 1
-		case char == ')':
-			depth := 0
-			if len(quotes) > 0 {
-				depth = quotes[len(quotes)-1].depth
-			}
-			groups = groups[:min(len(groups), max(depth, strings.LastIndexAny(groups, "($")))]
-			start = at + 1
-			if len(groups) == resume {
-				inText, resume, start = true, -1, quotes[len(quotes)-1].start
-			}
-		case char == '{' && at == start && isBlank(next):
-			groups += "{"
-			start = at + 1
-		case char == '}' && at == start && strings.HasSuffix(groups, "{"):
-			groups = groups[:len(groups)-1]
-			start = at + 1
-		case strings.IndexByte(";&|\n`", char) >= 0 || (at == start && isBlank(char)):
-			start = at + 1
-		}
-	}
-	return sources
-}
-
-// pipelineStage is one command of a pipeline, as a shell reads it.
-type pipelineStage struct {
-	words          []string
-	decodes        bool
-	savesScript    bool
-	stdinReplaced  bool
-	stdoutReplaced bool
-}
-
-func (s *pipelineStage) empty() bool {
-	return len(s.words) == 0 && !s.decodes && !s.savesScript && !s.stdinReplaced && !s.stdoutReplaced
-}
-
-// pipelineReader reads the words of a pipeline's stages.
-type pipelineReader struct {
-	stages []*pipelineStage
-	word   strings.Builder
-	inWord bool
-	// target is what a redirection makes of the next word: '>' for stdout's file, '-' for another
-	// target, or 0 for an argument.
-	target byte
-	// closed is set once the outer command's quote closes. What follows are its words.
-	closed bool
-}
-
-func (r *pipelineReader) stage() *pipelineStage { return r.stages[len(r.stages)-1] }
-
-func (r *pipelineReader) add(text string) {
-	r.word.WriteString(text)
-	r.inWord = true
-}
-
-func (r *pipelineReader) endWord() {
-	if !r.inWord {
-		return
-	}
-	word := r.word.String()
-	switch {
-	case r.target == 0 && !r.closed:
-		r.stage().words = append(r.stage().words, word)
-	case r.target == '>' && scriptFilePattern.MatchString(word):
-		r.stage().savesScript = true
-	}
-	r.word.Reset()
-	r.inWord, r.target = false, 0
-}
-
-// redirect reads the redirection at a position and returns its operator's last index.
-func (r *pipelineReader) redirect(command string, at int) int {
-	descriptor := r.word.String()
-	if r.target == 0 && descriptor != "" && strings.Trim(descriptor, "0123456789") == "" {
-		r.word.Reset()
-		r.inWord = false
-	} else {
-		descriptor = ""
-		r.endWord()
-	}
-	char := command[at]
-	if char == '<' && (descriptor == "" || descriptor == "0") && !r.closed {
-		r.stage().stdinReplaced = true
-	}
-	r.target = '-'
-	if char != '<' && (descriptor == "" || descriptor == "1") {
-		r.target = '>'
-		r.stage().stdoutReplaced = true
-	}
-	for at+1 < len(command) && (command[at+1] == '<' || command[at+1] == '>') {
-		at++
-	}
-	if at+1 < len(command) && (command[at+1] == '&' || command[at+1] == '|') {
-		at++
-	}
-	return at
-}
-
-// groupReader looks for the end of the quote or group that a finished pipeline is in.
-type groupReader struct {
-	outer  byte
-	groups string
-	inner  string // the groups opened since the pipeline ended
-}
-
-func (g *groupReader) open() bool { return g.outer != 0 || g.groups != "" }
-
-// closeGroup takes a closing ) or } off the groups around the pipeline.
-func (g *groupReader) closeGroup(opening string) bool {
-	rest, closes := strings.CutSuffix(g.groups, opening)
-	g.groups = rest
-	return closes
-}
-
-// next reads the character at a position. It returns the last index read and whether the quote or
-// group closed there.
-func (g *groupReader) next(command string, at int) (int, bool) {
-	char := command[at]
-	wordStart := strings.IndexByte(" \t\n;&|()", command[at-1]) >= 0
-	switch {
-	case char == '\\':
-		at++
-	case char == '\'' || char == '"':
-		if char == g.outer {
-			g.outer = 0
-			return at, true
-		}
-		end := quoteEnd(command, at)
-		return max(at, end), end < 0
-	case char == '#' && wordStart:
-		quote := ""
-		if g.outer != 0 {
-			quote = string([]byte{g.outer})
-		}
-		at = commentEnd(command, at, quote) - 1
-	case char == '(' || (char == '{' && wordStart):
-		g.inner += command[at : at+1]
-	case char == ')' || (char == '}' && wordStart):
-		opening := map[byte]string{')': "(", '}': "{"}[char]
-		if g.inner == "" {
-			return at, g.closeGroup(opening)
-		}
-		g.inner = strings.TrimSuffix(g.inner, opening)
-	}
-	return at, false
-}
-
-// readPipeline returns the stages of the pipeline from a decoder on, and marks the sources in it.
-// Where an open quote, as in ssh web '...', or a group closes, the output goes on to what follows it.
-func readPipeline(command string, start int, sources map[int]*decodedSource) []*pipelineStage {
-	group := &groupReader{outer: sources[start].outer, groups: sources[start].groups}
-	ended := false // the pipeline has, and its group has not
-	r := &pipelineReader{stages: []*pipelineStage{{}}}
-	defer r.endWord()
-	for at := start; at < len(command); at++ {
-		if ended {
-			var closed bool
-			if at, closed = group.next(command, at); closed {
-				ended, r.closed = false, true
-			}
-			continue
-		}
-		if source := sources[at]; source != nil {
-			r.stage().decodes = true
-			source.read = true
-		}
-		char := command[at]
-		next := byte(0)
-		if at+1 < len(command) {
-			next = command[at+1]
-		}
-		switch {
-		case char == '\\':
-			if next == '\n' {
-				r.endWord()
-			} else if next != 0 {
-				r.add(string([]byte{next}))
-			}
-			at++
-		case char == '\'' || char == '"':
-			end := -1
-			if char != group.outer {
-				end = quoteEnd(command, at)
-			}
-			if end < 0 {
-				r.endWord()
-				r.closed = true
-				if char == group.outer {
-					group.outer = 0
-				}
-			} else {
-				r.add(command[at+1 : end])
-				at = end
-			}
-		case (char == '<' || char == '>') && next == '(':
-			length := strings.IndexByte(command[at:], ')')
+			interpreter := command[at+sink[2] : at+sink[3]]
+			at += sink[1]
+			length := dataEnd(interpreter, command[at:])
 			if length < 0 {
-				return r.stages
+				return true
 			}
-			r.add(command[at : at+length+1])
+			// A quoted program may hold line breaks.
 			at += length
-		case char == '<' || char == '>' || (char == '&' && next == '>'):
-			at = r.redirect(command, at)
-		case char == '|':
-			r.endWord()
-			if next == '|' {
-				if !group.open() {
-					return r.stages
-				}
-				ended = true
-				continue
-			}
-			if next == '&' {
-				at++
-			}
-			r.stages = append(r.stages, &pipelineStage{})
-			r.closed = false
-		case char == '(' && (r.target != 0 || (at > 0 && command[at-1] == '$')):
-			length := strings.IndexByte(command[at:], ')')
-			if length < 0 {
-				return r.stages
-			}
-			r.add(command[at : at+length+1])
-			at += length
-		case char == ')' && strings.HasSuffix(group.groups, "("):
-			r.endWord()
-			group.closeGroup("(")
-			r.closed = true
-		case (char == ';' || char == '&') && group.open():
-			r.endWord()
-			ended = true
-		case strings.IndexByte(";&()`", char) >= 0:
-			return r.stages
-		case char == '#' && !r.inWord:
-			at = lineEnd(command, at) - 1
-		case char == '\n':
-			r.endWord()
-			// A line break after a pipe only wraps the line.
-			if len(r.stages) == 1 || !r.stage().empty() {
-				if !group.open() {
-					return r.stages
-				}
-				ended = true
-			}
-		case isBlank(char):
-			r.endWord()
-		default:
-			r.add(command[at : at+1])
+			end = lineEnd(command, at)
 		}
+		at = end
 	}
-	return r.stages
-}
-
-// commandWords returns the words of a command without its assignments and prefixes such as sudo.
-func commandWords(words []string) []string {
-	for len(words) > 0 {
-		switch {
-		case slices.Contains([]string{"sudo", "env", "nohup", "exec", "time", "command"}, words[0]):
-			words = words[1:]
-			for len(words) > 0 && strings.HasPrefix(words[0], "-") {
-				option := words[0]
-				words = words[1:]
-				if option == "--" {
-					break
-				}
-				if len(words) > 0 && prefixOptionPattern.MatchString(option) {
-					words = words[1:]
-				}
-			}
-		case assignmentPattern.MatchString(words[0]):
-			words = words[1:]
-		default:
-			return words
-		}
-	}
-	return words
-}
-
-// runsDecodedScript reports whether decoded bytes reach an interpreter as its program, or a script
-// file.
-func runsDecodedScript(stages []*pipelineStage) bool {
-	decoded, unchanged := false, false
-	for i, stage := range stages {
-		if i > 0 && stages[i-1].stdoutReplaced {
-			decoded, unchanged = false, false
-		}
-		if stage.decodes {
-			decoded, unchanged = true, true
-			if stage.savesScript {
-				return true
-			}
-			continue
-		}
-		words := commandWords(stage.words)
-		if !decoded || len(words) == 0 {
-			continue
-		}
-		name := words[0][strings.LastIndexByte(words[0], '/')+1:]
-		if slices.Contains([]string{"cat", "tee", "gunzip", "gzip", "zcat", "xz"}, name) ||
-			slices.Equal(words, []string{"tr", "-d", `\r`}) {
-			// These pass the bytes on, so a file they write holds them.
-			saves := stage.savesScript || (name == "tee" && slices.ContainsFunc(words[1:], scriptFilePattern.MatchString))
-			if unchanged && saves {
-				return true
-			}
-			continue
-		}
-		unchanged = false
-		if program := interpreterPattern.FindStringSubmatch(words[0]); program != nil {
-			if !stage.stdinReplaced && programIsStdin(program[1], words[1:]) {
-				return true
-			}
-			decoded = false // the next command gets this program's output, not the payload
-		}
-	}
-	return false
-}
-
-// interpreterOptions says how an interpreter's option letters read what follows them.
-type interpreterOptions struct {
-	value    string // takes the rest of the word, or the next word
-	attached string // takes only the rest of the word, as in perl -i.bak
-	program  string // takes the program or a module, so stdin is data, or only checks syntax
-}
-
-var optionsByInterpreter = map[string]interpreterOptions{
-	"sh":     {value: "oO", program: "cn"},
-	"python": {value: "WX", program: "cm"},
-	"perl":   {value: "IMm", attached: "iFCx", program: "eEc"},
-	"ruby":   {value: "CEIr", attached: "iFKTWx", program: "ec"},
-	"node":   {value: "Cr", program: "epc"},
-}
-
-// programIsStdin reports whether an interpreter given these words reads its program from stdin. It
-// does with nothing but options, or a name for stdin. Any other word is a script file, and stdin is
-// its data.
-func programIsStdin(interpreter string, words []string) bool {
-	shell := strings.HasSuffix(interpreter, "sh")
-	options := optionsByInterpreter[strings.TrimRight(interpreter, "0123456789.")]
-	if shell {
-		options = optionsByInterpreter["sh"]
-	}
-	named := false // with a shell's -s, any other word is an argument
-	for i := 0; i < len(words); i++ {
-		word := words[i]
-		isStdin := word == "/dev/stdin" || word == "/dev/fd/0"
-		switch {
-		case isStdin || (word == "-" && !shell):
-			return true
-		case word == "-" || word == "--": // a shell takes - as --, the end of its options
-			return named || i+1 == len(words) || slices.Contains([]string{"-", "/dev/stdin", "/dev/fd/0"}, words[i+1])
-		case strings.HasPrefix(word, "--"):
-			name, _, hasValue := strings.Cut(word, "=")
-			switch name {
-			case "--eval", "--check":
-				return false
-			case "--print":
-				if hasValue {
-					return false
-				}
-			case "--rcfile", "--init-file", "--check-hash-based-pycs", "--encoding", "--disable",
-				"--require", "--import", "--conditions", "--input-type", "--unhandled-rejections":
-				if !hasValue {
-					i++
-				}
-			}
-		case strings.HasPrefix(word, "-") || (shell && strings.HasPrefix(word, "+")):
-			for j := 1; j < len(word); j++ {
-				letter, last := word[j], j+1 == len(word)
-				if strings.IndexByte(options.program, letter) >= 0 && word[0] == '-' && (letter != 'p' || !last) {
-					return false // node -p alone prints what stdin evaluates to
-				}
-				if strings.IndexByte(options.value, letter) >= 0 {
-					value := word[j+1:]
-					if last {
-						if i++; i < len(words) {
-							value = words[i]
-						}
-					}
-					if shell && value == "noexec" && word[0] == '-' {
-						return false
-					}
-					break
-				}
-				if strings.IndexByte(options.attached, letter) >= 0 {
-					break
-				}
-				named = named || (shell && letter == 's')
-			}
-		default:
-			return named
-		}
-	}
-	return true
 }
 
 // onlyChecksSyntax reports whether a command line checks a script instead of running it. A check

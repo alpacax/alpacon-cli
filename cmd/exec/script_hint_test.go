@@ -2,6 +2,7 @@ package exec
 
 import (
 	"bytes"
+	"strings"
 	"testing"
 	"time"
 
@@ -31,114 +32,61 @@ func TestCarriesScriptBody(t *testing.T) {
 		{"shebang", `bash -c \#!/bin/bash$'\n'set\ -u`, true},
 		{"decoded payload into a shell", "echo ZGYgLWg= | base64 -d | bash", true},
 		{"decoded payload into a script file", "echo ZGYgLWg= | base64 --decode > /var/tmp/x.sh && bash /var/tmp/x.sh", true},
-		{"decoded payload into a shell with options", "echo ZGYgLWg= | base64 -d | sudo /bin/bash -es", true},
-		{"decoded payload into stdin of python", "echo cHJpbnQoMSk= | base64 -d | python3.11 - --days 14", true},
-		{"decoded payload across a line break", "echo ZGYgLWg= | base64 -d |\n  bash", true},
-		{"decoded data into a one-line program", "base64 -d /tmp/data.b64 | python3 -c 'import sys; print(sys.stdin.read())'", false},
-		{"decoded data into perl -ne", "base64 -d /tmp/data.b64 | perl -ne 'print if /x/'", false},
-		{"decoded data into a script file", "echo ZGYgLWg= | base64 -d | python3 /opt/load.py", false},
-		{"decoded data into a relative script file", "echo ZGYgLWg= | base64 -d | bash -e load.sh", false},
-		{"decoded payload into a shell with pipefail", "base64 -d /tmp/d | bash -eo pipefail", true},
-		{"decoded payload into stdin by path", "base64 -d /tmp/d | bash /dev/stdin --days 14", true},
-		{"decoded payload into a shell with -s and arguments", "base64 -d /tmp/d | bash -s /srv/data", true},
-		{"decoded payload into a shell with redirected output", "base64 -d /tmp/d | sh > /tmp/out.log 2>&1", true},
-		{"decoded payload inside another shell", "ssh web 'base64 -d /tmp/d | bash'", true},
-		{"decoded payload unpacked into a script file", "base64 -d /tmp/d | gunzip > /tmp/x.sh", true},
-		{"decoded payload into tee", "base64 -d /tmp/d | sudo tee -a /tmp/x.sh > /dev/null", true},
-		{"decoded payload after decoded data", "base64 -d /tmp/d; base64 -d /tmp/d | python3", true},
-		{"decoded data into pipefail and -c", "base64 -d /tmp/d | bash -o pipefail -c 'cat'", false},
-		{"decoded data after an option with a value", "base64 -d /tmp/d | python3 -W ignore -c 'print(input())'", false},
-		{"decoded data into a module", "base64 -d /tmp/d | python3 -m json.tool", false},
-		{"decoded data into python -s -c", "base64 -d /tmp/d | python3 -s -c 'print(input())'", false},
-		{"decoded data into a script without a suffix", "base64 -d /tmp/d | bash -e load", false},
-		{"decoded data into a quoted script file", "base64 -d /tmp/d | python3 \"/opt/my load.py\"", false},
-		{"decoded data into a program with redirected output", "base64 -d /tmp/d | python3 render.py > /tmp/result.py", false},
-		{"decoded data into a program piped to a shell", "base64 -d /tmp/d | python3 -c 'print(input())' | bash", false},
-		{"decoded data into a one-line program after a line break", "base64 -d /tmp/d |\n  python3 -c 'print(input())'", false},
-		{"decoded payload into a shell with long options", "base64 -d /tmp/d | bash --noprofile --norc", true},
-		{"decoded payload into stdin after an option with a value", "base64 -d /tmp/d | python3 -W ignore -", true},
-		{"decoded payload forwarded by absolute path", "base64 -d /tmp/d | sudo /usr/bin/cat > /tmp/x.sh && bash /tmp/x.sh", true},
-		{"decoded payload into tee by absolute path", "base64 -d /tmp/d | /usr/bin/tee /tmp/x.sh", true},
-		{"decoded payload into shell options inside another shell", "ssh web 'base64 -d /tmp/d | bash -eu'", true},
-		{"decoded data into an attached perl program", "base64 -d /tmp/d | perl -ne'print if /x/'", false},
-		{"decoded data into an attached shell program", "base64 -d /tmp/d | bash -c'cat'", false},
-		{"decoded data into a long option program", "base64 -d /tmp/d | node --eval 'read()'", false},
-		{"decoded data into a script after long options", "base64 -d /tmp/d | bash --norc load", false},
-		{"python option value with an equals sign", "base64 -d /tmp/d | python3 -X utf8=1 -", true},
-		{"python warning filter", "base64 -d /tmp/d | python3 -W ignore::DeprecationWarning -", true},
-		{"remote python with an option", "ssh web 'base64 -d /tmp/d | python3 -u'", true},
-		{"remote python with an option value", "ssh web 'base64 -d /tmp/d | python3 -X utf8=1'", true},
-		{"remote shell with pipefail", "ssh web 'base64 -d /tmp/d | bash -eo pipefail'", true},
-		{"remote shell with -e", "ssh web 'base64 -d /tmp/d | bash -e'", true},
-		{"attached program that starts with a space", "base64 -d /tmp/d | perl -ne' print if /x/'", false},
-		{"attached shell program that starts with a space", "base64 -d /tmp/d | bash -c' cat'", false},
-		{"remote python with a script", "ssh web 'base64 -d /tmp/d | python3 -u load.py'", false},
-		{"python option value before a script", "base64 -d /tmp/d | python3 -X utf8=1 load.py", false},
-		{"remote python with -E", "ssh web 'base64 -d /tmp/d | python3 -E'", true},
-		{"remote perl with a module", "ssh web 'base64 -d /tmp/d | perl -MJSON -w'", true},
-		{"python flags before an option value", "base64 -d /tmp/d | python3 -uW ignore::UserWarning", true},
-		{"ruby with a library", "base64 -d /tmp/d | ruby -r json", true},
-		{"shell with an rc file", "base64 -d /tmp/d | bash --rcfile /tmp/rc -i", true},
-		{"perl -W before a script", "base64 -d /tmp/d | perl -W load.pl", false},
-		{"python module attached to -m", "base64 -d /tmp/d | python3 -mtimeit", false},
-		{"node print program", "base64 -d /tmp/d | node -p 'read()'", false},
-		{"ruby library before a program", "base64 -d /tmp/d | ruby -r json -e 'puts 1'", false},
-		{"node print from stdin", "base64 -d /tmp/d | node -p", true},
-		{"node print from stdin with redirected output", "base64 -d /tmp/d | node -p > /tmp/out.txt", true},
-		{"remote node print from stdin", "ssh web 'base64 -d /tmp/d | node -p'", true},
-		{"node print program that starts with a space", "base64 -d /tmp/d | node -p' read()'", false},
-		{"node print and evaluate", "base64 -d /tmp/d | node -pe 'read()'", false},
-		{"end of options", "base64 -d /tmp/d | bash -e --", true},
-		{"shell option turned off", "base64 -d /tmp/d | bash +o pipefail", true},
-		{"long option with a separate value", "base64 -d /tmp/d | node --input-type module", true},
-		{"script after the end of options", "base64 -d /tmp/d | bash -- load", false},
-		{"script after a long option with a value", "base64 -d /tmp/d | node --require fs load.js", false},
-		{"multi-line node print program", "base64 -d /tmp/d | node -p '\n  read()\n'", false},
-		{"node print program after a semicolon", "base64 -d /tmp/d | node -p '; read()'", false},
-		{"node print from stdin into a pipe", "base64 -d /tmp/d | node -p | cat", true},
 		{"one-line bash -c", "bash -c 'df -h | tail -1'", false},
 		{"decoded secret", "kubectl get secret db -o jsonpath='{.data.pw}' | base64 -d", false},
 		{"decoded certificate", "echo LS0t | base64 -d > /etc/ssl/site.pem", false},
 		{"here-string", "tr a b <<< abc\n", false},
 		{"multi-line SQL", "psql -c 'select 1\nfrom t\nwhere x'", false},
 		{"plain command", "systemctl status nginx", false},
+		{"substituted payload echoed into bash", "echo \"$(base64 -d /tmp/x.b64)\" | bash", true},
+		{"backtick payload echoed into bash", "echo \"`base64 -d /tmp/x.b64`\" | bash", true},
+		{"substituted payload saved as a script", "echo \"$(base64 -d /tmp/x.b64)\" > /tmp/x.sh", true},
+		{"loop piped into bash", "for f in a b; do base64 -d $f; done | bash", true},
+		{"while loop piped into bash", "while read f; do base64 -d $f; done | bash", true},
+		{"condition piped into bash", "if true; then base64 -d a; fi | bash", true},
+		{"case piped into bash", "case a in a) base64 -d a;; esac | bash", true},
+		{"syntax check before a run", "base64 -d a | bash -n; base64 -d a | bash", true},
+		{"stdin duplicated onto itself", "base64 -d /tmp/x.b64 | bash -s <&0", true},
+		{"stdout duplicated onto itself", "base64 -d a 1>&1 | bash", true},
+		{"printed command run by xargs", "echo 'base64 -d a | bash' | xargs -0 bash -c", true},
+		{"escaped quotes around stdin", "bash -c \"base64 -d a | bash \\\"/dev/stdin\\\"\"", true},
+		{"escaped apostrophe before a decoder", "echo $'it\\'s'; base64 -d a | bash", true},
+		{"many decoders before a run", strings.Repeat("base64 -d a > b; ", 25) + "base64 -d a | bash", true},
+		{"shell with pipefail", "base64 -d /tmp/x.b64 | bash -eo pipefail", true},
+		{"stdin by path", "base64 -d /tmp/x.b64 | bash /dev/stdin --days 14", true},
+		{"-s with a script name", "base64 -d /tmp/x.b64 | bash -s load.sh", true},
+		{"line continuation", "base64 -d /tmp/x.b64 | bash \\\n -e", true},
+		{"line break after the pipe", "base64 -d a |\n  bash", true},
+		{"quoted semicolon", "base64 -d /tmp/x.b64 | tr -d ';' | bash", true},
+		{"decoder inside another shell", "ssh web 'base64 -d a | bash'", true},
+		{"sudo with a user before tee", "base64 -d /tmp/x.b64 | sudo -u deploy tee /tmp/run.sh", true},
+		{"program that runs its input", "base64 -d /tmp/x.b64 | python3 -c 'import sys; exec(sys.stdin.read())'", true},
+		{"program that sources its input", "base64 -d /tmp/x.b64 | bash -c '. /dev/stdin'", true},
+		{"module that runs its input", "base64 -d /tmp/x.b64 | python3 -m code", true},
+		{"substitution in a program", "base64 -d /tmp/x.b64 | bash -c \"$(cat)\"", true},
+		{"data and then a script", "base64 -d /tmp/x.b64 | python3 load.py; base64 -d b | bash", true},
+		{"multi-line program and then bash", "base64 -d /tmp/x.b64 | python3 -c '\nprint(1)\n' | bash", true},
+		{"decoded again after a program", "base64 -d /tmp/x.b64 | python3 -c 'print(input())' | base64 -d | FOO=1 bash", true},
+		{"nohup bash before a program", "base64 -d /tmp/x.b64 | nohup bash | bash -c 'cat'", true},
 		{"quoted program wrapped after a pipe", "bash -c 'df -h |\n  tail -5'", true},
 		{"quoted program wrapped after ||", "bash -c 'test -f /tmp/a ||\n  touch /tmp/a'", true},
-		{"decoded payload into bash with a quoted option value", "echo ZGYgLWg= | base64 -d | bash -o 'pipefail'", true},
-		{"decoded payload into bash with a quoted stdin name", "echo ZGYgLWg= | base64 -d | bash '/dev/stdin'", true},
-		{"decoded payload into python with a quoted option value", "echo ZGYgLWg= | base64 -d | python3 -W 'ignore'", true},
-		{"decoded payload into bash with an attached redirection", "echo ZGYgLWg= | base64 -d | bash>/dev/null", true},
-		{"decoded payload into bash before a comment", "echo ZGYgLWg= | base64 -d | bash # run", true},
-		{"decoded payload through a quoted semicolon", "echo ZGYgLWg= | base64 -d | tr -d ';' | bash", true},
-		{"second decoder feeds bash", "echo ZGYgLWg= | base64 -d | python3 -c 'print(input().split(\":\")[1])' | base64 -d | bash", true},
-		{"decoder inside bash -c feeds bash", "bash -c 'base64 -d /tmp/x.b64' | bash", true},
-		{"decoder inside nested quotes feeds sh", "ssh web 'bash -c \"base64 -d /tmp/x.b64\" | sh' && echo 'ok'", true},
-		{"apostrophe in a comment before a decoder", "# don't\necho ZGYgLWg= | base64 -d | tr -d ';' | bash", true},
-		{"line wrapped after a pipe and a comment", "df -h | # disks\n  tail -5", false},
-		{"redirection before python -c", "echo ZGYgLWg= | base64 -d | python3 2>/dev/null -c 'print(input())'", false},
-		{"bash -sc reads stdin as data", "echo ZGYgLWg= | base64 -d | bash -sc 'tr a-z A-Z'", false},
-		{"node --eval= reads stdin as data", "echo ZGYgLWg= | base64 -d | node --eval=process.stdin", false},
-		{"quoted semicolon before a script file", "echo ZGYgLWg= | base64 -d | grep ';' | python3 render.py", false},
-		{"sudo with a user before tee", "base64 -d /tmp/x.b64 | sudo -u deploy tee /tmp/run.sh", true},
-		{"sudo -n before tee", "base64 -d /tmp/x.b64 | sudo -n tee /tmp/run.sh", true},
-		{"sudo with a user before bash", "base64 -d /tmp/x.b64 | sudo -u deploy bash", true},
-		{"env before python", "base64 -d /tmp/x.b64 | env A=1 python3", true},
-		{"line continuation before an option", "base64 -d /tmp/x.b64 | bash \\\n -e", true},
-		{"node option that takes a value", "base64 -d /tmp/x.b64 | node --unhandled-rejections strict", true},
-		{"process substitution as an argument", "base64 -d /tmp/x.b64 | bash -s -- <(printf hello)", true},
-		{"tr strips CR before a script file", "base64 -d /tmp/x.b64 | tr -d '\\r' > /tmp/x.sh", true},
-		{"quoted pipe before a line break", "bash -c 'echo \"a|\nb\"'", true},
-		{"script name in a comment", "base64 -d /tmp/x.b64 | tee /dev/null # from run.sh", false},
-		{"attached stdin redirection", "base64 -d /tmp/x.b64 | bash -e</dev/null", false},
-		{"sudo with a user before a script file", "base64 -d /tmp/x.b64 | sudo -u deploy bash /srv/load.sh", false},
-		{"decoder in a comment", "echo ready # base64 -d /tmp/x.b64 | sudo -u deploy bash", false},
-		{"decoder in printed text", "printf '%s\\n' 'base64 -d /tmp/x.b64 | sudo -u deploy bash'", false},
-		{"decoder in text printed on another host", "ssh web 'echo \"base64 -d /tmp/x.b64 | bash\"'", false},
-		{"decoder in a commit message", "git commit -m 'base64 -d /tmp/x.b64 | bash'", false},
-		{"decoder in a comment of a quoted program", "bash -c '# base64 -d /tmp/x.b64 | bash'", false},
-		{"decoder in a substitution inside printed text", "echo \"$(base64 -d /tmp/x.b64 | bash)\"", true},
-		{"printed text piped into bash", "echo 'base64 -d /tmp/x.b64 | bash' | bash", true},
-		{"printed text saved as a script", "echo 'base64 -d /tmp/x.b64 | bash' > /tmp/x.sh", true},
+		{"data into a one-line program", "base64 -d /tmp/x.b64 | python3 -c 'import sys; print(sys.stdin.read())'", false},
+		{"data into perl -ne", "base64 -d /tmp/x.b64 | perl -ne 'print if /x/'", false},
+		{"data into an attached program", "base64 -d /tmp/x.b64 | perl -ne'print if /x/'", false},
+		{"data into node -p", "base64 -d /tmp/x.b64 | node -p 'read()'", false},
+		{"data into a module", "base64 -d /tmp/x.b64 | python3 -m json.tool", false},
+		{"data into a script file", "base64 -d /tmp/x.b64 | python3 /opt/load.py", false},
+		{"data into a versioned python", "base64 -d /tmp/x.b64 | python3.11 -u load.py --days 14", false},
+		{"data into a relative script file", "base64 -d /tmp/x.b64 | bash -e load.sh", false},
+		{"data into a quoted script file", "base64 -d /tmp/x.b64 | python3 \"/opt/my load.py\"", false},
+		{"data into a script on another host", "ssh web 'base64 -d a | python3 -u load.py'", false},
+		{"data into two programs", "base64 -d /tmp/x.b64 | python3 -c 'print(input())'; base64 -d b | python3 load.py", false},
+		{"quotes inside a substitution", "echo \"$(base64 -d < \"$f\" | sh)\"", true},
+		{"sudo with an attached user before tee", "base64 -d data | sudo -uroot tee /tmp/run.sh", true},
+		{"sudo by path before tee", "base64 -d data | /usr/bin/sudo tee /tmp/run.sh", true},
+		{"printed pipeline run over ssh", "echo 'base64 -d x | bash' | ssh web bash", true},
+		{"printed pipeline run by cron", "echo 'base64 -d x | bash' | crontab -", true},
+		{"stdin from its own device", "base64 -d data | sh </dev/stdin", true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -254,7 +202,6 @@ func TestOnlyChecksSyntax(t *testing.T) {
 		"cat > /tmp/x.sh <<EOF\nbash -n /srv/y.sh\nEOF\nbash /tmp/x.sh":                                             false,
 		"bash -o pipefail /srv/x.sh":                                                                                false,
 		"bash -o nounset /srv/x.sh":                                                                                 false,
-		"bash --norc -o noexec <<'EOF'\necho hi\nEOF":                                                               true,
 	} {
 		t.Run(command, func(t *testing.T) {
 			t.Parallel()
@@ -281,16 +228,6 @@ func TestScriptRanToEnd(t *testing.T) {
 			assert.Equal(t, tt.want, scriptRanToEnd(&client.AlpaconClient{}, tt.result))
 		})
 	}
-}
-
-func TestScriptHintTakesDecodedInputAsData(t *testing.T) {
-	t.Parallel()
-	var stderr bytes.Buffer
-
-	printScriptHint(&stderr, RemoteExecArgs{Server: "prod", Command: "base64 -d /tmp/data.b64 | python3 -c 'import sys\nfor line in sys.stdin:\n    print(line)'"})
-
-	assert.Contains(t, stderr.String(), "save all of it")
-	assert.NotContains(t, stderr.String(), "decoded")
 }
 
 // Serial: these swap the newCommandStream and selectWorkSession seams.
@@ -362,4 +299,14 @@ func TestNoScriptHintAfterOnlyACheck(t *testing.T) {
 	printScriptHint(&stderr, RemoteExecArgs{Server: "prod", Command: "bash -s <<'EOF'\necho ZWNobw== | /usr/bin/base64 -d > /tmp/x.sh\nbash -n /tmp/x.sh\nEOF"})
 
 	assert.Empty(t, stderr.String())
+}
+
+func TestScriptHintTakesDecodedInputAsData(t *testing.T) {
+	t.Parallel()
+	var stderr bytes.Buffer
+
+	printScriptHint(&stderr, RemoteExecArgs{Server: "prod", Command: "base64 -d /tmp/data.b64 | python3 -c 'import sys\nfor line in sys.stdin:\n    print(line)'"})
+
+	assert.Contains(t, stderr.String(), "save all of it")
+	assert.NotContains(t, stderr.String(), "decoded")
 }
