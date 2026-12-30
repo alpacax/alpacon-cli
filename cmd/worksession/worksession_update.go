@@ -21,6 +21,7 @@ func newWorkSessionUpdateCmd(newClient clientFactory, ios *utils.IOStreams) *cob
 	var (
 		updateTitle       string
 		updateDescription string
+		changeFlags       ChangeInfoFlags
 		updateScopes      []string
 		updateServers     []string
 		updateStartsAt    string
@@ -54,6 +55,10 @@ before they take effect. Write each pattern without the leading sudo:
 "systemctl restart nginx" matches 'sudo systemctl restart nginx', and a pattern
 that begins with sudo is refused.
 
+Use --kind, --reference or --recovery to edit change information while a
+session is pending. An edit can start approval over. The result says so when
+it does.
+
 If SESSION_ID is omitted, the effective work session is resolved from the
 ALPACON_WORK_SESSION environment variable, then the workspace's active session
 (set via 'alpacon work-session use').`,
@@ -68,7 +73,11 @@ ALPACON_WORK_SESSION environment variable, then the workspace's active session
 				return utils.NewUsageEnvelopeExitError(opUpdate, noSessionToUpdate)
 			}
 
-			var req wsapi.WorkSessionUpdateRequest
+			changeInfo, err := changeFlags.Request(cmd.Flags().Changed)
+			if err != nil {
+				return utils.NewUsageEnvelopeExitError(opUpdate, "%s.", err)
+			}
+			req := wsapi.WorkSessionUpdateRequest{ChangeInfo: changeInfo}
 			var newSudo []wsapi.SudoPolicyInline
 			changed := 0
 			if cmd.Flags().Changed("title") {
@@ -140,8 +149,8 @@ ALPACON_WORK_SESSION environment variable, then the workspace's active session
 				return utils.NewUsageEnvelopeExitError(opUpdate, "--sudo-reason has no effect without --sudo.")
 			}
 
-			if changed == 0 {
-				return utils.NewUsageEnvelopeExitError(opUpdate, "Nothing to update. Pass at least one of --title, --description, --scope, --server, --starts-at, --expires-at, or --sudo.")
+			if changed == 0 && changeInfo == (wsapi.ChangeInfoInput{}) {
+				return utils.NewUsageEnvelopeExitError(opUpdate, "Nothing to update. Pass at least one of --title, --description, --kind, --reference, --recovery, --scope, --server, --starts-at, --expires-at, or --sudo.")
 			}
 
 			ac, err := newClient()
@@ -167,6 +176,9 @@ ALPACON_WORK_SESSION environment variable, then the workspace's active session
 
 			updated, status, err := applyWorkSessionUpdate(ac, sessionID, req, newSudo, ios)
 			if err != nil {
+				if refusal := ChangeInfoExitError(opUpdate, err); refusal != nil {
+					return refusal
+				}
 				hint := TargetErrorHint(err)
 				switch {
 				case refusedKubeRead(err, req.Scopes):
@@ -183,14 +195,20 @@ ALPACON_WORK_SESSION environment variable, then the workspace's active session
 				return utils.NewEnvelopeExitError(opUpdate, err, "%s.", err)
 			}
 
+			WarnDroppedChangeInfo(ios, changeInfo, updated)
 			output := newWorkSessionUpdateOutput(updated, status, req, len(newSudo) > 0)
 			if ios.IsJSON() {
 				return printWorkSessionMutationJSON(ios, output)
 			}
 			ios.Success("%s", output.Message)
+			if output.ApprovalRestarted != nil && *output.ApprovalRestarted {
+				ios.Info("Approvers are asked again. Votes start over. New approval request: %s",
+					utils.SanitizeTerminalText(output.ApprovalRequestID))
+			}
 			return nil
 		}),
 	}
+	changeFlags.Bind(cmd)
 	cmd.Flags().StringVar(&updateTitle, "title", "", "New session title")
 	cmd.Flags().StringVar(&updateDescription, "description", "", "New session description (markdown supported)")
 	cmd.Flags().StringSliceVar(&updateScopes, "scope", nil, "Replace the session scopes. Valid: command, editor, sudo, tunnel, webftp, websh, and kube_read, kube_write, kube_exec on a cluster session, where kube_write and kube_exec add kube_read (repeatable; comma-separated values also accepted; replaces the whole list)")

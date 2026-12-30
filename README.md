@@ -596,6 +596,28 @@ Override the active session per command with `--work-session <id>` or `ALPACON_W
 
 `create --account <name>` names the account the work runs as on the servers (for example `root`), so the approver sees it with the request. An agent session runs only as that account: a command that names no account runs as it, and one that names another with `-u` (for example `alpacon exec -u ubuntu web-01 -- uptime` on a session created with `--account root`) is refused with `work_session_account_not_approved`. A user session is not held to the account it declares, so a command runs as that account only when you name it with `-u`. The approver can change the account while approving.
 
+#### Change information
+
+Use `--kind`, `--reference` and `--recovery` on `work-session create` or `kube login` to tell the approver what you plan to do. Keep the purpose in `--purpose`. These optional details grant no access. When `kube login` reuses a session, it leaves that session unchanged and warns if you supplied change information.
+
+```bash
+$ alpacon work-session create --server web-01 --scope command --expires-in 1h \
+    --purpose "Deploy the checkout service" --kind change --reference OPS-42 \
+    --recovery "Restore the previous build"
+$ alpacon work-session update <session-id> --reference OPS-43
+$ alpacon work-session describe <session-id>
+```
+
+- Use `--kind read` to investigate, `--kind change` for planned work such as a deployment, or `--kind emergency-change` for an urgent fix.
+- `--reference` takes a ticket or incident ID on one line, up to 128 characters.
+- `--recovery` describes how to undo the change or restore service, up to 500 characters. An agent declaring `change` needs a recovery plan. An emergency change can proceed without one.
+
+While approval is pending, `work-session update` sends only the fields you specify. Use `--reference ""` or `--recovery ""` to clear text. An edit can start approval over. The result says so when it does. After approval, open a new session for different work.
+
+When the server reports a restart, the CLI prints a notice and the new approval request ID on stderr. JSON output carries `approval_restarted` when the server sends it, alongside `approval_request_id`.
+
+`work-session describe` shows the stated details in the table and keeps `change_info` in JSON, where the emergency kind is `emergency_change`. If a response omits change information you sent, the CLI warns on stderr. When the server returns `change_info`, a detected agent that opens a session without `--kind` gets a reminder on stderr after the result, including in JSON mode.
+
 #### AI agents
 
 `alpacon commands` prints every visible command, flag and exit code as one JSON document, whatever `--output` says, so an agent learns the CLI in one call instead of walking `--help` page by page; `alpacon commands work-session` limits it to one group, and a path that names no visible command exits `2`. `exec` and `websh` read their own flags, so they carry `manual_flag_parsing: true` and list their flags in `long` or `example`.
