@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode"
 
 	wsapi "github.com/alpacax/alpacon-cli/api/worksession"
 	"github.com/alpacax/alpacon-cli/utils"
@@ -122,17 +123,28 @@ func describeChangeInfo(session *wsapi.WorkSession) ([]describeRow, error) {
 		case "emergency_change":
 			kind = "Emergency change"
 		}
-		rows = append(rows, describeRow{"Kind", kind})
+		rows = append(rows, describeRow{"Kind", visibleChangeText(kind)})
 	}
 	if info.Reference != "" {
-		rows = append(rows, describeRow{"Ticket", info.Reference})
+		rows = append(rows, describeRow{"Ticket", visibleChangeText(info.Reference)})
 	}
 	if info.Recovery != "" {
-		// Show line breaks and invisible characters before PrintTable strips them.
-		quoted := strconv.QuoteToGraphic(info.Recovery)
-		rows = append(rows, describeRow{"If something goes wrong", quoted[1 : len(quoted)-1]})
+		rows = append(rows, describeRow{"If something goes wrong", visibleChangeText(info.Recovery)})
 	} else if session.RequesterType == "agent" && info.Kind == "emergency_change" {
 		rows = append(rows, describeRow{"If something goes wrong", "Not stated"})
 	}
 	return rows, nil
+}
+
+func visibleChangeText(value string) string {
+	var text strings.Builder
+	for _, r := range value {
+		if strconv.IsGraphic(r) && !unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector) {
+			text.WriteRune(r)
+			continue
+		}
+		quoted := strconv.QuoteRuneToASCII(r)
+		text.WriteString(quoted[1 : len(quoted)-1])
+	}
+	return text.String()
 }

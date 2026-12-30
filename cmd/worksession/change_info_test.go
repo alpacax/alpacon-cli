@@ -29,6 +29,10 @@ func TestDescribeChangeInfo(t *testing.T) {
 	}{
 		{"emergency", `{"requester_type":"agent","change_info":{"kind":"emergency_change","reference":"SEC-482","recovery":"Restore\nbackup\u001b\u200b"}}`,
 			[]string{"Kind Emergency change", "Ticket SEC-482", `If something goes wrong Restore\nbackup\x1b\u200b`}},
+		{"quoted path and backslashes", `{"change_info":{"kind":"change","reference":"OPS\\\"42\"","recovery":"copy \"C:\\backup  folder\\config\" 'config' \\n"}}`,
+			[]string{"Kind Change", `Ticket OPS\"42"`, `If something goes wrong copy "C:\backup  folder\config" 'config' \n`}},
+		{"invisible formatting", `{"change_info":{"kind":"change","reference":"","recovery":"복구\u034f\ufe0f"}}`,
+			[]string{"Kind Change", `If something goes wrong 복구\u034f\ufe0f`}},
 		{"emergency without recovery", `{"requester_type":"agent","change_info":{"kind":"emergency_change","reference":"","recovery":""}}`, []string{"Kind Emergency change", "If something goes wrong Not stated"}},
 		{"read", `{"requester_type":"agent","change_info":{"kind":"read","reference":"","recovery":""}}`, []string{"Kind Read"}},
 		{"ticket only", `{"requester_type":"user","change_info":{"kind":null,"reference":"OPS-14","recovery":""}}`, []string{"Ticket OPS-14"}},
@@ -48,8 +52,10 @@ func TestDescribeChangeInfo(t *testing.T) {
 			require.Zero(t, code, stderr)
 			var rows []string
 			for line := range strings.SplitSeq(out, "\n") {
-				if strings.HasPrefix(line, "Kind ") || strings.HasPrefix(line, "Ticket ") || strings.HasPrefix(line, "If something goes wrong ") {
-					rows = append(rows, strings.Join(strings.Fields(line), " "))
+				field, value, _ := strings.Cut(line, "   ")
+				switch field {
+				case "Kind", "Ticket", "If something goes wrong":
+					rows = append(rows, field+" "+strings.TrimLeft(value, " "))
 				}
 			}
 			assert.Equal(t, tt.rows, rows)
