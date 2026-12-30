@@ -119,6 +119,18 @@ func TestCarriesScriptBody(t *testing.T) {
 		{"bash -sc reads stdin as data", "echo ZGYgLWg= | base64 -d | bash -sc 'tr a-z A-Z'", false},
 		{"node --eval= reads stdin as data", "echo ZGYgLWg= | base64 -d | node --eval=process.stdin", false},
 		{"quoted semicolon before a script file", "echo ZGYgLWg= | base64 -d | grep ';' | python3 render.py", false},
+		{"sudo with a user before tee", "base64 -d /tmp/x.b64 | sudo -u deploy tee /tmp/run.sh", true},
+		{"sudo -n before tee", "base64 -d /tmp/x.b64 | sudo -n tee /tmp/run.sh", true},
+		{"sudo with a user before bash", "base64 -d /tmp/x.b64 | sudo -u deploy bash", true},
+		{"env before python", "base64 -d /tmp/x.b64 | env A=1 python3", true},
+		{"line continuation before an option", "base64 -d /tmp/x.b64 | bash \\\n -e", true},
+		{"node option that takes a value", "base64 -d /tmp/x.b64 | node --unhandled-rejections strict", true},
+		{"process substitution as an argument", "base64 -d /tmp/x.b64 | bash -s -- <(printf hello)", true},
+		{"tr strips CR before a script file", "base64 -d /tmp/x.b64 | tr -d '\\r' > /tmp/x.sh", true},
+		{"quoted pipe before a line break", "bash -c 'echo \"a|\nb\"'", true},
+		{"script name in a comment", "base64 -d /tmp/x.b64 | tee /dev/null # from run.sh", false},
+		{"attached stdin redirection", "base64 -d /tmp/x.b64 | bash -e</dev/null", false},
+		{"sudo with a user before a script file", "base64 -d /tmp/x.b64 | sudo -u deploy bash /srv/load.sh", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -234,6 +246,7 @@ func TestOnlyChecksSyntax(t *testing.T) {
 		"cat > /tmp/x.sh <<EOF\nbash -n /srv/y.sh\nEOF\nbash /tmp/x.sh":                                             false,
 		"bash -o pipefail /srv/x.sh":                                                                                false,
 		"bash -o nounset /srv/x.sh":                                                                                 false,
+		"bash --norc -o noexec <<'EOF'\necho hi\nEOF":                                                               true,
 	} {
 		t.Run(command, func(t *testing.T) {
 			t.Parallel()

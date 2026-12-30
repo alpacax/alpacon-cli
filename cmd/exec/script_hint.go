@@ -24,10 +24,13 @@ var (
 
 	decodePattern      = regexp.MustCompile(`base64\s+(?:-d|-D|--decode)\b`)
 	interpreterPattern = regexp.MustCompile(`^(?:/\S*/)?(` + scriptInterpreters + `)$`)
-	scriptFilePattern  = regexp.MustCompile(`\.(?:sh|bash|py|pl|rb)$`)
+	assignmentPattern  = regexp.MustCompile(`^[A-Za-z_]\w*=`)
+	// Options of sudo or env that take the next word as their value.
+	prefixOptionPattern = regexp.MustCompile(`^(?:-[A-Za-z]*[ugpCDhRrtTU]|--(?:user|group|prompt|chdir|unset))$`)
+	scriptFilePattern   = regexp.MustCompile(`\.(?:sh|bash|py|pl|rb)$`)
 
 	// A shell's -n or -o noexec, which reads a script without running it.
-	syntaxCheckPattern  = regexp.MustCompile(`(?:^|[\s;&|(/'"])(?:ba|z|da|k)?sh\s+(?:-\w*o\s+\w+\s+|-\w+\s+)*(?:-\w*n\w*(?:[\s|;&<>()'"]|$)|-\w*o\s*noexec\b)`)
+	syntaxCheckPattern  = regexp.MustCompile(`(?:^|[\s;&|(/'"])(?:ba|z|da|k)?sh\s+(?:-\w*o\s+\w+\s+|--?\w[\w-]*\s+)*(?:-\w*n\w*(?:[\s|;&<>()'"]|$)|-\w*o\s*noexec\b)`)
 	heredocStartPattern = regexp.MustCompile(`(?:^|[^<])<<-?[ \t]*\\?['"]?([A-Za-z_][\w.-]*)`)
 	shellHeredocPattern = regexp.MustCompile(`(?:^|[\s;&|(/])(?:ba|z|da|k)?sh\b[^|;&<]*<<`)
 
@@ -266,6 +269,13 @@ func readPipeline(command string, start int, outer byte, decoders map[int]bool) 
 				r.add(command[at+1 : end])
 				at = end
 			}
+		case (char == '<' || char == '>') && next == '(':
+			length := strings.IndexByte(command[at:], ')')
+			if length < 0 {
+				return r.stages
+			}
+			r.add(command[at : at+length+1])
+			at += length
 		case char == '<' || char == '>' || (char == '&' && next == '>'):
 			at = r.redirect(command, at)
 		case char == '|':
@@ -304,6 +314,31 @@ func readPipeline(command string, start int, outer byte, decoders map[int]bool) 
 	return r.stages
 }
 
+// commandWords returns the words of a command without its assignments and prefixes such as sudo.
+func commandWords(words []string) []string {
+	for len(words) > 0 {
+		switch {
+		case slices.Contains([]string{"sudo", "env", "nohup", "exec", "time", "command"}, words[0]):
+			words = words[1:]
+			for len(words) > 0 && strings.HasPrefix(words[0], "-") {
+				option := words[0]
+				words = words[1:]
+				if option == "--" {
+					break
+				}
+				if len(words) > 0 && prefixOptionPattern.MatchString(option) {
+					words = words[1:]
+				}
+			}
+		case assignmentPattern.MatchString(words[0]):
+			words = words[1:]
+		default:
+			return words
+		}
+	}
+	return words
+}
+
 // runsDecodedScript reports whether decoded bytes reach an interpreter as its program, or a script
 // file.
 func runsDecodedScript(stages []*pipelineStage) bool {
@@ -316,15 +351,13 @@ func runsDecodedScript(stages []*pipelineStage) bool {
 			}
 			continue
 		}
-		words := stage.words
-		if len(words) > 0 && words[0] == "sudo" {
-			words = words[1:]
-		}
+		words := commandWords(stage.words)
 		if !decoded || len(words) == 0 {
 			continue
 		}
-		switch name := words[0][strings.LastIndexByte(words[0], '/')+1:]; name {
-		case "cat", "tee", "gunzip", "gzip", "zcat", "xz":
+		name := words[0][strings.LastIndexByte(words[0], '/')+1:]
+		if slices.Contains([]string{"cat", "tee", "gunzip", "gzip", "zcat", "xz"}, name) ||
+			slices.Equal(words, []string{"tr", "-d", `\r`}) {
 			// These pass the bytes on, so a file they write holds them.
 			saves := stage.savesScript || (name == "tee" && slices.ContainsFunc(words[1:], scriptFilePattern.MatchString))
 			if unchanged && saves {
@@ -386,7 +419,7 @@ func programIsStdin(interpreter string, words []string) bool {
 					return false
 				}
 			case "--rcfile", "--init-file", "--check-hash-based-pycs", "--encoding", "--disable",
-				"--require", "--import", "--conditions", "--input-type":
+				"--require", "--import", "--conditions", "--input-type", "--unhandled-rejections":
 				if !hasValue {
 					i++
 				}
