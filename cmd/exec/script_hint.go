@@ -102,7 +102,7 @@ func dataStageEnd(rest string) int {
 		script, end := strings.TrimLeft(found("script"), `'"`), match[1]
 		if runsInputPattern.MatchString(found("program")) ||
 			strings.HasPrefix(script, "/dev/") || strings.HasPrefix(script, "/proc/") ||
-			slices.Contains([]string{"code", "pdb", "asyncio", "IPython"}, found("module")) ||
+			!slices.Contains([]string{"", "json.tool"}, found("module")) ||
 			end < len(rest) && !strings.ContainsRune("'\" \t\n|>", rune(rest[end])) {
 			return -1
 		}

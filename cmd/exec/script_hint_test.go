@@ -111,6 +111,8 @@ func TestCarriesScriptBody(t *testing.T) {
 		{"decoder errors dropped", "base64 -d a 2>/dev/null | python3 -m json.tool", false},
 		{"errors merged before a filter", "base64 -d a | python3 -m json.tool 2>&1 | head", false},
 		{"errors merged at the end", "base64 -d a | python3 load.py 2>&1", false},
+		{"module that runs its argument", "base64 -d data | python3 -m cProfile /dev/stdin", true},
+		{"traced stdin", "base64 -d data | python3 -m trace --trace /dev/stdin", true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
