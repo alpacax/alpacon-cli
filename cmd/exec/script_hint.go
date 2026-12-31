@@ -24,7 +24,9 @@ var (
 	decodePattern        = regexp.MustCompile(`base64\s+(?:-d|-D|--decode)\b`)
 	decodedScriptPattern = regexp.MustCompile(decodePattern.String() + `[^\n]*?(?:\|\s*(?:sudo\s+)?(?:/\S*/)?` + scriptInterpreters + `\b|(?:>|\btee\s)\s*\S+` + scriptSuffixes + `\b)`)
 	pipeLineBreakPattern = regexp.MustCompile(`\|[ \t]*\n\s*`)
-	shebangPattern       = regexp.MustCompile(`#!\s*/\S`)
+	// A quoted string or an escape, which stays as it is, or a line break between two steps.
+	quotedOrLineBreakPattern = regexp.MustCompile(`(?s)'[^']*'|"(?:[^"\\]|\\.)*"|\\.|\|[ \t]*\n\s*`)
+	shebangPattern           = regexp.MustCompile(`#!\s*/\S`)
 
 	// A shell's -n or -o noexec, which reads a script without running it.
 	syntaxCheckPattern  = regexp.MustCompile(`(?:^|[\s;&|(/'"])(?:ba|z|da|k)?sh\s+(?:-\w*o\s+\w+\s+|-\w+\s+)*(?:-\w*n\w*(?:\s|$)|-\w*o\s+noexec\b)`)
@@ -43,13 +45,33 @@ func carriesScriptBody(command string) bool {
 	return shebangPattern.MatchString(command) ||
 		heredocPattern.MatchString(command) ||
 		decodesAScript(command) ||
-		(strings.Contains(command, "\n") && inlineProgramPattern.MatchString(command))
+		(inlineProgramPattern.MatchString(command) && spansLines(command))
+}
+
+// spansLines reports whether a command has more than one line. In a pipeline that only handles
+// data, a line break between two steps does not count.
+func spansLines(command string) bool {
+	joined := quotedOrLineBreakPattern.ReplaceAllStringFunc(command, func(match string) string {
+		switch {
+		case match == "\\\n":
+			return " "
+		case match[0] == '|':
+			return "| "
+		}
+		return match
+	})
+	if onlyHandlesData(joined) {
+		command = strings.TrimSpace(joined)
+	}
+	return strings.Contains(command, "\n")
 }
 
 const (
 	scriptSuffixes = `\.(?:sh|bash|py|pl|rb)`
-	quotedProgram  = "'[^']*'|\"[^\"$`\\\\]*\""
-	shellStep      = "(?:cat|cut|echo|grep|head|printf|read|sort|tail|tr|uniq|wc)(?:[ \\t][^'`;|&<>()\\n]*)?"
+	// Node files count only in a pipeline that handles data.
+	stageSuffixes = `(?:` + scriptSuffixes + `|\.[cm]?[jt]s)`
+	quotedProgram = "'[^']*'|\"[^\"$`\\\\]*\""
+	shellStep     = "(?:cat|cut|echo|grep|head|printf|read|sort|tail|tr|uniq|wc)(?:[ \\t][^'`;|&<>()\\n]*)?"
 	// A shell program that only reads and prints. Any other command may run its input.
 	printingProgram = `'\s*` + shellStep + `(?:[;|&\n]+\s*` + shellStep + `)*[;\s]*'`
 	pipelineArgs    = "(?:2>&1|2>\\s*/dev/null|[^|;&<>()`\\n])*"
@@ -59,11 +81,11 @@ const (
 var (
 	// Before the decoder: a group or a substitution, whose output may go to a shell.
 	groupPattern       = regexp.MustCompile("[(){`]|\\b(?:do|then|else|exec)\\b")
-	decoderArgsPattern = regexp.MustCompile("^(?:2>\\s*/dev/null|[^|;&<>()`\\n]|<{1,3})*")
+	decoderArgsPattern = regexp.MustCompile("^(?:2>&1|2>\\s*/dev/null|[^|;&<>()`\\n]|<{1,3})*")
 	textFilterPattern  = regexp.MustCompile(`^\|\s*(?:cat|column|cut|grep|gunzip|head|jq|sort|tail|tr|uniq|wc|zcat)\b` + pipelineArgs)
-	pipelineArgsRegexp = regexp.MustCompile(`^(?:['"\s]` + pipelineArgs + `)?`)
-	pipelineEndPattern = regexp.MustCompile("^(?:>{1,2}\\s*([^\\s|;&<>()`]+)(?:\\s+2>&1|\\s+2>\\s*/dev/null)?)?['\"\\s]*$")
-	scriptFilePattern  = regexp.MustCompile(scriptSuffixes + `\b`)
+	pipelineArgsRegexp = regexp.MustCompile(`^(?:['" \t]` + pipelineArgs + `)?`)
+	pipelineEndPattern = regexp.MustCompile("^(?:>{1,2}[ \\t]*([^\\s|;&<>()`]+)(?:[ \\t]+2>&1|[ \\t]+2>\\s*/dev/null)?)?['\"\\s]*$")
+	scriptFilePattern  = regexp.MustCompile(stageSuffixes + `\b`)
 	// What lets an inline program run the text it reads.
 	runsInputPattern  = regexp.MustCompile("exec|eval|compile|system|spawn|popen|subprocess|child_process|runIn|\\bFunction\\b|Open3|base64|%x|\\b" + scriptInterpreters + "\\b|/dev/|/proc/|`")
 	dataStagePatterns = []*regexp.Regexp{
@@ -79,11 +101,11 @@ var (
 // value, then a quoted program, `-m json.tool` or a script file.
 func dataStage(interpreter, flags, option, program string) *regexp.Regexp {
 	const word = "[^\\s'\"`$|;&<>()\\\\]"
-	source := `(?:` + option + `)\s*(?P<program>` + program + `)|(?P<script>['"]?/` + word + `+|[\w.]` + word + `*` + scriptSuffixes + `)`
+	source := `(?:` + option + `)[ \t]*(?P<program>` + program + `)|(?P<script>['"]?(?:/` + word + `+|[\w.]` + word + `*` + stageSuffixes + `))`
 	if strings.HasPrefix(interpreter, "python") {
-		source = `-m\s*json\.tool|` + source
+		source = `-m[ \t]*json\.tool|` + source
 	}
-	return regexp.MustCompile(`^\|\s*(?:sudo\s+)?(?:/[^\s|]*/)?` + interpreter + `(?:\s+-[` + flags + `]+)*\s+(?:` + source + `)`)
+	return regexp.MustCompile(`^\|\s*(?:sudo[ \t]+)?(?:/[^\s|]*/)?` + interpreter + `(?:[ \t]+-[` + flags + `]+)*[ \t]+(?:` + source + `)`)
 }
 
 // dataStageEnd returns where an interpreter that only reads the decoded data ends, or -1.
@@ -100,12 +122,14 @@ func dataStageEnd(rest string) int {
 			return ""
 		}
 		script, end := strings.TrimLeft(found("script"), `'"`), match[1]
-		if runsInputPattern.MatchString(found("program")) ||
+		arguments := pipelineArgsRegexp.FindString(rest[end:])
+		// The arguments may hold another -e program.
+		if program := found("program"); program != "" && runsInputPattern.MatchString(program+arguments) ||
 			strings.HasPrefix(script, "/dev/") || strings.HasPrefix(script, "/proc/") ||
 			end < len(rest) && !strings.ContainsRune("'\" \t\n|>", rune(rest[end])) {
 			return -1
 		}
-		return end + len(pipelineArgsRegexp.FindString(rest[end:]))
+		return end + len(arguments)
 	}
 	return -1
 }

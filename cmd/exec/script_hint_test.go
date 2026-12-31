@@ -119,6 +119,18 @@ func TestCarriesScriptBody(t *testing.T) {
 		{"errors merged into a log", "base64 -d a | python3 load.py > /tmp/out.log 2>&1", false},
 		{"all output dropped", "base64 -d a | python3 load.py >/dev/null 2>&1", false},
 		{"errors dropped after the output file", "base64 -d a | python3 -m json.tool > out.json 2>/dev/null", false},
+		{"another command on the next line", "base64 -d a | bash\nload.sh", true},
+		{"options on the next line", "base64 -d a | python3\n-m json.tool", true},
+		{"second program that runs its input", "base64 -d a | ruby -e 'code = STDIN.read' -e 'eval code'", true},
+		{"decoded data saved as a Node script", "base64 -d a | bash -c 'cat' > x.js", true},
+		{"wrapped pipeline with a longer program", "base64 -d a |\n  python3 -c 'import sys\nprint(sys.stdin.read())'", true},
+		{"wrapped lines inside a program", "base64 -d a | python3 -c 'x = 1 |\n  2'", true},
+		{"line wrap after the pipe", "base64 -d a |\n  python3 -c 'print(input())'", false},
+		{"line wrap before the pipe", "base64 -d a \\\n  | python3 -c 'print(input())'\n", false},
+		{"decoder errors merged", "base64 -d a 2>&1 | python3 -m json.tool", false},
+		{"data into a Node script", "base64 -d a | node load.js", false},
+		{"data into a quoted relative script", "base64 -d a | python3 \"load.py\"", false},
+		{"second program that only prints", "base64 -d a | ruby -e 'x = STDIN.read' -e 'puts x'", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
