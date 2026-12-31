@@ -65,6 +65,12 @@ type UserCreateRequest struct {
 	IsLdapUser  bool   `json:"is_ldap_user"`
 }
 
+type UserCreateResponse struct {
+	ID             string `json:"id"`
+	Password       string `json:"password"`
+	PasswordSource string `json:"password_source"`
+}
+
 type GroupAttributes struct {
 	Name        string `json:"name"`
 	DisplayName string `json:"display_name" table:"Display Name"`
