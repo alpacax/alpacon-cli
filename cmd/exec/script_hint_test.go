@@ -105,6 +105,12 @@ func TestCarriesScriptBody(t *testing.T) {
 		{"shell program that prints and runs", "base64 -d /tmp/x.b64 | bash -c 'read x\n$x'", true},
 		{"shell program that prints into a shell", "base64 -d /tmp/x.b64 | bash -c 'read x; echo $x | sh'", true},
 		{"shell program that only prints", "base64 -d /tmp/x.b64 | bash -ec 'read x; echo \"$x\"'", false},
+		{"data into perl with stderr saved as a script", "base64 -d a | perl -ne 'print STDERR $_' 2>/tmp/x.sh", true},
+		{"new Function", "base64 -d a | node -e 'new Function(require(\"fs\").readFileSync(0,\"utf8\"))()'", true},
+		{"Open3", "base64 -d a | ruby -e 'require \"open3\"; puts Open3.capture2(STDIN.read)'", true},
+		{"decoder errors dropped", "base64 -d a 2>/dev/null | python3 -m json.tool", false},
+		{"errors merged before a filter", "base64 -d a | python3 -m json.tool 2>&1 | head", false},
+		{"errors merged at the end", "base64 -d a | python3 load.py 2>&1", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

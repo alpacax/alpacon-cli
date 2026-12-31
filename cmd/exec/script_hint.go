@@ -52,20 +52,20 @@ const (
 	shellStep      = "(?:cat|cut|echo|grep|head|printf|read|sort|tail|tr|uniq|wc)(?:[ \\t][^'`;|&<>()\\n]*)?"
 	// A shell program that only reads and prints. Any other command may run its input.
 	printingProgram = `'\s*` + shellStep + `(?:[;|&\n]+\s*` + shellStep + `)*[;\s]*'`
-	pipelineArgs    = "(?:[^|;&<>()`\\n]|2>&1|2>\\s*[^\\s|;&<>()`]+)*"
+	pipelineArgs    = "(?:2>&1|2>\\s*/dev/null|[^|;&<>()`\\n])*"
 )
 
 // These patterns read a pipeline that only handles decoded data. What they do not match keeps the hint.
 var (
 	// Before the decoder: a group or a substitution, whose output may go to a shell.
 	groupPattern       = regexp.MustCompile("[(){`]|\\b(?:do|then|else|exec)\\b")
-	decoderArgsPattern = regexp.MustCompile("^(?:[^|;&<>()`\\n]|2>\\s*[^\\s|;&<>()`]+|<{1,3})*")
+	decoderArgsPattern = regexp.MustCompile("^(?:2>\\s*/dev/null|[^|;&<>()`\\n]|<{1,3})*")
 	textFilterPattern  = regexp.MustCompile(`^\|\s*(?:cat|column|cut|grep|gunzip|head|jq|sort|tail|tr|uniq|wc|zcat)\b` + pipelineArgs)
 	pipelineArgsRegexp = regexp.MustCompile(`^(?:['"\s]` + pipelineArgs + `)?`)
 	pipelineEndPattern = regexp.MustCompile("^(?:>{1,2}\\s*([^\\s|;&<>()`]+))?['\"\\s]*$")
 	scriptFilePattern  = regexp.MustCompile(scriptSuffixes + `\b`)
 	// What lets an inline program run the text it reads.
-	runsInputPattern  = regexp.MustCompile("exec|eval|compile|system|spawn|popen|subprocess|child_process|runIn|base64|%x|\\b" + scriptInterpreters + "\\b|/dev/|/proc/|`")
+	runsInputPattern  = regexp.MustCompile("exec|eval|compile|system|spawn|popen|subprocess|child_process|runIn|\\bFunction\\b|Open3|base64|%x|\\b" + scriptInterpreters + "\\b|/dev/|/proc/|`")
 	dataStagePatterns = []*regexp.Regexp{
 		dataStage(`(?:ba|z|da|k)?sh`, "eluvx", `-[eluvx]*c`, printingProgram),
 		dataStage(`python[0-9.]*`, "BEIOPSqsuv", `-[BEIOPSqsuv]*c`, quotedProgram),
