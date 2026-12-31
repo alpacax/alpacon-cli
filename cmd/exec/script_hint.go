@@ -88,6 +88,7 @@ var (
 	scriptFilePattern  = regexp.MustCompile(stageSuffixes + `\b`)
 	// What lets an inline program run the text it reads.
 	runsInputPattern  = regexp.MustCompile("exec|eval|compile|system|spawn|popen|subprocess|child_process|runIn|\\bFunction\\b|Open3|base64|%x|\\b" + scriptInterpreters + "\\b|/dev/|/proc/|`")
+	devNullPattern    = regexp.MustCompile(`2>\s*/dev/null`)
 	dataStagePatterns = []*regexp.Regexp{
 		dataStage(`(?:ba|z|da|k)?sh`, "eluvx", `-[eluvx]*c`, printingProgram),
 		dataStage(`python[0-9.]*`, "BEIOPSqsuv", `-[BEIOPSqsuv]*c`, quotedProgram),
@@ -123,8 +124,9 @@ func dataStageEnd(rest string) int {
 		}
 		script, end := strings.TrimLeft(found("script"), `'"`), match[1]
 		arguments := pipelineArgsRegexp.FindString(rest[end:])
-		// The arguments may hold another -e program.
-		if program := found("program"); program != "" && runsInputPattern.MatchString(program+arguments) ||
+		// The arguments may hold another -e program. Dropping errors runs nothing.
+		checked := devNullPattern.ReplaceAllString(arguments, "")
+		if program := found("program"); program != "" && runsInputPattern.MatchString(program+checked) ||
 			strings.HasPrefix(script, "/dev/") || strings.HasPrefix(script, "/proc/") ||
 			end < len(rest) && !strings.ContainsRune("'\" \t\n|>", rune(rest[end])) {
 			return -1

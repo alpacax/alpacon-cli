@@ -131,6 +131,9 @@ func TestCarriesScriptBody(t *testing.T) {
 		{"data into a Node script", "base64 -d a | node load.js", false},
 		{"data into a quoted relative script", "base64 -d a | python3 \"load.py\"", false},
 		{"second program that only prints", "base64 -d a | ruby -e 'x = STDIN.read' -e 'puts x'", false},
+		{"second program that runs its input, errors dropped", "base64 -d a | ruby -e 'code = STDIN.read' -e 'eval code' 2>/dev/null", true},
+		{"program with its errors dropped", "base64 -d a | python3 -c 'print(input())' 2>/dev/null", false},
+		{"program with its errors dropped before a filter", "base64 -d a | perl -ne 'print if /x/' 2>/dev/null | head", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
