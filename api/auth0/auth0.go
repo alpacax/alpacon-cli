@@ -58,6 +58,14 @@ func (e *oauthError) Error() string {
 	return fmt.Sprintf("error response from authentication server: %s - %s", e.Code, e.Desc)
 }
 
+// statusError is an answer without an OAuth code that names how long to wait before the next poll.
+type statusError struct {
+	error
+	retryAfter time.Duration
+}
+
+func (e *statusError) Unwrap() error { return e.error }
+
 // rateLimited reports a refusal that only waiting clears. Auth0 also sends its rate limit as
 // access_denied, told apart from a denial by the description alone.
 func (e *oauthError) rateLimited() bool {
@@ -309,6 +317,8 @@ func PollForToken(deviceCodeRes *DeviceCodeResponse, envInfo *AuthEnvResponse) (
 			oauthErr, ok := errors.AsType[*oauthError](err)
 			if ok {
 				retryAfter = oauthErr.retryAfter
+			} else if statusErr, ok := errors.AsType[*statusError](err); ok {
+				retryAfter = statusErr.retryAfter
 			}
 			if next, retry := evaluatePollResponse(err, interval); retry {
 				interval = next
@@ -325,7 +335,8 @@ func PollForToken(deviceCodeRes *DeviceCodeResponse, envInfo *AuthEnvResponse) (
 				continue
 			}
 			if failures++; failures < utils.MaxConsecutivePollFailures && isTransientPollFailure(err) {
-				wait := utils.NextPollBackoff(time.Duration(interval)*time.Second, failures-1, retryAfter)
+				tick := time.Duration(interval) * time.Second
+				wait := max(tick, utils.NextPollBackoff(tick, failures-1, retryAfter))
 				if time.Since(startTime)+wait <= time.Duration(lifetime)*time.Second {
 					time.Sleep(wait)
 					continue
@@ -606,7 +617,8 @@ func requestAccessToken(ctx context.Context, deviceCode string, envInfo *AuthEnv
 	defer func() { _ = resp.Body.Close() }()
 
 	body, err := io.ReadAll(resp.Body)
-	if err != nil && resp.StatusCode != http.StatusTooManyRequests { // typed as a transport failure, so the poll goes on
+	answered := resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= http.StatusInternalServerError
+	if err != nil && !answered { // typed as a transport failure, so the poll goes on
 		return nil, &url.Error{Op: "Post", URL: apiURL, Err: err}
 	}
 
@@ -621,7 +633,8 @@ func requestAccessToken(ctx context.Context, deviceCode string, envInfo *AuthEnv
 	}
 	// A gateway in front of the service answers in HTML, so the status is read before the decode error.
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return nil, utils.WithHTTPStatus(fmt.Errorf("response status: %s", resp.Status), resp.StatusCode)
+		statusErr := utils.WithHTTPStatus(fmt.Errorf("response status: %s", resp.Status), resp.StatusCode)
+		return nil, &statusError{error: statusErr, retryAfter: retryAfter}
 	}
 	if decodeErr != nil {
 		return nil, decodeErr
