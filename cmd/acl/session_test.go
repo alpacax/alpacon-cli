@@ -346,6 +346,7 @@ func TestAuthorizationFailureMessage(t *testing.T) {
 		{name: "declined", err: auth0.ErrDeviceCodeDenied, want: "declined in the browser"},
 		{name: "timed out", err: auth0.ErrDeviceCodeTimedOut, want: "timed out"},
 		{name: "device code expired", err: auth0.ErrDeviceCodeExpired, want: "timed out"},
+		{name: "rate limited", err: auth0.ErrDeviceCodeRateLimited, want: "limiting requests"},
 		{name: "other", err: fmt.Errorf("boom"), want: "failed: boom"},
 	}
 	for _, tt := range tests {

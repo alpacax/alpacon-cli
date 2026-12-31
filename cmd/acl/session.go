@@ -171,6 +171,8 @@ func authorizationFailureMessage(err error) string {
 		return strings.Replace(err.Error(), "'alpacon login'", "the original command", 1)
 	case errors.Is(err, auth0.ErrDeviceCodeTimedOut), errors.Is(err, auth0.ErrDeviceCodeExpired):
 		return "authorization for the command pre-approval ledger timed out before it was confirmed in the browser. Run the command again to retry"
+	case errors.Is(err, auth0.ErrDeviceCodeRateLimited):
+		return "authorization for the command pre-approval ledger failed: the sign-in service is limiting requests right now. Run the command again shortly"
 	default:
 		return fmt.Sprintf("authorization for the command pre-approval ledger failed: %s", err)
 	}

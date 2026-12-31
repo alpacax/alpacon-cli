@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/alpacax/alpacon-cli/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -73,10 +74,12 @@ func TestSignerClient_NeverRenewsOnAStaleToken(t *testing.T) {
 }
 
 func TestNewSignerClient_VerifiesTheCertificate(t *testing.T) {
-	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{}`))
 	}))
+	ts.TLS = testutil.UntrustedTLS(t)
+	ts.StartTLS()
 	defer ts.Close()
 	t.Setenv(SignerURLEnvVar, ts.URL)
 
