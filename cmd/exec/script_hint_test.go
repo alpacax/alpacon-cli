@@ -113,6 +113,12 @@ func TestCarriesScriptBody(t *testing.T) {
 		{"errors merged at the end", "base64 -d a | python3 load.py 2>&1", false},
 		{"module that runs its argument", "base64 -d data | python3 -m cProfile /dev/stdin", true},
 		{"traced stdin", "base64 -d data | python3 -m trace --trace /dev/stdin", true},
+		{"script saved with its errors", "base64 -d a | python3 -m json.tool > /tmp/x.sh 2>&1", true},
+		{"saved with its errors, then run", "base64 -d a | python3 -m json.tool > run 2>&1 && bash run", true},
+		{"another module with the same start", "base64 -d a | python3 -m json.toolx", true},
+		{"errors merged into a log", "base64 -d a | python3 load.py > /tmp/out.log 2>&1", false},
+		{"all output dropped", "base64 -d a | python3 load.py >/dev/null 2>&1", false},
+		{"errors dropped after the output file", "base64 -d a | python3 -m json.tool > out.json 2>/dev/null", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

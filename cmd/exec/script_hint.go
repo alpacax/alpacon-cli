@@ -62,7 +62,7 @@ var (
 	decoderArgsPattern = regexp.MustCompile("^(?:2>\\s*/dev/null|[^|;&<>()`\\n]|<{1,3})*")
 	textFilterPattern  = regexp.MustCompile(`^\|\s*(?:cat|column|cut|grep|gunzip|head|jq|sort|tail|tr|uniq|wc|zcat)\b` + pipelineArgs)
 	pipelineArgsRegexp = regexp.MustCompile(`^(?:['"\s]` + pipelineArgs + `)?`)
-	pipelineEndPattern = regexp.MustCompile("^(?:>{1,2}\\s*([^\\s|;&<>()`]+))?['\"\\s]*$")
+	pipelineEndPattern = regexp.MustCompile("^(?:>{1,2}\\s*([^\\s|;&<>()`]+)(?:\\s+2>&1|\\s+2>\\s*/dev/null)?)?['\"\\s]*$")
 	scriptFilePattern  = regexp.MustCompile(scriptSuffixes + `\b`)
 	// What lets an inline program run the text it reads.
 	runsInputPattern  = regexp.MustCompile("exec|eval|compile|system|spawn|popen|subprocess|child_process|runIn|\\bFunction\\b|Open3|base64|%x|\\b" + scriptInterpreters + "\\b|/dev/|/proc/|`")
@@ -76,12 +76,12 @@ var (
 )
 
 // dataStage matches an interpreter whose arguments show that its stdin is input: options without a
-// value, then a quoted program, a Python module or a script file.
+// value, then a quoted program, `-m json.tool` or a script file.
 func dataStage(interpreter, flags, option, program string) *regexp.Regexp {
 	const word = "[^\\s'\"`$|;&<>()\\\\]"
 	source := `(?:` + option + `)\s*(?P<program>` + program + `)|(?P<script>['"]?/` + word + `+|[\w.]` + word + `*` + scriptSuffixes + `)`
 	if strings.HasPrefix(interpreter, "python") {
-		source = `-m\s*(?P<module>\w[\w.]*)|` + source
+		source = `-m\s*json\.tool|` + source
 	}
 	return regexp.MustCompile(`^\|\s*(?:sudo\s+)?(?:/[^\s|]*/)?` + interpreter + `(?:\s+-[` + flags + `]+)*\s+(?:` + source + `)`)
 }
@@ -102,7 +102,6 @@ func dataStageEnd(rest string) int {
 		script, end := strings.TrimLeft(found("script"), `'"`), match[1]
 		if runsInputPattern.MatchString(found("program")) ||
 			strings.HasPrefix(script, "/dev/") || strings.HasPrefix(script, "/proc/") ||
-			!slices.Contains([]string{"", "json.tool"}, found("module")) ||
 			end < len(rest) && !strings.ContainsRune("'\" \t\n|>", rune(rest[end])) {
 			return -1
 		}
