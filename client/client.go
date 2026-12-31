@@ -1841,6 +1841,8 @@ func codeSentence(code string) (sentence string, known bool) {
 		return "Deleting a home directory is no longer supported. Delete the user, optionally archiving the home directory.", true
 	case "system_home_conflict":
 		return "The home directory belongs to a different UID. Ask a server administrator to resolve its ownership before retrying.", true
+	case "system_user_access_denied":
+		return "the server account cannot log in through Alpacon, for example because its login is disabled or it has expired—run as an account that can log in, or ask a server administrator to check the account", true
 	case utils.ServerUsernameGroupnameInvalid:
 		return "the server account or group is not valid on this server, or you may not use it—name one with -u USERNAME or -g GROUPNAME where the command takes them, or use a work session that names an account", true
 	case utils.WebFTPNameTooLong:
