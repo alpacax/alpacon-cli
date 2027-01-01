@@ -3,6 +3,7 @@ package security
 import (
 	"github.com/alpacax/alpacon-cli/api"
 	"github.com/alpacax/alpacon-cli/client"
+	"github.com/alpacax/alpacon-cli/utils"
 )
 
 const (
@@ -20,9 +21,19 @@ func GetCommandACLList(ac *client.AlpaconClient, tokenID string) ([]CommandACLRe
 	return api.FetchAllPages[CommandACLResponse](ac, commandACLURL, params)
 }
 
+func addACL(ac *client.AlpaconClient, endpoint string, request any) error {
+	body, status, err := ac.SendPostRequestWithStatus(endpoint, request)
+	if err != nil {
+		return err
+	}
+	if pending := utils.ParsePendingWrite(ac, status, body); pending != nil {
+		return pending
+	}
+	return nil
+}
+
 func AddCommandACL(ac *client.AlpaconClient, request CommandACLRequest) error {
-	_, err := ac.SendPostRequest(commandACLURL, request)
-	return err
+	return addACL(ac, commandACLURL, request)
 }
 
 func DeleteCommandACL(ac *client.AlpaconClient, commandACLID string) error {
@@ -52,13 +63,11 @@ func GetServerACLList(ac *client.AlpaconClient, tokenID string) ([]ServerACLAttr
 }
 
 func AddServerACL(ac *client.AlpaconClient, request ServerACLRequest) error {
-	_, err := ac.SendPostRequest(serverACLURL, request)
-	return err
+	return addACL(ac, serverACLURL, request)
 }
 
 func BulkAddServerACL(ac *client.AlpaconClient, request ServerACLBulkRequest) error {
-	_, err := ac.SendPostRequest(serverACLBulkURL, request)
-	return err
+	return addACL(ac, serverACLBulkURL, request)
 }
 
 func BulkDeleteServerACL(ac *client.AlpaconClient, request ServerACLBulkRequest) error {
@@ -81,8 +90,7 @@ func GetFileACLList(ac *client.AlpaconClient, tokenID string) ([]FileACLResponse
 }
 
 func AddFileACL(ac *client.AlpaconClient, request FileACLRequest) error {
-	_, err := ac.SendPostRequest(fileACLURL, request)
-	return err
+	return addACL(ac, fileACLURL, request)
 }
 
 func DeleteFileACL(ac *client.AlpaconClient, fileACLID string) error {

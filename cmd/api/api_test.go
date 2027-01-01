@@ -1569,3 +1569,82 @@ func TestAPICommandHidesTheQueryOfARedirectItDidNotFollowInEachFormat(t *testing
 		})
 	}
 }
+
+func TestPendingAPIWrite(t *testing.T) {
+	t.Parallel()
+	const id = "550e8400-e29b-41d4-a716-446655440000"
+	const review = "https://workspace.example/approvals?selected=" + id
+	const pending = `{"status":"pending_approval","approval_request_id":"` + id + `","review_url":"` + review + `","resource":null}`
+	for _, tc := range []struct {
+		name, method, body string
+		status, code       int
+		notice             string
+	}{
+		{"held change", "POST", pending, 202, 4, review},
+		{"held without details", "PATCH", `{"status":"pending_approval"}`, 202, 4, "Approvals"},
+		{"untrusted link", "PUT", `{"status":"pending_approval","review_url":"https://elsewhere.example/","approval_request_id":"bad\\nline"}`, 202, 4, "Approvals"},
+		{"scope expansion", "PATCH", `{"status":"pending_approval","approval_request_id":"` + id + `","requested_scopes":["server:read"],"added_scopes":["server:read"]}`, 202, 4, "Part of this change is waiting for approval."},
+		{"ordinary accepted", "PATCH", `{"status":"running"}`, 202, 0, ""},
+		{"ordinary success", "POST", pending, 200, 0, ""},
+		{"read", "GET", pending, 202, 0, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			factory := apiTestClientFactory(func(*http.Request) (*http.Response, error) {
+				return apiTestResponse(tc.status, "application/json", tc.body), nil
+			})
+			stdout, stderr, err := executeAPI(factory, "", "-X", tc.method, "/api/example/")
+			assert.JSONEq(t, tc.body, stdout)
+			if tc.code == 0 {
+				require.NoError(t, err)
+				assert.Empty(t, stderr)
+				return
+			}
+			var exit *utils.ExitError
+			require.ErrorAs(t, err, &exit)
+			assert.Equal(t, tc.code, exit.Code)
+			assert.Contains(t, stderr, tc.notice)
+			assert.NotContains(t, stderr, "elsewhere")
+			assert.NotContains(t, stderr, "bad")
+			if tc.name == "scope expansion" {
+				assert.NotContains(t, stderr, "not been applied")
+				assert.Contains(t, stderr, id)
+			} else {
+				assert.Contains(t, stderr, "not been applied")
+			}
+		})
+	}
+}
+
+func TestPendingAPIWriteOutputFlags(t *testing.T) {
+	t.Parallel()
+	const body = `{"status":"pending_approval","resource":{"key":"example-once"}}`
+	factory := apiTestClientFactory(func(*http.Request) (*http.Response, error) {
+		return apiTestResponse(http.StatusAccepted, "application/json", body), nil
+	})
+	stdout, stderr, err := executeAPI(factory, "", "-X", "POST", "--silent", "--include", "/api/servers/registration-tokens/")
+	var exit *utils.ExitError
+	require.ErrorAs(t, err, &exit)
+	assert.Equal(t, 4, exit.Code)
+	assert.Contains(t, stdout, "202 Accepted")
+	assert.NotContains(t, stdout, "example-once")
+	assert.NotContains(t, stderr, "example-once")
+	assert.Contains(t, stderr, "waiting for approval")
+}
+
+func TestPendingAPIWriteFailedStdout(t *testing.T) {
+	t.Parallel()
+	const id = "550e8400-e29b-41d4-a716-446655440000"
+	const review = "https://workspace.example/approvals?selected=" + id
+	ac := apiTestClient(func(*http.Request) (*http.Response, error) {
+		return apiTestResponse(http.StatusAccepted, "application/json", `{"status":"pending_approval","approval_request_id":"`+id+`","review_url":"`+review+`"}`), nil
+	})
+	var stderr bytes.Buffer
+	opts := options{Endpoint: "/api/example/", Method: http.MethodPost, MethodSet: true}
+	code, err := runAPITest(ac, opts, failingAPIWriter{err: io.ErrClosedPipe}, &stderr, strings.NewReader(""))
+	require.ErrorIs(t, err, io.ErrClosedPipe)
+	assert.Equal(t, 1, code)
+	assert.Contains(t, stderr.String(), "waiting for approval")
+	assert.Contains(t, stderr.String(), "Request ID: "+id)
+	assert.Contains(t, stderr.String(), review)
+}

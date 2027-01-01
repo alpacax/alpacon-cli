@@ -63,7 +63,7 @@ func runFileACLAdd(ios *utils.IOStreams, cmd *cobra.Command, args []string, newC
 		Username:  username,
 		Groupname: groupname,
 	}); err != nil {
-		return utils.NewExitError("Failed to add file ACL: %v.", err)
+		return aclAddError(ios, err, "Failed to add file ACL")
 	}
 
 	ios.Success("File ACL added to token %s: %s [%s]", tokenArg, path, action)

@@ -62,7 +62,7 @@ func runCommandACLAdd(ios *utils.IOStreams, cmd *cobra.Command, args []string, n
 		Groupname: groupname,
 	}
 	if err = security.AddCommandACL(alpaconClient, req); err != nil {
-		return utils.NewExitError("Failed to add the command ACL: %v.", err)
+		return aclAddError(ios, err, "Failed to add the command ACL")
 	}
 
 	ios.Success("Command ACL added to token %s: %s", tokenArg, command)

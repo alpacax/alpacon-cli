@@ -1,6 +1,7 @@
 package iam
 
 import (
+	"errors"
 	"strings"
 
 	"github.com/alpacax/alpacon-cli/api/iam"
@@ -30,6 +31,9 @@ func newMemberAddCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Comma
 			}
 
 			err = iam.AddMember(alpaconClient, memberRequest)
+			if pending, ok := errors.AsType[*utils.PendingWrite](err); ok {
+				return ios.PendingWriteExit(pending, "The membership change is waiting for approval and has not been applied yet.", nil)
+			}
 			if err != nil {
 				return utils.NewExitError("Failed to add the member to the group: %s.", err)
 			}

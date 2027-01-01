@@ -60,7 +60,7 @@ func runServerACLAdd(ios *utils.IOStreams, cmd *cobra.Command, args []string, ne
 			Token:  tokenID,
 			Server: serverID,
 		}); err != nil {
-			return utils.NewExitError("Failed to add server ACL: %v.", err)
+			return aclAddError(ios, err, "Failed to add server ACL")
 		}
 		ios.Success("Server ACL added: token %s can access %s", tokenArg, serverName)
 		return nil
@@ -80,7 +80,7 @@ func runServerACLAdd(ios *utils.IOStreams, cmd *cobra.Command, args []string, ne
 		Token:   tokenID,
 		Servers: serverIDs,
 	}); err != nil {
-		return utils.NewExitError("Failed to bulk-add server ACLs: %v.", err)
+		return aclAddError(ios, err, "Failed to bulk-add server ACLs")
 	}
 	ios.Success("Server ACLs added: token %s can access [%s]", tokenArg, strings.Join(names, ", "))
 	return nil

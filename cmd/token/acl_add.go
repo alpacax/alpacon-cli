@@ -18,6 +18,8 @@ func newACLAddCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command 
 			return runLegacyACLAdd(ios, cmd, args, newClient)
 		}),
 	}
+	// Cobra prints deprecation warnings before the output hook runs.
+	cmd.SetOut(ios.ErrOut)
 	cmd.Flags().StringP("token", "t", "", "Token name or ID")
 	cmd.Flags().StringP("command", "c", "", "Server-side shell command (supports * wildcard)")
 	cmd.Flags().String("username", "", "Username restriction")
@@ -60,7 +62,7 @@ func runLegacyACLAdd(ios *utils.IOStreams, cmd *cobra.Command, args []string, ne
 		Username:  username,
 		Groupname: groupname,
 	}); err != nil {
-		return utils.NewExitError("Failed to add the command ACL: %v.", err)
+		return aclAddError(ios, err, "Failed to add the command ACL")
 	}
 
 	ios.Success("Command ACL added to token %s: %s", tokenArg, command)

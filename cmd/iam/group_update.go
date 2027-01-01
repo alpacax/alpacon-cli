@@ -1,6 +1,8 @@
 package iam
 
 import (
+	"errors"
+
 	"github.com/alpacax/alpacon-cli/api/iam"
 	"github.com/alpacax/alpacon-cli/utils"
 	"github.com/spf13/cobra"
@@ -32,6 +34,9 @@ func newGroupUpdateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Com
 			}
 
 			groupDetail, err := iam.UpdateGroup(alpaconClient, groupName)
+			if pending, ok := errors.AsType[*utils.PendingWrite](err); ok {
+				return ios.PendingAssignment(pending)
+			}
 			if err != nil {
 				if ios.ReportNoChanges(err) {
 					return nil

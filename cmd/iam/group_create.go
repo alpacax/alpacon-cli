@@ -1,6 +1,7 @@
 package iam
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/alpacax/alpacon-cli/api"
@@ -50,6 +51,9 @@ func newGroupCreateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Com
 			}
 
 			err = iam.CreateGroup(alpaconClient, groupRequest)
+			if pending, ok := errors.AsType[*utils.PendingWrite](err); ok {
+				return ios.PendingWriteExit(pending, "The group was created. Its server assignments are waiting for approval and have not been applied yet.", nil)
+			}
 			if err != nil {
 				return utils.NewExitError("Failed to create the new group: %s", err)
 			}

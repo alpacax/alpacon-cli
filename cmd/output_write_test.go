@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"syscall"
 	"testing"
@@ -74,6 +76,34 @@ func TestInvocationOutputFailure(t *testing.T) {
 
 func TestMutationOutputFailure(t *testing.T) {
 	t.Parallel()
+	t.Run("pending registration token", func(t *testing.T) {
+		t.Parallel()
+		const key = "example-once"
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			assert.Equal(t, "POST /api/servers/registration-tokens/", r.Method+" "+r.URL.Path)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{"status":"pending_approval","approval_request_id":"` + approvalID + `","review_url":"http://` + r.Host + `/approvals?selected=` + approvalID + `","resource":{"id":"` + recordID + `","key":"` + key + `"}}`))
+		}))
+		defer ts.Close()
+		ios, _, stderr := utils.TestIOStreams()
+		ios.Out = &testutil.LimitedOutput{Remaining: 4, Err: errors.New("disk full")}
+		args := []string{"server", "token", "create", "--name", "my-token", "--groups", recordID}
+		root := newRootCmd(cmdtest.ClientFactory(ts), ios)
+		cmd, err := executeInvocation(root, ios, args, func(string) string { return "json" }, false, func() bool { return true }, nil)
+		require.Error(t, err)
+		exit := ios.CommandExitError(cmd, args, err)
+		assert.Equal(t, utils.ExitCodePendingApproval, exit.Code)
+		ios.PrintExitError(exit)
+		notice := stderr.String()
+		assert.Contains(t, notice, "disk full")
+		assert.Contains(t, notice, "Request ID: "+approvalID)
+		assert.Contains(t, notice, ts.URL+"/approvals?selected="+approvalID)
+		assert.Contains(t, notice, recordID)
+		assert.Contains(t, notice, "alpacon server token ls")
+		assert.NotContains(t, notice, key)
+		assert.NotContains(t, notice, "Save the one-time key")
+	})
 	const id = "550e8400-e29b-41d4-a716-446655440000"
 	for _, tc := range []struct {
 		name string
