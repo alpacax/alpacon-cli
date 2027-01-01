@@ -36,9 +36,12 @@ The [N] beside each terminal in 'alpacon work-session timeline' is its --index.`
 
 			// Only the terminal list is read whole; the recording itself comes from the
 			// per-session records route, so one recording costs one session's bytes.
-			terminals, err := wsapi.ListTerminalSessionIDs(ac, sessionID)
+			terminals, historyStart, err := wsapi.ListTerminalSessionIDs(ac, sessionID)
 			if err != nil {
 				return utils.NewEnvelopeExitError(opRecording, err, "Failed to retrieve work session timeline: %s.", err)
+			}
+			if !ios.IsJSON() {
+				noteTimelineHistoryStart(ios, historyStart)
 			}
 
 			// No terminals is a not-found state (no error_code); a bad --index is a usage_error.

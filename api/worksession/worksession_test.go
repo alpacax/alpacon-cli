@@ -6,10 +6,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/alpacax/alpacon-cli/api"
@@ -390,7 +392,7 @@ func TestGetWorkSessionTimeline_FollowsTheCursor(t *testing.T) {
 	srv := newTimelineContractServer(t, timelineFixture(), 1)
 	defer srv.Close()
 
-	result, err := GetWorkSessionTimeline(newTestClient(srv), timelineSessionID)
+	result, _, err := GetWorkSessionTimeline(newTestClient(srv), timelineSessionID)
 	require.NoError(t, err)
 	require.Len(t, result, 3)
 	assert.Equal(t, "ls -la", result[0].Line)
@@ -419,7 +421,7 @@ func TestGetWorkSessionTimeline_NamesAnEmptyCursorThenTheMintedOne(t *testing.T)
 	}))
 	defer srv.Close()
 
-	result, err := GetWorkSessionTimeline(newTestClient(srv), timelineSessionID)
+	result, _, err := GetWorkSessionTimeline(newTestClient(srv), timelineSessionID)
 	require.NoError(t, err)
 	require.Len(t, result, 2)
 
@@ -431,6 +433,66 @@ func TestGetWorkSessionTimeline_NamesAnEmptyCursorThenTheMintedOne(t *testing.T)
 	assert.NotEmpty(t, sent[1].Get("page_size"))
 	for _, q := range sent {
 		assert.Equal(t, "false", q.Get("include_records"))
+	}
+}
+
+func TestGetWorkSessionTimeline_HistoryStartFollowsTheCompletedWalk(t *testing.T) {
+	t.Parallel()
+	const cutoff = "2024-01-15T10:30:00Z"
+	const earlierCutoff = "2024-01-15T10:01:00Z"
+	type page struct {
+		cursor string
+		status int
+		body   string
+	}
+	pages := []page{
+		{"", http.StatusOK, `{"next":"page-2","history_start":"` + cutoff + `","results":[{"id":"a"}]}`},
+		{"page-2", http.StatusOK, `{"history_start":"` + earlierCutoff + `","results":[{"id":"b"}]}`},
+	}
+	brokenWalk := []page{
+		{"", http.StatusOK, `{"next":"expired","history_start":"` + earlierCutoff + `","results":[{"id":"discarded"}]}`},
+		{"expired", http.StatusBadRequest, `{"code":"` + utils.APICursorExpired + `"}`},
+	}
+	tests := []struct {
+		name  string
+		pages []page
+		want  *string
+	}{
+		{name: "first page wins", pages: pages, want: new(cutoff)},
+		{name: "restart reads its first page", pages: slices.Concat(brokenWalk, pages), want: new(cutoff)},
+		{name: "restart clears the old cutoff", pages: slices.Concat(brokenWalk, []page{
+			{"", http.StatusOK, `{"next":"page-2","history_start":null,"results":[{"id":"a"}]}`}, pages[1],
+		})},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				var requests atomic.Int32
+				srv := testutil.NewPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					i := int(requests.Add(1)) - 1
+					if i >= len(tc.pages) {
+						t.Errorf("unexpected timeline request: %s", r.URL)
+						w.WriteHeader(http.StatusInternalServerError)
+						return
+					}
+					p := tc.pages[i]
+					assert.Equal(t, p.cursor, r.URL.Query().Get("cursor"))
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(p.status)
+					_, _ = w.Write([]byte(p.body))
+				}))
+				ac := &client.AlpaconClient{HTTPClient: srv.Client(), BaseURL: srv.URL}
+
+				items, historyStart, err := GetWorkSessionTimeline(ac, timelineSessionID)
+				require.NoError(t, err)
+				require.Len(t, items, 2)
+				assert.Equal(t, "a", items[0].ID)
+				assert.Equal(t, "b", items[1].ID)
+				assert.Equal(t, tc.want, historyStart)
+				assert.EqualValues(t, len(tc.pages), requests.Load())
+			})
+		})
 	}
 }
 
@@ -448,7 +510,7 @@ func TestGetWorkSessionTimeline_DecodesTheRecordChunkCount(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	result, err := GetWorkSessionTimeline(newTestClient(srv), timelineSessionID)
+	result, _, err := GetWorkSessionTimeline(newTestClient(srv), timelineSessionID)
 	require.NoError(t, err)
 	require.Len(t, result, 4)
 	require.NotNil(t, result[0].RecordChunksTotal)
@@ -490,7 +552,7 @@ func TestGetWorkSessionTimeline_LeavesRecordingsOutOnAnUnpaginatedServer(t *test
 	}))
 	defer srv.Close()
 
-	result, err := GetWorkSessionTimeline(newTestClient(srv), timelineSessionID)
+	result, _, err := GetWorkSessionTimeline(newTestClient(srv), timelineSessionID)
 	require.NoError(t, err)
 	require.Len(t, result, 3)
 	for _, item := range result {
@@ -592,7 +654,7 @@ func TestWorkSessionCallsRefuseAPathTraversingIDBeforeAnyRequest(t *testing.T) {
 			return err
 		}},
 		{"GetWorkSessionTimeline", func(ac *client.AlpaconClient) error {
-			_, err := GetWorkSessionTimeline(ac, badID)
+			_, _, err := GetWorkSessionTimeline(ac, badID)
 			return err
 		}},
 		{"GetTerminalRecording", func(ac *client.AlpaconClient) error {

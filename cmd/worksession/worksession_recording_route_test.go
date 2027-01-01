@@ -7,7 +7,9 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/alpacax/alpacon-cli/pkg/cmdtest"
 	"github.com/alpacax/alpacon-cli/utils"
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -100,6 +102,40 @@ func TestRecordingIndex_WalksTimelineOnceThenOnlyThatSessionsRecords(t *testing.
 	assert.Contains(t, records[0], "cursor=&")
 	assert.Contains(t, records[1], "cursor=r2")
 	assert.Contains(t, records[2], "cursor=r3")
+}
+
+func TestRecordingIndexHistoryStart(t *testing.T) {
+	t.Parallel()
+	const cutoff = "2024-01-15T10:30:00Z"
+	const records = "GET /api/work-sessions/sessions/ses-1/records/"
+	server := cmdtest.Server(t, map[string]cmdtest.Reply{
+		"GET /api/work-sessions/sessions/ses-1/timeline/": {
+			Status: http.StatusOK,
+			Body:   `{"history_start":"` + cutoff + `","results":[{"id":"wsh-1","type":"websh_session"},{"id":"wsh-2","type":"websh_session"}]}`,
+		},
+		records: {
+			Status: http.StatusOK,
+			Body:   `{"results":[{"record":"second terminal\n"}]}`,
+			Inspect: func(r *http.Request) {
+				assert.Equal(t, "wsh-2", r.URL.Query().Get("session"))
+			},
+		},
+	})
+	build := func(ios *utils.IOStreams) *cobra.Command {
+		return newWorkSessionRecordingCmd(server.Factory(), ios)
+	}
+
+	stdout, stderr, code := cmdtest.RunCaptured(build, "ses-1", "--index", "2")
+	require.Equal(t, 0, code, stderr)
+	assert.Equal(t, "Terminal 2/2\n\nsecond terminal\n", stdout)
+	local := mustParseTime(cutoff).Local().Format("2006-01-02 15:04:05")
+	assert.Equal(t, "Info: Entries before "+local+" are older than this plan's viewing period and aren't listed.\n", stderr)
+
+	stdout, stderr, code = cmdtest.RunJSON(build, "ses-1", "--index", "2")
+	require.Equal(t, 0, code, stderr)
+	assert.Equal(t, "Terminal 2/2\n\nsecond terminal\n", stdout)
+	assert.Empty(t, stderr)
+	assert.Equal(t, 2, server.Hits(records))
 }
 
 func TestRecordingIndex_PlanLimitOnRecordsRoute(t *testing.T) {
