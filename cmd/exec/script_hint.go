@@ -87,9 +87,12 @@ var (
 	pipelineEndPattern = regexp.MustCompile("^(?:>{1,2}[ \\t]*([^\\s|;&<>()`]+)(?:[ \\t]+2>&1|[ \\t]+2>\\s*/dev/null)?)?['\"\\s]*$")
 	scriptFilePattern  = regexp.MustCompile(stageSuffixes + `\b`)
 	// What lets an inline program run the text it reads.
-	runsInputPattern  = regexp.MustCompile("exec|eval|compile|system|spawn|popen|subprocess|child_process|runIn|\\bFunction\\b|Open3|base64|%x|\\b" + scriptInterpreters + "\\b|/dev/|/proc/|`")
-	devNullPattern    = regexp.MustCompile(`2>\s*/dev/null`)
-	dataStagePatterns = []*regexp.Regexp{
+	runsInputPattern = regexp.MustCompile("exec|eval|compile|system|spawn|popen|subprocess|child_process|runIn|\\bFunction\\b|Open3|base64|%x|\\b" + scriptInterpreters + "\\b|/dev/|/proc/|`")
+	// What makes the arguments after an inline program matter: another program or a device file.
+	nextProgramPattern = regexp.MustCompile(`(?:^|[ \t])(?:-[A-Za-z]*[eEp]|--eval|--print)(?:['" \t=]|$)`)
+	deviceFilePattern  = regexp.MustCompile(`/dev/|/proc/`)
+	devNullPattern     = regexp.MustCompile(`2>\s*/dev/null`)
+	dataStagePatterns  = []*regexp.Regexp{
 		dataStage(`(?:ba|z|da|k)?sh`, "eluvx", `-[eluvx]*c`, printingProgram),
 		dataStage(`python[0-9.]*`, "BEIOPSqsuv", `-[BEIOPSqsuv]*c`, quotedProgram),
 		dataStage(`perl`, "Ttw", `-[Tlanptw]*[eE]`, quotedProgram),
@@ -124,9 +127,7 @@ func dataStageEnd(rest string) int {
 		}
 		script, end := strings.TrimLeft(found("script"), `'"`), match[1]
 		arguments := pipelineArgsRegexp.FindString(rest[end:])
-		// The arguments may hold another -e program. Dropping errors runs nothing.
-		checked := devNullPattern.ReplaceAllString(arguments, "")
-		if program := found("program"); program != "" && runsInputPattern.MatchString(program+checked) ||
+		if runsItsInput(found("program"), arguments) ||
 			strings.HasPrefix(script, "/dev/") || strings.HasPrefix(script, "/proc/") ||
 			end < len(rest) && !strings.ContainsRune("'\" \t\n|>", rune(rest[end])) {
 			return -1
@@ -134,6 +135,18 @@ func dataStageEnd(rest string) int {
 		return end + len(arguments)
 	}
 	return -1
+}
+
+// runsItsInput reports whether an inline program may run the text it reads. Its other arguments are
+// data, unless one is another program or a device file. Dropping errors runs nothing.
+func runsItsInput(program, arguments string) bool {
+	if program == "" {
+		return false
+	}
+	arguments = devNullPattern.ReplaceAllString(arguments, "")
+	return runsInputPattern.MatchString(program) ||
+		deviceFilePattern.MatchString(arguments) ||
+		nextProgramPattern.MatchString(arguments) && runsInputPattern.MatchString(arguments)
 }
 
 // onlyHandlesData reports whether a command is one pipeline that passes decoded data to an
