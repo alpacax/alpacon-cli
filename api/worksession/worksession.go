@@ -289,15 +289,28 @@ func GetWorkSessionRaw(ac *client.AlpaconClient, id string) ([]byte, error) {
 	return withAdmissionState(body), nil
 }
 
-// GetWorkSessionTimeline reads a work session's timeline by cursor. Its items carry no
-// recordings; read one with GetTerminalRecording.
-func GetWorkSessionTimeline(ac *client.AlpaconClient, id string) ([]TimelineItem, error) {
+// GetWorkSessionTimeline reads a work session's timeline by cursor and returns
+// the viewing cutoff from the first page of the completed walk, if set. Read
+// recording content separately with GetTerminalRecording.
+func GetWorkSessionTimeline(ac *client.AlpaconClient, id string) ([]TimelineItem, *string, error) {
 	pathID, err := api.RequireID(id, "work session")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	endpoint := api.IDURL(workSessionURL, pathID, "timeline", nil)
-	return api.FetchAllCursorPages[TimelineItem](ac, endpoint, map[string]string{"include_records": "false"})
+	var historyStart *string
+	items, err := api.FetchAllCursorPagesWithFirstPage[TimelineItem](ac, endpoint, map[string]string{"include_records": "false"}, func(body []byte) error {
+		var page struct {
+			HistoryStart *string `json:"history_start"`
+		}
+		err := json.Unmarshal(body, &page)
+		historyStart = page.HistoryStart
+		return err
+	})
+	if err != nil {
+		return items, nil, err
+	}
+	return items, historyStart, nil
 }
 
 // IsTerminal reports whether a timeline item is a Websh terminal, the unit that
@@ -307,12 +320,12 @@ func IsTerminal(item *TimelineItem) bool {
 	return item.Type == "websh_session" && !item.IsTunnel
 }
 
-// ListTerminalSessionIDs returns the ids of a work session's Websh terminals in
-// timeline order.
-func ListTerminalSessionIDs(ac *client.AlpaconClient, id string) ([]string, error) {
-	items, err := GetWorkSessionTimeline(ac, id)
+// ListTerminalSessionIDs returns the IDs of a work session's Websh terminals in
+// timeline order and the timeline's viewing cutoff, if set.
+func ListTerminalSessionIDs(ac *client.AlpaconClient, id string) ([]string, *string, error) {
+	items, historyStart, err := GetWorkSessionTimeline(ac, id)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var ids []string
 	for i := range items {
@@ -320,7 +333,7 @@ func ListTerminalSessionIDs(ac *client.AlpaconClient, id string) ([]string, erro
 			ids = append(ids, items[i].ID)
 		}
 	}
-	return ids, nil
+	return ids, historyStart, nil
 }
 
 // GetTerminalRecording reads one Websh session's recording through the work session's records

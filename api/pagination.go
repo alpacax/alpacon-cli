@@ -266,6 +266,13 @@ func FetchAllCursorPages[T any](ac *client.AlpaconClient, endpoint string, param
 	return FetchCursorPages[T](ac, endpoint, params, math.MaxInt)
 }
 
+// FetchAllCursorPagesWithFirstPage walks every cursor page and lets decode read
+// envelope fields from the first page. A restart calls decode with its own
+// first page, so decode replaces any fields captured on an earlier attempt.
+func FetchAllCursorPagesWithFirstPage[T any](ac *client.AlpaconClient, endpoint string, params map[string]string, decode func([]byte) error) ([]T, error) {
+	return fetchCursorPages[T](ac, endpoint, params, math.MaxInt, decode)
+}
+
 // FetchCursorPages follows the Elasticsearch cursor contract, accumulating up to limit items.
 // A walk that fails with an error accepted by isRestartableCursorError restarts from the first
 // page, up to cursorRestartLimit times.
@@ -274,13 +281,17 @@ func FetchAllCursorPages[T any](ac *client.AlpaconClient, endpoint string, param
 // walk's items, never spliced across restarts. Only a nil error means the walk
 // finished, so a caller that shows items it got with an error must say they are partial.
 func FetchCursorPages[T any](ac *client.AlpaconClient, endpoint string, params map[string]string, limit int) ([]T, error) {
+	return fetchCursorPages[T](ac, endpoint, params, limit, nil)
+}
+
+func fetchCursorPages[T any](ac *client.AlpaconClient, endpoint string, params map[string]string, limit int, decodeFirstPage func([]byte) error) ([]T, error) {
 	if limit <= 0 {
 		return nil, nil
 	}
 
 	var longest []T
 	for attempt := 0; ; attempt++ {
-		items, err := walkCursorPages[T](ac, endpoint, params, limit)
+		items, err := walkCursorPages[T](ac, endpoint, params, limit, decodeFirstPage)
 		if err == nil {
 			return items, nil
 		}
@@ -310,7 +321,7 @@ func isRestartableCursorError(err error) bool {
 
 // walkCursorPages follows one cursor chain from its first page, returning the items it
 // reached before any failure so its caller can decide between restarting and keeping them.
-func walkCursorPages[T any](ac *client.AlpaconClient, endpoint string, params map[string]string, limit int) ([]T, error) {
+func walkCursorPages[T any](ac *client.AlpaconClient, endpoint string, params map[string]string, limit int, decodeFirstPage func([]byte) error) ([]T, error) {
 	params = copyParams(params)
 
 	result := make([]T, 0, min(limit, maxPageSize))
@@ -333,6 +344,11 @@ func walkCursorPages[T any](ac *client.AlpaconClient, endpoint string, params ma
 		var page CursorListResponse[T]
 		if err = json.Unmarshal(responseBody, &page); err != nil {
 			return result, fmt.Errorf("decoding cursor page from %s: %w", endpoint, err)
+		}
+		if cursor == "" && decodeFirstPage != nil {
+			if err := decodeFirstPage(responseBody); err != nil {
+				return result, fmt.Errorf("decoding first cursor page from %s: %w", endpoint, err)
+			}
 		}
 
 		result = append(result, page.Results...)

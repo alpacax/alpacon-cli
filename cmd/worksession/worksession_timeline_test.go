@@ -13,7 +13,9 @@ import (
 	"time"
 
 	wsapi "github.com/alpacax/alpacon-cli/api/worksession"
+	"github.com/alpacax/alpacon-cli/pkg/cmdtest"
 	"github.com/alpacax/alpacon-cli/utils"
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -538,7 +540,7 @@ func TestOutputTimelineJSON_EscapesFormatChars(t *testing.T) {
 	rows := []wsapi.TimelineAttributes{{Server: "prod\u202edb"}}
 	ios, stdout, _ := utils.TestIOStreams()
 
-	err := outputTimelineJSON(ios, rows, nil, "ses-1", nil)
+	err := outputTimelineJSON(ios, rows, nil, "ses-1", nil, nil)
 	out := stdout.String()
 	require.NoError(t, err)
 	assert.NotContains(t, out, "\u202e")
@@ -551,7 +553,7 @@ func TestOutputTimelineJSON_RecordingsEmptyArrayNotNull(t *testing.T) {
 	t.Parallel()
 	ios, stdout, _ := utils.TestIOStreams()
 
-	err := outputTimelineJSON(ios, []wsapi.TimelineAttributes{}, nil, "ses-1", nil)
+	err := outputTimelineJSON(ios, []wsapi.TimelineAttributes{}, nil, "ses-1", nil, nil)
 	out := stdout.String()
 	require.NoError(t, err)
 	var result map[string]json.RawMessage
@@ -559,11 +561,11 @@ func TestOutputTimelineJSON_RecordingsEmptyArrayNotNull(t *testing.T) {
 	assert.Equal(t, "[]", string(result["recordings"]), "recordings must be [] not null")
 }
 
-func TestOutputTimelineJSON_BothKeysPresent(t *testing.T) {
+func TestOutputTimelineJSON_KeysPresent(t *testing.T) {
 	t.Parallel()
 	ios, stdout, _ := utils.TestIOStreams()
 
-	err := outputTimelineJSON(ios, []wsapi.TimelineAttributes{}, nil, "ses-1", nil)
+	err := outputTimelineJSON(ios, []wsapi.TimelineAttributes{}, nil, "ses-1", nil, nil)
 	out := stdout.String()
 	require.NoError(t, err)
 	var keys map[string]json.RawMessage
@@ -572,6 +574,7 @@ func TestOutputTimelineJSON_BothKeysPresent(t *testing.T) {
 	_, hasRecordings := keys["recordings"]
 	assert.True(t, hasTimeline, "timeline key must be present in JSON output")
 	assert.True(t, hasRecordings, "recordings key must be present in JSON output")
+	assert.Equal(t, "null", string(keys["history_start"]))
 }
 
 func TestRecordingStatus(t *testing.T) {
@@ -664,6 +667,54 @@ func TestTimelineDefaultWalksTheCursorAndFetchesNoRecording(t *testing.T) {
 	assert.True(t, timeline[0].Query().Has("cursor"), "first request must name cursor, sent %q", timeline[0].RawQuery)
 	assert.Empty(t, timeline[0].Query().Get("cursor"))
 	assert.Equal(t, "p2", timeline[1].Query().Get("cursor"))
+}
+
+func TestTimelineHistoryStart(t *testing.T) {
+	t.Parallel()
+	const cutoff = "2024-01-15T19:30:00.123456+09:00"
+	const timelineBody = `"next":null,"results":[{"type":"command","id":"c1","timestamp":"` + cutoff + `","line":"ls"}]`
+	tests := []struct {
+		name       string
+		field      string
+		wantJSON   string
+		wantNotice string
+	}{
+		{
+			name:       "set",
+			field:      `"history_start":"` + cutoff + `",`,
+			wantJSON:   `"2024-01-15T10:30:00.123456Z"`,
+			wantNotice: "Info: Entries before " + mustParseTime(cutoff).Local().Format("2006-01-02 15:04:05") + " are older than this plan's viewing period and aren't listed.\n",
+		},
+		{name: "null", field: `"history_start":null,`, wantJSON: "null"},
+		{name: "missing", wantJSON: "null"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			server := cmdtest.Server(t, map[string]cmdtest.Reply{
+				"GET /api/work-sessions/sessions/ses-1/timeline/": {Status: http.StatusOK, Body: "{" + tc.field + timelineBody + "}"},
+				"GET /api/work-sessions/sessions/ses-1/":          {Status: http.StatusOK, Body: `{"id":"ses-1"}`},
+			})
+			build := func(ios *utils.IOStreams) *cobra.Command {
+				return newWorkSessionTimelineCmd(server.Factory(), ios)
+			}
+
+			stdout, stderr, code := cmdtest.RunCaptured(build, "ses-1")
+			require.Equal(t, 0, code, stderr)
+			assert.Equal(t, tc.wantNotice, stderr)
+			assert.Contains(t, stdout, "[unknown] ls")
+			assert.NotContains(t, stdout, "viewing period")
+
+			stdout, stderr, code = cmdtest.RunJSON(build, "ses-1")
+			require.Equal(t, 0, code, stderr)
+			assert.Empty(t, stderr)
+			var keys map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal([]byte(stdout), &keys))
+			assert.Equal(t, tc.wantJSON, string(keys["history_start"]))
+			assert.Contains(t, keys, "timeline")
+			assert.Equal(t, "[]", string(keys["recordings"]))
+		})
+	}
 }
 
 func TestTimelineRecordingsSectionReadsTheChunkCount(t *testing.T) {

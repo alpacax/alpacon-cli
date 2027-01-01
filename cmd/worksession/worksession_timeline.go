@@ -32,6 +32,8 @@ func newWorkSessionTimelineCmd(newClient clientFactory, ios *utils.IOStreams) *c
 		Short:   "Show the activity timeline for a work session",
 		Long: `Show the activity timeline for a work session.
 
+For an open session that started before the plan's viewing period, the timeline reports the cutoff.
+
 Recordings are not embedded in the timeline. The recordings section lists each
 Websh terminal with the number of recording chunks it has ("unknown" when the
 server cannot count them) and the command that shows one:
@@ -51,14 +53,15 @@ section out.`,
 			id := args[0]
 
 			var (
-				items       []wsapi.TimelineItem
-				session     *wsapi.WorkSession
-				timelineErr error
-				sessionErr  error
-				wg          sync.WaitGroup
+				items        []wsapi.TimelineItem
+				historyStart *string
+				session      *wsapi.WorkSession
+				timelineErr  error
+				sessionErr   error
+				wg           sync.WaitGroup
 			)
 			wg.Go(func() {
-				items, timelineErr = wsapi.GetWorkSessionTimeline(ac, id)
+				items, historyStart, timelineErr = wsapi.GetWorkSessionTimeline(ac, id)
 			})
 			wg.Go(func() {
 				session, sessionErr = wsapi.GetWorkSession(ac, id) // best-effort: server names degrade to IDs on failure
@@ -95,9 +98,10 @@ section out.`,
 			}
 
 			if ios.IsJSON() {
-				return outputTimelineJSON(ios, rows, terminals, id, serverMap)
+				return outputTimelineJSON(ios, rows, terminals, id, serverMap, historyStart)
 			}
 
+			noteTimelineHistoryStart(ios, historyStart)
 			out, flush := ios.PagedOutput()
 			printTimelineTableTo(out, rows)
 			if len(terminals) > 0 {
@@ -133,6 +137,13 @@ func resolveTimestamp(ts *string) utils.Timestamp {
 		return utils.Timestamp{}
 	}
 	return utils.ParseLocalTimestamp(*ts)
+}
+
+func noteTimelineHistoryStart(ios *utils.IOStreams, historyStart *string) {
+	if historyStart != nil {
+		ios.Info("Entries before %s are older than this plan's viewing period and aren't listed.",
+			utils.SanitizeTerminalText(resolveTimestamp(historyStart).String()))
+	}
 }
 
 func resolveServer(serverID *string, serverMap map[string]string) string {
@@ -182,7 +193,7 @@ func printRecordingsSectionTo(w io.Writer, terminals []wsapi.TimelineItem, sessi
 	}
 }
 
-func outputTimelineJSON(ios *utils.IOStreams, rows []wsapi.TimelineAttributes, terminals []wsapi.TimelineItem, sessionID string, serverMap map[string]string) error {
+func outputTimelineJSON(ios *utils.IOStreams, rows []wsapi.TimelineAttributes, terminals []wsapi.TimelineItem, sessionID string, serverMap map[string]string, historyStart *string) error {
 	recEntries := make([]recordingJSON, len(terminals))
 	for i := range terminals {
 		term := &terminals[i]
@@ -196,8 +207,9 @@ func outputTimelineJSON(ios *utils.IOStreams, rows []wsapi.TimelineAttributes, t
 		}
 	}
 	out := map[string]any{
-		"timeline":   rows,
-		"recordings": recEntries,
+		"timeline":      rows,
+		"recordings":    recEntries,
+		"history_start": resolveTimestamp(historyStart),
 	}
 	// Not a plain Marshal: the shared writer escapes the format and C1 runes that
 	// encoding/json leaves alone, and this output is read in a terminal too.

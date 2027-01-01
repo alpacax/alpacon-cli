@@ -21,7 +21,10 @@ func newWorkSessionRecordingCmd(newClient clientFactory, ios *utils.IOStreams) *
 
 --index counts the session's terminals in timeline order, starting at 1. Only the
 chosen terminal's recording is downloaded. Tunnels are not terminals and are not counted.
-The [N] beside each terminal in 'alpacon work-session timeline' is its --index.`,
+The [N] beside each terminal in 'alpacon work-session timeline' is its --index.
+
+When the plan's viewing period cuts off earlier history, successful runs show
+the local cutoff on stderr in both table and JSON modes.`,
 		Args: cobra.ExactArgs(1),
 		Example: `  alpacon work-session recording 550e8400-e29b-41d4-a716-446655440000
   alpacon work-session recording 550e8400-e29b-41d4-a716-446655440000 --index 2
@@ -36,9 +39,12 @@ The [N] beside each terminal in 'alpacon work-session timeline' is its --index.`
 
 			// Only the terminal list is read whole; the recording itself comes from the
 			// per-session records route, so one recording costs one session's bytes.
-			terminals, err := wsapi.ListTerminalSessionIDs(ac, sessionID)
+			terminals, historyStart, err := wsapi.ListTerminalSessionIDs(ac, sessionID)
 			if err != nil {
 				return utils.NewEnvelopeExitError(opRecording, err, "Failed to retrieve work session timeline: %s.", err)
+			}
+			if !ios.IsJSON() {
+				noteRecordingHistoryStart(ios, historyStart)
 			}
 
 			// No terminals is a not-found state (no error_code); a bad --index is a usage_error.
@@ -58,6 +64,10 @@ The [N] beside each terminal in 'alpacon work-session timeline' is its --index.`
 				return utils.NewEnvelopeExitError(opRecording, nil, "Terminal %d of %d in session %s has no recording; try another --index.", terminalIndex, len(terminals), sessionID)
 			}
 
+			// Keep JSON failures to one stderr envelope.
+			if ios.IsJSON() {
+				noteRecordingHistoryStart(ios, historyStart)
+			}
 			printRecordingHeader(ios.Out, addedAt, terminalIndex, len(terminals))
 			printRecordingContent(ios.Out, record)
 			return nil
@@ -65,6 +75,13 @@ The [N] beside each terminal in 'alpacon work-session timeline' is its --index.`
 	}
 	cmd.Flags().IntVar(&terminalIndex, "index", 1, "Terminal to display (1-based, in timeline order)")
 	return cmd
+}
+
+func noteRecordingHistoryStart(ios *utils.IOStreams, historyStart *string) {
+	if historyStart != nil {
+		ios.Info("This plan's viewing period starts at %s. Earlier terminals aren't listed and earlier recording output isn't shown.",
+			utils.SanitizeTerminalText(resolveTimestamp(historyStart).String()))
+	}
 }
 
 func printRecordingHeader(w io.Writer, addedAt string, idx, total int) {
