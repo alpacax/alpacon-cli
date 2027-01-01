@@ -1,6 +1,7 @@
 package worksession
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -108,34 +109,87 @@ func TestRecordingIndexHistoryStart(t *testing.T) {
 	t.Parallel()
 	const cutoff = "2024-01-15T10:30:00Z"
 	const records = "GET /api/work-sessions/sessions/ses-1/records/"
-	server := cmdtest.Server(t, map[string]cmdtest.Reply{
-		"GET /api/work-sessions/sessions/ses-1/timeline/": {
-			Status: http.StatusOK,
-			Body:   `{"history_start":"` + cutoff + `","results":[{"id":"wsh-1","type":"websh_session"},{"id":"wsh-2","type":"websh_session"}]}`,
-		},
-		records: {
-			Status: http.StatusOK,
-			Body:   `{"results":[{"record":"second terminal\n"}]}`,
-			Inspect: func(r *http.Request) {
-				assert.Equal(t, "wsh-2", r.URL.Query().Get("session"))
-			},
-		},
-	})
-	build := func(ios *utils.IOStreams) *cobra.Command {
-		return newWorkSessionRecordingCmd(server.Factory(), ios)
-	}
-
-	stdout, stderr, code := cmdtest.RunCaptured(build, "ses-1", "--index", "2")
-	require.Equal(t, 0, code, stderr)
-	assert.Equal(t, "Terminal 2/2\n\nsecond terminal\n", stdout)
 	local := mustParseTime(cutoff).Local().Format("2006-01-02 15:04:05")
-	assert.Equal(t, "Info: Entries before "+local+" are older than this plan's viewing period and aren't listed.\n", stderr)
+	notice := "Info: This plan's viewing period starts at " + local + ". Earlier terminals aren't listed and earlier recording output isn't shown.\n"
+	tests := []struct {
+		name       string
+		run        func(cmdtest.Build, ...string) (string, string, int)
+		cutoffJSON string
+		wantStderr string
+	}{
+		{"table with cutoff", cmdtest.RunCaptured, `"` + cutoff + `"`, notice},
+		{"JSON with cutoff", cmdtest.RunJSON, `"` + cutoff + `"`, notice},
+		{"JSON without cutoff", cmdtest.RunJSON, "null", ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			server := cmdtest.Server(t, map[string]cmdtest.Reply{
+				"GET /api/work-sessions/sessions/ses-1/timeline/": {
+					Status: http.StatusOK,
+					Body:   `{"history_start":` + tc.cutoffJSON + `,"results":[{"id":"wsh-1","type":"websh_session"},{"id":"wsh-2","type":"websh_session"}]}`,
+				},
+				records: {
+					Status: http.StatusOK,
+					Body:   `{"results":[{"record":"second terminal\n"}]}`,
+					Inspect: func(r *http.Request) {
+						assert.Equal(t, "wsh-2", r.URL.Query().Get("session"))
+					},
+				},
+			})
+			build := func(ios *utils.IOStreams) *cobra.Command {
+				return newWorkSessionRecordingCmd(server.Factory(), ios)
+			}
 
-	stdout, stderr, code = cmdtest.RunJSON(build, "ses-1", "--index", "2")
-	require.Equal(t, 0, code, stderr)
-	assert.Equal(t, "Terminal 2/2\n\nsecond terminal\n", stdout)
-	assert.Empty(t, stderr)
-	assert.Equal(t, 2, server.Hits(records))
+			stdout, stderr, code := tc.run(build, "ses-1", "--index", "2")
+			require.Equal(t, 0, code, stderr)
+			assert.Equal(t, "Terminal 2/2\n\nsecond terminal\n", stdout)
+			assert.Equal(t, tc.wantStderr, stderr)
+			assert.Equal(t, 1, server.Hits(records))
+		})
+	}
+}
+
+func TestRecordingIndexHistoryStartOnError(t *testing.T) {
+	t.Parallel()
+	const cutoff = "2024-01-15T10:30:00Z"
+	local := mustParseTime(cutoff).Local().Format("2006-01-02 15:04:05")
+	notice := "Info: This plan's viewing period starts at " + local + ". Earlier terminals aren't listed and earlier recording output isn't shown.\n"
+	tests := []struct {
+		name      string
+		results   string
+		wantCode  int
+		wantError string
+	}{
+		{"no terminals", `[]`, utils.ExitCodeGeneralError, "No recordings found for session ses-1."},
+		{"index past the last terminal", `[{"id":"wsh-1","type":"websh_session"}]`, utils.ExitCodeUsageError, "Terminal index 2 out of range (session has 1 terminal(s))."},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			server := cmdtest.Server(t, map[string]cmdtest.Reply{
+				"GET /api/work-sessions/sessions/ses-1/timeline/": {
+					Status: http.StatusOK,
+					Body:   `{"history_start":"` + cutoff + `","results":` + tc.results + `}`,
+				},
+			})
+			build := func(ios *utils.IOStreams) *cobra.Command {
+				return newWorkSessionRecordingCmd(server.Factory(), ios)
+			}
+
+			stdout, stderr, code := cmdtest.RunCaptured(build, "ses-1", "--index", "2")
+			require.Equal(t, tc.wantCode, code, stderr)
+			assert.Empty(t, stdout)
+			assert.Equal(t, 1, strings.Count(stderr, notice))
+			assert.Contains(t, stderr, tc.wantError)
+
+			stdout, stderr, code = cmdtest.RunJSON(build, "ses-1", "--index", "2")
+			require.Equal(t, tc.wantCode, code, stderr)
+			assert.Empty(t, stdout)
+			assert.True(t, json.Valid([]byte(stderr)), stderr)
+			assert.Contains(t, stderr, tc.wantError)
+		})
+	}
 }
 
 func TestRecordingIndex_PlanLimitOnRecordsRoute(t *testing.T) {

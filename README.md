@@ -594,7 +594,9 @@ $ alpacon work-session cancel <session-id>       # requester withdraws own pendi
 
 Override the active session per command with `--work-session <id>` or `ALPACON_WORK_SESSION=<id>`. Resolution order: `--work-session` flag > env var > active session.
 
-On servers that send `history_start`, `work-session timeline` reports when an open session's timeline omits entries older than the plan's viewing period. Table output gives the cutoff in local time on stderr. JSON adds `history_start` beside `timeline` and `recordings` as a UTC timestamp, or `null` when there is no cutoff or the server omits the field. `work-session recording --index N` counts terminals in the returned timeline and shows the same notice in table mode, since a saved index may now point to a different terminal.
+On servers that send `history_start`, `work-session timeline` reports when an open session's timeline omits entries older than the plan's viewing period. Table output gives the cutoff in local time on stderr. JSON adds `history_start` beside `timeline` and `recordings` as a UTC timestamp, or `null` when there is no cutoff or the server omits the field.
+
+`work-session recording --index N` counts terminals in the returned timeline, so a saved index may now point to a different terminal. When there is a cutoff, successful runs report it in local time on stderr in both table and JSON modes and explain which terminal and recording history is outside the viewing period. Table mode also shows the notice if the list has no terminals or the index is out of range. JSON errors omit the notice so stderr carries the error envelope.
 
 `complete` and `revoke` clear the active session when they end it. A session that ends anywhere else—it expires, an admin revokes it, or it is completed from the console—stays set until you run `alpacon work-session use --unset`; `ls` stops marking it as active and `current` warns that it has ended.
 
