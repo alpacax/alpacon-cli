@@ -22,6 +22,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/alpacax/alpacon-cli/pkg/testutil"
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -633,6 +634,7 @@ func startUpstreamProxy(t *testing.T, p *fakeUpstreamProxy, useTLS bool) *httpte
 	t.Helper()
 	ts := httptest.NewUnstartedServer(p)
 	if useTLS {
+		ts.TLS = testutil.UntrustedTLS(t) // trusted only through proxyRootCAs
 		ts.StartTLS()
 	} else {
 		ts.Start()
@@ -782,8 +784,8 @@ func TestConnectRelayHTTPSProxyUntrustedCertificateIsBadGateway(t *testing.T) {
 	ts := startUpstreamProxy(t, &fakeUpstreamProxy{status: "200 OK"}, true)
 	proxyURL, err := url.Parse(ts.URL)
 	require.NoError(t, err)
-	// No proxyRootCAs: the test server's certificate is not in the system
-	// roots, so the handshake must fail rather than send CONNECT.
+	// No proxyRootCAs: the certificate is not in the default roots, so the
+	// handshake must fail rather than send CONNECT.
 	_, relayAddr, _ := startRelay(t, target, func(r *connectRelay) {
 		r.proxy = http.ProxyURL(proxyURL)
 	})

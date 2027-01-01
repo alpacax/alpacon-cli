@@ -200,7 +200,7 @@ with the saved target as the default. Non-interactive login requires a HOST or
 	cmd.Flags().StringVarP(&username, "username", "u", "", "Username for login")
 	cmd.Flags().StringVarP(&password, "password", "p", "", "Password for login. Omit -p to enter it at the prompt and keep it out of your shell history")
 	cmd.Flags().StringVarP(&token, "token", "t", "", "API token for login")
-	cmd.Flags().BoolVar(&insecure, "insecure", false, "Skip TLS certificate verification")
+	cmd.Flags().BoolVar(&insecure, "insecure", false, "Skip TLS certificate verification for the workspace and file transfers, never for the sign-in service")
 	cmd.Flags().BoolVar(&noBrowser, "no-browser", false, "Do not open the browser automatically")
 	cmd.Flags().StringVar(&workspaceFlag, "workspace", "", "Workspace name for Alpacon Cloud login")
 	cmd.Flags().StringVar(&regionFlag, "region", "", "Region for Alpacon Cloud login (e.g., us1, ap1)")

@@ -337,6 +337,30 @@ func TestCreateUser_OmitsPassword(t *testing.T) {
 	assert.NotContains(t, sent, "password")
 }
 
+func TestCreateUser_RejectsPrivilegeRequestsBeforePosting(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		request UserCreateRequest
+	}{
+		{"staff", UserCreateRequest{Username: "alice", IsStaff: true}},
+		{"superuser", UserCreateRequest{Username: "alice", IsSuperuser: true}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+				w.WriteHeader(http.StatusInternalServerError)
+			}))
+			t.Cleanup(ts.Close)
+			ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
+			_, err := CreateUser(ac, tt.request)
+			require.EqualError(t, err, "create administrator and superuser accounts in the Alpacon web console")
+		})
+	}
+}
+
 func TestCreateUser_ReturnsGeneratedPassword(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -360,9 +384,9 @@ func TestCreateUser_ReturnsGeneratedPassword(t *testing.T) {
 			defer ts.Close()
 
 			ac := &client.AlpaconClient{HTTPClient: ts.Client(), BaseURL: ts.URL}
-			password, err := CreateUser(ac, UserCreateRequest{Username: "newuser"})
+			created, err := CreateUser(ac, UserCreateRequest{Username: "newuser"})
 			require.NoError(t, err)
-			assert.Equal(t, tt.want, password)
+			assert.Equal(t, tt.want, created.Password)
 		})
 	}
 }

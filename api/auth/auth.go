@@ -103,6 +103,10 @@ func LoginAndSaveCredentials(loginReq *LoginRequest, token string, insecure bool
 		return err
 	}
 
+	if loginResponse.Token == "" { // saving it would replace a working login with none
+		return errors.New("the server accepted the login but returned no token")
+	}
+
 	err = config.CreateConfig(workspaceURL, workspaceName, loginResponse.Token, loginResponse.ExpiresAt, "", "", baseDomain, 0, insecure)
 	if err != nil {
 		return err

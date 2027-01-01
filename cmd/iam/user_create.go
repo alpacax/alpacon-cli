@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/alpacax/alpacon-cli/api"
 	"github.com/alpacax/alpacon-cli/api/iam"
 	"github.com/alpacax/alpacon-cli/client"
 	"github.com/alpacax/alpacon-cli/config"
@@ -15,15 +16,12 @@ import (
 func newUserCreateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
 	return &cobra.Command{
 		Use:   "create",
-		Short: "Create a new user",
-		Long: `
-	Create a new user in Alpacon. 
-	This command allows you to add a new user by specifying required user information such as username and other relevant details.
-	The server generates the password and the command prints it once on stdout.
-	`,
-		Example: ` 
-	alpacon user create
-	`,
+		Short: "Create a workspace member",
+		Long: `Answer interactive prompts to create a member in a workspace that adds members directly.
+If Alpacon generates a password, the command prints it once on stdout.
+Members with a company password use it to sign in.
+Create administrator and superuser accounts in the Alpacon web console.`,
+		Example: "  alpacon user create",
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) error {
 			if err := ios.AgentInputError(""); err != nil {
 				return err
@@ -55,22 +53,20 @@ func newUserCreateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Comm
 				return err
 			}
 
-			password, err := iam.CreateUser(alpaconClient, userRequest)
+			created, err := iam.CreateUser(alpaconClient, userRequest)
 			if err != nil {
-				return utils.NewExitError("Failed to create the new user: %s", err)
+				if utils.KeepsOwnWording(err) {
+					return utils.NewExitError("%s", err)
+				}
+				return utils.NewExitError("%s", utils.Reword(err, fmt.Sprintf("Failed to create the new user: %s", err)))
 			}
 
-			ios.Success("User created: %s", userRequest.Username)
-			if err := printGeneratedPassword(ios.Out, ios.Info, password); err != nil {
-				return utils.NewExitError("The user was created, but %s. Set a new password for the user before they can log in.", err)
-			}
-			return nil
+			return reportUserCreation(ios, userRequest.Username, created)
 		}),
 	}
 }
 
-// promptForUser offers the privilege fields only to a superuser, so the caller must run
-// LoadCurrentUser first.
+// promptForUser collects member details and rejects privilege requests from older scripts.
 func promptForUser(ac *client.AlpaconClient) (iam.UserCreateRequest, error) {
 	var userRequest iam.UserCreateRequest
 
@@ -102,12 +98,37 @@ func promptForUser(ac *client.AlpaconClient) (iam.UserCreateRequest, error) {
 
 	userRequest.IsLdapUser = utils.PromptForBool("LDAP status")
 
-	if ac.Privileges == "superuser" {
-		userRequest.IsStaff = utils.PromptForBool("Staff status")
-		userRequest.IsSuperuser = utils.PromptForBool("Superuser status")
+	// Only superusers were offered two privilege prompts after the LDAP answer.
+	if ac.Privileges == "superuser" && utils.QueuedInputHasYes(2) {
+		return userRequest, utils.NewUsageExitError("Create administrator and superuser accounts in the Alpacon web console.")
 	}
 
 	return userRequest, nil
+}
+
+func reportUserCreation(ios *utils.IOStreams, username string, created iam.UserCreateResponse) error {
+	if created.PasswordSource == "setup_failed" {
+		failure := utils.NewExitErrorWithCode(utils.ExitCodeGeneralError,
+			"User %q was created, but the directory account could not be set up. Make sure the member has a working account in your company directory, then have a superuser enable LDAP management for this user in the Alpacon web console.", username)
+		id, err := api.RequireResponseID(created.ID, "user")
+		if exitErr, ok := errors.AsType[*utils.ExitError](failure); ok && err == nil {
+			return exitErr.KeepCreatedSteps(utils.WithCreatedSteps(failure, utils.CreatedStep{Step: "user", ID: id.String()}))
+		}
+		return failure
+	}
+
+	ios.Success("User created: %s", username)
+	switch created.PasswordSource {
+	case "company":
+		ios.Info("The member signs in with their company password.")
+		return nil
+	case "unknown":
+		ios.Info("The directory could not be checked. The member may have a company password.")
+	}
+	if err := printGeneratedPassword(ios.Out, ios.Info, created.Password); err != nil {
+		return utils.NewExitError("The user was created, but %s. Set a new password for the user before they can log in.", err)
+	}
+	return nil
 }
 
 // printGeneratedPassword keeps stdout to the password line alone so a script can capture it.

@@ -129,25 +129,26 @@ func InviteUser(ac *client.AlpaconClient, request UserInviteRequest) error {
 	return err
 }
 
-// CreateUser returns the password the server generated for the new user, or "" when the response carries none.
-func CreateUser(ac *client.AlpaconClient, userRequest UserCreateRequest) (string, error) {
+// CreateUser creates a workspace member and returns the server's password result.
+func CreateUser(ac *client.AlpaconClient, userRequest UserCreateRequest) (UserCreateResponse, error) {
+	if userRequest.IsStaff || userRequest.IsSuperuser {
+		return UserCreateResponse{}, errors.New("create administrator and superuser accounts in the Alpacon web console")
+	}
 	userRequest.IsActive = true
 	body, err := ac.SendPostRequest(userURL, userRequest)
 	if err != nil {
-		return "", err
+		return UserCreateResponse{}, err
 	}
 	if len(body) == 0 {
-		return "", nil
+		return UserCreateResponse{}, nil
 	}
 
-	var created struct {
-		Password string `json:"password"`
-	}
+	var created UserCreateResponse
 	if err := json.Unmarshal(body, &created); err != nil {
-		return "", err
+		return UserCreateResponse{}, err
 	}
 
-	return created.Password, nil
+	return created, nil
 }
 
 func CreateGroup(ac *client.AlpaconClient, groupRequest GroupCreateRequest) error {

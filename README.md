@@ -255,6 +255,8 @@ $ alpacon logout
 
 Successful login writes `~/.alpacon/config.json` containing the workspace target and credentials. The file is kept `0600` and its directory `0700`; anything found wider is narrowed on the next command that reads it, and a mode that cannot be changed—a read-only mount, a directory another account owns—is reported on stderr once rather than treated as fatal. A `config.json` owned by an account other than the one running the command is refused outright instead of narrowed, because it names the host the CLI talks to and whether that host's certificate is checked. Two ordinary setups arrive at that refusal without anything being wrong: `sudo` that keeps `HOME` reads your file as root, and a container given `-v ~/.alpacon:/root/.alpacon` reads a host file owned by your uid. The error names both uids, so check them before acting on it—run the command as the account that owns the file, or bind-mount the directory for a container user with the same uid. Only when the two genuinely differ is the remedy to delete the file and log in again. Browser OAuth stores access/refresh tokens and access-token expiry; `-t` stores the supplied API token. In an interactive shell, re-login prompts with the stored target as the default instead of silently reusing it; non-interactive login requires an explicit host or `--workspace/--region`. `alpacon logout` deletes the local credentials even when the workspace is unreachable or the session has expired: the token blacklist, refresh token revoke and self-hosted logout request are best effort, and a failed one prints a warning that the server-side session may still be valid.
 
+`alpacon login --insecure` skips TLS certificate verification for the workspace, for example one with a self-signed certificate, and for the storage that file transfers use. The choice is saved with the login, and `alpacon kube login` and `alpacon kube config` carry it into the kubeconfig they write. It never covers the sign-in service: browser login, access token renewal and the refresh token revoke at logout always verify its certificate. The workspace still names the sign-in service, so with `--insecure` someone who can change your connection to the workspace can name one of their own; use the flag only on a network you trust. If the certificate check fails behind a TLS-inspecting proxy, or because the sign-in service has a private certificate, add the CA that issued the certificate to the system trust store.
+
 Keeping one `config.json` in a dotfiles tree works: a symbolic link at `~/.alpacon/config.json` is followed for reads and for writes, so a token refresh replaces the file the link names rather than the link itself, and `alpacon logout` empties the tree instead of leaving the refresh token there. The link is never chmod'ed—that is what stops someone else's link from aiming a mode change at a file you do not own—and what it resolves to is held to the same two refusals as any other config file: it must be a regular file, and it must belong to the account running the command. A link is not a warning by itself either: what it resolves to is read for its mode, and the notice about permissions the CLI could not narrow appears only when that mode actually grants another account access.
 
 Browser login also sends a device identifier to Auth0 so an MFA prompt can be bound to the installation that requested it. It is a random value generated once and reused by every workspace this installation logs in to. On its own it authenticates nothing—an attacker who knows it still has to sign in as you—but it is the value your MFA verification is bound to, and it names this installation to the identity provider on every login and token refresh, so treat it as identifying rather than harmless: keep it out of logs and bug reports. It is stored in `~/.alpacon/device_id` with owner-only permissions, and unlike the config file it fails closed: an identifier whose permissions cannot be narrowed, or that turns out to be a link, someone else's file, or anything but a regular file, is ignored with a warning and MFA falls back to a weaker network fingerprint—a separate file from `config.json`, so it survives `alpacon logout`: the identifier describes the machine, not the session, and regenerating it would invalidate MFA verifications already tied to it and prompt you again. Delete the file to reset it; the next login generates a new one. A filesystem that cannot represent Unix permissions reaches the same fallback when its own mode is wide: FAT and exFAT report a mode the CLI cannot change, which passes when it grants no other account access—macOS reports `0700` there—and is refused when it grants group or other access, as a Linux `vfat` mount does under the default `fmask`. Mounting with `fmask=0077` is what turns that back into a usable identifier.
@@ -598,6 +600,30 @@ Override the active session per command with `--work-session <id>` or `ALPACON_W
 
 `create --account <name>` names the account the work runs as on the servers (for example `root`), so the approver sees it with the request. An agent session runs only as that account: a command that names no account runs as it, and one that names another with `-u` (for example `alpacon exec -u ubuntu web-01 -- uptime` on a session created with `--account root`) is refused with `work_session_account_not_approved`. A user session is not held to the account it declares, so a command runs as that account only when you name it with `-u`. The approver can change the account while approving.
 
+#### Change information
+
+Use `--kind`, `--reference` and `--recovery` on `work-session create` or `kube login` to tell the approver what you plan to do. Keep the purpose in `--purpose`. These optional details grant no access.
+
+When `kube login` reuses a session, it leaves that session unchanged and warns if you supplied change information. For a pending session, the warning appears before the wait and shows how to send the details with `alpacon work-session update SESSION_ID` and the same flags.
+
+```bash
+$ alpacon work-session create --server web-01 --scope command --expires-in 1h \
+    --purpose "Deploy the checkout service" --kind change --reference OPS-42 \
+    --recovery "Restore the previous build"
+$ alpacon work-session update <session-id> --reference OPS-43
+$ alpacon work-session describe <session-id>
+```
+
+- Use `--kind read` to investigate, `--kind change` for planned work such as a deployment, or `--kind emergency-change` for an urgent fix.
+- `--reference` takes a ticket or incident ID on one line, up to 128 characters.
+- `--recovery` describes how to undo the change or restore service, up to 500 characters. An agent declaring `change` needs a recovery plan. An emergency change can proceed without one.
+
+While approval is pending, `work-session update` sends only the fields you specify. Use `--reference ""` or `--recovery ""` to clear text. Changing the kind, ticket or recovery plan starts approval over. After approval, open a new session for different work.
+
+The CLI prints a notice and the new approval request ID on stderr in table mode when the server reports a restart. JSON output carries `approval_restarted` when the server sends it, alongside `approval_request_id`.
+
+`work-session describe` shows the stated details in the table and keeps `change_info` in JSON, where the emergency kind is `emergency_change`. If a response omits change information you sent, the CLI warns on stderr. When the server returns `change_info`, a detected agent that opens a session without `--kind` gets a reminder on stderr after the result, including in JSON mode.
+
 #### AI agents
 
 `alpacon commands` prints every visible command, flag and exit code as one JSON document, whatever `--output` says, so an agent learns the CLI in one call instead of walking `--help` page by page; `alpacon commands work-session` limits it to one group, and a path that names no visible command exits `2`. `exec` and `websh` read their own flags, so they carry `manual_flag_parsing: true` and list their flags in `long` or `example`.
@@ -665,6 +691,8 @@ $ alpacon group ls
 $ alpacon group member add --group <group> -u <user> --role <role>
 $ alpacon group member rm --group <group> -u <user>
 ```
+
+On self-hosted workspaces, `alpacon user create` prompts for a member's details. Create administrator and superuser accounts in the Alpacon web console. If Alpacon generates a password, the command prints it once as a plain line on stdout in either output format. If the member signs in with their company password, the command says so on stderr and leaves stdout empty. If the directory could not be checked, the command warns that the member may have a company password and still prints the generated password. If the member was created but directory setup failed, the command leaves stdout empty and exits `1`. Make sure the member has a working account in your company directory, then have a superuser enable LDAP management for the existing member in the web console.
 
 On supported servers and agents, `alpacon user delete <username>` keeps the home directory in place by default. Use `--archive-home` to request moving it to `/home/deleted_users/`, for example when someone else may reuse the username. Apps or services that rely on files in the home directory may stop working after the move. Use `-y` to skip confirmation.
 

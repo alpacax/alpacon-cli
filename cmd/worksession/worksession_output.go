@@ -22,6 +22,7 @@ type workSessionMutationOutput struct {
 	Status            string             `json:"status,omitempty"`
 	ExpiresAt         string             `json:"expires_at,omitempty"`
 	ApprovalRequestID string             `json:"approval_request_id,omitempty"`
+	ApprovalRestarted *bool              `json:"approval_restarted,omitempty"`
 	PendingRequestID  string             `json:"pending_request_id,omitempty"`
 	ActiveWorksession *string            `json:"active_worksession"`
 	WorkSession       *wsapi.WorkSession `json:"work_session,omitempty"`
@@ -112,6 +113,7 @@ func updateSuccessMessage(session *wsapi.WorkSession) string {
 
 func newWorkSessionUpdateOutput(session *wsapi.WorkSession, status int, req wsapi.WorkSessionUpdateRequest, sudo bool) workSessionMutationOutput {
 	output := newWorkSessionMutationOutput(opUpdate, updateSuccessMessage(session), session, nil)
+	output.ApprovalRestarted = session.ApprovalRestarted
 	if status != http.StatusAccepted {
 		return output
 	}

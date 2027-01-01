@@ -481,3 +481,22 @@ func TestTransferRedirectPolicy(t *testing.T) {
 		})
 	}
 }
+
+func TestVerifying(t *testing.T) {
+	t.Parallel()
+	insecure := New(true)
+
+	strict := Verifying(insecure)
+
+	transport, ok := strict.Transport.(*http.Transport)
+	require.True(t, ok, "transport is %T", strict.Transport)
+	assert.False(t, transport.TLSClientConfig.InsecureSkipVerify, "the copy checks the certificate")
+	assert.True(t, transport.DisableKeepAlives, "a copy made per request leaves no idle connection")
+	assert.NotNil(t, strict.CheckRedirect)
+	original, ok := insecure.Transport.(*http.Transport)
+	require.True(t, ok, "transport is %T", insecure.Transport)
+	assert.True(t, original.TLSClientConfig.InsecureSkipVerify, "the workspace client is left alone")
+
+	already := New(false)
+	assert.Same(t, already, Verifying(already))
+}

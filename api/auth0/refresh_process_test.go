@@ -24,7 +24,7 @@ func TestRefreshAccessTokenAcrossProcesses(t *testing.T) {
 		var gate [1]byte
 		_, err = io.ReadFull(os.Stdin, gate[:])
 		require.NoError(t, err)
-		result, err := RefreshAccessToken(started.WorkspaceURL, httpclient.New(true), started)
+		result, err := RefreshAccessToken(started.WorkspaceURL, httpclient.New(false), started)
 		require.NoError(t, err)
 		assert.Equal(t, "rotated-access", result.AccessToken)
 		assert.Equal(t, "rotated-refresh", result.RefreshToken)

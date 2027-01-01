@@ -42,6 +42,7 @@ var validScopePresets = []string{"command", "editor", "sudo", "tunnel", "webftp"
 func newWorkSessionCreateCmd(newClient clientFactory, ios *utils.IOStreams) *cobra.Command {
 	var (
 		purpose          string
+		changeFlags      ChangeInfoFlags
 		createScopes     []string
 		createServers    []string
 		createCluster    string
@@ -134,6 +135,10 @@ or let 'alpacon kube login CLUSTER' create the session itself.`,
   alpacon work-session create --scope kube_read,kube_write --cluster prod-east --expires-in 1h --purpose "roll out api v2 manifest" --wait
   alpacon kube login prod-east --work-session 550e8400-e29b-41d4-a716-446655440000`,
 		RunE: utils.WithExitError(func(cmd *cobra.Command, args []string) (result error) {
+			changeInfo, err := changeFlags.Request(cmd.Flags().Changed)
+			if err != nil {
+				return utils.NewUsageEnvelopeExitError(opCreate, "%s.", err)
+			}
 			purpose = strings.TrimSpace(purpose)
 			if purpose == "" {
 				if ios.AgentMode() || !utils.IsInteractiveShell() {
@@ -260,6 +265,7 @@ or let 'alpacon kube login CLUSTER' create the session itself.`,
 			}
 
 			req := wsapi.WorkSessionCreateRequest{
+				ChangeInfo:            changeInfo,
 				Description:           purpose,
 				RequesterType:         sessionRequesterType,
 				Scopes:                scopeList,
@@ -290,6 +296,9 @@ or let 'alpacon kube login CLUSTER' create the session itself.`,
 
 			session, err := wsapi.CreateWorkSession(ac, req)
 			if err != nil {
+				if refusal := ChangeInfoExitError(opCreate, err); refusal != nil {
+					return refusal
+				}
 				// A server session never carries kube_read, so this is
 				// TargetErrorHint for it.
 				hint := ClusterTargetErrorHint(err, req.Scopes)
@@ -300,6 +309,10 @@ or let 'alpacon kube login CLUSTER' create the session itself.`,
 					return utils.NewEnvelopeExitError(opCreate, err, "Failed to create work session: %s.", hint)
 				}
 				return utils.NewEnvelopeExitError(opCreate, err, "Failed to create work session: %s.", err)
+			}
+			WarnDroppedChangeInfo(ios, changeInfo, session)
+			if session.ChangeInfo != nil && detected.Detected() && changeInfo.Kind == "" {
+				defer func() { AdviseChangeKind(ios, result) }()
 			}
 			if len(sudoPolicies) > 0 {
 				warnBroadSudoPolicies(ios, session.SudoPolicies)
@@ -421,6 +434,7 @@ or let 'alpacon kube login CLUSTER' create the session itself.`,
 			return nil
 		}),
 	}
+	changeFlags.Bind(cmd)
 	cmd.Flags().StringVar(&purpose, "purpose", "", "What you're doing and why; be specific. Markdown supported. (required in non-interactive mode)")
 	cmd.Flags().StringSliceVar(&createScopes, "scope", nil, "Scopes to request. Valid: command, editor, sudo, tunnel, webftp, websh, and kube_read, kube_write, kube_exec with --cluster (repeatable; comma-separated values also accepted; websh and kube_exec are refused with --requester-type agent)")
 	cmd.Flags().StringSliceVar(&createServers, "server", nil, "Target server names (repeatable; comma-separated values also accepted)")
@@ -465,6 +479,7 @@ func pendingExitError(ios *utils.IOStreams, session *wsapi.WorkSession, wait, ne
 	ios.PrintPendingSession(message, utils.PendingSession{
 		ID:                session.ID,
 		ApprovalRequestID: session.ApprovalRequestID,
+		ChangeInfo:        session.ChangeInfo,
 		AdmissionState:    session.AdmissionState,
 		RiskRating:        session.RiskRating(),
 		NoApprover:        session.AdmissionState == wsapi.AdmissionRiskBandPending || inactiveReason(session) != "",

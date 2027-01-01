@@ -35,6 +35,7 @@ const closeTimeout = 5 * time.Second
 const credentialPluginCommand = "alpacon"
 
 type kubeLoginFlagValues struct {
+	changeFlags  worksession.ChangeInfoFlags
 	workSession  string
 	purpose      string
 	scopes       []string
@@ -69,7 +70,8 @@ scope --scope names, so a read-only session is not reused for a login that asks
 for kube_write; a login that asks only to read, as an AI agent without --scope
 does, skips a session that holds kube_write. Only when none fits does it create
 one, from --purpose, --scope and --duration, prompting for any that is missing
-in an interactive shell. If approval is pending, --wait-approval sets how long
+in an interactive shell. --kind, --reference and --recovery apply only when
+creating a WorkSession. If approval is pending, --wait-approval sets how long
 the command waits for approval (default 5m). Once active, a session it created
 or found must still hold the scopes the login asked for, and must not have
 gained kube_write when the login asks only to read. The one exception is
@@ -112,6 +114,7 @@ exists), else ~/.kube/config. Use --proxy-port to send kubectl through
 			return runKubeLogin(ios, cmd, args, flags, newClient)
 		}),
 	}
+	flags.changeFlags.Bind(cmd)
 	cmd.Flags().StringVar(&flags.workSession, "work-session", "", "WorkSession ID to open the kube session under (default: one of yours that targets the cluster, or a new one)")
 	cmd.Flags().StringVar(&flags.purpose, "purpose", "", "What you're doing and why, for a new WorkSession, as in 'work-session create' (required in non-interactive mode when one is created)")
 	// --intent was the flag's first name; it still reaches --purpose.
@@ -130,6 +133,7 @@ exists), else ~/.kube/config. Use --proxy-port to send kubectl through
 }
 
 type kubeLoginInput struct {
+	changeInfo    wsapi.ChangeInfoInput
 	cluster       string
 	workSession   string // from --work-session, used as given
 	envSession    string // from ALPACON_WORK_SESSION, used only when it fits
@@ -164,6 +168,11 @@ func readKubeLoginInput(cluster string, flags kubeLoginFlagValues, changed func(
 	if detected.Detected() {
 		in.requesterType = "agent"
 	}
+	changeInfo, err := flags.changeFlags.Request(changed)
+	if err != nil {
+		return in, err
+	}
+	in.changeInfo = changeInfo
 
 	if changed("purpose") && in.purpose == "" {
 		return in, errors.New("--purpose cannot be empty")
@@ -205,7 +214,7 @@ func readKubeLoginInput(cluster string, flags kubeLoginFlagValues, changed func(
 	return in, nil
 }
 
-func runKubeLogin(ios *utils.IOStreams, cmd *cobra.Command, args []string, flags kubeLoginFlagValues, newClient clientFactory) error {
+func runKubeLogin(ios *utils.IOStreams, cmd *cobra.Command, args []string, flags kubeLoginFlagValues, newClient clientFactory) (loginErr error) {
 	if len(args) != 1 {
 		return utils.NewUsageEnvelopeExitError(opKubeLogin, "kube login takes one CLUSTER argument, not %d; see 'alpacon kube login --help'.", len(args))
 	}
@@ -279,6 +288,9 @@ func runKubeLogin(ios *utils.IOStreams, cmd *cobra.Command, args []string, flags
 	}
 
 	choice, err := chooseWorkSession(ios, ac, in, clusterID, previous)
+	if choice.adviseChangeKind {
+		defer func() { worksession.AdviseChangeKind(ios, loginErr) }()
+	}
 	if err != nil {
 		return err
 	}
@@ -380,9 +392,10 @@ func closePreviousSession(ios *utils.IOStreams, ac *client.AlpaconClient, previo
 }
 
 type workSessionChoice struct {
-	id      string
-	created bool
-	scopes  []string // as granted, when the command read the session
+	id               string
+	created          bool
+	scopes           []string // as granted, when the command read the session
+	adviseChangeKind bool
 
 	writesNotGranted bool // the login asked for kube_write and the session became active without it
 }
@@ -410,14 +423,11 @@ func chooseWorkSession(ios *utils.IOStreams, ac *client.AlpaconClient, in kubeLo
 			return workSessionChoice{}, utils.NewEnvelopeExitError(opKubeLogin, err, "Invalid --work-session: %s.", err)
 		}
 		if err != nil {
-			return workSessionChoice{id: in.workSession}, nil
+			ws = &wsapi.WorkSession{ID: in.workSession}
 		}
 		// No scopes: an older server's session holds kube, not kube_read.
 		named := worksession.Want{ClusterID: clusterID, RequesterType: in.requesterType}
-		if named.Waitable(ws, now) {
-			return waitForWorkSession(ios, ac, in, ws, false, worksession.Want{})
-		}
-		return chosen(ws, false), nil
+		return reuseWorkSession(ios, ac, in, ws, named.Waitable(ws, now), worksession.Want{})
 	}
 
 	// ALPACON_WORK_SESSION usually names the server session exec and websh
@@ -429,9 +439,9 @@ func chooseWorkSession(ios *utils.IOStreams, ac *client.AlpaconClient, in kubeLo
 			return workSessionChoice{}, workSessionLookupError(err)
 		case err == nil && want.Usable(ws, now):
 			ios.Progress("Using WorkSession %s from %s.", utils.SanitizeTerminalText(ws.ID), worksession.WorkSessionEnvVar)
-			return chosen(ws, false), nil
+			return reuseWorkSession(ios, ac, in, ws, false, want)
 		case err == nil && want.Waitable(ws, now):
-			return waitForWorkSession(ios, ac, in, ws, false, want)
+			return reuseWorkSession(ios, ac, in, ws, true, want)
 		default:
 			ios.Progress("%s names a WorkSession that does not serve %s; looking for one that does.", worksession.WorkSessionEnvVar, utils.SanitizeTerminalText(in.cluster))
 		}
@@ -447,7 +457,7 @@ func chooseWorkSession(ios *utils.IOStreams, ac *client.AlpaconClient, in kubeLo
 		}
 		if err == nil && want.Usable(ws, now) {
 			ios.Progress("Using WorkSession %s.", utils.SanitizeTerminalText(ws.ID))
-			return chosen(ws, false), nil
+			return reuseWorkSession(ios, ac, in, ws, false, want)
 		}
 	}
 
@@ -458,12 +468,29 @@ func chooseWorkSession(ios *utils.IOStreams, ac *client.AlpaconClient, in kubeLo
 	if ws != nil {
 		if !wait {
 			ios.Progress("Using WorkSession %s.", utils.SanitizeTerminalText(ws.ID))
-			return chosen(ws, false), nil
 		}
-		return waitForWorkSession(ios, ac, in, ws, false, want)
+		return reuseWorkSession(ios, ac, in, ws, wait, want)
 	}
 
 	return createClusterWorkSession(ios, ac, in, clusterID)
+}
+
+func reuseWorkSession(ios *utils.IOStreams, ac *client.AlpaconClient, in kubeLoginInput, ws *wsapi.WorkSession, wait bool, want worksession.Want) (workSessionChoice, error) {
+	if in.changeInfo != (wsapi.ChangeInfoInput{}) {
+		warning := "Reused an existing WorkSession. The change information was not sent."
+		if ws.Status == wsapi.StatusPending {
+			update := "run alpacon work-session update with this session's ID"
+			if id, ok := worksession.ShellWord(ws.ID); ok {
+				update = "run 'alpacon work-session update " + id + "'"
+			}
+			warning += " While approval is pending, " + update + " with the same change information flags."
+		}
+		ios.Warning("%s", warning)
+	}
+	if wait {
+		return waitForWorkSession(ios, ac, in, ws, false, want)
+	}
+	return chosen(ws, false), nil
 }
 
 // loginScopes returns the scopes the login asks for: those --scope names, or
@@ -627,6 +654,7 @@ func createClusterWorkSession(ios *utils.IOStreams, ac *client.AlpaconClient, in
 		ios.Info("Requesting the kube_read scope for reads. For writes, pass --scope kube_read,kube_write.")
 	}
 	session, err := wsapi.CreateWorkSession(ac, wsapi.WorkSessionCreateRequest{
+		ChangeInfo:    in.changeInfo,
 		Description:   purpose,
 		RequesterType: in.requesterType,
 		Scopes:        scopes,
@@ -634,6 +662,9 @@ func createClusterWorkSession(ios *utils.IOStreams, ac *client.AlpaconClient, in
 		Duration:      wsapi.FormatDuration(duration),
 	})
 	if err != nil {
+		if refusal := worksession.ChangeInfoExitError(opKubeLogin, err); refusal != nil {
+			return workSessionChoice{}, refusal
+		}
 		if gateErr := utils.WorkSessionExitError(err, utils.OperationKube, in.cluster, config.ResolveAuthMethod(), ""); gateErr != nil {
 			return workSessionChoice{}, gateErr
 		}
@@ -642,13 +673,18 @@ func createClusterWorkSession(ios *utils.IOStreams, ac *client.AlpaconClient, in
 		}
 		return workSessionChoice{}, utils.NewEnvelopeExitError(opKubeLogin, err, "Failed to create a WorkSession: %s.", err)
 	}
+	worksession.WarnDroppedChangeInfo(ios, in.changeInfo, session)
 	ios.Progress("WorkSession %s created for %s (status: %s).", utils.SanitizeTerminalText(session.ID), utils.SanitizeTerminalText(in.cluster), utils.SanitizeTerminalText(session.Status))
 
 	want := scopesWant(clusterID, in.requesterType, scopes)
+	var choice workSessionChoice
 	if session.Status == wsapi.StatusActive {
-		return activated(in, session, true, want)
+		choice, err = activated(in, session, true, want)
+	} else {
+		choice, err = waitForWorkSession(ios, ac, in, session, true, want)
 	}
-	return waitForWorkSession(ios, ac, in, session, true, want)
+	choice.adviseChangeKind = session.ChangeInfo != nil && in.requesterType == "agent" && in.changeInfo.Kind == ""
+	return choice, err
 }
 
 // waitForWorkSession waits for ws to activate, saying first how to come back

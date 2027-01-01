@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 
@@ -16,6 +17,7 @@ type pendingApprovalCtx struct {
 	AdmissionState string `json:"admission_state,omitempty"`
 	// AISuggestion carries the work session's risk rating once admission is decided.
 	AISuggestion *pendingSuggestion `json:"ai_suggestion,omitempty"`
+	ChangeInfo   json.RawMessage    `json:"change_info,omitempty"`
 }
 
 type pendingSuggestion struct {
@@ -102,6 +104,7 @@ type PendingSession struct {
 	ApprovalRequestID string
 	AdmissionState    string
 	RiskRating        string
+	ChangeInfo        json.RawMessage
 	// NoApprover drops the pointer to approve it in the console, since no approver is being asked.
 	NoApprover bool
 }
@@ -109,7 +112,12 @@ type PendingSession struct {
 // PrintPendingSession is PrintPendingApprovalAwaiting for a work session, with what it waits for in
 // the context.
 func (s *IOStreams) PrintPendingSession(message string, session PendingSession, wait, retry NextAction, extra ...NextAction) {
-	ctx := pendingApprovalCtx{RequestID: session.ApprovalRequestID, WorkSessionID: session.ID, AdmissionState: session.AdmissionState}
+	ctx := pendingApprovalCtx{
+		RequestID:      session.ApprovalRequestID,
+		WorkSessionID:  session.ID,
+		AdmissionState: session.AdmissionState,
+		ChangeInfo:     session.ChangeInfo,
+	}
 	if session.RiskRating != "" {
 		ctx.AISuggestion = &pendingSuggestion{RiskLevel: session.RiskRating}
 	}
