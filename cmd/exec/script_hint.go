@@ -89,7 +89,7 @@ var (
 	// What lets an inline program run the text it reads.
 	runsInputPattern = regexp.MustCompile("exec|eval|compile|system|spawn|popen|subprocess|child_process|runIn|\\bFunction\\b|Open3|base64|%x|\\b" + scriptInterpreters + "\\b|/dev/|/proc/|`")
 	// What makes the arguments after an inline program matter: another program or a device file.
-	nextProgramPattern = regexp.MustCompile(`(?:^|[ \t])(?:-[A-Za-z]*[eEp]|--eval|--print)(?:['" \t=]|$)`)
+	nextProgramPattern = regexp.MustCompile(`(?:^|[ \t])(?:-[A-Za-z0-9]*[eEp]|--eval|--print)(?:['" \t=]|$)`)
 	deviceFilePattern  = regexp.MustCompile(`/dev/|/proc/`)
 	devNullPattern     = regexp.MustCompile(`2>\s*/dev/null`)
 	dataStagePatterns  = []*regexp.Regexp{

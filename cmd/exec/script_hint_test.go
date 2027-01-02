@@ -135,6 +135,7 @@ func TestCarriesScriptBody(t *testing.T) {
 		{"program with its errors dropped", "base64 -d a | python3 -c 'print(input())' 2>/dev/null", false},
 		{"program with its errors dropped before a filter", "base64 -d a | perl -ne 'print if /x/' 2>/dev/null | head", false},
 		{"second program without a space, runs its input", "base64 -d a | ruby -e 'code = STDIN.read' -e'eval code'", true},
+		{"second program after a digit option, runs its input", "base64 -d a | perl -e '$c=<STDIN>;' -0777e 'eval $c'", true},
 		{"program given its input as a file", "base64 -d a | ruby -e 'load ARGV[0]' /dev/stdin", true},
 		{"program with an argument named like a call", "base64 -d a | python3 -c 'import json,sys; print(json.load(sys.stdin)[sys.argv[1]])' system", false},
 		{"program with an argument named like a shell", "base64 -d a | bash -c 'cat' sh", false},
