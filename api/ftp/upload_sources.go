@@ -5,11 +5,22 @@ import (
 	"errors"
 	"io"
 	"os"
+
+	"github.com/alpacax/alpacon-cli/utils"
 )
 
+// uploadSizeLimit is the most object storage takes in a single PUT.
 const uploadSizeLimit int64 = 5 << 30
 
-var errUploadTooLarge = transferFailure{code: "webftp_file_too_large"}
+var errUploadTooLarge = singlePutTooLargeError{transferFailure{code: utils.WebFTPFileTooLarge}}
+
+// singlePutTooLargeError refuses an upload that cannot go in parts: input of unknown length, such
+// as a pipe, or a file sent by a command other than cp.
+type singlePutTooLargeError struct{ transferFailure }
+
+func (singlePutTooLargeError) Error() string {
+	return "This file exceeds the 5,368,709,120-byte transfer limit."
+}
 
 // PreparedUpload keeps local files available across submission retries.
 type PreparedUpload struct {
@@ -119,6 +130,9 @@ func (p *PreparedUpload) singleFile() (*os.File, func(), error) {
 	}
 	if _, err := src.file.Seek(0, io.SeekStart); err != nil {
 		return nil, nil, err
+	}
+	if src.size > uploadSizeLimit {
+		return src.file, func() {}, nil // goes in parts, each checked as it is sent, so it needs no copy
 	}
 	f, _, cleanup, err := snapshotBody(src.file)
 	return f, cleanup, err

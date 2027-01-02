@@ -68,7 +68,7 @@ func TestObjectStorageTransferErrorsOmitTheSignedQuery(t *testing.T) {
 		})
 		t.Run("upload put "+name, func(t *testing.T) {
 			t.Parallel()
-			err := uploadToS3(&client.AlpaconClient{HTTPClient: httpClient, BaseURL: testutil.StubBaseURL}, presignedURL, strings.NewReader("data"), 4, nil, "/api/webftp/uploads/id/upload/")
+			err := uploadToS3(t.Context(), &client.AlpaconClient{HTTPClient: httpClient, BaseURL: testutil.StubBaseURL}, presignedURL, strings.NewReader("data"), 4, nil, "/api/webftp/uploads/id/upload/")
 			assertRedacted(t, err)
 			match(t, err)
 		})
@@ -92,7 +92,7 @@ func TestObjectStorageTransferErrorsKeepARefusedRedirectStatus(t *testing.T) {
 			return err
 		}},
 		{"upload put", func(c *http.Client) error {
-			return uploadToS3(&client.AlpaconClient{HTTPClient: c, BaseURL: testutil.StubBaseURL}, ts.URL, strings.NewReader("data"), 4, nil, "/api/webftp/uploads/id/upload/")
+			return uploadToS3(t.Context(), &client.AlpaconClient{HTTPClient: c, BaseURL: testutil.StubBaseURL}, ts.URL, strings.NewReader("data"), 4, nil, "/api/webftp/uploads/id/upload/")
 		}},
 	}
 	for _, tt := range tests {
@@ -110,7 +110,7 @@ func TestObjectStorageTransferErrorsKeepARefusedRedirectStatus(t *testing.T) {
 func TestObjectStorageUploadURLThatDoesNotParseOmitsTheSignature(t *testing.T) {
 	t.Parallel()
 
-	err := uploadToS3(&client.AlpaconClient{HTTPClient: &http.Client{}, BaseURL: testutil.StubBaseURL}, presignedURL+"\n", strings.NewReader("x"), 1, nil, "/api/webftp/uploads/id/upload/")
+	err := uploadToS3(t.Context(), &client.AlpaconClient{HTTPClient: &http.Client{}, BaseURL: testutil.StubBaseURL}, presignedURL+"\n", strings.NewReader("x"), 1, nil, "/api/webftp/uploads/id/upload/")
 
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), "secret123")
@@ -146,7 +146,7 @@ func TestSignedTransferRedirects(t *testing.T) {
 			if method == http.MethodGet {
 				_, err = fetchFromURLLimited(&client.AlpaconClient{HTTPClient: c, BaseURL: ts.URL, Token: "test"}, downloadSource{legacyURL: target}, 10, 1)
 			} else {
-				err = uploadToS3(&client.AlpaconClient{HTTPClient: c, BaseURL: "https://workspace.example", Token: "test"}, target, strings.NewReader("abc"), 3, nil, "/api/webftp/uploads/id/upload/")
+				err = uploadToS3(t.Context(), &client.AlpaconClient{HTTPClient: c, BaseURL: "https://workspace.example", Token: "test"}, target, strings.NewReader("abc"), 3, nil, "/api/webftp/uploads/id/upload/")
 			}
 			require.NoError(t, err)
 			assert.Equal(t, int32(2), hits.Load())
@@ -225,7 +225,7 @@ func TestStorageErrorBodyIsNeverRead(t *testing.T) {
 				assert.Equal(t, 403, utils.HTTPStatusCode(err))
 				assert.Empty(t, refusal.ErrorFields())
 			} else {
-				err = uploadToS3(ac, tc.target, strings.NewReader("abc"), 3, nil, "/api/webftp/uploads/id/upload/")
+				err = uploadToS3(t.Context(), ac, tc.target, strings.NewReader("abc"), 3, nil, "/api/webftp/uploads/id/upload/")
 				require.ErrorContains(t, err, "403")
 			}
 			assert.Equal(t, len(data), body.Len())
@@ -258,7 +258,7 @@ func TestStorageRefusalReturnsAfterHeaders(t *testing.T) {
 						_, err := fetchFromURL(ac, downloadSource{legacyURL: server.URL + "/file"}, 1)
 						result <- err
 					} else {
-						result <- uploadToS3(ac, server.URL+"/file", strings.NewReader("abc"), 3, nil, "/api/webftp/uploads/id/upload/")
+						result <- uploadToS3(t.Context(), ac, server.URL+"/file", strings.NewReader("abc"), 3, nil, "/api/webftp/uploads/id/upload/")
 					}
 				}()
 				select {

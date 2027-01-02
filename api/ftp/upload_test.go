@@ -349,7 +349,7 @@ func TestBulkUploadRefusesTriggerOnAnotherHost(t *testing.T) {
 	open := func() ([]io.Reader, []int64, func(), error) {
 		return []io.Reader{strings.NewReader("abc")}, []int64{3}, func() {}, nil
 	}
-	results, err := completeBulkUpload(ac, "srv", body, open)
+	results, err := completeBulkUpload(ac, "srv", body, open, false)
 	require.Error(t, err)
 	require.Len(t, results, 1)
 	assert.Contains(t, results[0].Reason(), "unsupported upload transport")
@@ -372,7 +372,7 @@ func TestUploadRedirectDestination(t *testing.T) {
 					w.WriteHeader(http.StatusForbidden)
 				}
 			}))}
-			_, err := completeSingleUpload(ac, "srv", []byte(`{"id":"id","upload_url":"https://files.example/start"}`), strings.NewReader("abc"), 3)
+			_, err := completeSingleUpload(ac, "srv", []byte(`{"id":"id","upload_url":"https://files.example/start"}`), strings.NewReader("abc"), 3, false)
 			require.ErrorContains(t, err, "unsupported upload transport")
 			assert.Equal(t, []string{"/start", "/second"}, paths)
 			assert.NotContains(t, err.Error(), "marker")
@@ -509,4 +509,42 @@ func TestSingleUploadSource(t *testing.T) {
 			assert.Equal(t, 2, calls)
 		})
 	}
+}
+
+func TestUploadOfAFileOverTheSinglePutLimit(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("a file this size is not sparse by default")
+	}
+	path := filepath.Join(t.TempDir(), "large.bin")
+	f, err := os.Create(path)
+	require.NoError(t, err)
+	defer func() { _ = f.Close() }()
+	require.NoError(t, f.Truncate(uploadSizeLimit+1))
+
+	t.Run("goes without a digest and is refused with the reason", func(t *testing.T) {
+		var body map[string]any
+		ac := &client.AlpaconClient{BaseURL: testutil.StubBaseURL, HTTPClient: testutil.StubClient(func(r *http.Request) (int, string) {
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			return 413, `{"code":"webftp_file_too_large"}`
+		})}
+		_, err := executeSingleUpload(ac, &UploadRequest{Name: "large.bin", Server: "server-id", Multipart: true}, f)
+		require.ErrorContains(t, err, "the server refused a file of 5368709121 bytes")
+		assert.InDelta(t, uploadSizeLimit+1, body["declared_size"], 0)
+		assert.NotContains(t, body, "expected_sha256")
+	})
+	t.Run("a command that cannot send parts asks nothing", func(t *testing.T) {
+		ac := &client.AlpaconClient{HTTPClient: testutil.NewNoRequestServer(t).Client(), BaseURL: testutil.StubBaseURL}
+		_, err := executeSingleUpload(ac, &UploadRequest{Name: "large.bin", Server: "server-id"}, f)
+		assert.ErrorIs(t, err, errUploadTooLarge)
+	})
+	t.Run("is not copied first", func(t *testing.T) {
+		files, err := PrepareUploadFiles([]string{path})
+		require.NoError(t, err)
+		defer files.Close()
+		source, cleanup, err := files.singleFile()
+		require.NoError(t, err)
+		defer cleanup()
+		assert.Equal(t, path, source.Name())
+	})
 }

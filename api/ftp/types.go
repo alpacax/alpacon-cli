@@ -71,7 +71,7 @@ type DownloadResponse struct {
 	ID               string              `json:"id"`
 	Name             string              `json:"name"`
 	Path             string              `json:"path"`
-	Size             int                 `json:"size"`
+	Size             int64               `json:"size"`
 	Server           types.ServerSummary `json:"server"`
 	User             string              `json:"user"`
 	Username         string              `json:"username"`
@@ -94,7 +94,7 @@ type UploadResponse struct {
 	ID            string              `json:"id"`
 	Name          string              `json:"name"`
 	Path          string              `json:"path"`
-	Size          int                 `json:"size"`
+	Size          int64               `json:"size"`
 	Server        types.ServerSummary `json:"server"`
 	User          string              `json:"user"`
 	Username      string              `json:"username"`
@@ -102,6 +102,7 @@ type UploadResponse struct {
 	ExpiresAt     string              `json:"expires_at"`
 	UploadURL     string              `json:"upload_url"`
 	Command       string              `json:"command"`
+	Multipart     *partsOffer         `json:"multipart"` // absent when the server takes only the single PUT
 }
 
 // UnmarshalJSON distinguishes a withheld upload URL (null) from a legacy
@@ -140,7 +141,7 @@ func (s TransferStatusResponse) succeeded() bool {
 
 type UploadRequest struct {
 	DeclaredSize   int64  `json:"declared_size"`
-	ExpectedSHA256 string `json:"expected_sha256"`
+	ExpectedSHA256 string `json:"expected_sha256,omitempty"`
 	Name           string `json:"name"`
 	Path           string `json:"path"`
 	Server         string `json:"server"`
@@ -148,6 +149,7 @@ type UploadRequest struct {
 	Groupname      string `json:"groupname"`
 	AllowOverwrite bool   `json:"allow_overwrite"`
 	AllowUnzip     bool   `json:"allow_unzip"`
+	Multipart      bool   `json:"multipart,omitempty"` // asks the server whether it takes the file in parts
 	WorkSession    string `json:"work_session,omitempty"`
 }
 
@@ -159,6 +161,7 @@ type BulkUploadRequest struct {
 	Groupname      string   `json:"groupname"`
 	AllowOverwrite bool     `json:"allow_overwrite"`
 	AllowUnzip     bool     `json:"allow_unzip"`
+	Multipart      bool     `json:"multipart,omitempty"`
 	WorkSession    string   `json:"work_session,omitempty"`
 }
 
@@ -178,7 +181,7 @@ type BulkDownloadResponse struct {
 	ID               string              `json:"id"`
 	Name             string              `json:"name"`
 	Path             []string            `json:"path"`
-	Size             int                 `json:"size"`
+	Size             int64               `json:"size"`
 	Server           types.ServerSummary `json:"server"`
 	User             string              `json:"user"`
 	Username         string              `json:"username"`

@@ -482,19 +482,22 @@ func TestSaveStreamAtomic_WritesThroughDanglingSymlink(t *testing.T) {
 	assert.NotZero(t, info.Mode()&os.ModeSymlink)
 }
 
-func TestSpoolToTempFile_ReopensForReadingAndReportsSize(t *testing.T) {
+func TestSpoolToTempFile_RewindsAndReportsSize(t *testing.T) {
 	t.Parallel()
-	f, size, err := SpoolToTempFile("alpacon-spool-success-*.tmp", func(w io.Writer) error {
+	f, size, cleanup, err := SpoolToTempFile("alpacon-spool-success-*.tmp", func(w io.Writer) error {
 		_, err := w.Write([]byte("spooled"))
 		return err
 	})
 	require.NoError(t, err)
-	defer CleanupTempFile(f)
+	defer cleanup()
 
 	assert.Equal(t, int64(len("spooled")), size)
 	content, err := io.ReadAll(f)
 	require.NoError(t, err)
 	assert.Equal(t, "spooled", string(content))
+	if runtime.GOOS != "windows" {
+		assert.NoFileExists(t, f.Name(), "a killed process would leave the copy behind")
+	}
 }
 
 func TestSpoolToTempFile_CleansUpOnCallbackError(t *testing.T) {
@@ -502,7 +505,7 @@ func TestSpoolToTempFile_CleansUpOnCallbackError(t *testing.T) {
 	pattern := "alpacon-spool-cleanup-" + strings.ReplaceAll(t.Name(), "/", "-") + "-*.tmp"
 	wantErr := errors.New("spool failed")
 
-	f, size, err := SpoolToTempFile(pattern, func(w io.Writer) error {
+	f, size, _, err := SpoolToTempFile(pattern, func(w io.Writer) error {
 		_, writeErr := w.Write([]byte("partial"))
 		require.NoError(t, writeErr)
 		return wantErr

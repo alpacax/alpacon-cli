@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -588,6 +589,163 @@ func TestNotReadyStatusResetsFailures(t *testing.T) {
 		assert.True(t, status.succeeded())
 		assert.Equal(t, utils.MaxConsecutivePollFailures+1, reads)
 	})
+}
+
+func answer(status int, body string, headers ...string) *http.Response {
+	w := &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}
+	for i := 0; i+1 < len(headers); i += 2 {
+		w.Header.Set(headers[i], headers[i+1])
+	}
+	return w
+}
+
+// Serial: it sets ALPACON_EXEC_TIMEOUT, where an empty value counts as unset.
+func TestDownloadWaitsPastTheDefaultLimitWhileTheCommandRuns(t *testing.T) {
+	for _, tc := range []struct {
+		name, limit, command string
+		after                time.Duration // when the transfer succeeds
+		wantPending          time.Duration // when the wait ends without it, 0 when it doesn't
+	}{
+		{"running", "", `{"status":"running"}`, 3 * time.Hour, 0},
+		{"limit set by the user", "30m", `{"status":"running"}`, 3 * time.Hour, 30 * time.Minute},
+		{"limit that cannot be read", "600", `{"status":"running"}`, 3 * time.Hour, 30 * time.Minute},
+		{"not delivered yet", "", `{"status":"queued"}`, 3 * time.Hour, 30 * time.Minute},
+		{"never closed by the server", "", `{"status":"running"}`, 1000 * time.Hour, maxRunningWait + 30*time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("ALPACON_EXEC_TIMEOUT", tc.limit)
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				ac := &client.AlpaconClient{BaseURL: testutil.StubBaseURL, HTTPClient: testutil.StubClient(func(r *http.Request) (int, string) {
+					if r.URL.Path == "/api/events/commands/cmd/" {
+						return 200, tc.command
+					}
+					if time.Since(start) >= tc.after {
+						return 200, `{"success":true}`
+					}
+					return 200, `{"success":null}`
+				})}
+				check := pendingCommandCheck(ac, "srv", testPathID(t, "cmd"), 30*time.Minute)
+				_, err := pollTransferStatus(ac, downloadTransfer, testPathID(t, "id"), 30*time.Minute, pollTick, check)
+				if tc.wantPending == 0 {
+					require.NoError(t, err)
+					return
+				}
+				assert.True(t, isTransferPending(err), "%v", err)
+				assert.InDelta(t, tc.wantPending.Minutes(), time.Since(start).Minutes(), 1)
+			})
+		})
+	}
+}
+
+// Serial: it sets ALPACON_EXEC_TIMEOUT.
+func TestLongDownloadRidesThroughALostConnection(t *testing.T) {
+	const early, late, atRunLimit = 10 * time.Minute, 2 * time.Hour, 29 * time.Minute
+	for _, tc := range []struct {
+		name, limit string
+		held        bool // for approval, in the first minute
+		noStatus    bool // the token may not read the transfer status
+		lost        time.Duration
+		outage      time.Duration
+		fetched     bool
+	}{
+		{"ten seconds", "", false, false, late, 10 * time.Second, true},
+		{"four minutes", "", false, false, late, 4 * time.Minute, true},
+		{"an hour", "", false, false, late, time.Hour, false},
+		{"four minutes with a limit set by the user", "5h", false, false, late, 4 * time.Minute, true},
+		{"held first", "", true, false, early, 4 * time.Minute, true},
+		{"held first and an hour", "", true, false, early, time.Hour, false},
+		{"held first as the first run limit passes", "", true, false, atRunLimit, 4 * time.Minute, true},
+		{"no status access", "", false, true, late, 4 * time.Minute, true},
+		{"no status access and an hour", "", false, true, late, time.Hour, false},
+		{"held first without status access", "", true, true, early, 4 * time.Minute, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("ALPACON_EXEC_TIMEOUT", tc.limit)
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				ac := &client.AlpaconClient{BaseURL: testutil.StubBaseURL, HTTPClient: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					elapsed := time.Since(start)
+					finished := elapsed >= 4*time.Hour
+					command := r.URL.Path == "/api/events/commands/cmd/"
+					switch {
+					case elapsed >= tc.lost && elapsed < tc.lost+tc.outage:
+						return nil, errors.New("network is unreachable")
+					case command && tc.held && elapsed < time.Minute:
+						return answer(200, `{"status":"awaiting_approval"}`), nil
+					case command && finished:
+						return answer(200, `{"status":"completed","success":true}`), nil
+					case command:
+						return answer(200, `{"status":"running"}`), nil
+					case tc.noStatus:
+						return answer(403, `{"code":"api_token_scope_missing","gate":"token_scope","missing":"downloaded_file:status"}`), nil
+					case finished:
+						return answer(200, `{"success":true}`), nil
+					}
+					return answer(200, `{"success":null}`), nil
+				})}}
+				fetched := false
+				_, err := downloadReadyFile(ac, "srv", testPathID(t, "id"), "cmd", nil, "https://store.example/file", func(downloadSource) (int64, error) {
+					fetched = true
+					return 3, nil
+				})
+				assert.Equal(t, tc.fetched, fetched, "%v", err)
+				if !tc.fetched {
+					require.Error(t, err)
+					assert.Less(t, time.Since(start), tc.lost+7*time.Minute)
+				}
+			})
+		})
+	}
+}
+
+// Serial: it sets ALPACON_EXEC_TIMEOUT.
+func TestDownloadHeldForApprovalOrWithoutStatusAccessWaitsWhileTheCommandRuns(t *testing.T) {
+	for _, tc := range []struct {
+		name, limit, held, status string
+		want                      time.Duration // 0 when the download succeeds
+	}{
+		{"held first", "", "awaiting_approval", `{"success":null}`, 0},
+		{"held first with a limit", "30m", "awaiting_approval", `{"success":null}`, 31 * time.Minute},
+		{"no status access", "", "running", "", 0},
+		{"held first without status access", "", "awaiting_approval", "", 0},
+		{"held first without status access with a limit", "30m", "awaiting_approval", "", 31 * time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("ALPACON_EXEC_TIMEOUT", tc.limit)
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				ac := &client.AlpaconClient{BaseURL: testutil.StubBaseURL, HTTPClient: testutil.StubClient(func(r *http.Request) (int, string) {
+					elapsed := time.Since(start)
+					switch {
+					case r.URL.Path == "/api/events/commands/cmd/" && elapsed < time.Minute:
+						return 200, fmt.Sprintf(`{"status":%q}`, tc.held)
+					case r.URL.Path == "/api/events/commands/cmd/" && elapsed < 3*time.Hour:
+						return 200, `{"status":"running"}`
+					case r.URL.Path == "/api/events/commands/cmd/":
+						return 200, `{"status":"completed","success":true}`
+					case r.URL.Path == "/file":
+						return 200, "abc"
+					case tc.status == "":
+						return 403, `{"code":"api_token_scope_missing","gate":"token_scope","missing":"downloaded_file:status"}`
+					case elapsed < 3*time.Hour:
+						return 200, tc.status
+					}
+					return 200, `{"success":true}`
+				})}
+				fetched := false
+				_, err := downloadReadyFile(ac, "srv", testPathID(t, "id"), "cmd", nil, "https://store.example/file", func(downloadSource) (int64, error) {
+					fetched = true
+					return 3, nil
+				})
+				assert.Equal(t, tc.want == 0, fetched, "%v", err)
+				if tc.want > 0 {
+					require.Error(t, err)
+					assert.InDelta(t, tc.want.Minutes(), time.Since(start).Minutes(), 1)
+				}
+			})
+		})
+	}
 }
 
 // The transfer's own failure stays in the message beside the refusal its diagnosis met.

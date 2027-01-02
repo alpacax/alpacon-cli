@@ -108,6 +108,7 @@ type pollSeams struct {
 	readHold           func(EventDetails) (EventDetails, bool)
 	strictDeadlineRead bool          // require a status at the approval deadline
 	ownLateNotice      bool          // the caller prints the late-result notice itself
+	lossLimit          time.Duration // CommandPoll.LossLimit
 	runTimeout         time.Duration // the run's ALPACON_EXEC_TIMEOUT when the caller already read it
 }
 
@@ -530,11 +531,14 @@ type CommandPoll struct {
 	Transfer bool // keep the original status and deadline for downloads
 	// RunRead wraps one detail request, including the final deadline read.
 	RunRead func(func() error) error
+	// LossLimit, when set, is how long reads may keep failing once the command was seen running,
+	// in place of the cap on consecutive failures.
+	LossLimit time.Duration
 }
 
 // PollExecution waits for the command to finish or enter an approval hold.
 func (p CommandPoll) PollExecution() (EventDetails, error) {
-	return pollCommandExecution(p.Client, p.ID, ExecutionTimeout(), CommandPollTick, false, pollSeams{runRead: p.RunRead, transfer: p.Transfer})
+	return pollCommandExecution(p.Client, p.ID, ExecutionTimeout(), CommandPollTick, false, pollSeams{runRead: p.RunRead, transfer: p.Transfer, lossLimit: p.LossLimit})
 }
 
 // PollCommandExecution polls a transfer command with the default timeout and tick. An MFA refusal
@@ -586,7 +590,7 @@ func (p CommandPoll) waitCommandObserved(known EventDetails, started time.Time, 
 		}
 		return d, held
 	}
-	seams := pollSeams{runRead: p.RunRead, transfer: p.Transfer, executionStarted: delivered, fixedRunDeadline: true, strictDeadlineRead: true, readHold: readHold, ownLateNotice: true}
+	seams := pollSeams{runRead: p.RunRead, transfer: p.Transfer, lossLimit: p.LossLimit, executionStarted: delivered, fixedRunDeadline: true, strictDeadlineRead: true, readHold: readHold, ownLateNotice: true}
 	runTimeout := ExecutionTimeout() // read once, so an invalid value warns once
 	seams.runTimeout = runTimeout
 	seams.initialDeadline = started.Add(timeout)
@@ -619,6 +623,10 @@ func ValidateExecTimeout() error {
 	}
 	return nil
 }
+
+// ExecTimeoutSet reports whether ALPACON_EXEC_TIMEOUT holds a value, even one ExecutionTimeout
+// cannot read and replaces with the default.
+func ExecTimeoutSet() bool { return execTimeoutValue() != "" }
 
 // ExecutionTimeout is the wait budget shared by command and download polling.
 func ExecutionTimeout() time.Duration {
@@ -698,6 +706,7 @@ func pollCommandExecution(ac *client.AlpaconClient, pathID api.PathID, timeout, 
 		delay, lost = 0, nil
 	}
 	failures, throttles := 0, 0
+	var firstLoss time.Time // of the reads failing now
 	budget := utils.NewThrottleBudget(deadline.Sub(started))
 	lastRefusalHint := ""
 
@@ -778,11 +787,12 @@ func pollCommandExecution(ac *client.AlpaconClient, pathID api.PathID, timeout, 
 		switch {
 		case err != nil && !utils.IsTransientRequestError(err):
 			return response, err
-		case err != nil && finalRead && seams.strictDeadlineRead:
+		case err != nil && finalRead && seams.strictDeadlineRead && (seams.lossLimit == 0 || !seenRunning):
 			return response, err // a failed read says nothing about whether the run is over
 		case err != nil && finalRead:
 			return response, &ClientTimeoutError{hint: utils.RefusalHint(err), run: seenRunning}
 		case err != nil && utils.HTTPStatusCode(err) == http.StatusTooManyRequests:
+			firstLoss = time.Time{}
 			lastRefusalHint = utils.RefusalHint(err) // kept for a timeout that ends while throttled
 			delay, lost = utils.NextPollBackoff(tick, throttles, utils.RetryAfter(err)), nil
 			throttles++
@@ -798,13 +808,17 @@ func pollCommandExecution(ac *client.AlpaconClient, pathID api.PathID, timeout, 
 			continue
 		case err != nil:
 			failures++
-			if failures >= utils.MaxConsecutivePollFailures && !seams.uncapped {
+			if firstLoss.IsZero() {
+				firstLoss = seams.Now()
+			}
+			ridesOut := seams.uncapped || (seenRunning && utils.StructuredErrorCode(err) == "" && seams.Now().Sub(firstLoss) < seams.lossLimit)
+			if failures >= utils.MaxConsecutivePollFailures && !ridesOut {
 				return response, err
 			}
 			delay, lost = utils.NextPollBackoff(tick, failures-1, utils.RetryAfter(err)), nil
 			continue
 		}
-		failures, throttles = 0, 0
+		failures, throttles, firstLoss = 0, 0, time.Time{}
 		finStarted := takeFinRead()
 		if mayPredateDelivery(current) {
 			if response.endedHold {
