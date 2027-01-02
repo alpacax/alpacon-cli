@@ -21,8 +21,12 @@ var (
 	// script, or a #! line.
 	heredocPattern       = regexp.MustCompile(`(?:^|[^<])<<-?\s*\\?['"]?[A-Za-z_]\w*['"]?[^\n]*\n`)
 	inlineProgramPattern = regexp.MustCompile(`(?:^|[\s;&|(/'"])` + scriptInterpreters + `\s+(?:-\w+\s+)*-\w*[ce]\s`)
-	decodedScriptPattern = regexp.MustCompile(`base64\s+(?:-d|-D|--decode)\b[^\n]*?(?:\|\s*(?:sudo\s+)?(?:/\S*/)?` + scriptInterpreters + `\b|(?:>|\btee\s)\s*\S+\.(?:sh|bash|py|pl|rb)\b)`)
-	shebangPattern       = regexp.MustCompile(`#!\s*/\S`)
+	decodePattern        = regexp.MustCompile(`base64\s+(?:-d|-D|--decode)\b`)
+	decodedScriptPattern = regexp.MustCompile(decodePattern.String() + `[^\n]*?(?:\|\s*(?:sudo\s+)?(?:/\S*/)?` + scriptInterpreters + `\b|(?:>|\btee\s)\s*\S+` + scriptSuffixes + `\b)`)
+	pipeLineBreakPattern = regexp.MustCompile(`\|[ \t]*\n\s*`)
+	// A quoted string or an escape, which stays as it is, or a line break between two steps.
+	quotedOrLineBreakPattern = regexp.MustCompile(`(?s)'[^']*'|"(?:[^"\\]|\\.)*"|\\.|\|[ \t]*\n\s*`)
+	shebangPattern           = regexp.MustCompile(`#!\s*/\S`)
 
 	// A shell's -n or -o noexec, which reads a script without running it.
 	syntaxCheckPattern  = regexp.MustCompile(`(?:^|[\s;&|(/'"])(?:ba|z|da|k)?sh\s+(?:-\w*o\s+\w+\s+|-\w+\s+)*(?:-\w*n\w*(?:\s|$)|-\w*o\s+noexec\b)`)
@@ -40,8 +44,139 @@ var (
 func carriesScriptBody(command string) bool {
 	return shebangPattern.MatchString(command) ||
 		heredocPattern.MatchString(command) ||
-		decodedScriptPattern.MatchString(command) ||
-		(strings.Contains(command, "\n") && inlineProgramPattern.MatchString(command))
+		decodesAScript(command) ||
+		(inlineProgramPattern.MatchString(command) && spansLines(command))
+}
+
+// spansLines reports whether a command has more than one line. In a pipeline that only handles
+// data, a line break between two steps does not count.
+func spansLines(command string) bool {
+	joined := quotedOrLineBreakPattern.ReplaceAllStringFunc(command, func(match string) string {
+		switch {
+		case match == "\\\n":
+			return " "
+		case match[0] == '|':
+			return "| "
+		}
+		return match
+	})
+	if onlyHandlesData(joined) {
+		command = strings.TrimSpace(joined)
+	}
+	return strings.Contains(command, "\n")
+}
+
+const (
+	scriptSuffixes = `\.(?:sh|bash|py|pl|rb)`
+	// Node files count only in a pipeline that handles data.
+	stageSuffixes = `(?:` + scriptSuffixes + `|\.[cm]?[jt]s)`
+	quotedProgram = "'[^']*'|\"[^\"$`\\\\]*\""
+	shellStep     = "(?:cat|cut|echo|grep|head|printf|read|sort|tail|tr|uniq|wc)(?:[ \\t][^'`;|&<>()\\n]*)?"
+	// A shell program that only reads and prints. Any other command may run its input.
+	printingProgram = `'\s*` + shellStep + `(?:[;|&\n]+\s*` + shellStep + `)*[;\s]*'`
+	pipelineArgs    = "(?:2>&1|2>\\s*/dev/null|[^|;&<>()`\\n])*"
+)
+
+// These patterns read a pipeline that only handles decoded data. What they do not match keeps the hint.
+var (
+	// Before the decoder: a group or a substitution, whose output may go to a shell.
+	groupPattern       = regexp.MustCompile("[(){`]|\\b(?:do|then|else|exec)\\b")
+	decoderArgsPattern = regexp.MustCompile("^(?:2>&1|2>\\s*/dev/null|[^|;&<>()`\\n]|<{1,3})*")
+	textFilterPattern  = regexp.MustCompile(`^\|\s*(?:cat|column|cut|grep|gunzip|head|jq|sort|tail|tr|uniq|wc|zcat)\b` + pipelineArgs)
+	pipelineArgsRegexp = regexp.MustCompile(`^(?:['" \t]` + pipelineArgs + `)?`)
+	pipelineEndPattern = regexp.MustCompile("^(?:>{1,2}[ \\t]*([^\\s|;&<>()`]+)(?:[ \\t]+2>&1|[ \\t]+2>\\s*/dev/null)?)?['\"\\s]*$")
+	scriptFilePattern  = regexp.MustCompile(stageSuffixes + `\b`)
+	// What lets an inline program run the text it reads.
+	runsInputPattern = regexp.MustCompile("exec|eval|compile|system|spawn|popen|subprocess|child_process|runIn|\\bFunction\\b|Open3|base64|%x|\\b" + scriptInterpreters + "\\b|/dev/|/proc/|`")
+	// What makes the arguments after an inline program matter: another program or a device file.
+	nextProgramPattern = regexp.MustCompile(`(?:^|[ \t])(?:-[A-Za-z0-9]*[eEp]|--eval|--print)(?:['" \t=]|$)`)
+	deviceFilePattern  = regexp.MustCompile(`/dev/|/proc/`)
+	devNullPattern     = regexp.MustCompile(`2>\s*/dev/null`)
+	dataStagePatterns  = []*regexp.Regexp{
+		dataStage(`(?:ba|z|da|k)?sh`, "eluvx", `-[eluvx]*c`, printingProgram),
+		dataStage(`python[0-9.]*`, "BEIOPSqsuv", `-[BEIOPSqsuv]*c`, quotedProgram),
+		dataStage(`perl`, "Ttw", `-[Tlanptw]*[eE]`, quotedProgram),
+		dataStage(`ruby`, "w", `-[lanpw]*e`, quotedProgram),
+		dataStage(`node`, "i", `-p?e|-p|--eval|--print`, quotedProgram),
+	}
+)
+
+// dataStage matches an interpreter whose arguments show that its stdin is input: options without a
+// value, then a quoted program, `-m json.tool` or a script file.
+func dataStage(interpreter, flags, option, program string) *regexp.Regexp {
+	const word = "[^\\s'\"`$|;&<>()\\\\]"
+	source := `(?:` + option + `)[ \t]*(?P<program>` + program + `)|(?P<script>['"]?(?:/` + word + `+|[\w.]` + word + `*` + stageSuffixes + `))`
+	if strings.HasPrefix(interpreter, "python") {
+		source = `-m[ \t]*json\.tool|` + source
+	}
+	return regexp.MustCompile(`^\|\s*(?:sudo[ \t]+)?(?:/[^\s|]*/)?` + interpreter + `(?:[ \t]+-[` + flags + `]+)*[ \t]+(?:` + source + `)`)
+}
+
+// dataStageEnd returns where an interpreter that only reads the decoded data ends, or -1.
+func dataStageEnd(rest string) int {
+	for _, pattern := range dataStagePatterns {
+		match := pattern.FindStringSubmatchIndex(rest)
+		if match == nil {
+			continue
+		}
+		found := func(name string) string {
+			if i := pattern.SubexpIndex(name); i >= 0 && match[2*i] >= 0 {
+				return rest[match[2*i]:match[2*i+1]]
+			}
+			return ""
+		}
+		script, end := strings.TrimLeft(found("script"), `'"`), match[1]
+		arguments := pipelineArgsRegexp.FindString(rest[end:])
+		if runsItsInput(found("program"), arguments) ||
+			strings.HasPrefix(script, "/dev/") || strings.HasPrefix(script, "/proc/") ||
+			end < len(rest) && !strings.ContainsRune("'\" \t\n|>", rune(rest[end])) {
+			return -1
+		}
+		return end + len(arguments)
+	}
+	return -1
+}
+
+// runsItsInput reports whether an inline program may run the text it reads. Its other arguments are
+// data, unless one is another program or a device file. Dropping errors runs nothing.
+func runsItsInput(program, arguments string) bool {
+	if program == "" {
+		return false
+	}
+	arguments = devNullPattern.ReplaceAllString(arguments, "")
+	return runsInputPattern.MatchString(program) ||
+		deviceFilePattern.MatchString(arguments) ||
+		nextProgramPattern.MatchString(arguments) && runsInputPattern.MatchString(arguments)
+}
+
+// onlyHandlesData reports whether a command is one pipeline that passes decoded data to an
+// interpreter as its input and ends there. Anything else may still run the data.
+func onlyHandlesData(command string) bool {
+	decode := decodePattern.FindStringIndex(command)
+	if decode == nil || groupPattern.MatchString(command[:decode[0]]) {
+		return false
+	}
+	rest := command[decode[1]:]
+	rest = rest[len(decoderArgsPattern.FindString(rest)):]
+	interpreted := false
+	for strings.HasPrefix(rest, "|") {
+		length := len(textFilterPattern.FindString(rest))
+		if length == 0 {
+			if length = dataStageEnd(rest); length < 0 {
+				return false
+			}
+			interpreted = true
+		}
+		rest = rest[length:]
+	}
+	end := pipelineEndPattern.FindStringSubmatch(rest)
+	return interpreted && end != nil && !scriptFilePattern.MatchString(end[1])
+}
+
+// decodesAScript reports whether a command decodes a payload and may run it or save it as a script.
+func decodesAScript(command string) bool {
+	command = pipeLineBreakPattern.ReplaceAllString(strings.ReplaceAll(command, "\\\n", " "), "| ")
+	return decodedScriptPattern.MatchString(command) && !onlyHandlesData(command)
 }
 
 // onlyChecksSyntax reports whether a command line checks a script instead of running it. A check
@@ -181,7 +316,7 @@ func printScriptHint(stderr io.Writer, parsed RemoteExecArgs) {
 	var hint string
 	if carriesScriptBody(parsed.Command) {
 		save := "save all of it to a local script, any sudo, ssh or container command included,"
-		if decodedScriptPattern.MatchString(parsed.Command) {
+		if decodesAScript(parsed.Command) {
 			save = "save the script itself, decoded, to a local file (with any sudo, ssh or container command it runs under)"
 		}
 		hint = "this command line carried a script. Next time you want to run one, " + save + " and run that in one step:\n  " +
